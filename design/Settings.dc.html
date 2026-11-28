@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mediaMaster: settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#17499C}a:hover{color:#0F3577}
+button{font:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #17499C;outline-offset:2px}
+</style>
+</helmet>
+<div style="min-height: 100vh; display: flex; flex-direction: column; background: #F6F7F9; color: #161A20; font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.4">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 20px; background: #FFFFFF; border-bottom: 1px solid #DDE1E6">
+<div style="flex: 1; display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px">
+<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="{{accent}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><path d="M10 11v5l4-2.5z"></path></svg>
+mediaMaster
+</div>
+<a href="Main.dc.html" style="display: flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600; text-decoration: none">Back to files</a>
+</header>
+
+<div style="width: 100%; max-width: 920px; box-sizing: border-box; margin: 0 auto; padding: 24px 20px; display: flex; flex-direction: column; gap: 20px">
+
+<div>
+<h1 style="margin: 0 0 6px; font-size: 26px; font-weight: 700">Settings</h1>
+<p style="margin: 0; color: #5A626E">Change where your media lives, which sources identify it, and the keys those sources need.</p>
+</div>
+
+<section aria-labelledby="h-folders" style="padding: 20px; border: 1px solid #DDE1E6; border-radius: 10px; background: #FFFFFF; display: flex; flex-direction: column; gap: 16px">
+<div>
+<h2 id="h-folders" style="margin: 0 0 4px; font-size: 18px; font-weight: 700">Folders</h2>
+<p style="margin: 0; color: #5A626E">mediaMaster sorts your media into these folders. Pick each one with Browse or type the path.</p>
+</div>
+<sc-for list="{{folders}}" as="f" hint-placeholder-count="4">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<label for="{{ f.key }}" style="font-weight: 600">{{f.label}}</label>
+<div style="font-size: 12.5px; color: #5A626E">{{f.help}}</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<input id="{{ f.key }}" type="text" value="{{ f.path }}" onChange="{{ f.set }}" placeholder="No folder chosen" style="flex: 1 1 260px; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #8A93A0; border-radius: 8px; font: inherit; color: inherit; background: #FFFFFF">
+<button type="button" style="min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600">Browse</button>
+</div>
+</div>
+</sc-for>
+</section>
+
+<section aria-labelledby="h-sources" style="padding: 20px; border: 1px solid #DDE1E6; border-radius: 10px; background: #FFFFFF; display: flex; flex-direction: column; gap: 16px">
+<div>
+<h2 id="h-sources" style="margin: 0 0 4px; font-size: 18px; font-weight: 700">Sources</h2>
+<p style="margin: 0; color: #5A626E">The first source that is switched on is tried first. The others are backups. Use the arrows to change the order.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 16px 24px">
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+<div style="flex: 1 1 380px; min-width: 0">
+<h3 style="margin: 0 0 4px; font-size: 15px; font-weight: 700">{{g.title}}</h3>
+<sc-for list="{{g.items}}" as="src" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 8px; min-height: 56px; border-top: 1px solid #EDEFF2">
+<span style="width: 22px; color: #5A626E; font-weight: 600">{{src.pos}}</span>
+<span style="flex: 1; min-width: 0">
+<span style="display: block; font-weight: 600">{{src.name}}</span>
+<span style="display: block; font-size: 12.5px; color: #5A626E">{{src.note}}</span>
+</span>
+<button type="button" aria-label="{{ src.upLabel }}" onClick="{{ src.up }}" style="width: 44px; height: 44px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#161A20" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"></path></svg></button>
+<button type="button" aria-label="{{ src.downLabel }}" onClick="{{ src.down }}" style="width: 44px; height: 44px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#161A20" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"></path></svg></button>
+<button type="button" aria-pressed="{{ src.on }}" onClick="{{ src.toggle }}" style="width: 60px; height: 44px; border: 1px solid {{src.swBorder}}; border-radius: 999px; background: {{src.swBg}}; color: {{src.swFg}}; font-weight: 600">{{src.swText}}</button>
+</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+</section>
+
+<section aria-labelledby="h-keys" style="padding: 20px; border: 1px solid #DDE1E6; border-radius: 10px; background: #FFFFFF; display: flex; flex-direction: column; gap: 16px">
+<div>
+<h2 id="h-keys" style="margin: 0 0 4px; font-size: 18px; font-weight: 700">API keys</h2>
+<p style="margin: 0; color: #5A626E">Only sources that need a key are listed. Keys stay on your own server and are hidden once saved.</p>
+</div>
+<sc-for list="{{keyRows}}" as="k" hint-placeholder-count="4">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<label for="{{ k.id }}" style="font-weight: 600">{{k.label}}</label>
+<span style="padding: 2px 10px; border-radius: 999px; background: {{k.chipBg}}; color: {{k.chipFg}}; font-size: 12px; font-weight: 600">{{k.chip}}</span>
+</div>
+<div style="font-size: 12.5px; color: #5A626E">{{k.help}}</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<input id="{{ k.id }}" type="{{ k.type }}" value="{{ k.value }}" onChange="{{ k.set }}" placeholder="Paste it here" autoComplete="off" style="flex: 1 1 260px; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #8A93A0; border-radius: 8px; font: inherit; color: inherit; background: #FFFFFF">
+<sc-if value="{{ k.secret }}" hint-placeholder-val="{{ true }}">
+<button type="button" onClick="{{ k.flip }}" style="min-width: 72px; min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600">{{k.showText}}</button>
+</sc-if>
+<button type="button" style="min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600">Test</button>
+</div>
+</div>
+</sc-for>
+</section>
+
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px 16px">
+<span role="status" style="color: #5A626E">{{saveNote}}</span>
+<button type="button" onClick="{{ save }}" style="min-height: 44px; padding: 0 20px; border: 0; border-radius: 8px; background: {{accent}}; color: #FFFFFF; font-weight: 600">Save changes</button>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#1F5FD1","options":["#1F5FD1","#0F766E","#7C3AED"]},"$preview":{"width":1360,"height":2100}}'>
+class Component extends DCLogic {
+renderVals() {
+const s = this.state || {};
+const accent = this.props.accent ?? '#1F5FD1';
+const paths = s.paths || { movies: '/data/Movies', tv: '/data/TV', anime: '/data/Anime', inbox: '/data/New files' };
+const keys = s.keys || {};
+const show = s.show || {};
+const src = s.src || {
+movies: [['tmdb', true], ['omdb', false]],
+tv: [['tmdb', true], ['tvmaze', true], ['tvdb', false]],
+anime: [['local', true], ['kitsu', true], ['tmdb', true], ['anilist', false], ['anidb', false], ['mal', false]]
+};
+const INFO = { tmdb: ['TMDB', 'tmdb'], omdb: ['OMDb', 'omdb'], tvmaze: ['TVmaze', ''], tvdb: ['TVDB', 'tvdb'], local: ['Local anime dataset (works offline)', ''], kitsu: ['Kitsu', ''], anilist: ['AniList', ''], anidb: ['AniDB', 'anidb'], mal: ['MyAnimeList', ''] };
+const change = (patch) => this.setState(Object.assign({ dirty: true, saved: false }, patch));
+const folderDefs = [
+['movies', 'Movies folder', 'Each movie gets its own folder here.'],
+['tv', 'TV folder', 'Each series gets a folder with season folders inside.'],
+['anime', 'Anime folder', 'Laid out like TV: series folder, then seasons.'],
+['inbox', 'New files folder (optional)', 'A drop folder for files that still need sorting. Leave it empty if you only tidy the three folders above.']
+];
+const folders = folderDefs.map((d) => {
+return { key: 'path-' + d[0], label: d[1], help: d[2], path: paths[d[0]], set: (e) => change({ paths: Object.assign({}, paths, { [d[0]]: e.target.value }) }) };
+});
+const groupDefs = [['movies', 'Movies'], ['tv', 'TV'], ['anime', 'Anime']];
+const groups = groupDefs.map((g) => {
+const list = src[g[0]];
+const firstOn = list.findIndex((p) => p[1]);
+const put = (next) => change({ src: Object.assign({}, src, { [g[0]]: next }) });
+const move = (i, by) => {
+const j = i + by;
+if (j < 0 || j >= list.length) { return; }
+const next = list.slice();
+const t = next[i]; next[i] = next[j]; next[j] = t;
+put(next);
+};
+const rows = list.map((p, i) => {
+const info = INFO[p[0]];
+const on = p[1];
+const needs = info[1] !== '';
+const has = needs && !!keys[info[1]];
+const role = !on ? 'Switched off' : i === firstOn ? 'Used first' : 'Backup';
+const keyNote = !needs ? 'No key needed' : has ? 'Key entered' : 'Needs a key, add it below';
+return { pos: (i + 1) + '.', name: info[0], note: role + ' · ' + keyNote, on: on, swText: on ? 'On' : 'Off', swBg: on ? accent : '#FFFFFF', swFg: on ? '#FFFFFF' : '#434A54', swBorder: on ? accent : '#8A93A0', upLabel: 'Move ' + info[0] + ' up', downLabel: 'Move ' + info[0] + ' down', up: () => move(i, -1), down: () => move(i, 1), toggle: () => put(list.map((x, n) => n === i ? [x[0], !x[1]] : x)) };
+});
+return { title: g[1], items: rows };
+});
+const keyDefs = [
+['tmdb', 'TMDB key', 'Needed for TMDB. Free for personal use from themoviedb.org.', true],
+['tvdb', 'TVDB key', 'Needed for TVDB. Leave it empty if you do not use TVDB.', true],
+['omdb', 'OMDb key', 'Needed for OMDb. Leave it empty if you do not use OMDb.', true],
+['anidb', 'AniDB client name', 'Needed for AniDB. The client name you registered there.', false]
+];
+const keyRows = keyDefs.map((d) => {
+const v = keys[d[0]] || '';
+const shown = !d[3] || !!show[d[0]];
+return { id: 'key-' + d[0], label: d[1], help: d[2], value: v, type: shown ? 'text' : 'password', secret: d[3], showText: shown ? 'Hide' : 'Show', chip: v ? 'Entered' : 'Not set', chipBg: v ? '#E3EDFB' : '#ECEEF1', chipFg: v ? '#17499C' : '#434A54', set: (e) => change({ keys: Object.assign({}, keys, { [d[0]]: e.target.value }) }), flip: () => this.setState({ show: Object.assign({}, show, { [d[0]]: !show[d[0]] }) }) };
+});
+return {
+accent: accent, folders: folders, groups: groups, keyRows: keyRows,
+saveNote: s.saved ? 'All changes saved' : s.dirty ? 'You have unsaved changes' : 'No changes yet',
+save: () => this.setState({ dirty: false, saved: true })
+};
+}
+}
+</script>
+</body>
+</html>

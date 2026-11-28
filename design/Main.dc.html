@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mediaMaster: browse and preview</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#17499C}a:hover{color:#0F3577}
+button{font:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid #17499C;outline-offset:2px}
+</style>
+</helmet>
+<div style="min-height: 100vh; display: flex; flex-direction: column; background: #F6F7F9; color: #161A20; font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.4">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 20px; background: #FFFFFF; border-bottom: 1px solid #DDE1E6">
+<div style="display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px">
+<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="{{accent}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><path d="M10 11v5l4-2.5z"></path></svg>
+mediaMaster
+</div>
+<div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 13px"><strong>{{sortedCount}} of {{total}} sorted</strong> · {{leftCount}} left to sort · {{needsCount}} need you</div>
+<div role="img" aria-label="Sorting progress" style="height: 8px; border-radius: 999px; background: #E2E6EA; overflow: hidden"><div style="height: 100%; width: {{pct}}; background: {{accent}}"></div></div>
+</div>
+<label style="flex: 0 1 240px; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5A626E" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">Search files</span>
+<input type="search" placeholder="Search files" value="{{q}}" onChange="{{ onSearch }}" style="flex: 1; min-width: 0; border: 0; outline: 0; font: inherit; color: inherit; background: transparent">
+</label>
+<div style="padding: 6px 12px; border-radius: 999px; background: #FFEFD0; color: #734600; font-size: 12.5px; font-weight: 600">Preview mode: nothing moves until you say so</div>
+</header>
+
+<div style="flex: 1; display: flex; flex-wrap: wrap; align-items: stretch">
+
+<nav aria-label="Library" style="flex: 1 1 220px; box-sizing: border-box; padding: 16px 12px; border-right: 1px solid #DDE1E6; display: flex; flex-direction: column; gap: 4px">
+<div style="padding: 4px 10px; font-size: 12px; font-weight: 600; color: #5A626E">Status</div>
+<sc-for list="{{views}}" as="n" hint-placeholder-count="6">
+<button type="button" onClick="{{ n.pick }}" aria-pressed="{{ n.on }}" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border: 0; border-radius: 8px; background: {{n.bg}}; color: #161A20; font-weight: {{n.weight}}; text-align: left">
+<span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 3px; background: {{n.dot}}"></span>
+<span style="flex: 1">{{n.label}}</span>
+<span style="color: #5A626E; font-weight: 500">{{n.count}}</span>
+</button>
+</sc-for>
+<div style="padding: 16px 10px 4px; font-size: 12px; font-weight: 600; color: #5A626E">Folders</div>
+<sc-for list="{{folders}}" as="n" hint-placeholder-count="4">
+<button type="button" onClick="{{ n.pick }}" aria-pressed="{{ n.on }}" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border: 0; border-radius: 8px; background: {{n.bg}}; color: #161A20; font-weight: {{n.weight}}; text-align: left">
+<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5A626E" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+<span style="flex: 1">{{n.label}}</span>
+<span style="color: #5A626E; font-weight: 500">{{n.count}}</span>
+</button>
+</sc-for>
+<a href="Settings.dc.html" style="margin-top: 12px; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid #C5CBD3; background: #FFFFFF; color: #161A20; font-weight: 600; text-decoration: none">
+<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5A626E" stroke-width="2" stroke-linecap="round"><path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0"></path><circle cx="15" cy="6" r="2"></circle><circle cx="9" cy="12" r="2"></circle><circle cx="17" cy="18" r="2"></circle></svg>
+Settings: folders, sources, keys
+</a>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap; align-items: stretch">
+
+<section aria-label="Files" style="flex: 999 1 420px; min-width: 0; box-sizing: border-box; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px">
+<h1 style="margin: 0; font-size: 20px; font-weight: 700">{{viewTitle}}</h1>
+<span style="flex: 1; color: #5A626E">{{countLabel}}</span>
+<sc-if value="{{ hasReady }}" hint-placeholder-val="{{ true }}">
+<button type="button" onClick="{{ sortAll }}" style="min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: {{accent}}; color: #FFFFFF; font-weight: 600">Sort all {{readyCount}} ready files</button>
+</sc-if>
+</div>
+<div style="overflow-x: auto; border: 1px solid #DDE1E6; border-radius: 10px; background: #FFFFFF">
+<div style="display: grid; grid-template-columns: 72px minmax(0, 1fr) 108px 72px; gap: 12px; min-width: 564px; padding: 8px 14px; border-bottom: 1px solid #DDE1E6; font-size: 12px; font-weight: 600; color: #5A626E">
+<span></span><span>Name</span><span>Status</span><span style="text-align: right">Size</span>
+</div>
+<sc-for list="{{rows}}" as="item" hint-placeholder-count="5">
+<button type="button" onClick="{{ item.pick }}" aria-pressed="{{ item.on }}" style="display: grid; grid-template-columns: 72px minmax(0, 1fr) 108px 72px; gap: 12px; align-items: center; width: 100%; min-width: 564px; min-height: 56px; box-sizing: border-box; padding: 8px 14px; border: 0; border-bottom: 1px solid #EDEFF2; background: {{item.bg}}; box-shadow: inset 0 0 0 2px {{item.ring}}; color: inherit; text-align: left">
+<span style="position: relative; display: block; width: 72px; height: 40px; border-radius: 6px; overflow: hidden">
+<svg aria-hidden="true" width="72" height="40" viewBox="0 0 72 40" style="display: block"><rect width="72" height="40" fill="{{item.sky}}"></rect><circle cx="52" cy="13" r="6" fill="{{item.sun}}"></circle><path d="M0 30 14 20 26 27 40 15 54 26 72 18V40H0z" fill="{{item.hill}}"></path><path d="M0 34 20 30 44 35 72 31V40H0z" fill="{{item.ground}}"></path></svg>
+<span style="position: absolute; right: 3px; bottom: 3px; padding: 0 4px; border-radius: 3px; background: #14181F; color: #E6EAF0; font-size: 10.5px; font-weight: 600; line-height: 15px">{{item.clock}}</span>
+</span>
+<span style="min-width: 0">
+<span style="display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{item.name}}</span>
+<span style="display: block; font-size: 12.5px; color: #5A626E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{item.sub}}</span>
+</span>
+<span style="justify-self: start; padding: 3px 10px; border-radius: 999px; background: {{item.chipBg}}; color: {{item.chipFg}}; font-size: 12px; font-weight: 600; white-space: nowrap">{{item.chip}}</span>
+<span style="font-size: 12.5px; color: #5A626E; text-align: right; white-space: nowrap">{{item.size}}</span>
+</button>
+</sc-for>
+<sc-if value="{{ empty }}" hint-placeholder-val="{{ false }}">
+<div style="padding: 40px 20px; text-align: center; color: #5A626E"><strong style="display: block; color: #161A20; font-size: 16px">Nothing here</strong>Everything in this view is taken care of.</div>
+</sc-if>
+</div>
+</section>
+
+<sc-if value="{{ hasSel }}" hint-placeholder-val="{{ true }}">
+<aside aria-label="Preview" style="flex: 1 1 340px; min-width: 0; box-sizing: border-box; padding: 20px; background: #FFFFFF; border-left: 1px solid #DDE1E6; display: flex; flex-direction: column; gap: 16px">
+<div style="position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: #14181F; display: flex; align-items: center; justify-content: center">
+<svg aria-hidden="true" viewBox="0 0 72 40" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%"><rect width="72" height="40" fill="{{sel.sky}}"></rect><circle cx="52" cy="13" r="6" fill="{{sel.sun}}"></circle><path d="M0 30 14 20 26 27 40 15 54 26 72 18V40H0z" fill="{{sel.hill}}"></path><path d="M0 34 20 30 44 35 72 31V40H0z" fill="{{sel.ground}}"></path></svg>
+<span style="position: absolute; top: 10px; left: 10px; padding: 2px 8px; border-radius: 999px; background: #14181F; color: #E6EAF0; font-size: 12px">Preview · {{sel.length}}</span>
+<button type="button" aria-label="Play preview" style="position: relative; width: 56px; height: 56px; border: 0; border-radius: 50%; background: #FFFFFF; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="#14181F"><path d="M8 5v14l11-7z"></path></svg></button>
+</div>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px">
+<div style="position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: #2A313C">
+<svg aria-hidden="true" viewBox="0 0 72 40" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%"><rect width="72" height="40" fill="{{sel.sky}}"></rect><circle cx="14" cy="13" r="6" fill="{{sel.sun}}"></circle><path d="M0 30 14 20 26 27 40 15 54 26 72 18V40H0z" fill="{{sel.hill}}"></path><path d="M0 34 20 30 44 35 72 31V40H0z" fill="{{sel.ground}}"></path></svg>
+<span style="position: absolute; left: 3px; bottom: 3px; padding: 0 4px; border-radius: 3px; background: #14181F; color: #E6EAF0; font-size: 10.5px; line-height: 15px">Start</span>
+</div>
+<div style="position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: #2A313C">
+<svg aria-hidden="true" viewBox="0 0 72 40" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%"><rect width="72" height="40" fill="{{sel.sky}}"></rect><circle cx="28" cy="11" r="6" fill="{{sel.sun}}"></circle><path d="M0 28 16 22 30 29 46 17 60 25 72 21V40H0z" fill="{{sel.hill}}"></path><path d="M0 34 20 30 44 35 72 31V40H0z" fill="{{sel.ground}}"></path></svg>
+<span style="position: absolute; left: 3px; bottom: 3px; padding: 0 4px; border-radius: 3px; background: #14181F; color: #E6EAF0; font-size: 10.5px; line-height: 15px">25%</span>
+</div>
+<div style="position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: #2A313C">
+<svg aria-hidden="true" viewBox="0 0 72 40" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%"><rect width="72" height="40" fill="{{sel.sky}}"></rect><circle cx="44" cy="10" r="6" fill="{{sel.sun}}"></circle><path d="M0 26 12 30 28 18 42 27 58 16 72 24V40H0z" fill="{{sel.hill}}"></path><path d="M0 33 24 35 48 30 72 34V40H0z" fill="{{sel.ground}}"></path></svg>
+<span style="position: absolute; left: 3px; bottom: 3px; padding: 0 4px; border-radius: 3px; background: #14181F; color: #E6EAF0; font-size: 10.5px; line-height: 15px">50%</span>
+</div>
+<div style="position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: #2A313C">
+<svg aria-hidden="true" viewBox="0 0 72 40" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%"><rect width="72" height="40" fill="{{sel.sky}}"></rect><circle cx="58" cy="14" r="6" fill="{{sel.sun}}"></circle><path d="M0 24 18 28 32 20 48 29 62 19 72 27V40H0z" fill="{{sel.hill}}"></path><path d="M0 35 22 31 46 34 72 30V40H0z" fill="{{sel.ground}}"></path></svg>
+<span style="position: absolute; left: 3px; bottom: 3px; padding: 0 4px; border-radius: 3px; background: #14181F; color: #E6EAF0; font-size: 10.5px; line-height: 15px">75%</span>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<span style="align-self: flex-start; padding: 3px 10px; border-radius: 999px; background: {{sel.chipBg}}; color: {{sel.chipFg}}; font-size: 12px; font-weight: 600">{{sel.chip}}</span>
+<h2 style="margin: 0; font-size: 18px; font-weight: 700; overflow-wrap: anywhere">{{sel.title}}</h2>
+<div style="color: #5A626E">{{sel.meta}}</div>
+</div>
+<sc-if value="{{ sel.hasNote }}" hint-placeholder-val="{{ false }}">
+<div style="padding: 10px 12px; border-radius: 8px; background: #F1F3F5; color: #2B313A">{{sel.note}}</div>
+</sc-if>
+<dl style="margin: 0; display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 12px">
+<dt style="color: #5A626E">Quality</dt><dd style="margin: 0">{{sel.quality}}</dd>
+<dt style="color: #5A626E">Length</dt><dd style="margin: 0">{{sel.length}}</dd>
+<dt style="color: #5A626E">Size</dt><dd style="margin: 0">{{sel.size}}</dd>
+<dt style="color: #5A626E">Audio</dt><dd style="margin: 0">{{sel.audio}}</dd>
+<dt style="color: #5A626E">Subtitles</dt><dd style="margin: 0">{{sel.subs}}</dd>
+<dt style="color: #5A626E">Matched by</dt><dd style="margin: 0">{{sel.by}}</dd>
+</dl>
+<div style="display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid #E2E6EA">
+<div><div style="font-size: 12px; font-weight: 600; color: #5A626E">Where it is now</div><div style="overflow-wrap: anywhere">{{sel.from}}</div></div>
+<sc-if value="{{ sel.hasDest }}" hint-placeholder-val="{{ true }}">
+<div><div style="font-size: 12px; font-weight: 600; color: #5A626E">Where it will go</div><div style="overflow-wrap: anywhere; font-weight: 600">{{sel.dest}}</div></div>
+</sc-if>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<sc-if value="{{ selReady }}" hint-placeholder-val="{{ true }}">
+<button type="button" onClick="{{ sortSel }}" style="flex: 1 1 140px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: {{accent}}; color: #FFFFFF; font-weight: 600">Sort this file</button>
+<button type="button" style="flex: 1 1 140px; min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600">Change match</button>
+</sc-if>
+<sc-if value="{{ selMoved }}" hint-placeholder-val="{{ false }}">
+<button type="button" onClick="{{ undoSel }}" style="flex: 1 1 140px; min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600">Undo, put it back</button>
+</sc-if>
+<sc-if value="{{ selNeeds }}" hint-placeholder-val="{{ false }}">
+<button type="button" style="flex: 1 1 140px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: {{accent}}; color: #FFFFFF; font-weight: 600">Search for a title</button>
+<button type="button" style="flex: 1 1 140px; min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600">Leave it here</button>
+</sc-if>
+<sc-if value="{{ selDup }}" hint-placeholder-val="{{ false }}">
+<button type="button" style="flex: 1 1 140px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: {{accent}}; color: #FFFFFF; font-weight: 600">Compare the two copies</button>
+</sc-if>
+<sc-if value="{{ selProblem }}" hint-placeholder-val="{{ false }}">
+<button type="button" style="flex: 1 1 140px; min-height: 44px; padding: 0 16px; border: 1px solid #C5CBD3; border-radius: 8px; background: #FFFFFF; color: #161A20; font-weight: 600">Try again</button>
+</sc-if>
+</div>
+</aside>
+</sc-if>
+
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#1F5FD1","options":["#1F5FD1","#0F766E","#7C3AED"]},"$preview":{"width":1360,"height":980}}'>
+class Component extends DCLogic {
+renderVals() {
+const s = this.state || {};
+const done = s.done || {};
+const view = s.view || 'left';
+const q = s.q || '';
+const accent = this.props.accent ?? '#1F5FD1';
+const ST = {
+sorted: ['Sorted', '#E3F3E8', '#1B6337'],
+ready: ['Ready', '#E3EDFB', '#17499C'],
+waiting: ['Waiting', '#ECEEF1', '#434A54'],
+needs: ['Needs you', '#FFEFD0', '#734600'],
+dup: ['Duplicate', '#EFE6FA', '#57279A'],
+problem: ['Problem', '#FCE5E2', '#93190F']
+};
+const raw = [
+{ id: 'a1', n: 'Northbound.2021.1080p.WEB-DL.x264.mkv', f: 'inbox', st: 'ready', t: 'Northbound (2021)', m: 'Movie', at: 'New files/Northbound.2021.1080p.WEB-DL.x264.mkv', to: 'Movies/Northbound (2021)/Northbound (2021).mkv', tf: 'movies', ql: '1080p · H.264', d: '1 h 52 min', z: '6.4 GB', au: 'English', su: 'English', by: 'TMDB · 97% sure' },
+{ id: 'a2', n: 'signal.fire.s01e03.720p.hdtv.mkv', f: 'inbox', st: 'ready', t: 'Signal Fire (2023)', m: 'Season 1 · Episode 3 · The Long Way Round', at: 'New files/signal.fire.s01e03.720p.hdtv.mkv', to: 'TV/Signal Fire (2023)/Season 01/Signal Fire - S01E03 - The Long Way Round.mkv', tf: 'tv', ql: '720p · H.264', d: '44 min', z: '1.1 GB', au: 'English', su: 'None', by: 'TMDB · 95% sure' },
+{ id: 'a3', n: '[Group] Paper Lanterns - 14 (1080p) [3FA9C21B].mkv', f: 'inbox', st: 'ready', t: 'Paper Lanterns (2022)', m: 'Season 2 · Episode 2 · Rain on the Roof', at: 'New files/[Group] Paper Lanterns - 14 (1080p) [3FA9C21B].mkv', to: 'Anime/Paper Lanterns (2022)/Season 02/Paper Lanterns - S02E02 - Rain on the Roof.mkv', tf: 'anime', ql: '1080p · HEVC', d: '24 min', z: '1.3 GB', au: 'Japanese', su: 'English', by: 'Local dataset · 94% sure', note: 'Named as episode 14 overall. Season 1 has 12 episodes, so this is Season 2, Episode 2.' },
+{ id: 'b4', n: 'Paper Lanterns - 03.mkv', f: 'tv', st: 'ready', t: 'Paper Lanterns (2022)', m: 'Season 1 · Episode 3 · First Frost', at: 'TV/Paper Lanterns - 03.mkv', to: 'Anime/Paper Lanterns (2022)/Season 01/Paper Lanterns - S01E03 - First Frost.mkv', tf: 'anime', ql: '1080p · HEVC', d: '24 min', z: '1.2 GB', au: 'Japanese', su: 'English', by: 'Local dataset · 96% sure', note: 'Found in the TV folder, but this is anime. It moves to the Anime folder.' },
+{ id: 'a5', n: 'holiday-clip.mov', f: 'inbox', st: 'waiting', t: 'holiday-clip.mov', m: 'Not looked at yet', at: 'New files/holiday-clip.mov', ql: '4K · HEVC', d: '3 min', z: '820 MB', au: 'No language tag', su: 'None', by: 'Not matched yet', note: 'Still being copied. mediaMaster waits until the file stops changing.' },
+{ id: 'a4', n: 'video_final_v2.mp4', f: 'inbox', st: 'needs', t: 'Which title is this?', m: 'The file name has nothing to match on', at: 'New files/video_final_v2.mp4', ql: '1080p · H.264', d: '1 h 38 min', z: '2.9 GB', au: 'English', su: 'None', by: 'Not matched', note: 'Pick the title once and mediaMaster remembers it for next time.' },
+{ id: 'p1', n: 'broken_download.mkv', f: 'inbox', st: 'problem', t: 'broken_download.mkv', m: 'Cannot be read', at: 'New files/broken_download.mkv', ql: 'Unknown', d: 'Unknown', z: '12 MB', au: 'Unknown', su: 'Unknown', by: 'Not matched', note: 'No video was found inside this file. It may be an incomplete download.' },
+{ id: 'b3', n: 'Signal.Fire.S01E02.480p.mkv', f: 'tv', st: 'dup', t: 'Signal Fire (2023)', m: 'Season 1 · Episode 2 · Low Tide', at: 'TV/Signal Fire (2023)/Signal.Fire.S01E02.480p.mkv', ql: '480p · H.264', d: '44 min', z: '380 MB', au: 'English', su: 'None', by: 'TMDB · 96% sure', note: 'A 1080p copy of this episode is already sorted. Nothing is deleted until you decide.' },
+{ id: 'b1', n: 'Signal Fire - S01E01 - Pilot.mkv', f: 'tv', st: 'sorted', t: 'Signal Fire (2023)', m: 'Season 1 · Episode 1 · Pilot', at: 'TV/Signal Fire (2023)/Season 01/Signal Fire - S01E01 - Pilot.mkv', ql: '1080p · H.264', d: '46 min', z: '2.2 GB', au: 'English', su: 'English', by: 'TMDB · 98% sure' },
+{ id: 'b2', n: 'Signal Fire - S01E02 - Low Tide.mkv', f: 'tv', st: 'sorted', t: 'Signal Fire (2023)', m: 'Season 1 · Episode 2 · Low Tide', at: 'TV/Signal Fire (2023)/Season 01/Signal Fire - S01E02 - Low Tide.mkv', ql: '1080p · H.264', d: '44 min', z: '2.1 GB', au: 'English', su: 'English', by: 'TMDB · 98% sure' },
+{ id: 'c1', n: 'Harbor Lights (2019).mkv', f: 'movies', st: 'sorted', t: 'Harbor Lights (2019)', m: 'Movie', at: 'Movies/Harbor Lights (2019)/Harbor Lights (2019).mkv', ql: '4K · HEVC · HDR', d: '2 h 4 min', z: '18.6 GB', au: 'English, Spanish', su: 'English, Spanish', by: 'TMDB · 99% sure' },
+{ id: 'd1', n: 'Paper Lanterns - S01E01 - Lanterns.mkv', f: 'anime', st: 'sorted', t: 'Paper Lanterns (2022)', m: 'Season 1 · Episode 1 · Lanterns', at: 'Anime/Paper Lanterns (2022)/Season 01/Paper Lanterns - S01E01 - Lanterns.mkv', ql: '1080p · HEVC', d: '24 min', z: '1.2 GB', au: 'Japanese', su: 'English', by: 'Local dataset · 97% sure' }
+];
+const SC = [['#2B3A67', '#F2B872', '#1B2540', '#101727'], ['#9CC5C0', '#F4E9C1', '#2F5D50', '#1E3D35'], ['#E7B98A', '#FFF1D0', '#9A4F3C', '#5E2C22'], ['#1C2030', '#D9DEE8', '#2D3550', '#161A26'], ['#F2D9C4', '#E2574C', '#7A8FB3', '#44557A'], ['#E2E6EA', '#E2E6EA', '#D3D8DE', '#C5CBD3']];
+const TH = { a1: 0, a2: 1, a3: 4, b4: 4, a5: 2, a4: 3, p1: 5, b3: 1, b1: 1, b2: 1, c1: 2, d1: 4 };
+const CL = { a1: '1:52:00', a2: '44:00', a3: '24:00', b4: '24:00', a5: '3:00', a4: '1:38:00', p1: 'No preview', b3: '44:00', b1: '46:00', b2: '44:00', c1: '2:04:00', d1: '24:00' };
+const items = raw.map((r) => {
+const sc = SC[TH[r.id]];
+const moved = r.st === 'ready' && !!done[r.id];
+const st = moved ? 'sorted' : r.st;
+const from = moved ? r.to : r.at;
+const sub = st === 'ready' ? 'Goes to ' + r.to : st === 'sorted' ? from : st === 'dup' ? 'Second copy of ' + r.m : r.m;
+return { sky: sc[0], sun: sc[1], hill: sc[2], ground: sc[3], clock: CL[r.id], id: r.id, name: moved ? r.to.split('/').pop() : r.n, folder: moved ? r.tf : r.f, st: st, moved: moved, sub: sub, title: r.t, meta: r.m, from: from, dest: st === 'ready' ? r.to : '', hasDest: st === 'ready', quality: r.ql, length: r.d, size: r.z, audio: r.au, subs: r.su, by: r.by, note: moved ? 'Sorted just now. You can put it back.' : (r.note || ''), hasNote: moved || !!r.note, chip: ST[st][0], chipBg: ST[st][1], chipFg: ST[st][2] };
+});
+const fits = (v, it) => v === 'all' ? true : v === 'left' ? (it.st === 'ready' || it.st === 'waiting') : (it.folder === v || it.st === v);
+const nav = (list, dots) => list.map((p, i) => {
+const on = view === p[0];
+return { label: p[1], count: items.filter((it) => fits(p[0], it)).length, on: on, bg: on ? '#E4E8ED' : 'transparent', weight: on ? '700' : '500', dot: dots ? dots[i] : '', pick: () => this.setState({ view: p[0] }) };
+});
+const V = [['all', 'All files'], ['left', 'Left to sort'], ['needs', 'Needs you'], ['sorted', 'Sorted'], ['dup', 'Duplicates'], ['problem', 'Problems']];
+const F = [['inbox', 'New files'], ['movies', 'Movies'], ['tv', 'TV'], ['anime', 'Anime']];
+const needle = q.toLowerCase();
+const list = items.filter((it) => fits(view, it) && (!needle || (it.name + ' ' + it.title).toLowerCase().indexOf(needle) >= 0));
+const sel = list.find((it) => it.id === s.sel) || list[0] || null;
+const rows = list.map((it) => {
+const on = !!sel && sel.id === it.id;
+return Object.assign({}, it, { on: on, bg: on ? '#EEF3FB' : '#FFFFFF', ring: on ? accent : 'transparent', pick: () => this.setState({ sel: it.id }) });
+});
+const ready = items.filter((it) => it.st === 'ready');
+const sorted = items.filter((it) => it.st === 'sorted').length;
+const title = V.concat(F).find((p) => p[0] === view)[1];
+return {
+accent: accent, q: q, views: nav(V, ['#5A626E', '#17499C', '#734600', '#1B6337', '#57279A', '#93190F']), folders: nav(F, null),
+rows: rows, empty: list.length === 0, viewTitle: title, countLabel: list.length === 1 ? '1 file' : list.length + ' files',
+total: items.length, sortedCount: sorted, pct: Math.round(sorted / items.length * 100) + '%',
+leftCount: items.filter((it) => fits('left', it)).length, needsCount: items.filter((it) => it.st === 'needs').length,
+readyCount: ready.length, hasReady: ready.length > 0,
+sel: sel || {}, hasSel: !!sel, selReady: !!sel && sel.st === 'ready', selMoved: !!sel && sel.moved, selNeeds: !!sel && sel.st === 'needs', selDup: !!sel && sel.st === 'dup', selProblem: !!sel && sel.st === 'problem',
+onSearch: (e) => this.setState({ q: e.target.value }),
+sortSel: () => { if (sel) { this.setState({ done: Object.assign({}, done, { [sel.id]: true }) }); } },
+undoSel: () => { if (sel) { const d = Object.assign({}, done); delete d[sel.id]; this.setState({ done: d }); } },
+sortAll: () => { const d = Object.assign({}, done); ready.forEach((it) => { d[it.id] = true; }); this.setState({ done: d }); }
+};
+}
+}
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # mediaMaster — build spec
 
-Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.4, written 2026-11-28. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9).
+Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.5, written 2026-11-28. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9). Version 0.5 applies `UI_SPEC.md` (UI spec v1): the UI moves to that file (§11), the app previews media (stills, browser playback) and ships ffmpeg, the image and `/config` targets grow to 400 MB and 800 MB, the staging folder is called "New files", and phases 2, 3, 5 and 6 build the new screens.
 
 A self-hosted media organizer that combines the behavior of MediaMarshal and CineSync in one new program, and adds three things neither has: selectable metadata sources per category, real anime database support, and duplicate detection with reviewed deletion.
 
@@ -30,9 +30,9 @@ A self-hosted media organizer that combines the behavior of MediaMarshal and Cin
 
 ## 1. Scope
 
-**Does:** watches staging folders, identifies movies / TV episodes / anime, files them into library folders by naming template, reads audio and subtitle languages, finds duplicates, deletes duplicates after approval.
+**Does:** watches staging folders, identifies movies / TV episodes / anime, files them into library folders by naming template, reads audio and subtitle languages, finds duplicates, deletes duplicates after approval, previews media (stills for every file, playback where the browser supports the format).
 
-**Does not (v1):** download, play, transcode, strip tracks, handle BDMV / VIDEO_TS disc folders, music, sports, multiple user roles.
+**Does not (v1):** download, transcode or act as a media player, strip tracks, handle BDMV / VIDEO_TS disc folders, music, sports, multiple user roles.
 
 ---
 
@@ -65,7 +65,7 @@ Both projects were inspected on 2026-11-28 (shallow clones of `media-marshal/med
 | HTTP | httpx async, one shared wrapper (§5.2) | |
 | Watching | `watchfiles` + periodic rescan | events are best-effort; the rescan is the source of truth (network and FUSE mounts can drop events) |
 | Parsing | `guessit` + small in-house anime pre-parser | add `anitopy` only if the in-house parser fails the fixtures |
-| Media info | `ffprobe` JSON (ffmpeg in the image) | one subprocess per file, cached |
+| Media info | `ffprobe` JSON (ffmpeg and ffprobe in the image, static build) | one subprocess per file, cached; ffmpeg makes thumbnails and stills (`UI_SPEC.md` §3) |
 | Jobs | in-process asyncio workers, SQLite `job` table | no Redis, no Celery |
 | Frontend | React + Vite + TypeScript, TanStack Query, React Router | built to static files, served by FastAPI |
 | Live updates | Server-Sent Events at `/api/v1/events` | |
@@ -85,12 +85,12 @@ Targets, measured by the footprint check in §14. Missing one is a bug.
 
 | Measure | Target |
 | --- | --- |
-| Image size | ≤ 300 MB (ffprobe only, not full ffmpeg; multi-stage build; no Node at runtime) |
+| Image size | ≤ 400 MB (ffmpeg and ffprobe, static build; multi-stage build; no Node at runtime) |
 | Processes | one Python process, one uvicorn worker; ffprobe as short-lived subprocesses |
 | RAM idle | ≤ 150 MB |
 | RAM during a 50,000-file scan | ≤ 400 MB |
 | CPU idle | near zero: no polling loops, no busy timers |
-| `/config` size | ≤ 500 MB with default retention |
+| `/config` size | ≤ 800 MB with default retention, including the 300 MB thumbnail cache |
 | Frontend first load | ≤ 300 KB gzipped JavaScript; routes code-split |
 
 Rules that keep it there:
@@ -219,7 +219,7 @@ Names that carry no usable information cannot be identified by any tool; those l
 | Movies | yes | one to start; more can be added |
 | TV | yes | |
 | Anime | yes | |
-| Inbox | no | zero or more staging folders (watch rules, §4.1) |
+| New files | no | zero or more staging folders (watch rules, §4.1) |
 
 - Each is chosen with a **folder browser** (folders only, limited to the browse roots: `/data` in Docker, `MEDIAMASTER_BROWSE_ROOTS` otherwise). Typing a path also works.
 - Validation on save: exists, writable, not nested inside another chosen folder. Warn when two folders are on different filesystems (moves become copies and hard links are unavailable).
@@ -498,7 +498,7 @@ REST under `/api/v1`, JSON, session cookie or `X-Api-Key`. Every list endpoint i
 | Sources | `GET /sources`, `PUT /sources/{category}` (order + enabled), `PUT /sources/{id}/credentials`, `POST /sources/{id}/test`, `GET /sources/budget` |
 | Watch rules | CRUD `/watch-rules`, `POST /watch-rules/{id}/scan` |
 | Libraries | `GET /fs/browse` (folders only, inside the browse roots), CRUD `/libraries`, CRUD `/routing-rules`, CRUD `/templates`, `POST /templates/preview` |
-| Files | `GET /files` (filter by state), `GET /files/{id}`, `POST /files/{id}/reprocess` |
+| Files | `GET /files` (filter by state), `GET /files/{id}`, `POST /files/{id}/reprocess`, `GET /files/{id}/thumb`, `GET /files/{id}/frames/{n}`, `GET /files/{id}/stream` (HTTP Range, no transcoding) |
 | Titles | `GET /titles` (one row per movie or series, with per-status counts), `GET /titles/{id}` (seasons, episodes, gaps) |
 | Match rules | CRUD `/match-rules` |
 | Review | `GET /review`, `POST /review/{id}/choose`, `POST /review/{id}/search`, `POST /review/{id}/skip` |
@@ -510,11 +510,7 @@ REST under `/api/v1`, JSON, session cookie or `X-Api-Key`. Every list endpoint i
 
 ## 11. UI
 
-**The one question the UI must always answer: what is sorted, and what is left?**
-
-### 11.1 Navigation
-
-Five destinations: **Home**, **Sorted**, **Duplicates**, **Activity**, **Settings** (Folders, Sources, Naming, Rules, Advanced, About). The first-run wizard has four steps: account → folders → sources → preview run. The folders step asks for three things first: a Movies folder, a TV folder and an Anime folder, each chosen with a folder browser (§4.9). Inbox folders are optional.
+The UI is specified in `UI_SPEC.md` (UI spec v1, 2026-11-28), which replaces the rest of this section. `design/Main.dc.html` and `design/Settings.dc.html` are its reference markup. The state mapping below is kept.
 
 ### 11.2 Status language
 
@@ -527,40 +523,6 @@ Internal states (§4) are never shown. The UI uses these words, each with its ow
 | **Needs you** | A question only the user can answer | needs_review |
 | **Sorted** | In the library | applied |
 | **Problem** / **Skipped** | Failed, or deliberately left alone, with the reason in plain words | failed, skipped |
-
-### 11.3 Progress header
-
-On every page: a segmented bar and one sentence, for example "1,284 of 1,530 sorted · 212 waiting · 31 need you · 3 problems". Each number links to that filtered list. Updates arrive over SSE; no polling.
-
-### 11.4 Home
-
-- Rows are **titles, not files**: one row per movie or series, for example "Bleach · 366 episodes · 340 sorted · 20 waiting · 6 need you", with a small progress bar. A row expands to seasons, then episodes.
-- Tabs: **Left to sort** (default), **Needs you**, **Problems**. Each waiting item says why it waits: settling, queued, source paused until 14:05, preview mode.
-- Every file shows its **from → to** paths, the source that matched it, and the confidence with its reasons.
-- A series page lists the episodes present and the **gaps** ("missing 13, 27–29"), computed from the cached episode list.
-- Side panel: reclaimable duplicate space, source status (§5.7), mapping dataset age.
-
-### 11.5 Needs you
-
-- One question per series, not per file: "Is this *Bleach (2004)*?" with up to five candidates, posters and years. The answer applies to every file in the group and is remembered (§4.8).
-- Keyboard: arrows to move, Enter to accept, S to skip, / to search.
-- Bulk accept for groups whose only issue is a small margin.
-
-### 11.6 Sorted
-
-Searchable history grouped by title, newest first, with filters (today, this week, category, source). Each entry has **Undo** while the files are unchanged.
-
-### 11.7 Preview first
-
-The first run is always a preview. Home shows what would happen and one button: "Looks right, sort for real". A banner stays while preview (dry-run) is on.
-
-### 11.8 Rules for every screen
-
-- Lists are virtualized and paginated on the server, so a 50,000-file library scrolls smoothly.
-- Plain words over jargon. Technical terms get a one-line explanation in place ("Hard link: keeps the original where it is without using extra space").
-- Destructive actions state what will happen and to how many files.
-- Empty states say what to do next.
-- Works at phone width.
 
 ---
 
@@ -609,7 +571,7 @@ Also ship `unraid/mediamaster.xml` (Community Applications template) and a conta
 - **Scale fixture:** one series with 1,000 episodes in 20 seasons, and a 500-series library, all as empty files.
 - **Budget tests:** run the scale fixture against a fake source that counts and timestamps requests. Assert every rule in §5.7: rate never above the ceiling, one search per series, zero calls on a second scan, `429` pauses and halves.
 - **Footprint check** (`tools/measure.sh`): image size, idle RAM, and peak RAM during the scale scan, compared with §3.1.
-- **UI acceptance:** one browser-driven check per item in §11.2 – §11.8, run on the scale fixture.
+- **UI acceptance:** one browser-driven check per item in sections 2 to 5 of `UI_SPEC.md`, run on the scale fixture.
 - **Messy-library fixture:** Movies, TV and Anime folders seeded with misplaced items: a movie in TV, anime in TV, an episode in another series' folder, episodes in the wrong season folder and loose in the series folder, wrong names, two copies of one episode, and an unidentifiable file. The expected end tree and the expected Needs-you and duplicate lists are stored beside it.
 
 ---
@@ -622,11 +584,11 @@ One Claude Code session per phase. Each ends with a single proving check.
 | --- | --- | --- | --- |
 | 0 | Repo scaffold, Docker image, settings, auth, health, empty UI shell | 1, 3, 11.1 – 11.3, 12, 13 | `docker compose up`; login works; `/api/v1/health` returns 200; image size within §3.1 |
 | 1 | Watch rules, discovery, parsing, fixture generator | 4.1 – 4.3, 14 | golden parse tests pass |
-| 2 | HTTP wrapper, TMDB + TVmaze + Kitsu clients, Sources settings screen | 5.1 – 5.3, 5.6, 5.7, 16 | provider tests pass on recorded fixtures; budget tests pass |
-| 3 | Folder picker, identify, review queue, templates, plan / apply / journal / undo, tidy in place for movies and TV | 4.4 – 4.9, 6, 11 | end-to-end on the fixture tree: dry-run plan equals expected tree, then apply, then undo; accuracy gates pass for movies and TV; Home shows sorted versus left to sort; the messy-library fixture ends in the expected tree for movies and TV |
+| 2 | HTTP wrapper, TMDB + TVmaze + Kitsu clients, Sources and API keys cards in the `UI_SPEC.md` layout | 5.1 – 5.3, 5.6, 5.7, 16; `UI_SPEC.md` 4 – 6 | provider tests pass on recorded fixtures; budget tests pass |
+| 3 | Folder picker, identify, review queue, templates, plan / apply / journal / undo, tidy in place for movies and TV; rebuild the Phase 0 shell into the Browse and Settings screens; thumbnails, stills and playback | 4.4 – 4.9, 6, 11.2; `UI_SPEC.md` | end-to-end on the fixture tree: dry-run plan equals expected tree, then apply, then undo; accuracy gates pass for movies and TV; Browse shows sorted versus left to sort; the messy-library fixture ends in the expected tree for movies and TV |
 | 4 | Mapping datasets, local-dataset provider, title index, anime classification, numbering schemes, AniList + AniDB + Jikan + TVDB | 4.3, 5.3 – 5.5, 5.7, 4.8, 4.9, 6.2 | golden anime cases pass, including `ENTRIES ↔ SEASONS` conversion and `Unmappable`; accuracy gates pass for anime; the 1,000-episode scale fixture resolves from the local dataset with zero calls; anime in the messy-library fixture lands in Series → Season folders through the offline mapping |
-| 5 | Duplicate scan, ranking, review screen, delete executor, audit | 8, 13 | executor precondition tests pass; end-to-end on fixture duplicates in dry-run and live |
-| 6 | Language tokens, routing rules, media-server refresh, webhook, Unraid template | 3.1, 6.3, 7, 4.7, 11, 12 | fixture run routes by language and by 4K; refresh call is mocked and asserted; footprint check within §3.1; UI acceptance checklist passes |
+| 5 | Duplicate scan, ranking, duplicate review in the preview pane's compare view, delete executor, audit | 8, 13; `UI_SPEC.md` 2 | executor precondition tests pass; end-to-end on fixture duplicates in dry-run and live |
+| 6 | Language tokens, routing rules, media-server refresh, webhook, Unraid template; its settings as Settings cards | 3.1, 6.3, 7, 4.7, 12; `UI_SPEC.md` 4 – 6 | fixture run routes by language and by 4K; refresh call is mocked and asserted; footprint check within §3.1; UI acceptance checklist passes |
 | 7 (optional) | Speech-based language detection, NFO writing, OMDb | 7 | detection test on generated speech samples |
 
 ---
