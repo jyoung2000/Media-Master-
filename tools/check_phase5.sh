@@ -71,7 +71,7 @@ names=(
   "3 keeper exists, unchanged, ffprobe duration > 0"
   "4 at least one member remains"
   "5 symlink removed as a link; hard links report freed space only for the last link"
-  "6 sidecars: missing subtitles move to the keeper, the rest go, empty folders pruned"
+  "6 sidecars: missing subtitles move to the keeper, the rest go, empty folders pruned; other videos and their subtitles (Cars.2.mkv, Cars.2.en.srt, Show - 01-02.*) are never sidecars"
 )
 for i in 1 2 3 4 5 6; do
   p=$(grep -cE "^PASSED .*::test_p${i}_" "$WORK/exec.log")
@@ -84,6 +84,10 @@ p=$(grep -cE "^PASSED .*::test_(dry_run|unapproved|live_delete|trash)_" "$WORK/e
 f=$(grep -cE "^(FAILED|ERROR) .*::test_(dry_run|unapproved|live_delete|trash)_" "$WORK/exec.log")
 [ "$p" -eq 4 ] && [ "$f" -eq 0 ]
 check "executor switches: dry run deletes nothing, unapproved group deletes nothing, audit row per deletion, trash mode ($p of 4)" $?
+p=$(grep -cE "^PASSED .*::test_keeper_(changed|gone)_" "$WORK/exec.log")
+f=$(grep -cE "^(FAILED|ERROR) .*::test_keeper_(changed|gone)_" "$WORK/exec.log")
+[ "$p" -eq 2 ] && [ "$f" -eq 0 ]
+check "keeper re-checked right before each removal: changed or gone -> nothing further deleted, group stale ($p of 2)" $?
 [ "$FAILS" -gt 0 ] && show_fail "$WORK/exec.log"
 
 # ---- 2. exactly one function removes files ---------------------------------------------

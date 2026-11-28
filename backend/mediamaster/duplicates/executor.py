@@ -39,11 +39,15 @@ from mediamaster.models import (
     MediaFile,
     utcnow,
 )
+from mediamaster.pipeline.media_types import (
+    DISC_IMAGE_EXTENSIONS,
+    SUBTITLE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+)
 from mediamaster.settings_store import get_setting
 
 log = logging.getLogger(__name__)
 
-SUBTITLE_EXTENSIONS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi"}
 TRASH_DIR = ".mediamaster-trash"
 
 
@@ -205,9 +209,29 @@ def _check_unchanged(m: DuplicateMember, who: str) -> os.stat_result:
     return lst
 
 
+_MAIN_EXTENSIONS = VIDEO_EXTENSIONS | DISC_IMAGE_EXTENSIONS
+
+
+def _owner_stem(name: str, stems: list[str]) -> str | None:
+    """The longest stem that prefixes `name` at a `.` / `-` boundary owns it."""
+    best = None
+    for st in stems:
+        if (name.startswith(st + ".") or name.startswith(st + "-")) and (best is None or len(st) > len(best)):
+            best = st
+    return best
+
+
 def _sidecars_of(video: Path, keeper: Path, protected: set[str]) -> list[_Sidecar]:
-    """Files next to `video` that share its stem (`stem.` / `stem-`). A file that also
-    belongs to the keeper (same folder and stem) or to another member is left alone."""
+    """Files that belong to `video` alone, judged on the filesystem now. A file is a sidecar
+    only when all of these hold (anything unclear is left alone):
+
+    - a regular file or a link in the video's own folder, sharing its stem (`stem.` / `stem-`);
+    - not a video or disc image (pipeline/media_types.py tables), so never another film;
+    - not in `protected`: the members of every duplicate group and every main media_file row;
+    - no other video in the folder has a longer stem that also prefixes it ("Cars.2.en.srt"
+      belongs to "Cars.2.mkv", not to "Cars.mkv");
+    - not also the keeper's (same folder and stem).
+    """
     stem = video.stem
     k_stem = keeper.stem
     same_dir_as_keeper = _real_location(video).parent == _real_location(keeper).parent
@@ -216,25 +240,68 @@ def _sidecars_of(video: Path, keeper: Path, protected: set[str]) -> list[_Sideca
         entries = list(os.scandir(video.parent))
     except OSError:
         return out
+    stems = [stem]
+    for e in entries:
+        if e.name == video.name:
+            continue
+        p = Path(e.path)
+        if p.suffix.lower() in _MAIN_EXTENSIONS or str(p) in protected:
+            stems.append(p.stem)
     for e in entries:
         n = e.name
-        if n == video.name or str(Path(e.path)) in protected:
+        p = Path(e.path)
+        if n == video.name or str(p) in protected:
             continue
         if not (n.startswith(stem + ".") or n.startswith(stem + "-")):
             continue
-        if e.is_dir(follow_symlinks=False):
+        try:
+            if not (e.is_symlink() or e.is_file(follow_symlinks=False)):
+                continue  # folders, devices, sockets: never
+        except OSError:
             continue
+        if p.suffix.lower() in _MAIN_EXTENSIONS:
+            continue  # another video or disc image, never a sidecar
+        if _owner_stem(n, stems) != stem or stems.count(stem) > 1:
+            continue  # a longer stem owns it, or ownership is unclear
         if same_dir_as_keeper and (n.startswith(k_stem + ".") or n.startswith(k_stem + "-")):
             continue
         suffix = n[len(stem):]
         move_to = None
-        if Path(n).suffix.lower() in SUBTITLE_EXTENSIONS:
+        if p.suffix.lower() in SUBTITLE_EXTENSIONS:
             target = keeper.parent / (k_stem + suffix)
             if not os.path.lexists(target):
                 move_to = target
-        out.append(_Sidecar(Path(e.path), move_to))
+        out.append(_Sidecar(p, move_to))
     out.sort(key=lambda s: s.path.name)
     return out
+
+
+def _protected_near(db: Session, folders: set[Path]) -> set[str]:
+    """Paths in these folders that may never be treated as sidecars: members of any
+    duplicate group and main media_file rows (videos, disc images, extras)."""
+    out: set[str] = set()
+    for d in folders:
+        prefix = str(d).rstrip("/") + "/"
+        for col, q in ((DuplicateMember.path, select(DuplicateMember.path)),
+                       (MediaFile.path, select(MediaFile.path).where(
+                           MediaFile.role.in_(("video", "disc", "extra")),
+                           MediaFile.gone_at.is_(None)))):
+            for path in db.scalars(q.where(col.startswith(prefix, autoescape=True))):
+                if "/" not in path[len(prefix):]:
+                    out.add(path)
+    return out
+
+
+def _keeper_still_ok(keeper: DuplicateMember) -> None:
+    """Hardening: right before each removal, the keeper is still there and unchanged."""
+    try:
+        st = os.stat(keeper.path)
+    except OSError:
+        raise Refused(f"The keeper {Path(keeper.path).name} disappeared while deleting; "
+                      "nothing further was deleted.") from None
+    if st.st_size != keeper.size or abs(st.st_mtime - keeper.mtime) >= 1e-3:
+        raise Refused(f"The keeper {Path(keeper.path).name} changed while deleting; "
+                      "nothing further was deleted.")
 
 
 def _move_sidecar(src: Path, dst: Path) -> None:
@@ -362,6 +429,7 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
         raise Refused(f"The keeper {keeper_path.name} did not check out as a playable video "
                       f"({why}); nothing was deleted.")
     protected = {keeper.path} | {m.path for m in members}
+    protected |= _protected_near(db, {Path(m.path).parent for m in victims_m})
     victims: list[_Victim] = []
     seen: set[Path] = set()
     for m in victims_m:
@@ -401,6 +469,10 @@ def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: l
                 continue
             j = JournalOp(batch=batch, media_file_id=None, op="move", src=str(s.path),
                           dst=str(s.move_to), status="pending", created_at=utcnow())
+            try:
+                _keeper_still_ok(keeper)
+            except Refused as exc:
+                return _stale(db, g, str(exc), res)
             db.add(j)
             db.commit()  # journaled before it runs (§13.5)
             try:
@@ -425,6 +497,7 @@ def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: l
             st = os.stat(v.path)
             if st.st_size != m.size or abs(st.st_mtime - m.mtime) >= 1e-3:
                 raise Refused(f"{v.path.name} changed while deleting; it was left in place.")
+            _keeper_still_ok(keeper)
             mode = _dispose(v.path, v.root, trash, today)
             freed = 0 if (v.is_link or v.nlink > 1) else m.size
             if v.nlink > 1 and not v.is_link:
@@ -451,6 +524,7 @@ def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: l
                 if s.move_to is not None or not os.path.lexists(s.path):
                     continue
                 sst = os.lstat(s.path)
+                _keeper_still_ok(keeper)
                 smode = _dispose(s.path, v.root, trash, today)
                 sfreed = 0 if (trash or os.path.islink(s.path) or sst.st_nlink > 1) else sst.st_size
                 db.add(DeletionAudit(at=now, path=str(s.path), size=sst.st_size, hash="",

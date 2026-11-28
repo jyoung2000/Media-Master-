@@ -309,3 +309,119 @@ def test_trash_mode_moves_instead_of_deleting(client, lib, db):
     trashed = list((lib["data"] / ".mediamaster-trash").rglob("*.mkv"))
     assert len(trashed) == 1 and trashed[0].read_bytes() == B
     assert audit_rows(db)[0].mode == "trashed"
+
+
+# --- sidecar ownership (review finding 1): other videos and their subtitles are never sidecars
+
+def _cars(lib):
+    root = lib["movies"]
+    keep = write(root / "Cars (2006)" / "Cars (2006).mkv", A)
+    d = root / "Cars dump"
+    dup = write(d / "Cars.mkv", B)
+    others = {n: write(d / n, data) for n, data in [
+        ("Cars.2.mkv", b"cars two" * 100), ("Cars.2.en.srt", b"cars two subs\n"),
+        ("Cars.Toon.Maters.Tall.Tales.mkv", b"toon" * 100)]}
+    sub = write(d / "Cars.en.srt", b"cars subs\n")
+    poster = write(d / "Cars-poster.jpg", b"jpg")
+    return keep, dup, sub, poster, others
+
+
+def test_p6_other_videos_and_their_subtitles_not_sidecars_dry_run(client, lib, db):
+    client.patch("/api/v1/settings", json={"dry_run": True})
+    keep, dup, sub, poster, others = _cars(lib)
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid)
+    assert sorted(res.would_delete) == sorted([str(dup), str(poster)])
+    assert res.moved == [[str(sub), str(keep.parent / "Cars (2006).en.srt")]]
+
+
+def test_p6_other_videos_and_their_subtitles_survive_live(lib, db):
+    keep, dup, sub, poster, others = _cars(lib)
+    before = {p: p.read_bytes() for p in others.values()}
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid)
+    assert res.status == "executed", res.reason
+    for p, data in before.items():
+        assert p.read_bytes() == data, p
+    audited = {r.path for r in audit_rows(db)}
+    assert not audited & {str(p) for p in others.values()}
+    assert audited == {str(dup), str(poster)}
+    assert (keep.parent / "Cars (2006).en.srt").read_bytes() == b"cars subs\n"
+    assert not dup.exists() and not sub.exists()
+
+
+def test_p6_tv_multi_episode_neighbour_not_a_sidecar(lib, db):
+    root = lib["tv"]
+    keep = write(root / "Show (2020)" / "Season 01" / "Show - S01E01.mkv", A)
+    d = root / "Show flat"
+    dup = write(d / "Show - 01.mkv", B)
+    multi = write(d / "Show - 01-02.mkv", b"multi" * 100)
+    multi_sub = write(d / "Show - 01-02.en.srt", b"multi subs\n")
+    own_sub = write(d / "Show - 01.en.srt", b"own subs\n")
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid)
+    assert res.status == "executed", res.reason
+    assert multi.read_bytes() == b"multi" * 100 and multi_sub.read_bytes() == b"multi subs\n"
+    assert not dup.exists() and not own_sub.exists()
+    assert (keep.parent / "Show - S01E01.en.srt").read_bytes() == b"own subs\n"
+    assert {r.path for r in audit_rows(db)} == {str(dup)}
+
+
+def test_p6_media_file_row_and_group_member_not_sidecars(lib, db):
+    """A file the app knows as a main media file, or a member of any group, is never a sidecar."""
+    from dup_util import add_file
+
+    keep, dup = pair(lib)
+    odd = write(dup.parent / "Film (2001).part2.dat", b"main?")  # unknown extension, but a row
+    m = add_file(db, odd)
+    m.role = "video"
+    db.commit()
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid)
+    assert res.status == "executed", res.reason
+    assert odd.read_bytes() == b"main?"
+
+
+# --- hardening: the keeper is re-checked right before every removal ---------------------------
+
+def test_keeper_changed_between_removals_stops(lib, db, monkeypatch):
+    import mediamaster.duplicates.executor as ex
+
+    root = lib["movies"]
+    keep = write(root / "Film (2001)" / "Film (2001).mkv", A)
+    d1 = write(root / "c1" / "Film (2001).mkv", B)
+    d2 = write(root / "c2" / "Film (2001).mkv", b"D" * 3100)
+    gid = make_group(db, [keep, d1, d2], keep)
+    real = ex._dispose
+    calls = []
+
+    def dispose_then_touch_keeper(*a, **k):
+        out = real(*a, **k)
+        calls.append(a[0])
+        if len(calls) == 1:
+            os.utime(keep, (keep.stat().st_atime, keep.stat().st_mtime + 30))
+        return out
+
+    monkeypatch.setattr(ex, "_dispose", dispose_then_touch_keeper)
+    res = run(db, gid)
+    assert len(calls) == 1  # the second copy was never touched
+    assert res.status == "stale" and "keeper" in (res.reason or "")
+    assert d1.exists() != d2.exists() and keep.exists()
+    assert group(db, gid).status == "stale"
+
+
+def test_keeper_gone_before_first_removal_deletes_nothing(lib, db, monkeypatch, tmp_path):
+    import mediamaster.duplicates.executor as ex
+
+    keep, dup = pair(lib)
+    write(dup.with_suffix(".en.srt"), b"1\n")
+    gid = make_group(db, [keep, dup], keep)
+    real = ex._move_sidecar
+
+    def move_then_lose_keeper(src, dst):
+        real(src, dst)
+        keep.rename(tmp_path / "gone.mkv")
+
+    monkeypatch.setattr(ex, "_move_sidecar", move_then_lose_keeper)
+    res = run(db, gid)
+    assert res.status == "stale" and dup.exists() and audit_rows(db) == []
