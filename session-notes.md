@@ -153,7 +153,7 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
      - Put the check in `tools/check_phaseN.sh`: self-contained, one PASS/FAIL line per item, and a final `SUMMARY:` line. Earlier checks must keep passing.
      - Leave the Phase log rows alone. Commit locally and never push. Keep the final message under 200 words.
   4. Tar the copy (excluding `.venv`, `node_modules`, `frontend/dist` and caches) and write it to `D:\mediaMaster\.transfer\` with the commit-files tool. Extract it into `$HOME/work/mediamaster` in the device shell. Run `uv sync --frozen` and `npm ci`, then every `tools/check_phase*.sh`, all in the foreground.
-  5. Jalon adds files during runs (UI_SPEC.md and `design/` arrived mid-run on 2026-11-28). Mirror back to this folder without `--delete`, and remove only files the phase itself removed. Delete `.transfer/` afterwards.
+  5. Jalon adds files during runs (UI_SPEC.md and `design/` arrived mid-run on 2026-11-28). Mirror back to this folder without `--delete`, and remove only files the phase itself removed. Delete `.transfer/` afterwards. Git object files are read-only, so mirror `.git/objects/` with `rsync -a --ignore-existing` (objects never change) and the rest with `--inplace --exclude=.git/objects`. A plain `--inplace` mirror fails with "Permission denied" on objects that are already there (seen on 2026-11-28).
 - The repo lives on the Windows-mounted D: drive, which marks every file executable, so `core.fileMode` is false in `.git/config`.
 
 ## Decisions so far
