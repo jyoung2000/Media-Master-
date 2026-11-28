@@ -1,0 +1,35 @@
+# mediaMaster on Docker Desktop (Windows), with Jalon's media drive.
+# Started by install/test-and-install.cmd after the container test passes.
+#
+#   J:\           -> /data   (one mount, so Movies, TV and Anime are on one filesystem and
+#                             files can move between them instantly; pick /data/Movies,
+#                             /data/TV and /data/Anime in the first-run wizard)
+#   volume "config" -> /config (database, cache, logs; kept in a Docker volume because SQLite
+#                             is not reliable on a Windows folder shared into a container)
+#
+# Preview mode is on at first start: nothing moves until you say so in the app.
+# The web page is http://localhost:8642 on this PC only. To reach it from other devices on
+# your network, change "127.0.0.1:8642:8642" to "8642:8642".
+name: mediamaster
+services:
+  mediamaster:
+    image: mediamaster:latest
+    container_name: mediamaster
+    ports: ["127.0.0.1:8642:8642"]
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      UMASK: "002"
+      TZ: "${TZ:-America/Chicago}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"   # optional; Settings > API keys works too
+      MEDIAMASTER_COOKIE_SECURE: "false"
+    volumes:
+      - type: volume
+        source: config
+        target: /config
+      - type: bind
+        source: 'J:\'
+        target: /data
+    restart: unless-stopped
+volumes:
+  config:

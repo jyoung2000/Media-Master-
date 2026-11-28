@@ -7,4 +7,14 @@ devconfig
 testdata
 **/__pycache__
 .pytest_cache
-*.tsbuildinfo
+**/*.tsbuildinfo
+# not needed in the image (the Dockerfile copies only frontend/, backend/, pyproject.toml, uv.lock)
+.transfer
+.ruff_cache
+.docker-test
+install
+docs
+design
+tests
+tools
+unraid

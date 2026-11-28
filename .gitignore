@@ -5,6 +5,7 @@
 # dev data (never commit media or config)
 devconfig/
 testdata/
+.docker-test/
 # dependencies
 node_modules/
 .venv/
@@ -19,3 +20,6 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+# Docker Desktop test and install logs, transfer scratch
+install/logs/
+.transfer/
