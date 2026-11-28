@@ -124,7 +124,7 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
 | 0 | done | 2026-11-28T07:20Z | `tools/check_phase0.sh` on Jalon's PC 2026-11-28T07:38Z: SUMMARY: 17 passed, 0 failed, 1 deferred (image size) | Docker image build and size (§3.1), `docker compose up`, PUID/PGID entrypoint, `mwader/static-ffmpeg:7.1.1` tag, Unraid template, container healthcheck |
 | 1 | done | 2026-11-28T07:39Z | `tools/check_phase1.sh` on Jalon's PC 2026-11-28T08:01Z (ffmpeg 4.4): SUMMARY: 4 passed, 0 failed (148 golden cases); `tools/check_phase0.sh` still SUMMARY: 17 passed, 0 failed, 1 deferred | Live watching (`watchfiles` not wired, timer rescans only); 50,000-file first-scan time and RAM on the PC; golden tests check parse only, not destinations (Phase 3) |
 | 2 | done | 2026-11-28T08:14Z | `tools/check_phase2.sh` on Jalon's PC 2026-11-28T10:11Z: SUMMARY: 18 passed, 0 failed, 1 skipped (live smoke tests); budget tests 24/24 clean runs on the PC after the race fix (2 of 6 failed before); checks 0 and 1 still pass | TMDB, TVmaze and Kitsu clients never hit the real services: hosts unreachable from both shells, fixtures hand-written from docs (synthetic, not live-verified), docs read through search results only; no TMDB key; TMDB attribution rules; Sources/API keys cards not checked in a browser |
-| 3 | not started | | | |
+| 3 | in progress | 2026-11-28T13:14Z | | taken over at 2026-11-28T13:14Z: the 10:20Z run left no changes for nearly 3 hours |
 | 4 | not started | | | |
 | 5 | not started | | | |
 | 6 | not started | | | |
