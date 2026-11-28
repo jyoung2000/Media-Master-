@@ -1,0 +1,257 @@
+"""Read models for the Browse screen (UI_SPEC §2) and the summary (SPEC §11.2).
+
+Everything is filtered, grouped and paginated in SQL; no endpoint returns an unbounded list.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import PurePosixPath
+
+from sqlalchemy import and_, case, func, literal, or_, select
+from sqlalchemy.orm import Session
+
+from mediamaster.models import (
+    Identity,
+    LibraryRoot,
+    Match,
+    MediaFile,
+    ParsedNameRow,
+    PlanRow,
+    SeriesGroup,
+    WatchRule,
+)
+
+WAITING = ("discovered", "parsed", "classified")
+READY = ("matched", "planned")
+
+# UI status per file (UI_SPEC §2 "Statuses"): word + color, never color alone.
+STATUS = case(
+    (MediaFile.state == "applied", literal("sorted")),
+    (MediaFile.state.in_(READY), literal("ready")),
+    (MediaFile.state.in_(WAITING), literal("waiting")),
+    (MediaFile.state == "needs_review", literal("needs_you")),
+    (MediaFile.duplicate_of.is_not(None), literal("duplicate")),
+    (PlanRow.status == "duplicate", literal("duplicate")),
+    else_=literal("problem"),
+)
+
+VIEWS = {
+    "all": None,
+    "left": MediaFile.state.in_(READY + WAITING),
+    "needs_you": MediaFile.state == "needs_review",
+    "sorted": MediaFile.state == "applied",
+    "duplicates": or_(MediaFile.duplicate_of.is_not(None), PlanRow.status == "duplicate"),
+    "problems": and_(MediaFile.state.in_(("failed", "skipped")),
+                     MediaFile.duplicate_of.is_(None),
+                     or_(PlanRow.status.is_(None), PlanRow.status != "duplicate")),
+}
+
+
+def _base(view: str, q: str | None):
+    conds = [MediaFile.role == "video", MediaFile.gone_at.is_(None)]
+    if VIEWS.get(view) is not None:
+        conds.append(VIEWS[view])
+    if q:
+        like = f"%{q.strip()}%"
+        conds.append(or_(MediaFile.path.ilike(like), Identity.title.ilike(like)))
+    return conds
+
+
+def _joined(stmt):
+    return (stmt.select_from(MediaFile)
+            .outerjoin(Match, Match.media_file_id == MediaFile.id)
+            .outerjoin(Identity, Identity.id == Match.identity_id)
+            .outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+            .outerjoin(SeriesGroup, SeriesGroup.id == MediaFile.group_id)
+            .outerjoin(ParsedNameRow, ParsedNameRow.media_file_id == MediaFile.id))
+
+
+def summary_counts(db: Session) -> dict:
+    stmt = _joined(select(STATUS.label("s"), func.count()).where(*_base("all", None))
+                   .group_by("s"))
+    counts = dict(db.execute(stmt).all())
+    out = {
+        "total": sum(counts.values()),
+        "sorted": counts.get("sorted", 0),
+        "waiting": counts.get("waiting", 0),
+        "ready": counts.get("ready", 0),
+        "needs_you": counts.get("needs_you", 0),
+        "duplicates": counts.get("duplicate", 0),
+        "problems": counts.get("problem", 0),
+        "skipped": db.scalar(select(func.count()).select_from(MediaFile).where(
+            MediaFile.role == "video", MediaFile.gone_at.is_(None),
+            MediaFile.state == "skipped")) or 0,
+    }
+    out["left"] = out["ready"] + out["waiting"]
+    out["folders"] = folder_counts(db)
+    return out
+
+
+def folder_counts(db: Session) -> list[dict]:
+    from mediamaster.organize.libraries import LABELS
+
+    folders = []
+    rows = list(db.scalars(select(LibraryRoot).order_by(LibraryRoot.id)))
+    new = db.scalar(select(WatchRule).where(WatchRule.library_id.is_(None)).order_by(WatchRule.id))
+    if new is not None:
+        folders.append(("new", new.path))
+    seen = set()
+    for r in rows:
+        if r.category not in seen:
+            seen.add(r.category)
+            folders.append((r.category, r.path))
+    out = []
+    for key, path in folders:
+        prefix = path.rstrip("/") + "/"
+        total, done = db.execute(
+            select(func.count(), func.coalesce(func.sum(case((MediaFile.state == "applied", 1), else_=0)), 0))
+            .where(MediaFile.role == "video", MediaFile.gone_at.is_(None),
+                   func.substr(MediaFile.path, 1, len(prefix)) == prefix)).one()
+        out.append({"key": key, "label": LABELS[key], "path": path, "total": total, "sorted": done})
+    return out
+
+
+def _group_key_sql():
+    from sqlalchemy import String, cast
+
+    return case(
+        (Identity.id.is_not(None), literal("i") + cast(Identity.id, String)),
+        (SeriesGroup.id.is_not(None), literal("g") + cast(SeriesGroup.id, String)),
+        else_=literal("f") + cast(MediaFile.id, String),
+    )
+
+
+def _group_title_sql():
+    from sqlalchemy import String, cast
+
+    ident_title = Identity.title + case((Identity.year.is_not(None),
+                                         literal(" (") + cast(Identity.year, String) + literal(")")),
+                                        else_=literal(""))
+    return func.coalesce(ident_title, SeriesGroup.title, ParsedNameRow.title, MediaFile.path)
+
+
+def list_groups(db: Session, view: str, q: str | None, limit: int, offset: int) -> dict:
+    gk, gt = _group_key_sql().label("gk"), _group_title_sql().label("gt")
+    stmt = _joined(select(gk, func.min(gt), func.count(),
+                          func.sum(case((MediaFile.state == "applied", 1), else_=0)),
+                          func.min(MediaFile.id))
+                   .where(*_base(view, q)).group_by(gk))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.execute(stmt.order_by(func.lower(func.min(gt))).limit(limit).offset(offset)).all()
+    items = [{"key": k, "title": _title(t), "count": c, "sorted": s or 0, "first_id": fid, "file": None}
+             for k, t, c, s, fid in rows]
+    # A one-file group (a movie) is shown as its file row, not as a title row.
+    singles = {it["first_id"]: it for it in items if it["count"] == 1}
+    if singles:
+        roots = _root_parents(db)
+        for m, st, plan, mt, ident in db.execute(_joined(
+                select(MediaFile, STATUS, PlanRow, Match, Identity)
+                .where(MediaFile.id.in_(list(singles))))).all():
+            singles[m.id]["file"] = row_out(m, st, plan, mt, ident, roots)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+def _title(t: str | None) -> str:
+    if t and t.startswith("/"):
+        return PurePosixPath(t).name
+    return t or ""
+
+
+def _group_filter(key: str):
+    kind, num = key[0], int(key[1:])
+    if kind == "i":
+        return Identity.id == num
+    if kind == "g":
+        return and_(Identity.id.is_(None), SeriesGroup.id == num)
+    return MediaFile.id == num
+
+
+def list_files(db: Session, view: str, q: str | None, limit: int, offset: int,
+               group: str | None = None, folder: str | None = None) -> dict:
+    conds = _base(view, q)
+    if group:
+        conds.append(_group_filter(group))
+    if folder is not None:
+        prefix = folder.rstrip("/") + "/"
+        rest = func.substr(MediaFile.path, len(prefix) + 1)
+        conds.append(func.substr(MediaFile.path, 1, len(prefix)) == prefix)
+        conds.append(func.instr(rest, "/") == 0)
+    stmt = _joined(select(MediaFile, STATUS, PlanRow, Match, Identity).where(*conds))
+    total = db.scalar(_joined(select(func.count()).where(*conds))) or 0
+    order = (Match.season, Match.episodes, MediaFile.path) if group else (MediaFile.path,)
+    rows = db.execute(stmt.order_by(*order).limit(limit).offset(offset)).all()
+    roots = _root_parents(db)
+    return {"items": [row_out(m, st, plan, mt, ident, roots) for m, st, plan, mt, ident in rows],
+            "total": total, "limit": limit, "offset": offset}
+
+
+def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, offset: int) -> dict:
+    """Subfolders (with sorted / total) first, then the files directly in the folder."""
+    prefix = folder.rstrip("/") + "/"
+    rest = func.substr(MediaFile.path, len(prefix) + 1)
+    name = func.substr(rest, 1, func.instr(rest, "/") - 1).label("name")
+    conds = _base(view, q) + [func.substr(MediaFile.path, 1, len(prefix)) == prefix,
+                              func.instr(rest, "/") > 0]
+    stmt = _joined(select(name, func.count(),
+                          func.sum(case((MediaFile.state == "applied", 1), else_=0)))
+                   .where(*conds).group_by(name))
+    folders = [{"name": n, "path": prefix + n, "count": c, "sorted": s or 0}
+               for n, c, s in db.execute(stmt.order_by(func.lower(name)).limit(500)).all()]
+    files = list_files(db, view, q, limit, offset, folder=folder)
+    return {"path": folder, "folders": folders, "files": files}
+
+
+def _root_parents(db: Session) -> list[str]:
+    paths = [r.path for r in db.scalars(select(LibraryRoot))]
+    paths += list(db.scalars(select(WatchRule.path).where(WatchRule.library_id.is_(None))))
+    return sorted(paths, key=len, reverse=True)
+
+
+def short_path(path: str, roots: list[str]) -> str:
+    """Path from the chosen folder's own name, e.g. "TV/Show (2019)/Season 01/…"."""
+    for r in roots:
+        if path == r or path.startswith(r.rstrip("/") + "/"):
+            parent = str(PurePosixPath(r).parent)
+            return path[len(parent):].lstrip("/") if parent != "/" else path.lstrip("/")
+    return path
+
+
+def episode_label(mt: Match | None) -> str | None:
+    if mt is None or mt.season is None:
+        return None
+    eps = json.loads(mt.episodes or "[]")
+    if not eps:
+        return None
+    tail = f"-E{eps[-1]:02d}" if len(eps) > 1 else ""
+    return f"S{mt.season:02d}E{eps[0]:02d}{tail}"
+
+
+def row_out(m: MediaFile, status: str, plan: PlanRow | None, mt: Match | None,
+            ident: Identity | None, roots: list[str]) -> dict:
+    if status == "ready" and plan is not None and plan.dst:
+        sub = "Goes to " + short_path(plan.dst, roots)
+    elif status == "ready":
+        sub = m.state_reason or "Matched; working out where it goes."
+    elif status == "sorted":
+        # A hard link, copy or symlink leaves the original in place: show where it went.
+        sub = short_path(plan.dst if plan is not None and plan.status == "applied" else m.path, roots)
+    elif status == "duplicate":
+        lbl = episode_label(mt) or (ident.title if ident else "another file")
+        sub = f"Second copy of {lbl}"
+    elif status == "waiting":
+        sub = m.state_reason or "Waiting to be identified."
+    else:
+        sub = m.state_reason or ("Needs a decision." if status == "needs_you" else "Something went wrong.")
+    info = json.loads(m.media_info) if m.media_info else {}
+    return {
+        "id": m.id,
+        "name": PurePosixPath(m.path).name,
+        "sub": sub,
+        "status": status,
+        "size": m.size,
+        "duration": info.get("duration"),
+        "title": ident.title if ident else None,
+        "episode": episode_label(mt),
+        "path": m.path,
+    }

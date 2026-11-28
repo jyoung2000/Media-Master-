@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.config import get_settings
 from mediamaster.db import new_session
-from mediamaster.models import MediaFile, ParsedNameRow, WatchRule
+from mediamaster.models import MediaFile, WatchRule
 from mediamaster.pipeline.media_types import DEFAULT_IGNORE_PATTERNS, VIDEO_EXTENSIONS
 from mediamaster.pipeline.scan import ScanBusy, is_scanning
 
@@ -188,7 +188,8 @@ def _service(request: Request):
 @router.get("/watch-rules")
 def list_watch_rules(_: AuthDep, db: DbDep) -> list[WatchRuleOut]:
     # Bounded in practice (a handful of inbox folders); capped defensively.
-    return [_out(r) for r in db.scalars(select(WatchRule).order_by(WatchRule.id).limit(500))]
+    rows = select(WatchRule).where(WatchRule.library_id.is_(None)).order_by(WatchRule.id).limit(500)
+    return [_out(r) for r in db.scalars(rows)]
 
 
 @router.post("/watch-rules", status_code=status.HTTP_201_CREATED)
@@ -321,10 +322,4 @@ def list_files(
     return Page(items=[FileOut(**_file_out(m)) for m in rows], total=total, limit=limit, offset=offset)
 
 
-@router.get("/files/{file_id}")
-def get_file(file_id: int, _: AuthDep, db: DbDep) -> FileDetail:
-    m = db.get(MediaFile, file_id)
-    if m is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
-    pn = db.get(ParsedNameRow, file_id)
-    return FileDetail(**_file_out(m), parsed=json.loads(pn.data) if pn else None)
+# GET /files/{id} moved to organize_routes (Phase 3: adds match, plan, facts, preview).

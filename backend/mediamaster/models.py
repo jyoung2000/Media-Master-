@@ -52,8 +52,10 @@ class WatchRule(Base):
     path: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     category_hint: Mapped[str] = mapped_column(String(10), default="auto", nullable=False)
     recursive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    # library_root arrives in Phase 3; no foreign key until then.
+    # No foreign key (added before library_root existed); checked in the API.
     target_library_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Set on the internal rule that scans a library root for tidy in place (Phase 3).
+    library_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     action_mode: Mapped[str] = mapped_column(String(10), default="hardlink", nullable=False)
     include_extensions: Mapped[str] = mapped_column(Text, nullable=False)  # JSON list
     ignore_patterns: Mapped[str] = mapped_column(Text, nullable=False)  # JSON list
@@ -95,6 +97,11 @@ class MediaFile(Base):
     category: Mapped[str | None] = mapped_column(String(10), nullable=True)
     classify_rule: Mapped[str | None] = mapped_column(String(16), nullable=True)
     anime_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Phase 3
+    group_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    media_info: Mapped[str | None] = mapped_column(Text, nullable=True)  # ffprobe summary JSON
+    probe_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    duplicate_of: Mapped[int | None] = mapped_column(Integer, nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     gone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -157,3 +164,154 @@ class SourceCredential(Base):
     source_id: Mapped[str] = mapped_column(String(16), primary_key=True)
     data: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet token of a JSON object
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --- Phase 3: libraries, identity, review, plans, journal (SPEC §4.4 – §4.9, §6, §9) ---
+
+
+class LibraryRoot(Base):
+    """A folder the user picked: Movies, TV or Anime (SPEC §4.9)."""
+
+    __tablename__ = "library_root"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category: Mapped[str] = mapped_column(String(10), index=True, nullable=False)
+    path: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    organize_in_place: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    deletions_allowed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Identity(Base):
+    __tablename__ = "identity"
+    __table_args__ = (Index("ux_identity_source_ext", "source", "ext_id", unique=True),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category: Mapped[str] = mapped_column(String(10), nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)  # movie | series
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    ext_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    original_title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    runtime_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    external_ids: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
+    episodes_loaded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EpisodeRow(Base):
+    __tablename__ = "episode_ref"
+    __table_args__ = (Index("ix_episode_ref_identity", "identity_id", "season", "episode"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    identity_id: Mapped[int] = mapped_column(ForeignKey("identity.id", ondelete="CASCADE"), nullable=False)
+    season: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    episode: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    absolute: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    air_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    runtime_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class SeriesGroup(Base):
+    """Files judged together (SPEC §4.4): one decision per group, memoized."""
+
+    __tablename__ = "series_group"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    memo_key: Mapped[str] = mapped_column(Text, index=True, nullable=False)  # category|title|year
+    category: Mapped[str] = mapped_column(String(10), nullable=False)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    folder: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    identity_id: Mapped[int | None] = mapped_column(ForeignKey("identity.id", ondelete="SET NULL"), nullable=True)
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(8), nullable=True)  # auto | user
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    candidates: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON, top 5
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Match(Base):
+    __tablename__ = "match"
+
+    media_file_id: Mapped[int] = mapped_column(ForeignKey("media_file.id", ondelete="CASCADE"), primary_key=True)
+    identity_id: Mapped[int] = mapped_column(ForeignKey("identity.id", ondelete="CASCADE"), index=True)
+    season: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    episodes: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON list
+    episode_title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    score: Mapped[int] = mapped_column(Integer, nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    decided_by: Mapped[str] = mapped_column(String(8), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ReviewItem(Base):
+    __tablename__ = "review_item"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    series_group_id: Mapped[int] = mapped_column(ForeignKey("series_group.id", ondelete="CASCADE"), unique=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="open", nullable=False)  # open|resolved|skipped
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MatchRule(Base):
+    """A remembered review answer (SPEC §4.8 "Learning from corrections")."""
+
+    __tablename__ = "match_rule"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    pattern: Mapped[str] = mapped_column(Text, nullable=False)  # memo key: category|title|year
+    category: Mapped[str] = mapped_column(String(10), nullable=False)
+    identity_id: Mapped[int | None] = mapped_column(ForeignKey("identity.id", ondelete="CASCADE"), nullable=True)
+    action: Mapped[str] = mapped_column(String(10), default="match", nullable=False)  # match | leave
+    pinned: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlanRow(Base):
+    __tablename__ = "plan"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    media_file_id: Mapped[int] = mapped_column(ForeignKey("media_file.id", ondelete="CASCADE"), unique=True)
+    action: Mapped[str] = mapped_column(String(10), nullable=False)  # none|move|copy|hardlink|symlink
+    src: Mapped[str] = mapped_column(Text, nullable=False)
+    dst: Mapped[str] = mapped_column(Text, index=True, nullable=False)
+    sidecars: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON [[src, dst], ...]
+    status: Mapped[str] = mapped_column(String(10), default="planned", nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class JournalOp(Base):
+    __tablename__ = "journal_op"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    media_file_id: Mapped[int | None] = mapped_column(ForeignKey("media_file.id", ondelete="SET NULL"), index=True)
+    op: Mapped[str] = mapped_column(String(10), nullable=False)  # move|copy|hardlink|symlink|mkdir|rmdir
+    src: Mapped[str] = mapped_column(Text, nullable=False)
+    dst: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mtime: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(10), default="pending", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Job(Base):
+    __tablename__ = "job"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="running", nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

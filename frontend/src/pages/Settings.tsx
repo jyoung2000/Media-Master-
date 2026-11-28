@@ -1,75 +1,72 @@
-import { lazy, Suspense } from "react";
-import { NavLink, Outlet, useParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, keys, type PublicSettings } from "../lib/api";
+import { lazy, Suspense, useEffect } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api } from "../lib/api";
+import { useSaveRegistry } from "../lib/saveRegistry";
+import { Brand } from "../components/Brand";
+import FoldersCard from "../components/FoldersCard";
+import { AboutCard, ActivityCard, AdvancedCard, NamingCard, RulesCard } from "../components/SettingsCards";
 
 const SourcesCards = lazy(() => import("../components/SourcesCards"));
 
-export const SETTINGS_SECTIONS = [
-  { slug: "folders", label: "Folders" },
-  { slug: "sources", label: "Sources" },
-  { slug: "naming", label: "Naming" },
-  { slug: "rules", label: "Rules" },
-  { slug: "advanced", label: "Advanced" },
-  { slug: "about", label: "About" },
-];
-
+/** UI_SPEC §4 Settings screen: one scrolling page of cards, one Save changes
+ * (reference: design/Settings.dc.html). */
 export default function Settings() {
-  return (
-    <section>
-      <h1>Settings</h1>
-      <nav className="subnav" aria-label="Settings sections">
-        {SETTINGS_SECTIONS.map((s) => (
-          <NavLink key={s.slug} to={`/settings/${s.slug}`}>
-            {s.label}
-          </NavLink>
-        ))}
-      </nav>
-      <Outlet />
-    </section>
-  );
-}
-
-export function SettingsSection() {
-  const { section } = useParams();
-  const meta = SETTINGS_SECTIONS.find((s) => s.slug === section);
-  if (!meta) return <p className="muted">Unknown section.</p>;
-  if (meta.slug === "advanced") return <Advanced />;
-  if (meta.slug === "sources")
-    return (
-      <Suspense fallback={<p className="muted">Loading sources…</p>}>
-        <SourcesCards />
-      </Suspense>
-    );
-  return (
-    <div>
-      <h2>{meta.label}</h2>
-      <p className="muted">Nothing to configure here yet.</p>
-    </div>
-  );
-}
-
-function Advanced() {
+  const { reg, dirty, saveAll, saving, note, failed } = useSaveRegistry();
+  const location = useLocation();
+  const navigate = useNavigate();
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: keys.settings, queryFn: () => api<PublicSettings>("/settings") });
-  const save = useMutation({
-    mutationFn: (dry_run: boolean) =>
-      api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify({ dry_run }) }),
-    onSuccess: (s) => qc.setQueryData(keys.settings, s),
+  const logout = useMutation({
+    mutationFn: () => api<void>("/auth/logout", { method: "POST" }),
+    onSettled: () => {
+      qc.clear();
+      navigate("/login", { replace: true });
+    },
   });
+
+  // Old links (/settings/sources, #activity) scroll to their card.
+  useEffect(() => {
+    const id = location.hash.slice(1) || location.pathname.split("/")[2];
+    if (id) window.setTimeout(() => document.getElementById(`h-${id}`)?.scrollIntoView(), 100);
+  }, [location]);
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (dirty) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
   return (
-    <div>
-      <h2>Advanced</h2>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={data?.dry_run ?? true}
-          disabled={!data || save.isPending}
-          onChange={(e) => save.mutate(e.target.checked)}
-        />
-        Preview mode (dry run): show what would happen without moving, renaming or deleting anything.
-      </label>
-      {save.isError && <p className="error">{save.error.message}</p>}
+    <div className="app">
+      <header className="app-header">
+        <Brand />
+        <span className="spacer" />
+        <button type="button" className="btn" onClick={() => logout.mutate()}>Sign out</button>
+        <Link to="/" className="btn">Back to files</Link>
+      </header>
+      <div className="settings mm-cards">
+        <div>
+          <h1 className="settings-title">Settings</h1>
+          <p className="mm-muted">Change where your media lives, which sources identify it, and the keys those sources need.</p>
+        </div>
+        <FoldersCard reg={reg} />
+        <Suspense fallback={<p className="mm-muted">Loading sources…</p>}>
+          <SourcesCards reg={reg} showSave={false} />
+        </Suspense>
+        <NamingCard reg={reg} />
+        <RulesCard />
+        <AdvancedCard reg={reg} />
+        <ActivityCard />
+        <AboutCard />
+        <div className="mm-savebar settings-save">
+          <span role="status" className={failed ? "mm-result" : "mm-muted"}>{note}</span>
+          <button type="button" className="mm-primary" disabled={!dirty || saving} onClick={() => saveAll()}>
+            {saving ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

@@ -114,6 +114,9 @@ class ParsedName:
     country: str | None = None
     language_hints: list[str] = field(default_factory=list)
     external_ids: dict[str, str] = field(default_factory=dict)
+    # Phase 3: guessit's alternative title ("Ghostbusters - Afterlife" → "Afterlife"); the
+    # identifier also tries "title alt_title" for "Title - Subtitle" names.
+    alt_title: str | None = None
     # Signals kept for classification (SPEC §4.3); not user-visible.
     leading_group_tag: bool = False
     is_extra: bool = False
@@ -255,6 +258,7 @@ def _from_guess(g: dict[str, Any], raw: str) -> ParsedName:
     if ep is not None:
         p.episodes = [int(e) for e in (ep if isinstance(ep, list) else [ep])]
     p.episode_title = _join(g.get("episode_title"))
+    p.alt_title = _join(g.get("alternative_title"))
     if g.get("date") is not None:
         p.air_date = str(g["date"])
     p.release_group = _join(g.get("release_group"))
@@ -456,6 +460,7 @@ def parse_path(filename: str, folders: list[str] | None = None) -> ParsedName:
         if _terse(p.title, fp):
             if fp.title:
                 p.title = fp.title
+                p.alt_title = p.alt_title or fp.alt_title
             if p.year is None:
                 p.year = fp.year
         elif p.year is None and fp.year and _norm(fp.title) == _norm(p.title):

@@ -14,10 +14,12 @@ from fastapi.staticfiles import StaticFiles
 from mediamaster import __version__
 from mediamaster.api.pipeline_routes import router as pipeline_router
 from mediamaster.api.routes import router
+from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.source_routes import router as source_router
 from mediamaster.config import Settings, get_settings
 from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.events import bus
+from mediamaster.organize.processor import Processor
 from mediamaster.sources import set_scheduler
 from mediamaster.sources.scheduler import Scheduler
 from mediamaster.sources.secrets import RedactingFilter
@@ -89,9 +91,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         scheduler = Scheduler(new_session)
         _app.state.scheduler = scheduler
         set_scheduler(scheduler)
+        processor = Processor(new_session, lambda: _app.state.scheduler)
+        processor.bind(asyncio.get_running_loop())
+        _app.state.processor = processor
+        watch.on_scanned = lambda _rid: processor.kick()
         log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
         yield
         await watch.stop()
+        await processor.stop()
         await scheduler.close()
         set_scheduler(None)
         dispose_db()
@@ -106,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(SecurityHeaders)
     app.include_router(source_router)
+    app.include_router(organize_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)
     _mount_frontend(app, settings.frontend_dir)

@@ -26,6 +26,14 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface FolderCount {
+  key: "new" | "movie" | "tv" | "anime";
+  label: string;
+  path: string;
+  total: number;
+  sorted: number;
+}
+
 export interface Summary {
   total: number;
   sorted: number;
@@ -34,10 +42,15 @@ export interface Summary {
   needs_you: number;
   problems: number;
   skipped: number;
+  duplicates: number;
+  left: number;
+  folders: FolderCount[];
 }
 
 export interface PublicSettings {
   dry_run: boolean;
+  hardlink_fallback: "copy" | "fail";
+  anime_layout: "seasons" | "entries";
 }
 
 export interface Me {
@@ -51,7 +64,174 @@ export const keys = {
   summary: ["summary"] as const,
   settings: ["settings"] as const,
   sources: ["sources"] as const,
+  libraries: ["libraries"] as const,
+  templates: ["templates"] as const,
+  browse: ["browse"] as const,
+  file: (id: number) => ["file", id] as const,
+  rules: ["match-rules"] as const,
+  journal: ["journal"] as const,
+  about: ["about"] as const,
 };
+
+// --- Phase 3: browse, files, folders, naming (SPEC §10, UI_SPEC §2 – §4) ---
+
+export type UiStatus = "sorted" | "ready" | "waiting" | "needs_you" | "duplicate" | "problem";
+export type View = "all" | "left" | "needs_you" | "sorted" | "duplicates" | "problems";
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface FileRow {
+  id: number;
+  name: string;
+  sub: string;
+  status: UiStatus;
+  size: number;
+  duration: number | null;
+  title: string | null;
+  episode: string | null;
+  path: string;
+}
+
+export interface GroupRow {
+  key: string;
+  title: string;
+  count: number;
+  sorted: number;
+  first_id: number;
+}
+
+export interface FolderView {
+  path: string;
+  folders: { name: string; path: string; count: number; sorted: number }[];
+  files: Page<FileRow>;
+}
+
+export interface Candidate {
+  source: string;
+  ext_id: string;
+  title: string;
+  year: number | null;
+  kind: string;
+  score?: number;
+}
+
+export interface FileDetail {
+  id: number;
+  path: string;
+  size: number;
+  status: UiStatus;
+  ui: FileRow;
+  facts: {
+    quality: string | null;
+    duration: number | null;
+    size: number;
+    audio: string[];
+    subtitles: string[];
+    readable: boolean | null;
+  };
+  playable: boolean;
+  match: {
+    title: string;
+    year: number | null;
+    kind: string;
+    season: number | null;
+    episodes: number[];
+    episode_title: string | null;
+    episode: string | null;
+    source: string;
+    score: number;
+    method: string;
+    note: string | null;
+  } | null;
+  plan: { action: string; dst: string; dst_short: string; status: string; reason: string | null } | null;
+  where_now: string;
+  note: string | null;
+  can_undo: boolean;
+  group: {
+    id: number;
+    title: string | null;
+    year: number | null;
+    status: string;
+    files: number;
+    sorted: number;
+    candidates: Candidate[];
+    review_id: number | null;
+    reason: string | null;
+  } | null;
+  duplicate_of: number | null;
+}
+
+export interface Libraries {
+  movie: string;
+  tv: string;
+  anime: string;
+  new: string;
+  new_rule_id: number | null;
+  warnings: string[];
+  libraries: {
+    id: number;
+    category: "movie" | "tv" | "anime";
+    path: string;
+    organize_in_place: boolean;
+    deletions_allowed: boolean;
+    scan_rule_id: number | null;
+  }[];
+}
+
+export interface BrowseResult {
+  path: string | null;
+  parent: string | null;
+  folders: { name: string; path: string }[];
+  truncated?: boolean;
+}
+
+export interface Naming {
+  preset: string;
+  movie: string | null;
+  tv: string | null;
+  colon: string;
+  presets: { id: string; name: string; movie: string; tv: string }[];
+  tokens: string[];
+}
+
+export interface JournalEntry {
+  id: number;
+  batch: string;
+  file_id: number | null;
+  op: string;
+  src: string;
+  dst: string;
+  status: string;
+  error: string | null;
+  at: string | null;
+  undone_at: string | null;
+}
+
+export interface MatchRuleRow {
+  id: number;
+  pattern: string;
+  name: string;
+  category: string;
+  action: "match" | "leave";
+  pinned: boolean;
+  identity: { id: number; title: string; year: number | null; source: string } | null;
+}
+
+export interface About {
+  name: string;
+  version: string;
+  credits: { id: string; name: string; text: string; url: string }[];
+  ffmpeg: boolean;
+  ffprobe: boolean;
+}
+
+export const post = <T,>(path: string, body?: unknown) =>
+  api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
 // --- Phase 2: sources (SPEC §5.1, §10) ---
 

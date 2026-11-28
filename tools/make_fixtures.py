@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a staging tree of fixture files (SPEC §14). Never real media.
 
-    python tools/make_fixtures.py OUT_DIR [--no-video] [--scale]
+    python tools/make_fixtures.py OUT_DIR [--no-video] [--scale] [--messy]
 
 - Tiny files with realistic names for movies, TV, anime and junk, plus
   sidecars, samples, a disc folder and a disc image.
@@ -10,6 +10,7 @@
   tested. Skipped with a notice when ffmpeg is missing or ``--no-video``.
 - ``--scale`` adds the scale fixture: one series with 1,000 episodes in 20
   seasons, and a 500-series library, all as empty files.
+- ``--messy`` adds the messy-library fixture under ``messy/`` (Movies, TV, Anime).
 - Writes ``manifest.json`` (what was made) next to the tree.
 
 Safety: OUT_DIR must be empty or missing, or a directory this tool created
@@ -88,6 +89,26 @@ JUNK = [
     "junk/Some.Disc.2005/VIDEO_TS/VTS_01_1.VOB",
     "junk/Some.Disc.2005/VIDEO_TS/VIDEO_TS.IFO",
     "junk/Other.Disc.2007.iso",
+]
+
+# Messy-library fixture (SPEC §14): Movies, TV and Anime folders with misplaced items.
+# The expected end tree and Needs-you / duplicate lists are in tests/messy/expected.yaml.
+MESSY = [
+    "Movies/The Matrix (1999)/The Matrix (1999).mkv",  # already right
+    "Movies/Inception.2010.1080p.BluRay.x264-GRP.mkv",  # loose in the root
+    "Movies/Blade Runner (1982)/blade.runner.1982.1080p.mkv",  # right folder, wrong name
+    "Movies/Blade Runner (1982)/blade.runner.1982.1080p.en.srt",  # its subtitle follows
+    "Movies/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01 - Pilot.mkv",  # a series in Movies
+    "Movies/Unknown Home Video.mkv",  # cannot be identified
+    "TV/Show Name (2019)/Season 01/Show Name - S01E01 - Pilot.mkv",  # already right
+    "TV/Show Name (2019)/Season 02/Show Name - S01E02 - Second.mkv",  # wrong season folder
+    "TV/Show Name (2019)/Show Name - S01E03 - Episode 3.mkv",  # loose in the series folder
+    "TV/Show Name (2019)/Show.Name.S01E01.720p.WEB.mkv",  # second copy of S01E01
+    "TV/Show Name (2019)/Season 01/Breaking Bad - S01E02.mkv",  # another series' episode
+    "TV/Godzilla (2014)/Godzilla.2014.1080p.mkv",  # a movie in TV
+    "TV/Trailer Park Boys (2001)/Season 01/trailer.park.boys.s01e02.720p.mkv",  # wrong name
+    "TV/Random Stuff/clip0001.mkv",  # cannot be identified
+    "Anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv",  # anime: Phase 4
 ]
 
 # (relative path, language tag, title) — one-second real videos via lavfi
@@ -178,7 +199,7 @@ def scale_paths() -> list[str]:
     return paths
 
 
-def build(out: Path, *, video: bool = True, scale: bool = False) -> dict:
+def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = False) -> dict:
     check_target(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / MARKER).touch(exist_ok=True)
@@ -192,6 +213,9 @@ def build(out: Path, *, video: bool = True, scale: bool = False) -> dict:
     if scale:
         for rel in scale_paths():
             _touch(out / rel, 0, made, out)
+    if messy:
+        for rel in MESSY:
+            _touch(out / "messy" / rel, 2048, made, out)
     videos: list[str] = []
     video_note = "skipped (--no-video)"
     if video:
@@ -208,6 +232,7 @@ def build(out: Path, *, video: bool = True, scale: bool = False) -> dict:
         "video_status": video_note,
         "video_languages": {f"staging/{r}": lang for r, lang, _ in VIDEOS} if videos else {},
         "scale": scale,
+        "messy": messy,
     }
     mpath = out / "manifest.json"
     tmp = out / ".manifest.json.tmp"
@@ -221,9 +246,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("out_dir", type=Path)
     ap.add_argument("--no-video", action="store_true", help="skip the ffmpeg-generated videos")
     ap.add_argument("--scale", action="store_true", help="add the 1,000-episode and 500-series fixtures")
+    ap.add_argument("--messy", action="store_true", help="add the messy-library fixture (messy/)")
     args = ap.parse_args(argv)
     try:
-        m = build(args.out_dir, video=not args.no_video, scale=args.scale)
+        m = build(args.out_dir, video=not args.no_video, scale=args.scale, messy=args.messy)
     except Refused as e:
         print(f"make_fixtures: {e.code}", file=sys.stderr)
         return 2

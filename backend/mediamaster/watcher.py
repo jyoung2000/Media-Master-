@@ -31,6 +31,9 @@ class WatchService:
         self._threshold = threshold
         self._tasks: dict[int, asyncio.Task] = {}
         self._manual: set[asyncio.Task] = set()
+        # Called (from the scan thread) after every finished scan; Phase 3 hooks the
+        # organize processor here.
+        self.on_scanned: Callable[[int], None] | None = None
 
     # --- lifecycle -------------------------------------------------------
 
@@ -77,6 +80,8 @@ class WatchService:
             log.exception("scan of watch rule %s failed: %s", rule_id, exc)
             raise
         bus.publish("scan", {"rule_id": rule_id, "status": "finished", **stats.to_dict()})
+        if self.on_scanned is not None:
+            self.on_scanned(rule_id)
         log.info("scan of watch rule %s: %s", rule_id, stats.to_dict())
         return stats
 

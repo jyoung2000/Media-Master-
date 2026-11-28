@@ -96,17 +96,20 @@ def test_protected_endpoints_require_auth(client, admin):
 
 
 def test_summary_stub(client, admin):
+    # Phase 3 fills the counts and adds duplicates, left and per-folder counts.
     s = client.get("/api/v1/summary").json()
-    assert s == {
+    assert {k: s[k] for k in ("total", "sorted", "waiting", "ready", "needs_you", "problems",
+                              "skipped", "duplicates", "left")} == {
         "total": 0, "sorted": 0, "waiting": 0, "ready": 0,
-        "needs_you": 0, "problems": 0, "skipped": 0,
+        "needs_you": 0, "problems": 0, "skipped": 0, "duplicates": 0, "left": 0,
     }
+    assert s["folders"] == []
 
 
 def test_dry_run_defaults_on_and_toggles(client, admin):
-    assert client.get("/api/v1/settings").json() == {"dry_run": True}
-    assert client.patch("/api/v1/settings", json={"dry_run": False}).json() == {"dry_run": False}
-    assert client.get("/api/v1/settings").json() == {"dry_run": False}
+    assert client.get("/api/v1/settings").json()["dry_run"] is True
+    assert client.patch("/api/v1/settings", json={"dry_run": False}).json()["dry_run"] is False
+    assert client.get("/api/v1/settings").json()["dry_run"] is False
 
 
 def test_unknown_api_path_is_404_json(client):

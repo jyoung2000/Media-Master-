@@ -91,7 +91,8 @@ class TmdbProvider:
         body = await self._get("/search/tv", params, ttl=TTL_SEARCH)
         return [Candidate(self.id, f"tv/{r['id']}", Kind.SERIES, r.get("name") or "",
                           year_of(r.get("first_air_date")), r.get("original_name"),
-                          popularity=r.get("popularity"))
+                          popularity=r.get("popularity"),
+                          countries=list(r.get("origin_country") or []))
                 for r in (body or {}).get("results", [])[:10]]
 
     async def _details_raw(self, ext_id: str) -> dict:
@@ -118,6 +119,7 @@ class TmdbProvider:
                        [a.get("title") for a in alt_list if a.get("title")],
                        status="ended" if status in ("Ended", "Canceled") else "airing",
                        runtime_minutes=(b.get("episode_run_time") or [None])[0],
+                       countries=list(b.get("origin_country") or []),
                        episode_count=b.get("number_of_episodes"),
                        season_count=b.get("number_of_seasons"),
                        external_ids=_ids(b, b.get("external_ids") or {}))
@@ -146,6 +148,16 @@ class TmdbProvider:
 
     async def external_ids(self, ext_id: str) -> dict[str, str]:
         return (await self.details(ext_id)).external_ids
+
+    async def find(self, source: str, value: str, kind: Kind) -> list[str]:
+        """TMDB ids for an IMDb or TVDB id in a file name (SPEC §4.8 evidence 1)."""
+        ext_source = {"imdb": "imdb_id", "tvdb": "tvdb_id"}.get(source)
+        if ext_source is None:
+            return []
+        body = await self._get(f"/find/{value}", {"external_source": ext_source}, ttl=TTL_ENDED)
+        key = "movie_results" if kind == Kind.MOVIE else "tv_results"
+        prefix = "movie" if kind == Kind.MOVIE else "tv"
+        return [f"{prefix}/{r['id']}" for r in (body or {}).get(key, []) if r.get("id")]
 
     async def test(self) -> None:
         await self._get("/configuration", lane=INTERACTIVE, use_cache=False,

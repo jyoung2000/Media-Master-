@@ -1,0 +1,31 @@
+_about: >-
+  SPEC §14 messy-library fixture (tools/make_fixtures.py --messy): Movies, TV and Anime folders
+  with Organize in place on. After scan → plan → apply the tree must be exactly `end_tree`;
+  `needs_you` and `duplicates` list what stays for the user. Undo restores `tools/make_fixtures.py`'s
+  MESSY list exactly. Anime in TV and anime layout are Phase 4.
+end_tree:
+- Anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv
+- Movies/Blade Runner (1982)/Blade Runner (1982).en.srt
+- Movies/Blade Runner (1982)/Blade Runner (1982).mkv
+- Movies/Godzilla (2014)/Godzilla (2014).mkv
+- Movies/Inception (2010)/Inception (2010).mkv
+- Movies/The Matrix (1999)/The Matrix (1999).mkv
+- Movies/Unknown Home Video.mkv
+- TV/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01 - Pilot.mkv
+- TV/Breaking Bad (2008)/Season 01/Breaking Bad - S01E02 - Cat's in the Bag.mkv
+- TV/Random Stuff/clip0001.mkv
+- TV/Show Name (2019)/Season 01/Show Name - S01E01 - Pilot.mkv
+- TV/Show Name (2019)/Season 01/Show Name - S01E02 - Second.mkv
+- TV/Show Name (2019)/Season 01/Show Name - S01E03 - Episode 3.mkv
+- TV/Show Name (2019)/Show.Name.S01E01.720p.WEB.mkv
+- TV/Trailer Park Boys (2001)/Season 01/Trailer Park Boys - S01E02 - Episode 2.mkv
+sorted_in_place:
+- Movies/The Matrix (1999)/The Matrix (1999).mkv
+- TV/Show Name (2019)/Season 01/Show Name - S01E01 - Pilot.mkv
+needs_you:
+- Movies/Unknown Home Video.mkv
+- TV/Random Stuff/clip0001.mkv
+duplicates:
+- TV/Show Name (2019)/Show.Name.S01E01.720p.WEB.mkv
+waiting:
+- Anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv

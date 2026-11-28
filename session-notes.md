@@ -4,6 +4,8 @@ Read this first in every session. Update it before you stop.
 
 ## State
 
+- Phase 3 is built (cloud, Claude Code). `tools/check_phase3.sh` in the cloud (2 CPUs): SUMMARY: 16 passed, 0 failed, 0 skipped in 36 s (accuracy: movies 505 cases, precision 100%, auto-match 99.8%; TV 316 cases, precision 100%, auto-match 100%). `check_phase0.sh` 17 passed, 1 deferred; `check_phase1.sh` 4 passed; `check_phase2.sh` 18 passed, 1 skipped (rest-of-suite step 26 s of its 60 s limit). Full pytest 270 passed, 3 skipped in about 40 s. Identify is proven only against the synthetic metadata world (`tests/fakeworld.py`), never against live TMDB / TVmaze.
+- Next: Phase 4 (mapping datasets, local-dataset provider, title index, anime classification, numbering schemes, AniList + AniDB + Jikan + TVDB). Read SPEC 4.3, 5.3 – 5.5, 5.7, 4.8, 4.9, 6.2. Anime files currently stay Waiting with the reason "Anime is identified by a later version" (`organize/pipeline.py` `ANIME_WAIT`); Phase 4 replaces that branch. `naming.ANIME_SEASONS` / `ANIME_ENTRIES` and the `anime_layout` setting already exist.
 - Phase 2 is built. The first native run on Jalon's PC failed: `test_budget.py` was flaky (rule 8 coalescing, rule 2 interactive lane) and one check run stalled past 180 s. Fixed in "phase 2: fix scheduler races found on the PC" (see Decisions). After the fix, 30 runs pinned to one CPU and 30 runs beside a 2-process CPU hog (each under `timeout -s INT 60`) had 0 failures and 0 hangs; before it, 9/30 and 11/30 failed (0 hangs reproduced in the cloud). (A first after-fix hog loop hung once in `flush()`; that second bug is fixed too and both loops were re-run from scratch: 30/30 and 30/30.) `tools/check_phase2.sh` now gives every step its own time limit; in the cloud (2 CPUs) it gives SUMMARY: 18 passed, 0 failed, 1 skipped in 49 s. `check_phase0.sh` 17 passed, 1 deferred; `check_phase1.sh` 4 passed. `tools/check_phase0.sh` (17 passed, 1 deferred) and `tools/check_phase1.sh` (4 passed) still pass there. All TMDB / TVmaze / Kitsu fixtures are hand-written and **synthetic, not live-verified** (hosts unreachable; no TMDB key).
 - Next: Phase 3 (folder picker, identify, review queue, templates, plan / apply / journal / undo, tidy in place for movies and TV; rebuild the Phase 0 shell into the Browse and Settings screens; thumbnails, stills, playback). Read SPEC 4.4 – 4.9, 6, 11.2 and UI_SPEC.md. Identify must call providers only through `mediamaster.sources` (scheduler); use `registry.build_provider`.
 - Phase 1 is built; `tools/check_phase1.sh` passes (148 golden cases).
@@ -45,6 +47,15 @@ Read this first in every session. Update it before you stop.
 - `frontend/src/components/SourcesCards.tsx` (lazy chunk; Settings › Sources and wizard step 3), `lib/api.ts`, `pages/Settings.tsx`, `pages/Setup.tsx`, `styles.css` (`.mm-*` classes with UI_SPEC §6 tokens scoped to the cards).
 - `tests/fixtures/{tmdb,tvmaze,kitsu}/*.json` (17 envelopes + README), `tests/sources_util.py` (FakeClock, replay), `test_provider_{tmdb,tvmaze,kitsu}.py`, `test_budget.py` (one `test_rule<N>_` group per §5.7 rule), `test_sources_api.py`, `test_live_sources.py` (opt-in).
 - `tools/check_phase2.sh`, `docs/providers.md`, `docs/dependencies.md`, `pyproject.toml` / `uv.lock` (httpx and cryptography runtime; respx dev).
+
+### Files created or changed in Phase 3
+
+- `backend/mediamaster/organize/` — `normalize.py` (title folding, token-set similarity on difflib), `naming.py` (tokens, `<…>` optional parts, presets plain/plex/jellyfin/emby/kodi, fixed nesting, Specials, sanitization), `identify.py` (Identifier: explicit IDs, search, scoring, title variants, remakes, regional tags, gates, second opinion, episode placement incl. absolute / air date / title-only, group consensus), `pipeline.py` (grouping, memo + match rules, persistence, link rows), `plan.py` (destination, collisions, duplicates, sidecars), `apply.py` (journaled apply, never overwrite, cross-fs move, hardlink fallback, empty-folder removal, undo per file / batch), `libraries.py` (roots, folder browser, validation, internal library watch rules), `views.py` (summary, status views, groups, folder view, row text), `processor.py` (event-driven identify → plan → auto-apply when preview is off).
+- `backend/mediamaster/media.py` (ffprobe summary, poster / stills via ffmpeg, LRU cache 300 MB under /config/thumbs, playable check), `api/organize_routes.py`, `migrations/versions/0004_organize.py`; `models.py` (library_root, identity, episode_ref, series_group, match, review_item, match_rule, plan, journal_op, job; media_file.group_id / media_info / probe_key / duplicate_of; watch_rule.library_id); `api/routes.py` (real summary, settings hardlink_fallback / anime_layout); `api/pipeline_routes.py` (GET /files/{id} moved; library rules hidden from /watch-rules); `watcher.py` (`on_scanned` hook); `app.py`; `settings_store.py`; `pipeline/parse.py` (`alt_title`); `sources/base.py` (`countries`), `sources/tmdb.py` (`find`, origin_country).
+- Frontend: `pages/Browse.tsx`, `components/{PreviewPane,VirtualList,Brand,FoldersCard,SettingsCards}.tsx`, `lib/{saveRegistry,format}.ts`; rewritten `App.tsx`, `pages/Settings.tsx`, `Status.tsx`, `events.ts`, `api.ts`, `styles.css` (UI_SPEC §6 tokens); `Setup.tsx` step 2 uses the Folders card; `SourcesCards.tsx` joins the page Save. Removed Home, Sorted, Duplicates, Activity, Layout, ProgressHeader, PreviewBanner.
+- Tests: `tests/fakeworld.py`, `tests/organize_util.py`, `tests/corpus/{build_corpus.py,catalogue.json,movies,tv,junk.yaml}` (781 cases), `tests/e2e/fixture_tree.yaml`, `tests/messy/expected.yaml`, `test_accuracy.py`, `test_organize_e2e.py`, `test_naming_media.py`; `test_phase0.py` (summary / settings now have more fields). `tools/make_fixtures.py --messy`, `tools/check_phase3.sh`. `Dockerfile` ships ffmpeg + ffprobe. `docs/providers.md`, `docs/dependencies.md`.
+
+Phase 3 API: `GET /fs/browse` · `GET/PUT /libraries` (Folders card), `PATCH/DELETE /libraries/{id}`, `POST /libraries/{id}/scan` · `GET/PUT /templates`, `POST /templates/preview` · `GET /browse/groups|files|folder` · `GET /files/{id}` (match, plan, facts, group, candidates; probes on demand), `/files/{id}/thumb`, `/frames/{0-3}`, `/stream` (Range), `POST /files/{id}/reprocess|undo|search|choose` · `POST /organize/run[?wait=true]` · `GET /plans`, `POST /plans/apply` · `GET /journal`, `POST /journal/{id}/undo[?whole_batch=true]` · `GET /titles`, `/titles/{id}` · `GET /review`, `POST /review/{id}/choose|search|skip` · `GET/PATCH/DELETE /match-rules` · `GET /about`. SSE event `files`.
 
 ### API so far (all under /api/v1)
 
@@ -117,6 +128,15 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
 - Phase 2: TMDB ext ids are `movie/<id>` and `tv/<id>`. Episodes: details (cached) for the season list, then seasons appended 20 per request: 1,000 episodes in 20 seasons = 3 calls including search, 4 with a specials season.
 - Phase 2: UI: the Sources and API keys cards live on Settings › Sources (existing subnav kept for Phase 3 to rebuild) and in wizard step 3. One "Save changes" bar for both cards. Test checks the saved key; with unsaved typing it says "Save changes first; Test checks the saved key." AniDB host, port and client version sit in a "connection details" disclosure under the AniDB client name. The anime list also carries TVDB (off) because SPEC §5.3 lists TVDB for anime; the design drew it without. MyAnimeList's id is `jikan`.
 
+- Phase 3: identify groups files by (category, normalized title, year, series folder; a `Season NN` / `Specials` parent counts as its parent). A decided group is reused by memo key (category, title, year) and by match rules (review answers) with no calls. Score = 60 × title similarity + year (20 exact, 15 ±1, 10 unknown, 0 otherwise) + 10 type + fit (movies: runtime ±10% 10, unknown 5; TV: share of claimed episodes that exist × 10); a regional tag that contradicts the candidate's country −25. Only the two best candidates get details / episode lists (calls); others are scored optimistically, which can only widen review, never auto-apply. A search with a year that finds nothing is retried once without the year.
+- Phase 3: title variants: "Title - Subtitle" (guessit alternative title), "Title Part N" and "Title <country>" ("The Last of Us" parsed as country US) are used when a candidate is called exactly that; a title ending in "Part N" gets no `pt` suffix.
+- Phase 3: two files on one movie (same part + edition) or one episode: the copy already at its destination (else first by path) is kept, the other is a second copy (state skipped, plan `duplicate`, UI "Duplicate") for Phase 5. An existing destination is never overwritten and makes the same pair.
+- Phase 3: preview mode (dry run) stops auto-apply only. "Sort this file" / "Sort all N ready files" (`POST /plans/apply`) is the user saying so and works in preview. With preview off, the processor applies new plans after each scan. Undo puts a file back and holds its plan (`held`): it is not re-applied automatically.
+- Phase 3: library roots with Organize in place get an internal watch rule (`library_id`, action move, rescan weekly, `/libraries/{id}/scan` on demand); hard-linked / copied library copies found by that scan become `role=link` rows so a file counts once.
+- Phase 3: hard-link fallback default `fail` (safer; a copy uses disk space silently). Cross-filesystem move = copy to a hidden partial name, size check, `link` into place (cannot overwrite), unlink source.
+- Phase 3: thumbnails come only from the endpoints on demand: one ffmpeg at a time, nice 10 + idle IO class (x86_64 only), poster 320 px at 10%, stills 480 px; cache evicted LRU every 50 writes. Fixture files (1 KB fake videos) show "No preview".
+- Phase 3: Settings has one Save for Folders, Sources / API keys, Naming and Advanced (`lib/saveRegistry.ts`); Rules and Activity act at once with inline confirmation. Old routes redirect (/sorted → /?view=sorted, /activity → /settings#activity).
+
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |
@@ -136,8 +156,7 @@ Docker image: unverified.
 
 - §3 "async throughout": database calls are sync SQLAlchemy in the threadpool (see Decisions).
 - §3 `/config` "secret key": not created yet; nothing needs one (tokens are random and stored hashed). Add it when provider secrets need encrypting.
-- §11.1 wizard: steps 2 – 4 (folders, sources, preview run) are placeholders with Next; only the account step works. The folder browser belongs to a later phase.
-- §11.3 progress header links: "waiting" and "problems" go to `/activity?status=…`, "need you" to `/?filter=needs_you`; the filtered lists do not exist yet.
+- §11.1 wizard: steps 1 – 3 work (account, Folders card, Sources cards); step 4 (preview run) is text with Finish.
 - §3 Watching with `watchfiles`: not wired in Phase 1. Rules are rescanned on their interval by sleeping asyncio timers and on demand. watchfiles' Rust loop wakes every `step` ms (default 50 ms) per watcher, which conflicts with "CPU idle near zero"; decide with the jobs work (Phase 3) whether to add it with a large `step`.
 - §4.1 target library: stored as `target_library_id` without a foreign key until `library_root` exists (Phase 3).
 - §14 golden tests: filename → expected parse and category only; "expected destination, per preset" is added in Phase 3 with templates. The messy-library fixture is Phase 3. The fixture generator has `--scale` (1,000 episodes in 20 seasons + 500 series, empty files) for Phase 2 budget tests.
@@ -150,6 +169,15 @@ Docker image: unverified.
 
 ## Open questions
 
+- Phase 3: Plex / Jellyfin / Emby ID-tag syntax in the presets is from memory (web search was not permitted); confirm against the official docs (SPEC §16). The default preset adds no tag.
+- Phase 3: identify accuracy is proven on a synthetic catalogue and a corpus the same session wrote (`tests/corpus/build_corpus.py`); keyword search in the fake is simpler than TMDB's. Re-run against live TMDB when a key and network exist, and add hand-collected hard names.
+- Phase 3: a multi-episode file (S01E01-E02) next to single files for E01 and E02 is not flagged as a duplicate (different items); Phase 5 may want overlap detection.
+- Phase 3: undo of a copy / hard link / symlink removes the file this app made (only while unchanged). SPEC §13.2 lists only executor deletions and empty folders; treated as reversing our own write. Confirm.
+- Phase 3: the group gate counts two files on one episode as a duplicate pair, not as a gate failure (else every second copy would block its whole series). Confirm.
+- Phase 3: anime stays Waiting until Phase 4; "anime in TV" in the messy fixture is Phase 4.
+- Phase 3: templates live in the `setting` table (`naming`), not a `template` table; `/templates` is GET/PUT + preview rather than full CRUD.
+- Phase 3: `job` table exists but the processor does not write rows yet (one in-process pass at a time, coalesced).
+
 - Phase 2: all three clients and their fixtures are synthetic, not live-verified. Jalon: run `MEDIAMASTER_LIVE=1 TMDB_API_KEY=… uv run pytest tests/test_live_sources.py -v` from a machine that can reach the hosts (TMDB, TVmaze, Kitsu), then replace the fixtures with real recordings if shapes differ.
 - Phase 2: TMDB attribution / logo requirements were not visible in search results; the credit text is SPEC's. Confirm on developer.themoviedb.org before release.
 - Phase 2: OMDb daily cap 500 in the catalogue is a placeholder (OMDb not checked; Phase 7).
@@ -157,7 +185,7 @@ Docker image: unverified.
 - Phase 2: SPEC §0 / §4.9 still cite removed §11 subsections (§11, §11.4, §11.7); see the v0.5 note below.
 
 - SPEC v0.5 left three cross-references to removed §11 subsections untouched (the task said to change nothing else): §0 quality-bar row "§11", §4.9 "series page (§11.4)", §4.9 "preview is on by default (§11.7)". Read them as pointing to UI_SPEC.md (Browse screen and preview pill). In the §15 table, the "Read these sections" cells for phases 2, 3, 5 and 6 now name UI_SPEC.md.
-- The Dockerfile still ships ffprobe only (`mwader/static-ffmpeg`, ffprobe binary). SPEC v0.5 wants ffmpeg too (400 MB target); change the image when Phase 3 adds thumbnails.
+- Done in Phase 3: the Dockerfile ships ffmpeg and ffprobe from `mwader/static-ffmpeg:7.1.1` (400 MB target). Image still not built.
 
 - ffprobe in the image comes from `mwader/static-ffmpeg:7.1.1` (static binary, ffprobe only). Tag and size are unverified; check the image stays ≤ 300 MB when Jalon builds it. The uv stage uses `ghcr.io/astral-sh/uv:0.11`.
 - Image size: deferred (no Docker). Healthcheck uses python + urllib (no curl in the slim image).

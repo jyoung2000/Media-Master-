@@ -1,7 +1,7 @@
 """HTTP API, version 1."""
 
 import threading
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -55,10 +55,20 @@ class Me(BaseModel):
 
 class PublicSettings(BaseModel):
     dry_run: bool
+    hardlink_fallback: str = "fail"
+    anime_layout: str = "seasons"
 
 
 class SettingsPatch(BaseModel):
     dry_run: bool | None = None
+    hardlink_fallback: Literal["copy", "fail"] | None = None
+    anime_layout: Literal["seasons", "entries"] | None = None
+
+
+def _public(db) -> PublicSettings:
+    return PublicSettings(dry_run=bool(get_setting(db, "dry_run")),
+                          hardlink_fallback=get_setting(db, "hardlink_fallback"),
+                          anime_layout=get_setting(db, "anime_layout"))
 
 
 class Summary(BaseModel):
@@ -69,6 +79,9 @@ class Summary(BaseModel):
     needs_you: int
     problems: int
     skipped: int
+    duplicates: int = 0
+    left: int = 0
+    folders: list[dict] = []
 
 
 def _user_count(db) -> int:
@@ -141,23 +154,26 @@ def new_api_key(_: AuthDep, db: DbDep) -> dict:
 
 @router.get("/settings")
 def read_settings(_: AuthDep, db: DbDep) -> PublicSettings:
-    return PublicSettings(dry_run=bool(get_setting(db, "dry_run")))
+    return _public(db)
 
 
 @router.patch("/settings")
 def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSettings:
-    if body.dry_run is not None:
-        set_setting(db, "dry_run", body.dry_run)
-        db.commit()
-    result = PublicSettings(dry_run=bool(get_setting(db, "dry_run")))
+    for field in ("dry_run", "hardlink_fallback", "anime_layout"):
+        value = getattr(body, field)
+        if value is not None:
+            set_setting(db, field, value)
+    db.commit()
+    result = _public(db)
     bus.publish("settings", result.model_dump())
     return result
 
 
 @router.get("/summary")
-def summary(_: AuthDep) -> Summary:
-    # Stub until the pipeline exists (Phase 1+). Counts come from the item table later.
-    return Summary(total=0, sorted=0, waiting=0, ready=0, needs_you=0, problems=0, skipped=0)
+def summary(_: AuthDep, db: DbDep) -> Summary:
+    from mediamaster.organize.views import summary_counts
+
+    return Summary(**summary_counts(db))
 
 
 @router.get("/events")

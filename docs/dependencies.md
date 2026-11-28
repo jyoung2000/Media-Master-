@@ -33,3 +33,11 @@ One line of justification per runtime dependency (SPEC §3.1). Dev-only tools ar
 ## Dev only (not in the image)
 
 pytest, respx (replays recorded source responses), pyyaml (golden test tables), vite, @vitejs/plugin-react, typescript, @types/react, @types/react-dom, hatchling (build backend).
+
+## Phase 3
+
+- No new Python or npm runtime dependency. Title similarity uses the standard library (difflib)
+  instead of rapidfuzz.
+- The image now ships the static `ffmpeg` binary next to `ffprobe` (same `mwader/static-ffmpeg:7.1.1`
+  stage): posters and stills for the preview pane (UI_SPEC §3). Image size target 400 MB (SPEC §3.1);
+  the image has not been built.

@@ -1,0 +1,115 @@
+"""Runs the organize steps after a scan: identify → plan → apply when preview is off.
+
+Event driven: a finished scan (or an API action) kicks it; repeated kicks while it runs
+coalesce into one more pass. No polling, no timers (SPEC §3.1 CPU idle near zero).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+
+from sqlalchemy.orm import Session
+
+from mediamaster.events import bus
+from mediamaster.organize.apply import apply_plans
+from mediamaster.organize.pipeline import identify_pending
+from mediamaster.organize.plan import plan_pending
+from mediamaster.settings_store import get_setting
+from mediamaster.sources.base import Category
+from mediamaster.sources.catalogue import SOURCES
+from mediamaster.sources.config_store import get_order
+
+log = logging.getLogger(__name__)
+
+
+def providers_factory(session_factory: Callable[[], Session], scheduler) -> Callable[[str], list]:
+    from mediamaster.sources.registry import build_provider
+
+    def providers_for(category: str) -> list:
+        with session_factory() as db:
+            order = get_order(db)[category]
+        out = []
+        for sid, enabled in order:
+            sdef = SOURCES.get(sid)
+            if not enabled or sdef is None or not sdef.built or Category(category) not in sdef.categories:
+                continue
+            try:
+                out.append(build_provider(sid, scheduler))
+            except Exception:  # noqa: BLE001 - a source that cannot be built is skipped
+                continue
+        return out
+
+    return providers_for
+
+
+class Processor:
+    def __init__(self, session_factory: Callable[[], Session], scheduler_getter: Callable) -> None:
+        self._sf = session_factory
+        self._sched = scheduler_getter
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task | None = None
+        self._again = False
+        self.last: dict = {}
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def kick(self) -> None:
+        """Thread-safe: ask for one more pass."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._start()
+        else:
+            loop.call_soon_threadsafe(self._start)
+
+    def _start(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._again = True
+            return
+        self._task = asyncio.get_running_loop().create_task(self._loop_runs())
+
+    async def _loop_runs(self) -> None:
+        while True:
+            self._again = False
+            try:
+                await self.run_once()
+            except Exception:  # noqa: BLE001 - logged; the next kick tries again
+                log.exception("organize pass failed")
+            if not self._again:
+                return
+
+    async def wait_idle(self) -> None:
+        while self._task is not None and not self._task.done():
+            await asyncio.shield(self._task)
+
+    async def run_once(self) -> dict:
+        ident = await identify_pending(self._sf, providers_factory(self._sf, self._sched()))
+
+        def _plan_and_apply() -> dict:
+            with self._sf() as db:
+                planned = plan_pending(db)
+                applied = None
+                if get_setting(db, "dry_run") is False:
+                    applied = apply_plans(db, include_held=False).to_dict()
+                return {"planned": planned, "applied": applied}
+
+        rest = await asyncio.to_thread(_plan_and_apply)
+        self.last = {"identify": ident.to_dict(), **rest}
+        bus.publish("files", {"status": "changed", **self.last})
+        return self.last
+
+    async def stop(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass

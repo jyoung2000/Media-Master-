@@ -1,17 +1,14 @@
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { ApiError, api, keys, type Me } from "./lib/api";
-import { Layout } from "./components/Layout";
+import { useLiveUpdates } from "./lib/events";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
 
-const Home = lazy(() => import("./pages/Home"));
-const Sorted = lazy(() => import("./pages/Sorted"));
-const Duplicates = lazy(() => import("./pages/Duplicates"));
-const Activity = lazy(() => import("./pages/Activity"));
+// UI_SPEC §1: two screens, Browse (/) and Settings (/settings); routes are code-split.
+const Browse = lazy(() => import("./pages/Browse"));
 const Settings = lazy(() => import("./pages/Settings"));
-const SettingsSection = lazy(() => import("./pages/Settings").then((m) => ({ default: m.SettingsSection })));
 
 export default function App() {
   const setup = useQuery({ queryKey: keys.setup, queryFn: () => api<{ needs_setup: boolean }>("/setup") });
@@ -21,9 +18,10 @@ export default function App() {
     enabled: setup.data?.needs_setup === false,
     retry: (n, err) => !(err instanceof ApiError && err.status === 401) && n < 2,
   });
+  useLiveUpdates(me.isSuccess);
 
   if (setup.isPending) return <p className="center muted">Loading…</p>;
-  if (setup.isError) return <p className="center error">mediamaster is not reachable. {setup.error.message}</p>;
+  if (setup.isError) return <p className="center error">mediaMaster is not reachable. {setup.error.message}</p>;
 
   if (setup.data.needs_setup) {
     return (
@@ -43,20 +41,19 @@ export default function App() {
     );
   }
   return (
-    <Routes>
-      <Route path="/login" element={<Navigate to="/" replace />} />
-      <Route path="/setup" element={<Setup />} />
-      <Route element={<Layout username={me.data.username} />}>
-        <Route index element={<Home />} />
-        <Route path="sorted" element={<Sorted />} />
-        <Route path="duplicates" element={<Duplicates />} />
-        <Route path="activity" element={<Activity />} />
-        <Route path="settings" element={<Settings />}>
-          <Route index element={<Navigate to="folders" replace />} />
-          <Route path=":section" element={<SettingsSection />} />
-        </Route>
+    <Suspense fallback={<p className="center muted">Loading…</p>}>
+      <Routes>
+        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/setup" element={<Setup />} />
+        <Route index element={<Browse />} />
+        <Route path="settings" element={<Settings />} />
+        <Route path="settings/:section" element={<Settings />} />
+        {/* The earlier destinations are status views now (UI_SPEC §1). */}
+        <Route path="sorted" element={<Navigate to="/?view=sorted" replace />} />
+        <Route path="duplicates" element={<Navigate to="/?view=duplicates" replace />} />
+        <Route path="activity" element={<Navigate to="/settings#activity" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 }

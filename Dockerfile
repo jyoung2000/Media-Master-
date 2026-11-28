@@ -19,8 +19,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY backend/ backend/
 RUN uv sync --frozen --no-dev --no-editable
 
-# ---- ffprobe only (SPEC §3.1: not full ffmpeg) ----------------------------
-FROM mwader/static-ffmpeg:7.1.1 AS ffprobe
+# ---- ffmpeg + ffprobe, static build (SPEC §3, §3.1 v0.5; UI_SPEC §3 thumbnails) ----
+FROM mwader/static-ffmpeg:7.1.1 AS ffmpeg
 
 # ---- runtime --------------------------------------------------------------
 FROM python:3.12-slim-bookworm
@@ -38,7 +38,8 @@ RUN groupadd -g 1000 mediamaster \
  && useradd -u 1000 -g mediamaster -d /config -M -s /usr/sbin/nologin mediamaster \
  && mkdir -p /config /data \
  && chown mediamaster:mediamaster /config
-COPY --from=ffprobe /ffprobe /usr/local/bin/ffprobe
+COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
 COPY --from=backend /app/.venv /app/.venv
 COPY --from=frontend /src/frontend/dist /app/frontend
 COPY --chmod=0755 backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

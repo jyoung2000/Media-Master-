@@ -48,6 +48,7 @@ class Candidate:
     original_title: str | None = None
     alt_titles: list[str] = field(default_factory=list)
     popularity: float | None = None
+    countries: list[str] = field(default_factory=list)  # ISO 3166-1, when the source says
 
 
 @dataclass
@@ -61,6 +62,7 @@ class Details:
     alt_titles: list[str] = field(default_factory=list)
     status: str | None = None  # "ended" | "airing" | "unknown"
     runtime_minutes: int | None = None
+    countries: list[str] = field(default_factory=list)
     episode_count: int | None = None
     season_count: int | None = None
     external_ids: dict[str, str] = field(default_factory=dict)

@@ -9,6 +9,9 @@ from mediamaster.models import Setting, utcnow
 
 DEFAULTS: dict[str, Any] = {
     "dry_run": True,  # SPEC §13.4
+    "hardlink_fallback": "fail",  # SPEC §4.6: copy | fail
+    "anime_layout": "seasons",  # SPEC §4.9: seasons | entries (used from Phase 4)
+    "naming": {"preset": "plain", "movie": None, "tv": None, "colon": " - "},
 }
 
 

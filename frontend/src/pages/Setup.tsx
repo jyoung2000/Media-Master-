@@ -2,6 +2,8 @@ import { lazy, Suspense, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, keys } from "../lib/api";
+import { useSaveRegistry } from "../lib/saveRegistry";
+import FoldersCard from "../components/FoldersCard";
 
 const SourcesCards = lazy(() => import("../components/SourcesCards"));
 
@@ -26,6 +28,8 @@ export default function Setup() {
         </ol>
         {step === 1 ? (
           <AccountStep onDone={next} />
+        ) : step === 2 ? (
+          <FoldersStep onNext={next} />
         ) : step === 3 ? (
           <SourcesStep onNext={next} />
         ) : (
@@ -118,15 +122,32 @@ function AccountStep({ onDone }: { onDone: () => void }) {
 }
 
 const LATER: Record<number, { title: string; body: string }> = {
-  2: {
-    title: "Folders",
-    body: "Here you will choose a Movies, a TV and an Anime folder. This step is not available yet; you can set folders later in Settings › Folders.",
-  },
   4: {
     title: "Preview run",
-    body: "Here mediamaster will show what it would do, without changing any file. Preview mode stays on until you turn it off.",
+    body: "mediaMaster now looks through your folders and shows where each file would go, without changing any file. Preview mode stays on until you turn it off in Settings › Advanced.",
   },
 };
+
+/** Wizard step 2 reuses the Settings Folders card (UI_SPEC §1). */
+function FoldersStep({ onNext }: { onNext: () => void }) {
+  const { reg, dirty, saveAll, saving, note, failed } = useSaveRegistry();
+  const go = async () => {
+    if (!dirty || (await saveAll())) onNext();
+  };
+  return (
+    <div className="mm-cards">
+      <h1>Folders</h1>
+      <FoldersCard reg={reg} />
+      <div className="mm-savebar">
+        <span role="status" className={failed ? "mm-result" : "mm-muted"}>{note}</span>
+        <button type="button" className="mm-btn" onClick={onNext}>Skip for now</button>
+        <button type="button" className="mm-primary" disabled={saving} onClick={go}>
+          {dirty ? "Save and continue" : "Next"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /** Wizard step 3 reuses the Settings Sources and API keys cards (UI_SPEC §1). */
 function SourcesStep({ onNext }: { onNext: () => void }) {

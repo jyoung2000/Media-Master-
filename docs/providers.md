@@ -76,3 +76,16 @@ machine that can reach the hosts to verify the shapes.
 OMDb, AniList, Jikan, TVDB, anime-offline-database, Fribb/anime-lists, Plex/Jellyfin ID tags,
 guessit license: SPEC §16 items for Phases 4, 6 and 7. The OMDb daily cap in the catalogue
 (500) is a placeholder until its key tiers are checked.
+
+## Phase 3 (2026-11-28)
+
+- **Media-server ID tags in folder names** (SPEC §6.2, §16): presets use Plex `{tmdb-603}`,
+  Jellyfin `[tmdbid-603]`, Emby `[tmdbid=603]`, Kodi none. Written from memory: web search was
+  not permitted in the build session. **Not verified against the official docs.** Confirm before
+  release; the default preset "Plain" adds no tag.
+- **TMDB `/find/{external_id}?external_source=imdb_id|tvdb_id`** is used for IMDb / TVDB IDs found
+  in names (SPEC §4.8 evidence 1). Shape is from memory, served by the synthetic test world
+  (`tests/fakeworld.py`); not live-verified.
+- Identify tests run the real TMDB and TVmaze clients on the real scheduler against a synthetic
+  catalogue (`tests/corpus/catalogue.json`): real titles and years; IDs (except a few well-known
+  TMDB ones), episode counts and episode titles are made up.

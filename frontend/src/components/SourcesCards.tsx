@@ -8,6 +8,7 @@ import {
   type SourcesView,
   type TestResult,
 } from "../lib/api";
+import { useCard, type CardReg } from "../lib/saveRegistry";
 
 /** UI_SPEC §4: the Sources and API keys cards (reference: design/Settings.dc.html). */
 
@@ -37,7 +38,7 @@ function Arrow({ up }: { up: boolean }) {
   );
 }
 
-export default function SourcesCards({ showSave = true }: { showSave?: boolean }) {
+export default function SourcesCards({ showSave = true, reg }: { showSave?: boolean; reg?: CardReg }) {
   const qc = useQueryClient();
   const { data, isPending, isError, error } = useQuery({
     queryKey: keys.sources,
@@ -101,6 +102,8 @@ export default function SourcesCards({ showSave = true }: { showSave?: boolean }
       setSaved(true);
     },
   });
+
+  useCard(reg, "sources", dirty, () => save.mutateAsync());
 
   const runTest = async (id: string) => {
     if (typed[id] !== undefined || (id === "anidb" && changedExtra)) {
@@ -198,7 +201,7 @@ export default function SourcesCards({ showSave = true }: { showSave?: boolean }
         ))}
       </section>
 
-      {showSave && (
+      {showSave && !reg && (
         <div className="mm-savebar">
           <span role="status" className="mm-muted">
             {save.isError ? save.error.message : saved ? "All changes saved" : dirty ? "You have unsaved changes" : "No changes yet"}
