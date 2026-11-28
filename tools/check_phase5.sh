@@ -71,7 +71,7 @@ names=(
   "3 keeper exists, unchanged, ffprobe duration > 0"
   "4 at least one member remains"
   "5 symlink removed as a link; hard links report freed space only for the last link"
-  "6 sidecars: missing subtitles move to the keeper, the rest go, empty folders pruned; other videos and their subtitles (Cars.2.mkv, Cars.2.en.srt, Show - 01-02.*) are never sidecars"
+  "6 sidecars: missing subtitles move to the keeper, the rest go, empty folders pruned; other videos and their subtitles (Cars.2.mkv, Cars.2.en.srt, Show - 01-02.*) are never sidecars; only SIDECAR_EXTENSIONS types go (zip, flac, .part, .!qB left in place and named)"
 )
 for i in 1 2 3 4 5 6; do
   p=$(grep -cE "^PASSED .*::test_p${i}_" "$WORK/exec.log")

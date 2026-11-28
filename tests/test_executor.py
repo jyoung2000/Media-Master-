@@ -425,3 +425,48 @@ def test_keeper_gone_before_first_removal_deletes_nothing(lib, db, monkeypatch, 
     monkeypatch.setattr(ex, "_move_sidecar", move_then_lose_keeper)
     res = run(db, gid)
     assert res.status == "stale" and dup.exists() and audit_rows(db) == []
+
+
+# --- allow-list (review finding 2): only known sidecar types go -------------------------------
+
+def _cars_mixed(lib):
+    root = lib["movies"]
+    keep = write(root / "Cars (2006)" / "Cars (2006).mkv", A)
+    d = root / "Cars mixed"
+    dup = write(d / "Cars.mkv", B)
+    sub = write(d / "Cars.en.srt", b"subs\n")
+    nfo = write(d / "Cars.nfo", b"<movie/>")
+    poster = write(d / "Cars-poster.jpg", b"jpg")
+    left = {n: write(d / n, n.encode() * 10) for n in
+            ("Cars.Extras.zip", "Cars.Soundtrack.flac", "Cars.2.mkv.part", "Cars.2.mkv.!qB")}
+    return keep, dup, sub, nfo, poster, left
+
+
+def _left_noted(res, left):
+    text = " ".join(res.notes)
+    for n in left:
+        assert n in text, (n, res.notes)
+
+
+def test_p6_unknown_types_left_alone_dry_run(client, lib, db):
+    client.patch("/api/v1/settings", json={"dry_run": True})
+    keep, dup, sub, nfo, poster, left = _cars_mixed(lib)
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid)
+    assert sorted(res.would_delete) == sorted([str(dup), str(nfo), str(poster)])
+    assert res.moved == [[str(sub), str(keep.parent / "Cars (2006).en.srt")]]
+    _left_noted(res, left)
+
+
+def test_p6_unknown_types_left_alone_live(lib, db):
+    keep, dup, sub, nfo, poster, left = _cars_mixed(lib)
+    before = {p: p.read_bytes() for p in left.values()}
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid)
+    assert res.status == "executed", res.reason
+    for p, data in before.items():
+        assert p.read_bytes() == data, p
+    assert {r.path for r in audit_rows(db)} == {str(dup), str(nfo), str(poster)}
+    assert not sub.exists() and (keep.parent / "Cars (2006).en.srt").exists()
+    assert dup.parent.is_dir()  # still holds the left-alone files: not pruned
+    _left_noted(res, left)

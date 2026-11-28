@@ -41,6 +41,7 @@ from mediamaster.models import (
 )
 from mediamaster.pipeline.media_types import (
     DISC_IMAGE_EXTENSIONS,
+    SIDECAR_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
 )
@@ -162,6 +163,7 @@ class _Victim:
     nlink: int
     root: LibraryRoot
     sidecars: list[_Sidecar]
+    left: list[str] = field(default_factory=list)  # same stem, not a known sidecar type
 
 
 def _real_location(p: Path) -> Path:
@@ -221,7 +223,8 @@ def _owner_stem(name: str, stems: list[str]) -> str | None:
     return best
 
 
-def _sidecars_of(video: Path, keeper: Path, protected: set[str]) -> list[_Sidecar]:
+def _sidecars_of(video: Path, keeper: Path, protected: set[str],
+                 left: list[str] | None = None) -> list[_Sidecar]:
     """Files that belong to `video` alone, judged on the filesystem now. A file is a sidecar
     only when all of these hold (anything unclear is left alone):
 
@@ -230,7 +233,10 @@ def _sidecars_of(video: Path, keeper: Path, protected: set[str]) -> list[_Sideca
     - not in `protected`: the members of every duplicate group and every main media_file row;
     - no other video in the folder has a longer stem that also prefixes it ("Cars.2.en.srt"
       belongs to "Cars.2.mkv", not to "Cars.mkv");
-    - not also the keeper's (same folder and stem).
+    - not also the keeper's (same folder and stem);
+    - its extension is in SIDECAR_EXTENSIONS (allow-list). Any other type sharing the stem
+      (an archive, music, a partial download such as `Cars.2.mkv.part`) is left in place and
+      its name added to `left`.
     """
     stem = video.stem
     k_stem = keeper.stem
@@ -264,6 +270,10 @@ def _sidecars_of(video: Path, keeper: Path, protected: set[str]) -> list[_Sideca
         if _owner_stem(n, stems) != stem or stems.count(stem) > 1:
             continue  # a longer stem owns it, or ownership is unclear
         if same_dir_as_keeper and (n.startswith(k_stem + ".") or n.startswith(k_stem + "-")):
+            continue
+        if p.suffix.lower() not in SIDECAR_EXTENSIONS:
+            if left is not None:
+                left.append(n)
             continue
         suffix = n[len(stem):]
         move_to = None
@@ -391,6 +401,10 @@ def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
     except Refused as exc:
         return _stale(db, g, str(exc), res)
 
+    for v in victims:
+        if v.left:
+            res.notes.append(f"Left in place next to {v.path.name} (not a known sidecar type): "
+                             + ", ".join(v.left) + ".")
     if dry_run:
         for v in victims:
             res.would_delete.append(str(v.path))
@@ -449,8 +463,10 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
             raise Refused("At least one copy must remain: a copy marked for deletion is the "
                           "keeper itself; nothing was deleted.")
         seen.add(rp)
-        victims.append(_Victim(m, p, is_link, 1 if is_link else lst.st_nlink, root,
-                               _sidecars_of(p, keeper_path, protected)))
+        left: list[str] = []
+        sides = _sidecars_of(p, keeper_path, protected, left)
+        victims.append(_Victim(m, p, is_link, 1 if is_link else lst.st_nlink, root, sides,
+                               sorted(left)))
     return victims, keeper
 
 
