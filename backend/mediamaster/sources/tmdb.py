@@ -97,8 +97,11 @@ class TmdbProvider:
 
     async def _details_raw(self, ext_id: str) -> dict:
         kind, num = self._split(ext_id)
+        # Ratings ride on the same call (§5.7 rule 9: fewest calls) for the kids-rated
+        # routing predicate (§6.3).
+        extra = "release_dates" if kind == "movie" else "content_ratings"
         return await self._get(f"/{kind}/{num}",
-                               {"append_to_response": "external_ids,alternative_titles"},
+                               {"append_to_response": f"external_ids,alternative_titles,{extra}"},
                                ttl=_tv_ttl if kind == "tv" else _movie_ttl)
 
     async def details(self, ext_id: str) -> Details:
@@ -112,7 +115,9 @@ class TmdbProvider:
                            [a.get("title") for a in alt_list if a.get("title")],
                            status="ended" if b.get("status") == "Released" else "unknown",
                            runtime_minutes=b.get("runtime"),
-                           external_ids=_ids(b, b.get("external_ids") or {}))
+                           external_ids=_ids(b, b.get("external_ids") or {}),
+                           certification=_us_movie_rating(b),
+                           collection=(b.get("belongs_to_collection") or {}).get("name"))
         status = b.get("status")
         return Details(self.id, ext_id, Kind.SERIES, b.get("name") or "",
                        year_of(b.get("first_air_date")), b.get("original_name"),
@@ -122,7 +127,8 @@ class TmdbProvider:
                        countries=list(b.get("origin_country") or []),
                        episode_count=b.get("number_of_episodes"),
                        season_count=b.get("number_of_seasons"),
-                       external_ids=_ids(b, b.get("external_ids") or {}))
+                       external_ids=_ids(b, b.get("external_ids") or {}),
+                       certification=_us_tv_rating(b))
 
     async def episodes(self, ext_id: str) -> list[EpisodeRef]:
         kind, num = self._split(ext_id)
@@ -171,3 +177,19 @@ def _ids(body: dict, ext: dict) -> dict[str, str]:
         if v:
             out[dst] = str(v)
     return out
+
+
+def _us_movie_rating(body: dict) -> str | None:
+    for country in (body.get("release_dates") or {}).get("results") or []:
+        if country.get("iso_3166_1") == "US":
+            for rel in country.get("release_dates") or []:
+                if rel.get("certification"):
+                    return str(rel["certification"])
+    return None
+
+
+def _us_tv_rating(body: dict) -> str | None:
+    for r in (body.get("content_ratings") or {}).get("results") or []:
+        if r.get("iso_3166_1") == "US" and r.get("rating"):
+            return str(r["rating"])
+    return None

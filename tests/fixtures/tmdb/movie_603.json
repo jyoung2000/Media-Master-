@@ -4,7 +4,7 @@
     "method": "GET",
     "path": "/movie/603",
     "params": {
-      "append_to_response": "external_ids,alternative_titles"
+      "append_to_response": "external_ids,alternative_titles,release_dates"
     }
   },
   "status": 200,

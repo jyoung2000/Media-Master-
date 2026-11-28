@@ -197,6 +197,9 @@ class Identity(Base):
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     runtime_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     external_ids: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
+    # Phase 6 routing (SPEC §6.3): US certification and the movie's collection, when known.
+    certification: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    collection: Mapped[str | None] = mapped_column(Text, nullable=True)
     episodes_loaded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

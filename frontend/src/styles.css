@@ -277,3 +277,12 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* 5b: footer credits (SPEC §5.6) */
 .app-footer { padding: 12px 20px; border-top: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .app-footer a { display: inline-flex; align-items: center; min-height: 44px; }
+
+/* Phase 6: Routing card (SPEC §6.3) */
+.mm-rules { display: grid; gap: 12px; padding: 0; list-style: none; }
+.mm-rule { border: 1px solid var(--row-line); border-radius: 10px; padding: 12px; display: grid; gap: 8px; min-width: 0; }
+.mm-rule-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mm-rule-head input[type="text"] { flex: 1 1 160px; min-width: 0; }
+.mm-rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 16px; }
+.mm-rule-grid input[type="text"] { min-width: 0; flex: 1 1 120px; }
+.lang-flag { color: var(--mm-muted); }

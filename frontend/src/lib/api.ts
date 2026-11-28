@@ -32,6 +32,8 @@ export interface FolderCount {
   path: string;
   total: number;
   sorted: number;
+  /** A routing-rule folder (SPEC §6.3), listed after the main folders. */
+  extra?: boolean;
 }
 
 export interface Summary {
@@ -77,7 +79,49 @@ export const keys = {
   about: ["about"] as const,
   budget: ["sources", "budget"] as const,
   datasets: ["sources", "local", "datasets"] as const,
+  routing: ["routing-rules"] as const,
+  servers: ["media-servers"] as const,
+  webhook: ["webhook"] as const,
 };
+
+// --- Phase 6: routing rules (SPEC §6.3), media servers and webhook (SPEC §4.7) ---
+
+export interface RoutingRule {
+  id?: string;
+  name: string;
+  enabled: boolean;
+  category: "movie" | "tv" | "anime";
+  path: string;
+  anime: boolean | null;
+  kids: boolean;
+  uhd: boolean;
+  audio_in: string[];
+  audio_not_in: string[];
+  collection: boolean;
+}
+export interface RoutingView {
+  rules: RoutingRule[];
+  categories: { id: string; label: string }[];
+  kids_ratings: string[];
+}
+export interface LastResult { ok: boolean; message: string; at: number }
+export interface MediaServer {
+  kind: "plex" | "jellyfin" | "emby";
+  name: string;
+  enabled: boolean;
+  url: string;
+  path_from: string;
+  path_to: string;
+  token: "entered" | null;
+  last: LastResult | null;
+}
+export interface WebhookView {
+  enabled: boolean;
+  url: "entered" | null;
+  events: string[];
+  all_events: string[];
+  last: LastResult | null;
+}
 
 /** One row of GET /sources/budget (SPEC §5.7 "Visibility"); `status` is the plain-words line. */
 export interface BudgetRow {
@@ -155,6 +199,9 @@ export interface FileDetail {
     size: number;
     audio: string[];
     subtitles: string[];
+    /** SPEC §7: tracks without a language tag (flagged, never guessed). */
+    audio_untagged?: number;
+    sub_untagged?: number;
     readable: boolean | null;
   };
   playable: boolean;

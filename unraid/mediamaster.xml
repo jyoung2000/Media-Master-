@@ -7,7 +7,7 @@
   <Privileged>false</Privileged>
   <Support/>
   <Project/>
-  <Overview>Self-hosted media organizer: identifies movies, TV and anime, files them into your library, and finds duplicates for reviewed deletion. Preview (dry-run) is on by default.</Overview>
+  <Overview>Self-hosted media organizer: identifies movies, TV and anime, files them into your Movies, TV and Anime folders as Series › Season, routes by language or 4K if you want, asks Plex, Jellyfin or Emby to rescan the changed folders, and finds duplicates for reviewed deletion. Preview (nothing moves until you say so) is on by default.</Overview>
   <Category>MediaApp:Other Tools:</Category>
   <WebUI>http://[IP]:[PORT:8642]/</WebUI>
   <Icon/>
@@ -18,5 +18,7 @@
   <Config Name="PUID" Target="PUID" Default="99" Description="User ID the app runs as" Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
   <Config Name="PGID" Target="PGID" Default="100" Description="Group ID the app runs as" Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
   <Config Name="UMASK" Target="UMASK" Default="002" Description="File creation mask" Type="Variable" Display="advanced" Required="true" Mask="false">002</Config>
+  <Config Name="TMDB API key" Target="TMDB_API_KEY" Default="" Description="Optional. Your TMDB key; you can also enter it in Settings › API keys" Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Secure cookie" Target="MEDIAMASTER_COOKIE_SECURE" Default="false" Description="Set to true when you reach mediaMaster through HTTPS (reverse proxy)" Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
   <Config Name="TZ" Target="TZ" Default="America/Chicago" Description="Time zone" Type="Variable" Display="advanced" Required="false" Mask="false">America/Chicago</Config>
 </Container>

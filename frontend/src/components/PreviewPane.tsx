@@ -9,6 +9,13 @@ import DuplicateCompare from "./DuplicateCompare";
 
 const STILLS = ["Start", "25%", "50%", "75%"];
 
+/** SPEC §7: tracks without a language tag are flagged, never guessed. */
+function Untagged({ n, first }: { n?: number; first: boolean }) {
+  if (!n) return null;
+  const words = `${n} track${n === 1 ? "" : "s"} without a language tag`;
+  return <span className="lang-flag" title="The file does not say which language this track is in; mediaMaster does not guess.">{first ? words : ` · ${words}`}</span>;
+}
+
 function canPlayInBrowser(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   const type = ext === "mp4" || ext === "m4v" ? "video/mp4" : ext === "webm" ? "video/webm"
@@ -119,8 +126,8 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
         <dt>Quality</dt><dd>{f.facts.quality ?? "Not known"}</dd>
         <dt>Length</dt><dd>{formatDuration(f.facts.duration) || "Not known"}</dd>
         <dt>Size</dt><dd>{formatSize(f.size)}</dd>
-        <dt>Audio</dt><dd>{langNames(f.facts.audio)}</dd>
-        <dt>Subtitles</dt><dd>{f.facts.subtitles.length ? langNames(f.facts.subtitles) : "None found"}</dd>
+        <dt>Audio</dt><dd>{f.facts.audio.length || !f.facts.audio_untagged ? langNames(f.facts.audio) : ""}<Untagged n={f.facts.audio_untagged} first={!f.facts.audio.length} /></dd>
+        <dt>Subtitles</dt><dd>{f.facts.subtitles.length ? langNames(f.facts.subtitles) : f.facts.sub_untagged ? "" : "None found"}<Untagged n={f.facts.sub_untagged} first={!f.facts.subtitles.length} /></dd>
         <dt>Matched by</dt>
         <dd>{m ? `${m.source} · ${m.score}% sure${m.method === "user" || m.method === "rule" ? " (your choice)" : m.method === "id" ? " (ID in the name)" : ""}` : "Not matched"}</dd>
       </dl>

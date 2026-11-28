@@ -131,10 +131,14 @@ def folder_counts(db: Session) -> list[dict]:
     if new is not None:
         folders.append(("new", new.path))
     seen = set()
+    extra = []
     for r in rows:
         if r.category not in seen:
             seen.add(r.category)
             folders.append((r.category, r.path))
+        else:
+            extra.append((r.category, r.path))  # routing-rule folders (SPEC §6.3)
+    folders += extra
     out = []
     for key, path in folders:
         prefix = path.rstrip("/") + "/"
@@ -143,7 +147,9 @@ def folder_counts(db: Session) -> list[dict]:
             .select_from(MediaFile).outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
             .where(MediaFile.role == "video", MediaFile.gone_at.is_(None), NOT_A_MIRROR,
                    in_folder(prefix))).one()
-        out.append({"key": key, "label": LABELS[key], "path": path, "total": total, "sorted": done})
+        is_extra = (key, path) in extra
+        out.append({"key": key, "label": PurePosixPath(path).name if is_extra else LABELS[key],
+                    "path": path, "total": total, "sorted": done, "extra": is_extra})
     return out
 
 

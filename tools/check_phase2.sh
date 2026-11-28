@@ -112,7 +112,7 @@ offline_pytest 120 --ignore=tests/test_budget.py --ignore=tests/test_provider_tm
   --ignore=tests/test_provider_tvmaze.py --ignore=tests/test_provider_kitsu.py \
   --ignore=tests/test_anime.py --ignore=tests/test_anime_e2e.py \
   --ignore=tests/test_audit_5b.py --ignore=tests/test_watch_on.py \
-  --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py \
+  --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py --ignore=tests/test_phase6.py \
   >"$WORK/pytest.log" 2>&1
 rc=$?
 check "rest of pytest suite (offline): $(count "$WORK/pytest.log" $rc)" $rc

@@ -309,8 +309,11 @@ def browse_folder(_: AuthDep, db: DbDep, path: str, view: View = "all", q: str |
 # --- files ------------------------------------------------------------------------------
 
 
-def _facts(m: MediaFile, parsed: dict | None, info: dict) -> dict:
+def _facts(db, m: MediaFile, parsed: dict | None, info: dict) -> dict:
+    from mediamaster.organize.language import file_languages, normalize_list
+
     p = parsed or {}
+    langs = file_languages(db, m, info)
     quality = " ".join(x for x in (info.get("resolution") or p.get("resolution"), p.get("source"),
                                    p.get("hdr"), (info.get("video_codec") or p.get("video_codec") or "")
                                    .upper() or None) if x) or None
@@ -318,8 +321,14 @@ def _facts(m: MediaFile, parsed: dict | None, info: dict) -> dict:
         "quality": quality,
         "duration": info.get("duration"),
         "size": m.size,
-        "audio": info.get("audio_langs") or [x for x in p.get("language_hints", []) if not x.startswith("sub:")],
-        "subtitles": info.get("sub_langs") or [x[4:] for x in p.get("language_hints", []) if x.startswith("sub:")],
+        # SPEC §7: from ffprobe and external subtitle names; the name's hints only when the
+        # file could not be read. Untagged tracks are counted so the UI can flag them.
+        "audio": langs["audio"] or ([] if langs["probed"] else normalize_list(
+            [x for x in p.get("language_hints", []) if not x.startswith("sub:") and len(x) <= 3])),
+        "subtitles": langs["subs"] or ([] if langs["probed"] else normalize_list(
+            [x[4:] for x in p.get("language_hints", []) if x.startswith("sub:")])),
+        "audio_untagged": langs["audio_untagged"],
+        "sub_untagged": langs["sub_untagged"],
         "readable": not info.get("error") if info else None,
     }
 
@@ -377,7 +386,7 @@ def _file_detail(file_id: int, info: dict) -> dict:
         roots = views._root_parents(db)
         out["ui"] = views.row_out(m, st, plan, mt, ident, roots)
         out["status"] = st
-        out["facts"] = _facts(m, parsed, info)
+        out["facts"] = _facts(db, m, parsed, info)
         out["playable"] = media.browser_playable(info, m.path)
         out["match"] = None
         if mt is not None and ident is not None:

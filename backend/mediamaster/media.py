@@ -105,6 +105,9 @@ def summarize(data: dict) -> dict:
         "channels": (audio[0].get("channels") if audio else None),
         "audio_langs": [x for x in (lang(a) for a in audio) if x],
         "sub_langs": [x for x in (lang(s) for s in subs) if x],
+        # SPEC §7: untagged / "und" tracks are flagged in the UI, never guessed.
+        "audio_untagged": sum(1 for a in audio if lang(a) is None),
+        "sub_untagged": sum(1 for s in subs if lang(s) is None),
         "has_video": v is not None,
     }
 

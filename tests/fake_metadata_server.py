@@ -11,6 +11,11 @@ Point the app at it with
     MEDIAMASTER_TMDB_BASE_URL=http://127.0.0.1:PORT/tmdb/3
     MEDIAMASTER_TVMAZE_BASE_URL=http://127.0.0.1:PORT/tvmaze
 Every request path is appended to PORT_FILE + ".calls", one per line.
+
+    python tests/fake_metadata_server.py PORT_FILE --scale
+
+also knows "Huge Show" (2001), the scale fixture's series of 1,000 episodes in 20 seasons
+(tools/make_fixtures.py --scale), for the Phase 6 UI acceptance check.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fakeworld import load_world  # noqa: E402
+from fakeworld import Series, load_world  # noqa: E402
 
 WORLD = load_world()
 LOCK = threading.Lock()
@@ -57,6 +62,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     port_file = Path(sys.argv[1])
+    if "--scale" in sys.argv[2:]:
+        WORLD.series[990001] = Series(990001, "Huge Show", 2001, {n: 50 for n in range(1, 21)},
+                                      tvmaze=990001)
     Handler.calls_file = port_file.with_name(port_file.name + ".calls")
     Handler.calls_file.write_text("")
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

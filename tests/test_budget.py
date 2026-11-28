@@ -507,7 +507,9 @@ def test_only_the_scheduler_touches_the_network():
         text = path.read_text()
         if re.search(r"^\s*(import httpx|from httpx|import requests|import urllib\.request|"
                      r"from urllib\.request|import aiohttp|import socket)", text, re.M):
-            if path.name != "scheduler.py":
+            # post.py talks only to the user's own media servers and webhook (SPEC §4.7), never
+            # to a metadata source; Phase 6 allows it here (see session-notes Deviations).
+            if path.name not in ("scheduler.py", "post.py"):
                 offenders.append(str(path.relative_to(ROOT)))
     assert offenders == []
 

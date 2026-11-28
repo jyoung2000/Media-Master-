@@ -23,6 +23,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mediamaster import post
 from mediamaster.duplicates import executor
 from mediamaster.models import JournalOp, MediaFile, PlanRow, WatchRule, utcnow
 from mediamaster.organize import libraries
@@ -195,6 +196,23 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
     plans = list(db.scalars(q.order_by(PlanRow.id)))
     allowed = libraries.allowed_roots(db)
     fallback = get_setting(db, "hardlink_fallback") or "fail"
+    applied: list[dict] = []
+    failed: list[dict] = []
+    try:
+        _apply_all(db, plans, allowed, fallback, stats, applied, failed)
+    finally:
+        # SPEC §4.7: media-server refresh and the webhook (debounced, sent off this thread).
+        post.record("applied", applied)
+        post.record("failed", failed)
+    return stats
+
+
+def _event(m: MediaFile, plan: PlanRow, reason: str | None = None) -> dict:
+    return {"id": m.id, "path": plan.src, "dst": plan.dst, "reason": reason}
+
+
+def _apply_all(db: Session, plans: list[PlanRow], allowed: list[Path], fallback: str,
+               stats: ApplyStats, applied: list[dict], failed: list[dict]) -> None:
     for plan in plans:
         m = db.get(MediaFile, plan.media_file_id)
         if m is None or m.state != "planned":
@@ -203,6 +221,7 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
         try:
             _apply_one(db, plan, m, allowed, fallback, stats.batch)
             stats.applied += 1
+            applied.append(_event(m, plan))
         except FileExistsError as exc:
             if not os.path.lexists(plan.dst):  # a folder race, not a file at the destination
                 db.rollback()
@@ -211,6 +230,7 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
                 db.commit()
                 stats.failed += 1
                 stats.errors.append(f"{m.path}: {_plain(exc)}")
+                failed.append(_event(m, plan, _plain(exc)))
                 continue
             # Something appeared at the destination after planning: never overwrite; both
             # files are kept as a duplicate pair, as the plan stage does (SPEC §13 rule 1).
@@ -229,7 +249,7 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
             db.commit()
             stats.failed += 1
             stats.errors.append(f"{m.path}: {msg}")
-    return stats
+            failed.append(_event(m, plan, msg))
 
 
 def _plain(exc: Exception) -> str:

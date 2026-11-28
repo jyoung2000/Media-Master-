@@ -290,7 +290,7 @@ export default function Browse() {
           ))}
           <div className="side-head">Folders</div>
           {(s?.folders ?? []).map((f) => (
-            <button key={f.key} type="button" className="side-item"
+            <button key={f.path} type="button" className="side-item"
               aria-pressed={!!folder && (folder === f.path || folder.startsWith(f.path + "/"))}
               onClick={() => go({ folder: f.path })}>
               <FolderIcon />

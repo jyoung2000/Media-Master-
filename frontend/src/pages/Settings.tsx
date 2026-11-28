@@ -6,6 +6,7 @@ import { useSaveRegistry } from "../lib/saveRegistry";
 import { Brand } from "../components/Brand";
 import FoldersCard from "../components/FoldersCard";
 import { AboutCard, ActivityCard, AdvancedCard, NamingCard, RulesCard } from "../components/SettingsCards";
+import { MediaServersCard, RoutingCard, WebhookCard } from "../components/RoutingCards";
 
 const SourcesCards = lazy(() => import("../components/SourcesCards"));
 
@@ -56,7 +57,10 @@ export default function Settings() {
           <SourcesCards reg={reg} showSave={false} />
         </Suspense>
         <NamingCard reg={reg} />
+        <RoutingCard reg={reg} />
         <RulesCard />
+        <MediaServersCard reg={reg} />
+        <WebhookCard reg={reg} />
         <AdvancedCard reg={reg} />
         <ActivityCard />
         <AboutCard />

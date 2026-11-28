@@ -16,6 +16,7 @@ from mediamaster.api.pipeline_routes import router as pipeline_router
 from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
+from mediamaster.api.post_routes import router as post_router
 from mediamaster.api.source_routes import mapping_router
 from mediamaster.api.source_routes import router as source_router
 from mediamaster.config import Settings, get_settings
@@ -98,6 +99,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         processor.bind(asyncio.get_running_loop())
         _app.state.processor = processor
         watch.on_scanned = lambda _rid: processor.kick()
+        from mediamaster import post
+        from mediamaster.maintenance import MaintenanceTimer
+
+        notifier = post.Notifier(new_session)
+        await asyncio.to_thread(notifier.reload)
+        notifier.bind(asyncio.get_running_loop())
+        post.set_notifier(notifier)
+        _app.state.notifier = notifier
+        maintenance = MaintenanceTimer(new_session)
+        maintenance.start()
         datasets = None
         if settings.datasets_auto:
             from mediamaster.anime.datasets import DatasetTimer
@@ -121,8 +132,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await dup_timer.stop()
         if datasets is not None:
             await datasets.stop()
+        await maintenance.stop()
         await watch.stop()
         await processor.stop()
+        await notifier.stop()
+        post.set_notifier(None)
         await scheduler.close()
         set_scheduler(None)
         dispose_db()
@@ -139,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(source_router)
     app.include_router(mapping_router)
     app.include_router(duplicate_router)
+    app.include_router(post_router)
     app.include_router(organize_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)

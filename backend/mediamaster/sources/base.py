@@ -66,6 +66,8 @@ class Details:
     episode_count: int | None = None
     season_count: int | None = None
     external_ids: dict[str, str] = field(default_factory=dict)
+    certification: str | None = None  # US rating (G, PG-13, TV-Y7 …), when the source has it
+    collection: str | None = None  # the movie's collection name, when it belongs to one
 
 
 @dataclass

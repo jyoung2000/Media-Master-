@@ -4,7 +4,7 @@
     "method": "GET",
     "path": "/tv/1396",
     "params": {
-      "append_to_response": "external_ids,alternative_titles"
+      "append_to_response": "external_ids,alternative_titles,content_ratings"
     }
   },
   "status": 200,

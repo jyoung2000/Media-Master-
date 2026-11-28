@@ -22,7 +22,8 @@ from mediamaster.models import (
     WatchRule,
     utcnow,
 )
-from mediamaster.organize import libraries
+from mediamaster.organize import libraries, routing
+from mediamaster.organize.language import file_languages
 from mediamaster.organize.naming import (
     ANIME_ENTRIES,
     ANIME_SEASONS,
@@ -49,7 +50,41 @@ def naming_config(db: Session) -> dict:
         "anime": cfg.get("anime") or (ANIME_ENTRIES if layout == "entries" else ANIME_SEASONS),
         "anime_layout": layout,
         "colon": cfg.get("colon", " - "),
+        "routing": routing.load(db),
     }
+
+
+_PROBE_TOKENS = ("{audio_langs", "{sub_langs", "{audio_channels")
+
+
+def _needs_probe(cfg: dict, parsed) -> bool:
+    """Probe at plan time only when a template token or a routing rule needs the tracks
+    (SPEC §3.1: a file is probed once, keyed on its stat; most plans need no probe)."""
+    rules = cfg.get("routing") or []
+    if routing.needs_audio(rules):
+        return True
+    if routing.needs_resolution(rules) and not getattr(parsed, "resolution", None):
+        return True
+    return any(t in cfg.get(k) or "" for k in ("movie", "tv", "anime") for t in _PROBE_TOKENS)
+
+
+def ensure_media(db: Session, m: MediaFile) -> dict:
+    """The file's ffprobe summary, probing once per (device, inode, size, mtime)."""
+    from mediamaster import media as media_mod
+
+    try:
+        st = os.stat(m.path)
+    except OSError:
+        return json.loads(m.media_info) if m.media_info else {}
+    key = media_mod.probe_key(st)
+    if m.media_info and m.probe_key == key:
+        return json.loads(m.media_info)
+    if not libraries.is_allowed(Path(m.path), libraries.allowed_roots(db)):
+        return {}
+    info = media_mod.probe_sync(m.path)
+    if "ffprobe is not installed" not in str(info.get("error")):
+        m.media_info, m.probe_key = json.dumps(info), key
+    return info
 
 
 def effective_part(title: str, part: int | None) -> int | None:
@@ -149,10 +184,23 @@ def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
     t.ident = ident = db.get(Identity, mt.identity_id)
     pn = db.get(ParsedNameRow, m.id)
     t.parsed = parsed = parsed_from_json(pn.data) if pn else None
-    media = json.loads(m.media_info) if m.media_info else {}
+    media = (ensure_media(db, m) if _needs_probe(cfg, parsed)
+             else json.loads(m.media_info) if m.media_info else {})
+    langs = file_languages(db, m, media)
+    if langs["audio"] or langs["subs"]:
+        media = {**media, "audio_langs": langs["audio"], "sub_langs": langs["subs"]}
     rule = db.get(WatchRule, m.watch_rule_id) if m.watch_rule_id else None
     category = ident.category if ident.category in ("movie", "tv", "anime") else m.category
-    root = libraries.root_for(db, category, target_id=rule.target_library_id if rule else None)
+    root = None
+    if rule is not None and rule.target_library_id is not None:
+        root = libraries.root_for(db, category, target_id=rule.target_library_id)
+        if root is not None and root.id != rule.target_library_id:
+            root = None  # the watch rule's own target wins; otherwise routing decides
+    if root is None and cfg.get("routing"):
+        root, _r = routing.pick_root(db, cfg["routing"], category,
+                                     routing.facts_for(ident, parsed, media, langs))
+    if root is None:
+        root = libraries.root_for(db, category)
     if root is None:
         t.error = NO_ROOT.format(label=libraries.LABELS[category])
         return t

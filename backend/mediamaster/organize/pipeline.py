@@ -18,6 +18,7 @@ from pathlib import PurePosixPath
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mediamaster import post
 from mediamaster.models import (
     EpisodeRow,
     Identity,
@@ -181,6 +182,8 @@ def save_identity(db: Session, category: str, d: Details, eps: list[EpisodeRef])
     ident.original_title, ident.year = d.original_title, d.year
     ident.runtime_minutes = d.runtime_minutes
     ident.external_ids = json.dumps(d.external_ids)
+    ident.certification = getattr(d, "certification", None)
+    ident.collection = getattr(d, "collection", None)
     ident.updated_at = utcnow()
     db.flush()
     if d.kind == Kind.SERIES and eps:
@@ -218,14 +221,18 @@ def save_decision(db: Session, gid: int, dec: Decision, decided_by: str = "auto"
     if dec.status != "matched" or ident is None:
         g.status = "needs_review"
         _open_review(db, g, dec.reason or "Needs a decision.")
+        events = []
         for m in files:
             if m.state in ("matched", "planned"):
                 continue  # already decided earlier; a new file does not undo that
+            if m.state != "needs_review":
+                events.append({"id": m.id, "path": m.path, "dst": None, "reason": dec.reason})
             m.state, m.state_reason = "needs_review", dec.reason
             m.updated_at = utcnow()
             db.query(Match).filter(Match.media_file_id == m.id).delete()
             review += 1
         db.commit()
+        post.record("needs_review", events)  # SPEC §4.7 webhook
         return 0, review
     g.status = "matched"
     _close_review(db, g)
