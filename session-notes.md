@@ -37,6 +37,8 @@ Read this first in every session. Update it before you stop.
 - If a metadata source's host is not reachable from the shell, read its documentation with web fetch, build the client against the documented shapes, and mark its fixtures "synthetic, not live-verified".
 - No TMDB key has been provided. Look for `.env` in the project folder; if `TMDB_API_KEY` is missing, treat TMDB as "not live-verified".
 - Do not push to GitHub. Commit locally only.
+- Checked on 2026-11-28: background processes started in the device shell (`nohup`, `setsid`) are killed when the shell call ends, so polling a background log does not work here. Run long steps in the foreground, split into calls under 180 seconds. With warm caches `uv python install 3.12`, `uv sync --frozen` and `npm ci` each take seconds, and `tools/check_phase0.sh` takes about 20 seconds.
+- The `claude` CLI in the device shell is disabled ("claude is not enabled in this environment"). Phase 0 was built by Claude Code 2.1.332 (`claude -p` with the Phase 0 prompt, tools allowed per run by command-line flags, no saved settings changed) in the cloud session workspace on a copy of this folder, then moved here and checked natively on this PC.
 
 ## Decisions so far
 
@@ -59,7 +61,7 @@ Read this first in every session. Update it before you stop.
 
 | Phase | Status | Started | Check result | Unverified |
 | --- | --- | --- | --- | --- |
-| 0 | in progress | 2026-11-28T07:20Z | | |
+| 0 | done | 2026-11-28T07:20Z | `tools/check_phase0.sh` on Jalon's PC 2026-11-28T07:38Z: SUMMARY: 17 passed, 0 failed, 1 deferred (image size) | Docker image build and size (§3.1), `docker compose up`, PUID/PGID entrypoint, `mwader/static-ffmpeg:7.1.1` tag, Unraid template, container healthcheck |
 | 1 | not started | | | |
 | 2 | not started | | | |
 | 3 | not started | | | |
