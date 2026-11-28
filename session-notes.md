@@ -169,6 +169,9 @@ Docker image: unverified.
 
 ## Open questions
 
+- **Safety review after Phase 3 (2026-11-28, not fixed yet):** Undo of a copy or hard link (`organize/apply.py`, `undo_file`) deletes the library file after checking only that the library file is unchanged. It never checks that the original is still at its old path. If the original was removed after sorting, for example by clearing the download folder, Undo deletes the only copy. Safer: refuse unless the original still exists (for a hard link, with the same inode), or move the file back instead of deleting it.
+- **Safety review after Phase 3 (2026-11-28, not fixed yet):** A move across filesystems (`organize/apply.py`, `_do`) copies the file, checks only that the size matches, then deletes the original. That removes a media file outside the §8.5 executor, which §13 rule 2 forbids. `/data` is meant to be one filesystem, so the safer choice is to refuse moves across filesystems (or copy and keep the original) unless Jalon decides otherwise.
+
 - Phase 3 → Phase 5: `organize/apply.py` calls `os.unlink` for a cross-filesystem move (source removed after a verified copy) and for undo of an app-made copy / link, plus `os.rmdir` for emptied folders; `media.py` unlinks thumbnail cache files. Phase 5's rule "exactly one function removes media files" and its grep test will flag these; decide there whether they move into the executor module or get an explicit allow-list.
 - Phase 3: Plex / Jellyfin / Emby ID-tag syntax in the presets is from memory (web search was not permitted); confirm against the official docs (SPEC §16). The default preset adds no tag.
 - Phase 3: identify accuracy is proven on a synthetic catalogue and a corpus the same session wrote (`tests/corpus/build_corpus.py`); keyword search in the fake is simpler than TMDB's. Re-run against live TMDB when a key and network exist, and add hand-collected hard names.
