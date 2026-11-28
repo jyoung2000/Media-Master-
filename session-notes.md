@@ -55,7 +55,17 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
 - No TMDB key has been provided. Look for `.env` in the project folder; if `TMDB_API_KEY` is missing, treat TMDB as "not live-verified".
 - Do not push to GitHub. Commit locally only.
 - Checked on 2026-11-28: background processes started in the device shell (`nohup`, `setsid`) are killed when the shell call ends, so polling a background log does not work here. Run long steps in the foreground, split into calls under 180 seconds. With warm caches `uv python install 3.12`, `uv sync --frozen` and `npm ci` each take seconds, and `tools/check_phase0.sh` takes about 20 seconds.
-- The `claude` CLI in the device shell is disabled ("claude is not enabled in this environment"). Phase 0 was built by Claude Code 2.1.332 (`claude -p` with the Phase 0 prompt, tools allowed per run by command-line flags, no saved settings changed) in the cloud session workspace on a copy of this folder, then moved here and checked natively on this PC.
+- **Every phase is built by Claude Code** (Jalon asked for this on 2026-11-28; the scheduled task's prompt says the same). The `claude` CLI in the device shell is disabled ("claude is not enabled in this environment"). So Claude Code (`claude -p`, 2.1.332 on 2026-11-28) runs in the cloud session workspace on a copy of this folder. Phases 0 and 1 were built this way:
+  1. In the device shell, tar this folder (including `.git`, excluding `.transfer`) into `D:\mediaMaster\.transfer\`. Stage the tarball into the cloud workspace, extract it, and `chown -R` it to the cloud user so git accepts it.
+  2. From that copy, run `claude -p "<environment note>\n\n<phase prompt>" --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep TodoWrite --output-format stream-json --verbose` in the background, logging to the session scratchpad. Poll the log every few minutes until the result line appears. The flags apply to that one run only. Never use `--dangerously-skip-permissions` and never edit saved settings.
+  3. The environment note says:
+     - Claude Code is running headless in a cloud copy of D:\mediaMaster. The orchestrator moves the work back and re-runs the check natively on Jalon's PC (uv 0.13, Python 3.12 via uv, Node 22, ffmpeg and ffprobe 4.4, no Docker).
+     - Ignore the `$HOME/mnt`, rsync and delete-permission lines in this section.
+     - Put the check in `tools/check_phaseN.sh`: self-contained, one PASS/FAIL line per item, and a final `SUMMARY:` line. Earlier checks must keep passing.
+     - Leave the Phase log rows alone. Commit locally and never push. Keep the final message under 200 words.
+  4. Tar the copy (excluding `.venv`, `node_modules`, `frontend/dist` and caches) and write it to `D:\mediaMaster\.transfer\` with the commit-files tool. Extract it into `$HOME/work/mediamaster` in the device shell. Run `uv sync --frozen` and `npm ci`, then every `tools/check_phase*.sh`, all in the foreground.
+  5. Jalon adds files during runs (UI_SPEC.md and `design/` arrived mid-run on 2026-11-28). Mirror back to this folder without `--delete`, and remove only files the phase itself removed. Delete `.transfer/` afterwards.
+- The repo lives on the Windows-mounted D: drive, which marks every file executable, so `core.fileMode` is false in `.git/config`.
 
 ## Decisions so far
 
