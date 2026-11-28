@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
 from mediamaster import post
 from mediamaster.auth import AuthDep, DbDep
@@ -72,10 +72,27 @@ def get_servers(request: Request, _: AuthDep, db: DbDep) -> dict:
     return _servers_view(db, request)
 
 
+class ServerBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool | None = None
+    url: StrictStr | None = None
+    path_from: StrictStr | None = None
+    path_to: StrictStr | None = None
+    token: StrictStr | None = None
+
+
+class ServersBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plex: ServerBody | None = None
+    jellyfin: ServerBody | None = None
+    emby: ServerBody | None = None
+
+
 @router.put("/media-servers")
-def put_servers(body: dict, request: Request, _: AuthDep, db: DbDep) -> dict:
+def put_servers(body: ServersBody, request: Request, _: AuthDep, db: DbDep) -> dict:
+    data = {k: v.model_dump(exclude_unset=True) for k, v in body if v is not None}
     try:
-        post.save_servers(db, body)
+        post.save_servers(db, data)
     except post.PostError as exc:
         db.rollback()
         raise _bad(str(exc)) from None
@@ -104,10 +121,8 @@ async def test_server(kind: str, _: AuthDep) -> dict:
         async with post.client(_transport()) as http:
             msg = await post.test_server(http, kind, cfg)
         return {"ok": True, "message": msg}
-    except post.PostError as exc:
-        return {"ok": False, "message": str(exc)}
-    except post.NetError:
-        return {"ok": False, "message": f"{post.SERVER_NAMES[kind]} could not be reached at that address."}
+    except Exception as exc:  # noqa: BLE001 - Test always answers in words
+        return {"ok": False, "message": post.failure_words(exc, post.SERVER_NAMES[kind])}
 
 
 # --- webhook ---------------------------------------------------------------------------------
@@ -121,9 +136,10 @@ def _webhook_view(db) -> dict:
 
 
 class WebhookBody(BaseModel):
-    enabled: bool | None = None
-    url: str | None = None
-    events: list[str] | None = None
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool | None = None
+    url: StrictStr | None = None
+    events: list[StrictStr] | None = None
 
 
 @router.get("/webhook")
@@ -158,7 +174,5 @@ async def test_webhook(_: AuthDep) -> dict:
         async with post.client(_transport()) as http:
             await post.send_webhook(http, w["url"], "test", [])
         return {"ok": True, "message": "The webhook answered."}
-    except post.PostError as exc:
-        return {"ok": False, "message": str(exc)}
-    except post.NetError:
-        return {"ok": False, "message": "The webhook could not be reached at that address."}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "message": post.failure_words(exc, "The webhook")}

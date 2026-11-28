@@ -46,14 +46,12 @@ WEBHOOK_SECRET_KEY = "webhook_secret"
 DEBOUNCE = 2.0
 TIMEOUT = 10.0
 MAX_FILES_PER_CALL = 100
-MAX_PATHS_PER_REFRESH = 50
+MAX_PATHS_PER_POST = 50  # Jellyfin / Emby: every folder is sent, in POSTs of this many
+MAX_PLEX_PATHS = 10  # Plex: more changed folders than this per library are collapsed
 
 
 class PostError(ValueError):
     pass
-
-
-NetError = httpx.HTTPError
 
 
 def client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
@@ -104,10 +102,20 @@ def webhook_config(db: Session) -> dict:
 
 
 def _check_url(url: str, label: str) -> str:
-    url = url.strip().rstrip("/")
+    """Refuse an address that cannot be used (bad scheme, no host, port not a number …)."""
+    url = (url or "").strip().rstrip("/")
+    example = f"{label}: enter the full address, for example http://192.168.1.10:32400."
+    if not url or any(ch.isspace() for ch in url):
+        raise PostError(example)
     parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise PostError(f"{label}: enter the full address, for example http://192.168.1.10:32400.")
+    try:
+        port = parts.port  # raises ValueError for "host:port" or a port above 65535
+        httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
+        raise PostError(f"{label}: that address has a port that is not a number from 1 to 65535. "
+                        + example.split(": ", 1)[1]) from None
+    if parts.scheme not in ("http", "https") or not parts.hostname or port == 0:
+        raise PostError(example)
     return url
 
 
@@ -198,38 +206,79 @@ def _base(kind: str, url: str) -> str:
     return url + ("/emby" if kind == "emby" and not url.endswith("/emby") else "")
 
 
+def _json(r: httpx.Response, name: str) -> dict:
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise PostError(f"Something answered at that address, but not {name}; check the address.")
+    return body
+
+
+def _collapse(paths: list[str], root: str) -> list[str] | None:
+    """Fewer folders covering the same files: parents, never above the library root.
+    None = refresh the whole library."""
+    cur = sorted(set(paths))
+    while len(cur) > MAX_PLEX_PATHS:
+        nxt = sorted({str(PurePosixPath(p).parent) for p in cur})
+        if any(p == root or not p.startswith(root + "/") for p in nxt):
+            return None
+        cur = nxt
+    return cur
+
+
 async def refresh_server(client: httpx.AsyncClient, kind: str, cfg: dict, folders: list[str]) -> str:
-    """Ask one server to rescan these folders. Returns a plain-words result; raises PostError."""
-    paths = sorted({server_path(f, cfg) for f in folders})[:MAX_PATHS_PER_REFRESH]
+    """Ask one server to rescan these folders; every folder is covered (never dropped).
+    Returns a plain-words result; raises PostError."""
+    paths = sorted({server_path(f, cfg) for f in folders})
     url, token = cfg["url"], cfg["token"]
+    n = len(paths)
+    many = f"{n} folder{'s' if n != 1 else ''}"
     if kind == "plex":
         headers = {"X-Plex-Token": token, "Accept": "application/json"}
         r = await client.get(f"{url}/library/sections", headers=headers)
         _raise_for(r, "Plex")
         sections = []
-        for d in ((r.json().get("MediaContainer") or {}).get("Directory") or []):
+        for d in ((_json(r, "Plex").get("MediaContainer") or {}).get("Directory") or []):
             for loc in d.get("Location") or []:
                 if loc.get("path"):
-                    sections.append((str(d.get("key")), loc["path"].rstrip("/")))
-        done, missing = 0, []
+                    sections.append((str(d.get("key")), loc["path"].rstrip("/") or "/"))
+        by_section: dict[tuple[str, str], list[str]] = {}
+        missing = []
         for p in paths:
-            hit = max((s for s in sections if p == s[1] or p.startswith(s[1] + "/")),
+            hit = max((s for s in sections if p == s[1] or p.startswith(s[1].rstrip("/") + "/")),
                       key=lambda s: len(s[1]), default=None)
             if hit is None:
                 missing.append(p)
+            else:
+                by_section.setdefault(hit, []).append(p)
+        calls = whole = 0
+        for (key, root), ps in by_section.items():
+            todo = _collapse(ps, root)
+            if todo is None:
+                rr = await client.get(f"{url}/library/sections/{key}/refresh", headers=headers)
+                _raise_for(rr, "Plex")
+                calls, whole = calls + 1, whole + 1
                 continue
-            rr = await client.get(f"{url}/library/sections/{hit[0]}/refresh",
-                                  params={"path": p}, headers=headers)
-            _raise_for(rr, "Plex")
-            done += 1
-        if missing and not done:
+            for p in todo:
+                rr = await client.get(f"{url}/library/sections/{key}/refresh",
+                                      params={"path": p}, headers=headers)
+                _raise_for(rr, "Plex")
+                calls += 1
+        if missing and not by_section:
             raise PostError(f"No Plex library holds {missing[0]}; check the path mapping.")
-        return f"asked Plex to rescan {done} folder{'s' if done != 1 else ''}"
-    body = {"Updates": [{"Path": p, "UpdateType": "Created"} for p in paths]}
-    r = await client.post(f"{_base(kind, url)}/Library/Media/Updated", json=body,
-                          headers=_jf_headers(kind, token))
-    _raise_for(r, SERVER_NAMES[kind])
-    return f"asked {SERVER_NAMES[kind]} to rescan {len(paths)} folder{'s' if len(paths) != 1 else ''}"
+        msg = f"asked Plex to rescan {many} ({calls} refresh{'es' if calls != 1 else ''}"
+        msg += f", {whole} of them whole libraries)" if whole else ")"
+        if missing:
+            msg += f"; {len(missing)} folder{'s are' if len(missing) != 1 else ' is'} in no Plex library, e.g. {missing[0]}"
+        return msg
+    for i in range(0, n, MAX_PATHS_PER_POST):
+        body = {"Updates": [{"Path": p, "UpdateType": "Created"} for p in paths[i:i + MAX_PATHS_PER_POST]]}
+        r = await client.post(f"{_base(kind, url)}/Library/Media/Updated", json=body,
+                              headers=_jf_headers(kind, token))
+        _raise_for(r, SERVER_NAMES[kind])
+    return f"asked {SERVER_NAMES[kind]} to rescan {many}"
 
 
 async def test_server(client: httpx.AsyncClient, kind: str, cfg: dict) -> str:
@@ -240,11 +289,18 @@ async def test_server(client: httpx.AsyncClient, kind: str, cfg: dict) -> str:
         r = await client.get(f"{cfg['url']}/library/sections",
                              headers={"X-Plex-Token": cfg["token"], "Accept": "application/json"})
         _raise_for(r, "Plex")
-        n = len(((r.json().get("MediaContainer") or {}).get("Directory") or []))
+        n = len(((_json(r, "Plex").get("MediaContainer") or {}).get("Directory") or []))
         return f"Plex answered; it has {n} librar{'ies' if n != 1 else 'y'}."
     r = await client.get(f"{_base(kind, cfg['url'])}/System/Info", headers=_jf_headers(kind, cfg["token"]))
     _raise_for(r, SERVER_NAMES[kind])
-    return f"{SERVER_NAMES[kind]} answered ({r.json().get('ServerName') or 'server'})."
+    return f"{SERVER_NAMES[kind]} answered ({_json(r, SERVER_NAMES[kind]).get('ServerName') or 'server'})."
+
+
+def failure_words(exc: BaseException, name: str) -> str:
+    """Any failure of a call to a media server or the webhook, in plain words."""
+    if isinstance(exc, PostError):
+        return str(exc)
+    return f"{name} could not be reached at that address."
 
 
 def _raise_for(r: httpx.Response, name: str) -> None:
@@ -326,39 +382,47 @@ class Notifier:
         return out
 
     async def flush(self) -> dict:
+        """Send one batch. Each server and the webhook is tried on its own: one failure is
+        recorded in its status and never stops the others, and this never raises."""
         batch = self._take()
         if not batch:
             return {}
-        s, w = await asyncio.to_thread(self._load)
         result: dict[str, Any] = {}
-        async with client(self._transport) as http:
-            applied = batch.get("applied") or []
-            folders = sorted({str(PurePosixPath(it["dst"]).parent) for it in applied if it.get("dst")})
-            if folders:
-                for kind, cfg in s.items():
-                    if not cfg["enabled"]:
-                        continue
-                    try:
-                        msg = await refresh_server(http, kind, cfg, folders)
-                        self.status[kind] = {"ok": True, "message": msg, "at": time.time()}
-                    except (PostError, httpx.HTTPError, ValueError) as exc:
-                        msg = str(exc) if isinstance(exc, PostError) else f"{SERVER_NAMES[kind]} could not be reached."
-                        self.status[kind] = {"ok": False, "message": msg, "at": time.time()}
-                        log.warning("media-server refresh (%s) failed: %s", kind, msg)
-                    result[kind] = self.status[kind]
-            if w["enabled"] and w["url"]:
-                for event, items in batch.items():
-                    if event not in w["events"]:
-                        continue
-                    try:
-                        await send_webhook(http, w["url"], event, items)
-                        self.status["webhook"] = {"ok": True, "message": f"sent {event} ({len(items)})",
-                                                  "at": time.time()}
-                    except (PostError, httpx.HTTPError) as exc:
-                        msg = str(exc) if isinstance(exc, PostError) else "The webhook could not be reached."
-                        self.status["webhook"] = {"ok": False, "message": msg, "at": time.time()}
-                        log.warning("webhook (%s) failed: %s", event, msg)
-                    result.setdefault("webhook", []).append(event)
+        try:
+            s, w = await asyncio.to_thread(self._load)
+        except Exception:  # noqa: BLE001 - settings unreadable: nothing can be sent
+            log.exception("media-server / webhook settings could not be read")
+            return {}
+
+        def note(key: str, ok: bool, msg: str) -> None:
+            self.status[key] = {"ok": ok, "message": msg, "at": time.time()}
+            result[key] = self.status[key]
+            if not ok:
+                log.warning("%s: %s", key, msg)
+
+        try:
+            async with client(self._transport) as http:
+                applied = batch.get("applied") or []
+                folders = sorted({str(PurePosixPath(it["dst"]).parent) for it in applied if it.get("dst")})
+                if folders:
+                    for kind, cfg in s.items():
+                        if not cfg.get("enabled"):
+                            continue
+                        try:
+                            note(kind, True, await refresh_server(http, kind, cfg, folders))
+                        except Exception as exc:  # noqa: BLE001 - one server never stops the rest
+                            note(kind, False, failure_words(exc, SERVER_NAMES[kind]))
+                if w.get("enabled") and w.get("url"):
+                    for event, items in batch.items():
+                        if event not in w.get("events", EVENTS):
+                            continue
+                        try:
+                            await send_webhook(http, w["url"], event, items)
+                            note("webhook", True, f"sent {event} ({len(items)})")
+                        except Exception as exc:  # noqa: BLE001
+                            note("webhook", False, failure_words(exc, "The webhook"))
+        except Exception:  # noqa: BLE001 - e.g. the client itself could not be made
+            log.exception("sending media-server refresh / webhook failed")
         return result
 
     def _load(self) -> tuple[dict, dict]:

@@ -5,8 +5,10 @@ of which must hold:
 
 - ``anime``: true / false (is the file anime),
 - ``kids``: the title's certification is kids-rated (US: G, PG, TV-Y, TV-Y7, TV-G),
-- ``uhd``: resolution is 2160p or more (ffprobe height first, else the name),
-- ``audio_in`` / ``audio_not_in``: the primary audio language (first audio track, ISO 639-3),
+- ``uhd``: resolution class is 2160p or more, from ffprobe width and height (3840-wide
+  cropped films count), else from the name,
+- ``audio_in`` / ``audio_not_in``: the primary audio language = the first audio track's tag
+  (ISO 639-3); unknown when that track is untagged, whatever later tracks say,
 - ``collection``: the movie belongs to a collection.
 
 Unknown facts never match: a file whose audio is untagged matches neither ``audio_in``
@@ -24,7 +26,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.models import LibraryRoot
+from mediamaster.models import LibraryRoot, WatchRule
 from mediamaster.organize import libraries
 from mediamaster.organize.language import normalize
 from mediamaster.settings_store import get_setting, set_setting
@@ -71,8 +73,10 @@ def validate(db: Session, raw: list[dict]) -> list[dict]:
     """Clean a list of rules from the API. Destination folders must be valid, must not be a
     main folder, and must not sit inside (or contain) another folder you picked."""
     main = {r.category: r.path for r in libraries.roots(db) if is_main(db, r)}
+    # Watched folders (New files and any other watch rule that is not a library's own scan).
+    watched = list(db.scalars(select(WatchRule.path).where(WatchRule.library_id.is_(None))))
     out: list[dict] = []
-    seen_paths: dict[str, str] = {}
+    seen_paths: dict[str, tuple[str, str]] = {}  # path → (category, first rule's name)
     for i, r in enumerate(raw, start=1):
         name = str(r.get("name") or "").strip() or f"Rule {i}"
         cat = r.get("category")
@@ -91,9 +95,20 @@ def validate(db: Session, raw: list[dict]) -> list[dict]:
             if a.is_relative_to(b) or b.is_relative_to(a):
                 raise RuleError(f"{name}: the folder must not be inside your {libraries.LABELS[key]} "
                                 "folder (or contain it), or tidying would move files back and forth.")
-        if path in seen_paths and seen_paths[path] != cat:
+        for w in watched:
+            a, b = Path(path), Path(w)
+            if a == b or a.is_relative_to(b) or b.is_relative_to(a):
+                raise RuleError(f"{name}: the folder must not be inside a watched folder ({w}) or "
+                                "contain one; files would be sorted into the folder mediaMaster "
+                                "is watching for new files.")
+        for other, other_name in ((p, n) for p, (_c, n) in seen_paths.items()):
+            a, b = Path(path), Path(other)
+            if a != b and (a.is_relative_to(b) or b.is_relative_to(a)):
+                raise RuleError(f"{name}: the folder must not be inside the folder of "
+                                f"\"{other_name}\" (or contain it); give each rule its own folder.")
+        if path in seen_paths and seen_paths[path][0] != cat:
             raise RuleError(f"{name}: one folder can hold only one category.")
-        seen_paths[path] = cat
+        seen_paths.setdefault(path, (cat, name))
         rule = {
             "id": str(r.get("id") or uuid.uuid4().hex[:8]), "name": name[:60],
             "enabled": bool(r.get("enabled", True)), "category": cat, "path": path,
@@ -132,23 +147,24 @@ def save(db: Session, rules: list[dict]) -> None:
 
 
 def facts_for(ident, parsed, media: dict, langs: dict | None) -> dict:
-    height = media.get("height") if media and "error" not in media else None
-    res = getattr(parsed, "resolution", None) or (media or {}).get("resolution")
+    from mediamaster.media import resolution_label
+
+    ok = bool(media) and "error" not in media
+    label = resolution_label(media.get("width"), media.get("height")) if ok else None
+    res = label or getattr(parsed, "resolution", None)
     uhd: bool | None
-    if height:
-        uhd = height >= 2160 * 0.9
-    elif res:
+    if res:
         m = re.match(r"(\d+)", str(res).lower().replace("4k", "2160"))
         uhd = bool(m) and int(m.group(1)) >= 2160
     else:
         uhd = None
-    audio = (langs or {}).get("audio") or []
     return {
         "anime": ident.category == "anime" if ident is not None else None,
         "certification": getattr(ident, "certification", None),
         "collection": getattr(ident, "collection", None),
         "uhd": uhd,
-        "audio": audio[0] if audio else None,
+        # The first audio track only; unknown when it has no tag (never a later track).
+        "audio": (langs or {}).get("primary"),
     }
 
 

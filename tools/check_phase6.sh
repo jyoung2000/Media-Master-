@@ -55,7 +55,7 @@ if [ $rc -ne 0 ]; then tail -n 20 "$WORK/uv.log"; summary; fi
 [ -n "${CHECK6_UI_ONLY:-}" ] && goto_ui=1 || goto_ui=0
 if [ $goto_ui -eq 0 ]; then
 # ---- 1. Phase 6 tests (SPEC §6.3, §7, §4.7, §3.1 retention) --------------------------------
-offline_pytest 90 tests/test_phase6.py -rA >"$WORK/p6.log" 2>&1
+offline_pytest 90 tests/test_phase6.py tests/test_phase6_review.py -rA >"$WORK/p6.log" 2>&1
 rc=$?
 if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "Phase 6 tests (TIMED OUT)"; fi
 t "$WORK/p6.log" "test_language_codes_normalize|test_external_subtitle_language|test_untagged_tracks|test_language_tokens_render"
@@ -72,6 +72,16 @@ t "$WORK/p6.log" "test_media_server_refresh_and_webhook_are_called|test_refresh_
 check "media-server refresh mocked and asserted (local fake HTTP server, not live-verified): Plex section refresh with the mapped path, Jellyfin and Emby Library/Media/Updated, one call per batch, refused token in plain words" $?
 t "$WORK/p6.log" "test_media_server_refresh_and_webhook_are_called|test_settings_cards_endpoints_need_login"
 check "webhook (SPEC §4.7): applied and needs_review events posted as JSON; address and tokens never echoed; settings need login" $?
+t "$WORK/p6.log" "test_untagged_first_audio|test_rows_probed_before|test_old_cached_summary"
+check "review 1: primary audio is the first audio track only; untagged / und first track or an old cached summary → no language condition matches (old rows are probed again)" $?
+t "$WORK/p6.log" "test_resolution_label_uses_width|test_cropped_4k_routes"
+check "review 2: cropped 4K (3840x1600, 4096x1716) is 2160p by width, probed or not; 1920x800 is 1080p" $?
+t "$WORK/p6.log" "test_jellyfin_and_emby_get_every_folder|test_plex_collapses_many_folders"
+check "review 3: refresh never drops a folder (120 folders: Jellyfin / Emby get all in chunks, Plex collapses to parents or the whole library; the message says so)" $?
+t "$WORK/p6.log" "test_unusable_address_is_refused|test_test_button_answers_in_words|test_one_failing_server_never_stops|test_media_servers_body_is_validated"
+check "review 4 + 5: unusable addresses refused on save, Test always answers in words, one failing server never stops the others or the webhook, typed body (400 / 422)" $?
+t "$WORK/p6.log" "test_routing_folder_inside_a_watched_folder"
+check "review 6: routing folders inside / containing a watched folder or another rule's folder are refused" $?
 t "$WORK/p6.log" "test_maintenance_prunes_old_rows"
 check "nightly maintenance (SPEC §3.1): journal and audit > 180 days, jobs > 14 days pruned; one sleeping timer" $?
 if [ $rc -ne 0 ]; then grep -E '^(FAILED|ERROR|E  )' "$WORK/p6.log" | head -n 12; fi

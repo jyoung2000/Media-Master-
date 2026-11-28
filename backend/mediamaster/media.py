@@ -75,6 +75,21 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
                           check=False)
 
 
+# (label height, the width of that class): a 2.39:1 film cropped to 3840x1600 is still 2160p.
+_RES_CLASSES = ((2160, 3840), (1440, 2560), (1080, 1920), (720, 1280), (576, 1024), (480, 640))
+
+
+def resolution_label(width: int | None, height: int | None) -> str | None:
+    """Resolution class from width and height (10 % tolerance on either)."""
+    w, h = int(width or 0), int(height or 0)
+    if not w and not h:
+        return None
+    for label, cls_w in _RES_CLASSES:
+        if h >= label * 0.9 or w >= cls_w * 0.9:
+            return f"{label}p"
+    return f"{h}p" if h else None
+
+
 def summarize(data: dict) -> dict:
     fmt = data.get("format") or {}
     streams = data.get("streams") or []
@@ -92,9 +107,7 @@ def summarize(data: dict) -> dict:
     except ValueError:
         duration = None
     height = (v or {}).get("height")
-    res = None
-    if height:
-        res = next((f"{r}p" for r in (2160, 1440, 1080, 720, 576, 480) if height >= r * 0.9), f"{height}p")
+    res = resolution_label((v or {}).get("width"), height)
     container = (fmt.get("format_name") or "").split(",")[0]
     return {
         "duration": duration,
@@ -104,6 +117,9 @@ def summarize(data: dict) -> dict:
         "audio_codecs": [a.get("codec_name") for a in audio],
         "channels": (audio[0].get("channels") if audio else None),
         "audio_langs": [x for x in (lang(a) for a in audio) if x],
+        # The primary audio language is the FIRST audio track's own tag; None when that
+        # track is untagged or "und", whatever later tracks say (SPEC §7: never guessed).
+        "audio_primary": lang(audio[0]) if audio else None,
         "sub_langs": [x for x in (lang(s) for s in subs) if x],
         # SPEC §7: untagged / "und" tracks are flagged in the UI, never guessed.
         "audio_untagged": sum(1 for a in audio if lang(a) is None),

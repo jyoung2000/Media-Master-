@@ -442,6 +442,31 @@ async function main() {
     return [miss.length === 0 && advOk, miss.length ? `missing ${miss.join(", ")}` : heads.join(", ")];
   });
 
+  await check("4.6", "Settings at 1280 px: every one-line input, select and button is 44 – 60 px high (Routing rule, Media servers, Webhook included)", async () => {
+    await page.goto(`${BASE}/settings`);
+    await page.waitForSelector("#h-routing");
+    await page.getByRole("button", { name: "Add a rule" }).click();
+    await page.waitForSelector(".mm-rule");
+    const browse = page.locator(".mm-rule").first().getByRole("button", { name: "Browse" });
+    if (await browse.count()) { await browse.click(); await page.waitForSelector(".mm-rule .picker"); }
+    const bad = await page.evaluate(() => {
+      const out = [];
+      const sel = 'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, button';
+      for (const el of document.querySelectorAll(`.mm-card ${sel}, .settings-save ${sel}`)) {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height || el.closest("details:not([open])")) continue;
+        if (r.height < 44 || r.height > 60) {
+          const name = el.getAttribute("aria-label") || el.innerText || el.id || el.getAttribute("placeholder") || el.tagName;
+          out.push(`${el.tagName.toLowerCase()} "${String(name).trim().slice(0, 24)}" ${Math.round(r.width)}x${Math.round(r.height)}`);
+        }
+      }
+      return out;
+    });
+    const n = await page.locator(`.mm-card input:not([type="checkbox"]), .mm-card select, .mm-card button`).count();
+    await page.goto(`${BASE}/settings`);  // drop the unsaved rule
+    return [bad.length === 0, bad.length ? bad.slice(0, 4).join("; ") : `${n} controls checked`];
+  });
+
   // ---------------- §5 rules for every screen ----------------
   await check("5.1", "lists are virtualized and paginated on the server", async () => {
     requests.length = 0;

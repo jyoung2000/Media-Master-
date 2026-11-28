@@ -138,7 +138,7 @@ printf 'SKIP  image size: deferred (no Docker)\n'
 kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
 
 # Its own time limit: a hang becomes a FAIL line instead of stalling the check.
-timeout -s INT -k 10 400 "$ROOT/.venv/bin/pytest" -p no:cacheprovider --ignore=tests/test_phase6.py >"$WORK/pytest.log" 2>&1
+timeout -s INT -k 10 400 "$ROOT/.venv/bin/pytest" -p no:cacheprovider --ignore=tests/test_phase6.py --ignore=tests/test_phase6_review.py >"$WORK/pytest.log" 2>&1
 rc=$?
 result="$(grep -Eo '[0-9]+ (passed|failed|error)[^=]*' "$WORK/pytest.log" | tail -n1)"
 check "pytest: $result" $rc

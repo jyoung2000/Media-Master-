@@ -78,9 +78,13 @@ def ensure_media(db: Session, m: MediaFile) -> dict:
         return json.loads(m.media_info) if m.media_info else {}
     key = media_mod.probe_key(st)
     if m.media_info and m.probe_key == key:
-        return json.loads(m.media_info)
+        cached = json.loads(m.media_info)
+        # Summaries cached before the Phase 6 review fix lack the first-track language:
+        # probe once more instead of guessing from later tracks.
+        if "audio_primary" in cached or "error" in cached:
+            return cached
     if not libraries.is_allowed(Path(m.path), libraries.allowed_roots(db)):
-        return {}
+        return json.loads(m.media_info) if m.media_info else {}
     info = media_mod.probe_sync(m.path)
     if "ffprobe is not installed" not in str(info.get("error")):
         m.media_info, m.probe_key = json.dumps(info), key

@@ -98,7 +98,8 @@ def _facts(**kw):
                             certification=kw.get("cert"), collection=kw.get("collection"))
     parsed = SimpleNamespace(resolution=kw.get("res"))
     media = {"height": kw["height"]} if "height" in kw else {}
-    return facts_for(ident, parsed, media, {"audio": kw.get("audio", [])})
+    audio = kw.get("audio", [])
+    return facts_for(ident, parsed, media, {"audio": audio, "primary": audio[0] if audio else None})
 
 
 def _rule(**kw):

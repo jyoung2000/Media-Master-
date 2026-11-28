@@ -100,7 +100,8 @@ def file_languages(db: Session, m: MediaFile, media: dict | None = None) -> dict
     """Audio and subtitle languages of one video, from ffprobe plus external subtitles.
 
     Returns {"audio": [...], "subs": [...], "audio_untagged": n, "sub_untagged": n,
-    "probed": bool}. "audio"[0] is the primary audio language (first audio stream).
+    "probed": bool, "primary": ...}. "primary" is the first audio track's language, or None
+    when that track has no tag (later tracks never stand in for it).
     """
     if media is None:
         media = json.loads(m.media_info) if m.media_info else {}
@@ -120,6 +121,8 @@ def file_languages(db: Session, m: MediaFile, media: dict | None = None) -> dict
             sub_untagged += 1
         elif code not in subs:
             subs.append(code)
-    return {"audio": audio, "subs": subs,
+    # Summaries cached before the review fix have no "audio_primary": unknown, not guessed.
+    primary = normalize(media.get("audio_primary")) if probed else None
+    return {"audio": audio, "subs": subs, "primary": primary,
             "audio_untagged": int(media.get("audio_untagged") or 0),
             "sub_untagged": sub_untagged, "probed": probed}

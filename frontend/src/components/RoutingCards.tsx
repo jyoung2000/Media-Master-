@@ -11,6 +11,7 @@ import {
   type WebhookView,
 } from "../lib/api";
 import { useCard, type CardReg } from "../lib/saveRegistry";
+import { FolderPicker } from "./FoldersCard";
 
 /** Phase 6 Settings cards in the UI_SPEC §4 card style: Routing (SPEC §6.3), Media servers
  * and Webhook (SPEC §4.7). All three save with the page's one "Save changes". */
@@ -45,6 +46,7 @@ export function RoutingCard({ reg }: { reg?: CardReg }) {
   const { data } = useQuery({ queryKey: keys.routing, queryFn: () => api<RoutingView>("/routing-rules") });
   const [edited, setRules] = useState<RoutingRule[] | null>(null);
   const [langDraft, setLangDraft] = useState<Record<string, string>>({});
+  const [picking, setPicking] = useState<number | null>(null);
   const rules = edited ?? data?.rules ?? null;
   const dirty = !!edited && JSON.stringify(edited) !== JSON.stringify(data?.rules ?? []);
   useCard(reg, "routing", dirty, async () => {
@@ -95,38 +97,38 @@ export function RoutingCard({ reg }: { reg?: CardReg }) {
                     <button type="button" className="mm-btn" aria-label={`Move rule ${i + 1} down`} disabled={i === rules.length - 1} onClick={() => move(i, 1)}>↓</button>
                     <Switch on={r.enabled} label={`Rule ${i + 1} on or off`} onFlip={() => change(i, { enabled: !r.enabled })} />
                   </div>
-                  <div className="mm-rule-grid">
-                    <label className="mm-inline-field">
-                      <span>Files from</span>
-                      <select className="mm-select" value={r.category}
-                        onChange={(e) => change(i, { category: e.target.value as RoutingRule["category"] })}>
-                        {(data?.categories ?? []).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-                      </select>
-                    </label>
-                    <label className="mm-check"><input type="checkbox" checked={r.uhd} onChange={(e) => change(i, { uhd: e.target.checked })} /> 4K (2160p or more)</label>
-                    <label className="mm-check"><input type="checkbox" checked={r.kids} onChange={(e) => change(i, { kids: e.target.checked })} /> Rated for kids ({(data?.kids_ratings ?? []).join(", ")})</label>
-                    <label className="mm-check"><input type="checkbox" checked={r.collection} onChange={(e) => change(i, { collection: e.target.checked })} /> Part of a film collection</label>
-                    <label className="mm-inline-field">
-                      <span>Is anime</span>
-                      <select className="mm-select" value={r.anime === null ? "any" : r.anime ? "yes" : "no"}
-                        onChange={(e) => change(i, { anime: e.target.value === "any" ? null : e.target.value === "yes" })}>
-                        <option value="any">Does not matter</option><option value="yes">Yes</option><option value="no">No</option>
-                      </select>
-                    </label>
-                    <label className="mm-inline-field">
-                      <span>Main audio is</span>
-                      <input type="text" value={draft("audio_in")} placeholder="e.g. fra, deu" spellCheck={false}
-                        onChange={(e) => setDraft("audio_in", e.target.value)} />
-                    </label>
-                    <label className="mm-inline-field">
-                      <span>Main audio is not</span>
-                      <input type="text" value={draft("audio_not_in")} placeholder="e.g. eng" spellCheck={false}
-                        onChange={(e) => setDraft("audio_not_in", e.target.value)} />
-                    </label>
+                  {/* One condition per row: the label on the left, its control on the right
+                      (a single column at phone width). */}
+                  <div className="mm-cond">
+                    <label htmlFor={`${id}-cat`}>Files from</label>
+                    <select id={`${id}-cat`} className="mm-select" value={r.category}
+                      onChange={(e) => change(i, { category: e.target.value as RoutingRule["category"] })}>
+                      {(data?.categories ?? []).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                    </select>
+                    <label htmlFor={`${id}-anime`}>Is anime</label>
+                    <select id={`${id}-anime`} className="mm-select" value={r.anime === null ? "any" : r.anime ? "yes" : "no"}
+                      onChange={(e) => change(i, { anime: e.target.value === "any" ? null : e.target.value === "yes" })}>
+                      <option value="any">Does not matter</option><option value="yes">Yes</option><option value="no">No</option>
+                    </select>
+                    <span className="mm-cond-label" id={`${id}-uhd-l`}>4K</span>
+                    <label className="mm-check"><input type="checkbox" aria-labelledby={`${id}-uhd-l ${id}-uhd-t`} checked={r.uhd}
+                      onChange={(e) => change(i, { uhd: e.target.checked })} /> <span id={`${id}-uhd-t`}>Only 2160p or more</span></label>
+                    <span className="mm-cond-label" id={`${id}-kids-l`}>Rated for kids</span>
+                    <label className="mm-check"><input type="checkbox" aria-labelledby={`${id}-kids-l ${id}-kids-t`} checked={r.kids}
+                      onChange={(e) => change(i, { kids: e.target.checked })} /> <span id={`${id}-kids-t`}>Only {(data?.kids_ratings ?? []).join(", ")}</span></label>
+                    <span className="mm-cond-label" id={`${id}-col-l`}>Film collection</span>
+                    <label className="mm-check"><input type="checkbox" aria-labelledby={`${id}-col-l ${id}-col-t`} checked={r.collection}
+                      onChange={(e) => change(i, { collection: e.target.checked })} /> <span id={`${id}-col-t`}>Only films that are part of a collection</span></label>
+                    <label htmlFor={`${id}-ain`}>Main audio is</label>
+                    <input id={`${id}-ain`} type="text" value={draft("audio_in")} placeholder="e.g. fra, deu" spellCheck={false}
+                      onChange={(e) => setDraft("audio_in", e.target.value)} />
+                    <label htmlFor={`${id}-anot`}>Main audio is not</label>
+                    <input id={`${id}-anot`} type="text" value={draft("audio_not_in")} placeholder="e.g. eng" spellCheck={false}
+                      onChange={(e) => setDraft("audio_not_in", e.target.value)} />
                   </div>
                   <p className="mm-help">
-                    Main audio is the first audio track's language tag, as the file says (eng, fra, jpn …). Files whose
-                    audio has no tag never match a language condition.
+                    Main audio is the first audio track's language tag, as the file says (eng, fra, jpn …). When the
+                    first audio track has no tag, the file matches no language condition, whatever later tracks say.
                   </p>
                   <div className="mm-key">
                     <label htmlFor={`${id}-path`} className="mm-label">Goes to folder</label>
@@ -134,8 +136,15 @@ export function RoutingCard({ reg }: { reg?: CardReg }) {
                     <div className="mm-key-row">
                       <input id={`${id}-path`} type="text" value={r.path} placeholder="/data/Movies 4K" spellCheck={false}
                         onChange={(e) => change(i, { path: e.target.value })} />
+                      <button type="button" className="mm-btn" aria-expanded={picking === i}
+                        onClick={() => setPicking(picking === i ? null : i)}>Browse</button>
                       <button type="button" className="mm-btn" onClick={() => setRules(rules.filter((_, j) => j !== i))}>Delete rule</button>
                     </div>
+                    {picking === i && (
+                      <FolderPicker start={r.path || null} label={`folder for ${r.name || `rule ${i + 1}`}`}
+                        onPick={(p) => { change(i, { path: p }); setPicking(null); }}
+                        onCancel={() => setPicking(null)} />
+                    )}
                   </div>
                 </li>
               );
@@ -210,8 +219,10 @@ export function MediaServersCard({ reg }: { reg?: CardReg }) {
             </div>
             <label htmlFor={`${id}-url`} className="mm-label">Address</label>
             <div className="mm-help">For example http://192.168.1.10:{s.kind === "plex" ? "32400" : "8096"}</div>
-            <input id={`${id}-url`} type="text" value={d.url} spellCheck={false} placeholder="http://"
-              onChange={(e) => set({ url: e.target.value })} />
+            <div className="mm-key-row">
+              <input id={`${id}-url`} type="text" value={d.url} spellCheck={false} placeholder="http://"
+                onChange={(e) => set({ url: e.target.value })} />
+            </div>
             <label htmlFor={`${id}-token`} className="mm-label">{s.kind === "plex" ? "Plex token" : "API key"}</label>
             <div className="mm-help">
               {s.kind === "plex" ? "Your X-Plex-Token. It stays on this server and is never shown again."

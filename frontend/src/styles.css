@@ -283,6 +283,12 @@ button:disabled { opacity: 0.5; cursor: default; }
 .mm-rule { border: 1px solid var(--row-line); border-radius: 10px; padding: 12px; display: grid; gap: 8px; min-width: 0; }
 .mm-rule-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mm-rule-head input[type="text"] { flex: 1 1 160px; min-width: 0; }
-.mm-rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 16px; }
-.mm-rule-grid input[type="text"] { min-width: 0; flex: 1 1 120px; }
+.mm-cond { display: grid; grid-template-columns: 170px minmax(0, 1fr); align-items: center; gap: 4px 12px; }
+.mm-cond > label:not(.mm-check), .mm-cond-label { font-weight: 600; }
+.mm-cond > .mm-select, .mm-cond > input[type="text"] { width: 100%; max-width: 420px; }
+.mm-cond .mm-check { align-items: center; }
+.mm-cond .mm-check input { margin-top: 0; }
+@media (max-width: 600px) { .mm-cond { grid-template-columns: 1fr; } .mm-cond > label:not(.mm-check), .mm-cond-label { margin-top: 8px; } }
+/* A text box that is a direct child of a column card row must never stretch tall. */
+.mm-key > input:not([type="checkbox"]), .mm-cond > input { flex: 0 0 auto; }
 .lang-flag { color: var(--mm-muted); }
