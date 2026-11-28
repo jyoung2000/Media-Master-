@@ -1,0 +1,21 @@
+# secrets
+.env
+.env.*
+!.env.example
+# dev data (never commit media or config)
+devconfig/
+testdata/
+# dependencies
+node_modules/
+.venv/
+# build output
+frontend/dist/
+dist/
+build/
+*.egg-info/
+*.tsbuildinfo
+# caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/

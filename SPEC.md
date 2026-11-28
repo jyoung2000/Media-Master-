@@ -1,0 +1,648 @@
+# mediaMaster — build spec
+
+Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.4, written 2026-11-28. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9).
+
+A self-hosted media organizer that combines the behavior of MediaMarshal and CineSync in one new program, and adds three things neither has: selectable metadata sources per category, real anime database support, and duplicate detection with reviewed deletion.
+
+**Locked decisions**
+
+| Decision | Choice |
+| --- | --- |
+| Approach | New app. FastAPI backend, React + Vite frontend, one Docker image. |
+| Sources | User picks and orders sources separately for Movies, TV and Anime. |
+| Duplicates | Review, then delete. A scan never deletes anything. |
+| Folders | The user picks a Movies, a TV and an Anime folder (§4.9). |
+| Layout | Series folder → Season folders, with season data taken from the source (§4.9). |
+| Code reuse | Clean-room. Behavior is borrowed, code is not (see §2). |
+
+**Quality bar (binding on every phase)**
+
+| Requirement | Specified in | Proven by (§14) |
+| --- | --- | --- |
+| No source is pushed past its limit | §5.7 | budget tests |
+| Hundreds of episodes and seasons per show | §4.4, §5.7 | scale fixture: 1,000 episodes in 20 seasons |
+| Small footprint, no bloat | §3.1 | footprint check |
+| Sorted versus left to sort is always visible | §11 | UI acceptance checklist |
+| High accuracy; when unsure, ask | §4.8 | accuracy corpus gates |
+| Right series folder, right season, nothing misplaced | §4.9 | messy-library fixture |
+
+---
+
+## 1. Scope
+
+**Does:** watches staging folders, identifies movies / TV episodes / anime, files them into library folders by naming template, reads audio and subtitle languages, finds duplicates, deletes duplicates after approval.
+
+**Does not (v1):** download, play, transcode, strip tracks, handle BDMV / VIDEO_TS disc folders, music, sports, multiple user roles.
+
+---
+
+## 2. Provenance
+
+Both projects were inspected on 2026-11-28 (shallow clones of `media-marshal/media-marshal` and `sureshfizzy/CineSync`).
+
+| Capability | Borrowed from | In mediamaster |
+| --- | --- | --- |
+| Watch rules, guessit filename parsing, low-confidence review queue | MediaMarshal | §4.1 – §4.4 |
+| Move / copy / hard link / symlink, path templates, sidecars travel with the video | MediaMarshal | §4.5 – §4.7, §6 |
+| Real-time monitoring plus full scans | CineSync | §4.1 |
+| Separate roots for anime, kids, 4K; collections; skip extras | CineSync | §6.3 |
+| MediaInfo-style naming tags, provider ID tags in folder names | CineSync | §6.1 |
+| Media-server refresh, UI login | CineSync | §4.7, §3 |
+| Per-category source selection | neither (both are TMDB-first) | §5 |
+| Anime databases and ID mapping | neither (CineSync only applies AniDB-style absolute numbering to TMDB data) | §5.3 – §5.5 |
+| Library-wide duplicate detection and deletion | neither (CineSync only skips when the destination exists) | §8 |
+
+**Clean-room rule.** MediaMarshal is GPL-3.0, CineSync is MIT. Do not open, copy or paraphrase source from either repo while building. Reimplement behavior from this spec. That keeps the license of mediamaster your choice. `guessit` is used as a normal dependency (LGPL-3.0, verify at build).
+
+---
+
+## 3. Stack
+
+| Layer | Choice | Notes |
+| --- | --- | --- |
+| Backend | Python 3.12, FastAPI, pydantic-settings | async throughout |
+| Data | SQLite (WAL) via SQLAlchemy 2.x, Alembic migrations | lives in `/config` |
+| HTTP | httpx async, one shared wrapper (§5.2) | |
+| Watching | `watchfiles` + periodic rescan | events are best-effort; the rescan is the source of truth (network and FUSE mounts can drop events) |
+| Parsing | `guessit` + small in-house anime pre-parser | add `anitopy` only if the in-house parser fails the fixtures |
+| Media info | `ffprobe` JSON (ffmpeg in the image) | one subprocess per file, cached |
+| Jobs | in-process asyncio workers, SQLite `job` table | no Redis, no Celery |
+| Frontend | React + Vite + TypeScript, TanStack Query, React Router | built to static files, served by FastAPI |
+| Live updates | Server-Sent Events at `/api/v1/events` | |
+| Auth | one admin account, argon2 hash, HttpOnly session cookie; `X-Api-Key` for automation | created in first-run wizard |
+| Container | single image, non-root, `PUID` / `PGID` / `UMASK` | Unraid defaults 99 / 100 |
+
+**Volumes**
+
+- `/config` — database, provider cache, mapping datasets, logs, secret key.
+- `/data` — one mount that contains staging **and** libraries. Hard links and instant moves need source and destination on the same filesystem; on Unraid that also means the same disk or pool.
+
+**Port:** 8642 (configurable).
+
+### 3.1 Resource budget
+
+Targets, measured by the footprint check in §14. Missing one is a bug.
+
+| Measure | Target |
+| --- | --- |
+| Image size | ≤ 300 MB (ffprobe only, not full ffmpeg; multi-stage build; no Node at runtime) |
+| Processes | one Python process, one uvicorn worker; ffprobe as short-lived subprocesses |
+| RAM idle | ≤ 150 MB |
+| RAM during a 50,000-file scan | ≤ 400 MB |
+| CPU idle | near zero: no polling loops, no busy timers |
+| `/config` size | ≤ 500 MB with default retention |
+| Frontend first load | ≤ 300 KB gzipped JavaScript; routes code-split |
+
+Rules that keep it there:
+
+- **Do work once.** A file is parsed, probed and fingerprinted once, keyed on (device, inode, size, mtime). An unchanged file costs one `stat` on later scans.
+- **Read little.** Fingerprints read 2 MiB per file. Full hashes run only for fingerprint collisions. ffprobe reads headers and never decodes.
+- **Bounded concurrency.** Defaults: 2 ffprobe workers, 1 hashing worker, 4 file-operation workers. Probe and hash subprocesses run at low CPU and IO priority.
+- **Streamed and batched.** Directory walks are generators. Database writes are batched (500 rows per transaction). Mapping datasets are stream-parsed into SQLite and the downloaded file is then deleted.
+- **Bounded queues.** Discovery never creates one task per file; work is pulled in batches per series (§4.4).
+- **Library disks stay asleep.** Staging is watched continuously. Library roots are rescanned only on a schedule (default weekly, off-peak) or on demand, never as a side effect.
+- **No stored artwork by default.** Posters load from the source's image host on demand.
+- **Retention.** Provider cache: TTL plus a 200 MB cap, oldest evicted first. Journal and audit: 180 days. Finished jobs: 14 days. Logs: 10 MB × 5 files. One nightly maintenance task prunes and runs an incremental vacuum.
+- **Dependency budget.** No Redis, Celery, Postgres or server-side Node. Every added runtime dependency gets one line of justification in `docs/dependencies.md`.
+- **No telemetry.** The app calls only the sources the user enabled.
+
+---
+
+## 4. Pipeline
+
+Per-file state machine, persisted on every transition, resumable and idempotent:
+
+`discovered → parsed → classified → matched | needs_review → planned → applied | failed | skipped`
+
+### 4.1 Discover
+
+A **watch rule** has: path, category hint (`auto` / `movie` / `tv` / `anime`), recursive flag, target library, action mode, include extensions, ignore patterns (sample, trailer, extras, featurettes), minimum size, stability window (size unchanged for N seconds), rescan interval.
+
+Files are grouped into **release units**: a video plus sidecars sharing its stem, or a folder holding one release. Disc folders are marked `skipped` with a reason.
+
+### 4.2 Parse
+
+Run guessit on the filename and on the parent folder, then merge: the file wins for episode numbers, the folder wins for title and year when the filename is terse.
+
+Anime pre-parser extracts: leading `[Group]`, trailing `[CRC32]`, absolute episode number, version suffix (`v2`), batch ranges.
+
+Output `ParsedName`: title, year, season, episodes[], absolute_episode, episode_title, release_group, resolution, source, video_codec, audio_codec, hdr, edition, part, crc32, language hints.
+
+### 4.3 Classify
+
+First rule that fires wins:
+
+1. Watch-rule hint other than `auto`.
+2. Anime score ≥ threshold. Signals: leading group tag, CRC32 tag, absolute numbering without a season, title hit in the local anime title index (§5.5).
+3. Season or episode present → `tv`.
+4. Otherwise `movie`.
+
+Classification can be changed in the review queue.
+
+### 4.4 Identify
+
+Identification is done **per series, not per file**. Files are grouped into a series group by (category, normalized title, year, parent folder chain). The group is resolved once, then every file in it is placed against the cached episode list with no further network calls. A 1,000-episode show costs the same number of searches as a 12-episode one.
+
+For each group, run the category's ordered source list (§5.1). Primary first; fall through to the next source on no result, error, or low score. Accuracy rules are in §4.8.
+
+**Score (0–100):** title similarity against main, original and alternate titles (normalized, token-set ratio); year within ±1; type match; the claimed episode exists in that source's episode list; runtime within ±10% of ffprobe duration when known.
+
+**Thresholds (configurable):** score ≥ 85 and ≥ 10 points clear of the runner-up → auto-match. Anything else → review queue with the top 5 candidates.
+
+**Memoization:** the group's decision is stored and reused for files that arrive later, so a new episode of a known show needs no search.
+
+### 4.5 Plan
+
+Resolve identity → render destination from the template (§6) → collision check → `Plan{ops[], sidecars[]}`. Dry-run mode stops here and shows the plan.
+
+### 4.6 Apply
+
+- Modes: move, copy, hard link, symlink.
+- Same filesystem: atomic rename. Cross filesystem move: copy → verify size (optional hash) → delete source.
+- Hard link across devices: configurable fallback (`copy` or `fail`).
+- **Never overwrite.** If the destination exists, hand both files to the duplicate engine (§8) as a candidate pair.
+- Every operation is journaled. Undo reverses an operation while the files are unchanged.
+
+### 4.7 Post
+
+- Sidecars follow the video: subtitles (`.srt .ass .ssa .sub .idx .vtt`, language and `forced` / `sdh` suffixes preserved), `.nfo`, artwork, `.md5`.
+- Media-server refresh for the target path: Plex, Jellyfin, Emby.
+- Optional generic webhook on applied / needs_review / failed.
+
+### 4.8 Accuracy
+
+**Principle: a wrong sort is worse than a question.** Auto-apply only when the evidence is strong; everything else goes to "Needs you".
+
+**Evidence, strongest first**
+
+1. **Explicit IDs.** A provider ID in the file or folder name (`{tmdb-603}`, `[tvdbid-81189]`, `tt0133093`, `[anidb-69]`) or inside a sibling `.nfo`. Trusted outright; no search.
+2. **User rules.** Pins and corrections from earlier reviews (below).
+3. **Group consensus.** All files of a series group are judged together: the episode numbers present must exist in the candidate, the highest episode number must fit its episode count, and the group must not put two different files on one episode.
+4. **Technical fit.** ffprobe runtime within ±10% of the episode or movie runtime. A file near twice the runtime suggests a double episode.
+5. **Title and year.** Similarity against every known title of the candidate: main, original, alternates, and for anime the dataset's synonyms.
+
+**Title normalization** before comparing: case and diacritic folding, punctuation removal, `&` = `and`, roman numerals = digits, release tags stripped, article movement ("Office, The"), and season words for anime entries ("2nd Season", "Season 2", "II", "Part 2", "Cour 2").
+
+**Cases that must be handled explicitly**
+
+| Case | Rule |
+| --- | --- |
+| Same title, different year (remakes) | Year from file, then folder. No year and more than one candidate → review. |
+| Regional versions | A country tag in the name (`US`, `UK`, `JP`) selects the version. |
+| Specials and OVAs | Map to season 0 or to their own entry, per the primary source's scheme. Never squeeze into a regular season. |
+| Anime absolute numbers | Episode number above the entry's episode count → walk sequel entries (§5.5 relations and offsets) to find the right one. No clean landing → review. |
+| Multi-episode files | `E01-E02`, `E01E02`, `01-02` → one file, several episodes. |
+| Date-named episodes | `2026.11.27` → match on air date. |
+| Title-only episodes | No number → fuzzy match against the series' episode titles; accept only a single clear winner. |
+| Multi-part movies, editions | `cd1` / `part 2` are parts; "Director's Cut" is an edition, not a duplicate. |
+| Extras, samples, trailers | Never identified as the main feature. |
+
+**Gates before auto-apply.** A group auto-applies only if all hold: score and margin clear the §4.4 thresholds; every claimed episode exists; no collisions inside the group; category agrees with the candidate's type. If more than 5% of a group's files fail a gate, the whole group goes to review as one item.
+
+**Second opinion in the gray zone.** For scores from 70 to 84, resolve the same group on the next enabled source. If external IDs link both answers to one title, auto-apply. If they disagree, review. This spends calls only on uncertain groups.
+
+**Learning from corrections.** A review decision is stored as a `match_rule` (release title or folder → identity) and applied before any search from then on. Users can pin, edit and delete rules in Settings.
+
+**Proof.** A corpus of at least 500 real-world naming patterns (names only, no media) covering movies, TV, anime and junk. The test run reports two numbers and fails below either gate:
+
+- **Precision of auto-applied matches ≥ 99%.**
+- **Auto-match rate on well-named files ≥ 90%.**
+
+Names that carry no usable information cannot be identified by any tool; those land in review, which is the designed outcome.
+
+### 4.9 Folders, layout and tidy in place
+
+**Folders the user picks.** The wizard and Settings → Folders ask for:
+
+| Folder | Required | Notes |
+| --- | --- | --- |
+| Movies | yes | one to start; more can be added |
+| TV | yes | |
+| Anime | yes | |
+| Inbox | no | zero or more staging folders (watch rules, §4.1) |
+
+- Each is chosen with a **folder browser** (folders only, limited to the browse roots: `/data` in Docker, `MEDIAMASTER_BROWSE_ROOTS` otherwise). Typing a path also works.
+- Validation on save: exists, writable, not nested inside another chosen folder. Warn when two folders are on different filesystems (moves become copies and hard links are unavailable).
+- Per folder: **Organize in place** (default on for Movies, TV and Anime) and **Deletions allowed** (default off, §8.5).
+
+**Layout.** Templates (§6) control names; the nesting is fixed:
+
+```
+Movies/  Title (Year)/   Title (Year).ext
+TV/      Series (Year)/  Season 01/  Series - S01E01 - Episode Title.ext
+TV/      Series (Year)/  Specials/   Series - S00E01 - Episode Title.ext
+Anime/   Series (Year)/  Season 01/  Series - S01E01 - Episode Title.ext
+```
+
+- Every episode sits in a series folder, inside a season folder. Nothing is left loose in a series folder.
+- **Season data comes from the source's episode list, never from the old folder or file name alone.** A file sitting in "Season 2" that the source places in season 3 moves to `Season 03`. Where the name and the source disagree and the group gates (§4.8) do not settle it, the item goes to Needs you.
+- The series page (§11.4) shows, per season: episodes expected, present and missing.
+- **Anime uses the same Series → Season layout by default.** The entry is identified offline (local dataset), then converted to series, season and episode through the offline mapping (§5.5). The series folder name comes from the mapped series, fetched once and cached. An entry with no mapping is never guessed: it goes to Needs you with the option to keep it as its own series folder. The alternative setting "One folder per entry" follows the source's shape (§5.4).
+
+**Tidy in place.** A folder with Organize in place switched on is both source and destination. A scan compares where each item is with where it belongs and plans the difference:
+
+| Found | Planned action |
+| --- | --- |
+| Already in the right place with the right name | none; counted as Sorted |
+| Right folder, wrong name | rename |
+| Episode loose in the series folder or in the wrong season folder | move to the right `Season NN` |
+| Episode of another series inside this series folder | move to that series' folder (created if needed) |
+| Wrong category (a movie in TV, anime in TV, a series in Movies) | move to the right category folder |
+| Same movie or episode twice | hand both to the duplicate engine (§8); nothing is deleted without review |
+| Media that cannot be identified | stays where it is and appears in Needs you; an optional setting moves it to `_Unsorted/` in the same folder |
+| Samples, extras, leftover non-media files | stay with their video when they share its stem; otherwise listed under Leftovers, never auto-deleted |
+| Folders left empty by moves | removed (empty folders only) |
+
+All of it goes through the same plan → preview → apply → journal → undo path (§4.5, §4.6), and preview is on by default (§11.7).
+
+---
+
+## 5. Sources
+
+### 5.1 Selection model
+
+Settings → Sources shows three independent lists: **Movies**, **TV**, **Anime**. Each list is ordered (drag to reorder) and each entry has an enable toggle, credential fields and a Test button.
+
+- The **first enabled source is primary**. It decides the canonical title, the numbering scheme and the ID tag written into folder names.
+- The remaining enabled sources are fallbacks for matching and contribute extra external IDs.
+- **Anime layout is a separate setting** (§4.9). "Series with seasons" (default) converts entry-style matches to seasons through the offline mapping. "One folder per entry" follows the source's own shape.
+
+### 5.2 Provider interface
+
+```python
+class Provider(Protocol):
+    id: str                      # "tmdb", "anilist", ...
+    categories: set[Category]    # movie / tv / anime
+    scheme: NumberingScheme      # SEASONS or ENTRIES (§5.4)
+    requires: list[CredentialField]
+    attribution: Attribution     # text + link, shown in UI
+
+    async def search(self, title: str, year: int | None, kind: Kind) -> list[Candidate]: ...
+    async def details(self, ext_id: str) -> Details: ...
+    async def episodes(self, ext_id: str) -> list[EpisodeRef]: ...   # season, episode, absolute, title, air_date
+    async def external_ids(self, ext_id: str) -> dict[str, str]: ...
+```
+
+Every provider call goes through one HTTP wrapper that provides: per-provider token bucket, `429` / `Retry-After` backoff, SQLite response cache with TTL, circuit breaker (N consecutive failures → degraded for M minutes), identifying User-Agent, key redaction in logs.
+
+### 5.3 Source catalogue
+
+"Checked" means access terms were confirmed on 2026-11-28. Re-confirm each from official docs before writing its client (§16).
+
+| Source | Categories | Scheme | Access | mediamaster rate (§5.7) | Checked |
+| --- | --- | --- | --- | --- | --- |
+| TMDB | movie, tv, anime | seasons | Free key for non-commercial use, attribution required. Documented ceiling around 40 / s | 20 / s | yes |
+| TVDB v4 | tv, anime | seasons | Project key: free with attribution under $50k revenue, or user-supported key plus subscriber PIN. No published rate limit found | 5 / s | yes |
+| TVmaze | tv | seasons | No key. CC BY-SA 4.0, attribution required. Published limit: at least 20 per 10 s | 10 per 10 s | yes |
+| OMDb | movie | — | Key required | per key tier | **no** |
+| Local dataset | anime | entries | No API. anime-offline-database file in `/config` (§5.5) | none | yes |
+| AniList | anime | entries | No key for public data. GraphQL. Currently capped at 30 / min | 15 / min | yes |
+| AniDB | anime | entries | Registered HTTP client name + version. Lookup by ID only. About 1 per 2 s tolerated | 1 per 4 s, 200 / day | yes |
+| MyAnimeList via Jikan v4 | anime | entries | No key. Unofficial scraper API. Reported limit 3 / s and 60 / min | 1 / s and 30 / min | partly |
+| Kitsu | anime | entries | No key for reads. JSON:API with episodes and cross-source ID mappings. No published rate limit | 2 / s | partly |
+
+Notes that change the implementation:
+
+- **AniList.** Documented limit is 90 / min, but its docs flag a degraded state capped at 30 / min. Run at 15 and adapt from the `X-RateLimit-*` headers (§5.7).
+- **AniDB.** The HTTP API fetches an anime by ID; it has no search. Title search is done offline against the anime-titles dump, which may be downloaded at most once per day. Repeat downloads or request flooding get the client banned. Cache everything, never retry in a loop, keep host and port configurable.
+- **TVDB.** v4 keys are per project, not per user. Ship with no key; the user enters their own key and optional PIN.
+- **Jikan.** It scrapes MyAnimeList, so treat outages and `429` as normal.
+- **Local dataset.** Identifies anime with zero network calls, so it cannot be throttled or banned. It gives title, synonyms, type, episode count, season and year, and cross-IDs to AniList, MyAnimeList, AniDB and Kitsu. It has no episode titles: fetch those lazily by mapped ID from the next enabled online source, once per series, and cache them. An anime missing from the dataset falls through to the next source.
+- **Kitsu.** Entry-style, no key, serves episode titles. The limit is unpublished, so keep the limiter conservative and back off on `429`.
+- **Defaults on first run.** Movies: TMDB. TV: TMDB, then TVmaze. Anime: local dataset, then Kitsu, then TMDB. Everything else, including AniList, AniDB and Jikan, is off until the user enables it.
+
+### 5.4 Numbering schemes
+
+"Organize according to the selected source" means the library follows the primary source's shape.
+
+| Scheme | Used by | Shape |
+| --- | --- | --- |
+| `SEASONS` | TMDB, TVDB, TVmaze | one show, numbered seasons, `S01E05` |
+| `ENTRIES` | AniList, AniDB, MAL, Kitsu | each cour or season is its own entry with its own title; episodes run 1..N inside it |
+
+Anime is laid out as `SEASONS` by default, whatever the source's own scheme (§4.9). If the user switches the anime layout to "One folder per entry", show a one-time warning: Plex, Jellyfin and Emby default scanners expect `SEASONS`, so an anime-aware agent or plugin is needed on the media-server side.
+
+### 5.5 Anime ID mapping
+
+Local SQLite tables built from datasets **downloaded at runtime into `/config`**. Never commit them to the repo.
+
+| Dataset | Gives | Notes |
+| --- | --- | --- |
+| `manami-project/anime-offline-database` | Cross-references between MAL, AniDB, AniList, Kitsu; titles and synonyms | About 41,500 entries. Files are published as GitHub release assets. Current README states ODbL (older releases were AGPL-3.0). **The repo was archived read-only on 2026-07-04**, with week 27 of 2026 as the last listed update, so treat it as possibly frozen and confirm at build. |
+| `Anime-Lists/anime-lists` | AniDB ↔ TVDB / TMDB / IMDb, with per-season episode offsets | Needed to convert between `ENTRIES` and `SEASONS`. |
+| `Fribb/anime-lists` | Automatic merge of the two above as JSON | Simplest single download. Verify it carries the episode offsets; if not, also load Anime-Lists. |
+
+Rules:
+
+- Refresh weekly with a conditional GET; keep the previous copy if the refresh fails.
+- Build `anime_title_index` from titles and synonyms. Use it for classification (§4.3) and as the first candidate lookup, before any API call.
+- `translate(identity, episode, from_scheme, to_scheme)` returns a mapped episode or an explicit `Unmappable`. `Unmappable` goes to the review queue. Never guess an offset.
+
+### 5.6 Attribution and secrets
+
+- About page and footer list every enabled source with its required credit and link.
+- Credentials are encrypted at rest with a key file in `/config`, redacted in API responses and logs.
+
+### 5.7 Staying under every limit
+
+**Goal:** a source never has a reason to throttle mediamaster, at any library size. One scheduler enforces this; every request passes through it and no client may call the network directly.
+
+**What this guarantees and what it cannot.** Staying under published limits is guaranteed by construction. A source that changes its limits, or enforces unpublished ones, can still answer `429`. The scheduler then adapts on the first such response and does not repeat the burst.
+
+**Rules**
+
+1. **Half-rate ceiling.** Each source runs at no more than half its published limit (the "mediamaster rate" column in §5.3). Where no limit is published, start low.
+2. **One queue per source**, with a token bucket, a concurrency cap (default 2) and two lanes: interactive (review searches) ahead of background (scans).
+3. **Header-aware.** When a source reports remaining quota, stop sending while a 10% reserve remains and resume at the reset time.
+4. **On `429` or `Retry-After`:** pause that source's queue for the stated time, halve its rate, then raise it by 10% per clean minute up to the ceiling. Waiting work is parked, not retried in a loop.
+5. **Limiter state is persisted**, so a restart cannot produce a burst.
+6. **Hard caps for strict sources.** AniDB: 200 lookups per day and one titles-dump download per 24 hours, both tracked in the database.
+7. **Cache first.** Every response is stored. TTLs: search 7 days; ended series and their episode lists 90 days; airing series 24 hours; "not found" 24 hours. Use conditional requests where the source supports them.
+8. **Coalescing.** Identical requests in flight share one call.
+9. **Fewest-calls endpoints.** Fetch a whole series in as few requests as the source allows (table below).
+10. **Offline first for anime.** The local dataset identifies anime with zero calls. With "episode titles in filenames" switched off, anime needs no network at all.
+
+**Cost of one series, by source.** Endpoint details are assumptions to confirm at build (§16).
+
+| Source | Strategy | Calls for 1,000 episodes in 20 seasons |
+| --- | --- | --- |
+| Local dataset | lookup in SQLite | 0 |
+| TMDB | search, then details with seasons appended in batches | about 3 |
+| TVmaze | search, then show with episodes embedded | 2 |
+| TVDB | search, then episodes in large pages | about 4 |
+| Kitsu | by mapped ID, episodes paged | about 51 |
+| Jikan | episodes paged | about 11 |
+| AniDB | one lookup returns the full episode list | 1 |
+| AniList | one query can carry many IDs; episode titles are not taken from it | 1 per 50 series |
+
+**Library-scale check.** A first scan of 500 series through TMDB at 20 requests per second is roughly 1,500 calls, about 75 seconds of request time, then near zero on later scans because of the cache.
+
+**Visibility.** Settings → Sources shows, per source: current rate, calls in the last window against the ceiling, cache hit rate, daily-cap usage, and whether the queue is paused and until when.
+
+---
+
+## 6. Naming
+
+### 6.1 Tokens
+
+`{title} {original_title} {year} {id} {id_source} {season} {episode} {absolute} {episode_title} {resolution} {source} {video_codec} {audio_codec} {audio_channels} {hdr} {edition} {release_group} {audio_langs} {sub_langs} {part} {ext}`
+
+- Format specs: `{season:02d}`.
+- Optional segment: `<...>` is dropped when any token inside it is empty, e.g. `{title} ({year})< [{id_source}-{id}]>`.
+- Multi-episode files render as `S01E01-E02`.
+
+### 6.2 Presets
+
+Ship presets for Plex, Jellyfin, Emby and Kodi (movies and TV), plus two anime presets:
+
+```
+# anime, SEASONS
+{title} ({year})/Season {season:02d}/{title} - S{season:02d}E{episode:02d}< - {episode_title}>.{ext}
+
+# anime, ENTRIES
+{title} ({year})< [{id_source}-{id}]>/{title} - {episode:02d}< - {episode_title}>.{ext}
+```
+
+ID-tag syntax differs by server (Plex uses `{tmdb-123}`, Jellyfin `[tmdbid-123]`); confirm both at build.
+
+The template editor shows a live preview against sample filenames.
+
+### 6.3 Routing rules
+
+Ordered predicates that pick a library root; first match wins. Predicates: category, is anime, certification is kids-rated, resolution ≥ 2160p, primary audio language in / not in list, movie belongs to a collection.
+
+### 6.4 Sanitization
+
+Illegal characters, configurable colon replacement, trailing dots and spaces, Unicode NFC, maximum path length, case-insensitive collision check.
+
+---
+
+## 7. Language
+
+- ffprobe reads the language tag of every audio and subtitle stream; stored per file.
+- Exposed as `{audio_langs}` / `{sub_langs}` tokens and as a routing predicate (§6.3).
+- External subtitle language is read from the filename suffix (`.en.srt`, `.eng.forced.srt`).
+- Tracks tagged `und` or untagged are flagged in the UI. v1 does not guess. Phase 7 optionally adds speech-based detection (faster-whisper) as an opt-in worker.
+
+---
+
+## 8. Duplicates — review, then delete
+
+### 8.1 Definitions
+
+| Kind | Rule |
+| --- | --- |
+| **Exact** | Same size and same content hash. Size bucket → fingerprint (size + first and last 1 MiB) → full hash only for fingerprint collisions. |
+| **Identity** | Different files that resolve to the same identity key. Movie: `(id, edition)`. Episode: `(series id, season, episode)`. Anime: `(entry id, episode)`. Keys are unified across sources through external IDs and §5.5, so `tmdb:603` and `imdb:tt0133093` are one movie. |
+
+**Not duplicates:** hard links to one inode (same `st_dev` + `st_ino`; shown as "linked, no extra space"), a symlink and its target, parts of a multi-part movie, different editions (unless the user opts in), samples / trailers / extras.
+
+### 8.2 Scan
+
+Scopes are library roots, optionally staging. Runs on schedule, on demand, and incrementally whenever §4.6 hits an existing destination. A scan only writes `duplicate_group` rows.
+
+### 8.3 Keeper ranking
+
+Default order, weights configurable: resolution → source (Remux > BluRay > WEB-DL > WEBRip > HDTV > DVD) → HDR / Dolby Vision → preferred video codec → audio (lossless, channels) → has preferred audio language → has preferred subtitle language → bitrate → size. Proper / repack beats the original at the same tier. Ties keep the file that has been in the library longest. The UI shows why each file ranked where it did.
+
+### 8.4 Review
+
+Group status: `open → approved → executed`, or `dismissed` (stored as a permanent exception), or `stale`.
+
+- List sorted by reclaimable space; filters for category, exact-only, resolution difference.
+- Per group: side-by-side specs, change keeper, "keep both", approve.
+- Bulk approve only for exact duplicates or an explicit filtered selection, behind a typed confirmation that shows file count and total bytes.
+- There is no auto-delete setting in v1.
+
+### 8.5 Delete executor
+
+All deletion in the program goes through this one function. Preconditions are checked **at execution time**, not at approval time. Any failure aborts that group and marks it `stale`.
+
+1. Real path is inside a library root that has "deletions allowed" switched on.
+2. Size, mtime and fingerprint equal the values recorded by the scan.
+3. The keeper still exists, passes the same check, and ffprobe reports a duration > 0.
+4. At least one member of the group remains afterwards.
+5. A symlink is removed as a link, never its target. For hard-linked files, report that space is freed only when the last link goes.
+6. Sidecars: subtitles the keeper lacks are moved to the keeper's stem; the rest are removed; empty parent folders inside the root are pruned.
+
+Then delete and write a `deletion_audit` row: time, path, size, hash, group, keeper path.
+
+**Safety switches**
+
+- Global **dry-run is ON at first install.** The executor logs what it would delete until the user turns it off.
+- Optional trash mode, default off: move to `/data/.mediamaster-trash/<date>/` and purge after N days.
+
+---
+
+## 9. Data model
+
+SQLite tables:
+
+- **Config:** `setting`, `provider_config`, `watch_rule`, `library_root` (category, path, organize_in_place, deletions_allowed), `routing_rule`, `template`, `user`, `session`
+- **Files:** `media_file` (path, dev, inode, size, mtime, fingerprint, full_hash, state), `media_stream` (type, codec, language, channels), `parsed_name`
+- **Identity:** `identity` (category, primary source + id, title, year, external_ids JSON), `episode_ref`, `match` (file → identity, score, method, decided_by), `review_item`, `series_group`, `match_rule`
+- **Operations:** `plan`, `journal_op`, `job`
+- **Duplicates:** `duplicate_group`, `duplicate_member`, `duplicate_exception`, `deletion_audit`
+- **Sources:** `provider_cache`, `provider_budget`, `anime_mapping`, `anime_episode_offset`, `anime_title_index`
+
+---
+
+## 10. API
+
+REST under `/api/v1`, JSON, session cookie or `X-Api-Key`. Every list endpoint is paginated, filtered and sorted on the server; none returns an unbounded list.
+
+| Group | Endpoints |
+| --- | --- |
+| System | `GET /health`, `GET /events` (SSE), `GET /summary` (counts per status), `GET /about` |
+| Auth | `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout` |
+| Sources | `GET /sources`, `PUT /sources/{category}` (order + enabled), `PUT /sources/{id}/credentials`, `POST /sources/{id}/test`, `GET /sources/budget` |
+| Watch rules | CRUD `/watch-rules`, `POST /watch-rules/{id}/scan` |
+| Libraries | `GET /fs/browse` (folders only, inside the browse roots), CRUD `/libraries`, CRUD `/routing-rules`, CRUD `/templates`, `POST /templates/preview` |
+| Files | `GET /files` (filter by state), `GET /files/{id}`, `POST /files/{id}/reprocess` |
+| Titles | `GET /titles` (one row per movie or series, with per-status counts), `GET /titles/{id}` (seasons, episodes, gaps) |
+| Match rules | CRUD `/match-rules` |
+| Review | `GET /review`, `POST /review/{id}/choose`, `POST /review/{id}/search`, `POST /review/{id}/skip` |
+| Operations | `GET /plans`, `POST /plans/apply`, `GET /journal`, `POST /journal/{id}/undo` |
+| Duplicates | `POST /duplicates/scan`, `GET /duplicates`, `PUT /duplicates/{id}/keeper`, `POST /duplicates/{id}/approve`, `POST /duplicates/{id}/dismiss`, `POST /duplicates/execute`, `GET /duplicates/audit` |
+| Mapping | `GET /mapping/status`, `POST /mapping/refresh` |
+
+---
+
+## 11. UI
+
+**The one question the UI must always answer: what is sorted, and what is left?**
+
+### 11.1 Navigation
+
+Five destinations: **Home**, **Sorted**, **Duplicates**, **Activity**, **Settings** (Folders, Sources, Naming, Rules, Advanced, About). The first-run wizard has four steps: account → folders → sources → preview run. The folders step asks for three things first: a Movies folder, a TV folder and an Anime folder, each chosen with a folder browser (§4.9). Inbox folders are optional.
+
+### 11.2 Status language
+
+Internal states (§4) are never shown. The UI uses these words, each with its own icon and color, never color alone:
+
+| Shown as | Meaning | Internal states |
+| --- | --- | --- |
+| **Waiting** | Found, not yet processed | discovered, parsed, classified |
+| **Ready** | Matched; will be sorted (or would be, in preview) | matched, planned |
+| **Needs you** | A question only the user can answer | needs_review |
+| **Sorted** | In the library | applied |
+| **Problem** / **Skipped** | Failed, or deliberately left alone, with the reason in plain words | failed, skipped |
+
+### 11.3 Progress header
+
+On every page: a segmented bar and one sentence, for example "1,284 of 1,530 sorted · 212 waiting · 31 need you · 3 problems". Each number links to that filtered list. Updates arrive over SSE; no polling.
+
+### 11.4 Home
+
+- Rows are **titles, not files**: one row per movie or series, for example "Bleach · 366 episodes · 340 sorted · 20 waiting · 6 need you", with a small progress bar. A row expands to seasons, then episodes.
+- Tabs: **Left to sort** (default), **Needs you**, **Problems**. Each waiting item says why it waits: settling, queued, source paused until 14:05, preview mode.
+- Every file shows its **from → to** paths, the source that matched it, and the confidence with its reasons.
+- A series page lists the episodes present and the **gaps** ("missing 13, 27–29"), computed from the cached episode list.
+- Side panel: reclaimable duplicate space, source status (§5.7), mapping dataset age.
+
+### 11.5 Needs you
+
+- One question per series, not per file: "Is this *Bleach (2004)*?" with up to five candidates, posters and years. The answer applies to every file in the group and is remembered (§4.8).
+- Keyboard: arrows to move, Enter to accept, S to skip, / to search.
+- Bulk accept for groups whose only issue is a small margin.
+
+### 11.6 Sorted
+
+Searchable history grouped by title, newest first, with filters (today, this week, category, source). Each entry has **Undo** while the files are unchanged.
+
+### 11.7 Preview first
+
+The first run is always a preview. Home shows what would happen and one button: "Looks right, sort for real". A banner stays while preview (dry-run) is on.
+
+### 11.8 Rules for every screen
+
+- Lists are virtualized and paginated on the server, so a 50,000-file library scrolls smoothly.
+- Plain words over jargon. Technical terms get a one-line explanation in place ("Hard link: keeps the original where it is without using extra space").
+- Destructive actions state what will happen and to how many files.
+- Empty states say what to do next.
+- Works at phone width.
+
+---
+
+## 12. Deployment
+
+```yaml
+services:
+  mediamaster:
+    image: mediamaster:latest
+    ports: ["8642:8642"]
+    environment:
+      PUID: "99"
+      PGID: "100"
+      UMASK: "002"
+      TZ: "America/Chicago"
+    volumes:
+      - /mnt/user/appdata/mediamaster:/config
+      - /mnt/user/data:/data
+    restart: unless-stopped
+```
+
+Also ship `unraid/mediamaster.xml` (Community Applications template) and a container healthcheck against `/api/v1/health`.
+
+---
+
+## 13. Safety rules
+
+1. Never overwrite a file.
+2. Never delete a file outside the executor in §8.5. Removing a folder that a move left empty is the only other removal.
+3. Never touch a path outside configured roots; resolve real paths before every write or delete.
+4. Dry-run is on by default at first install, for both organizing and deleting.
+5. Every write is journaled before it runs.
+6. Development and tests run only on generated fixtures, never on a real library.
+7. No source is called without its limiter, cache and User-Agent.
+
+---
+
+## 14. Testing
+
+- **Fixture generator** (`tools/make_fixtures.py`): builds a staging tree of tiny files with realistic names for movies, TV, anime and junk. A few one-second real videos are made with ffmpeg `lavfi` so ffprobe and language tags can be tested.
+- **Golden tests** (`tests/golden/*.yaml`): filename → expected parse → expected destination, per preset. Table-driven so cases are easy to add.
+- **Provider tests:** recorded JSON responses replayed with `respx`. No live network in the default run. One opt-in live smoke test per source behind `MEDIAMASTER_LIVE=1`.
+- **Executor tests:** one test per precondition in §8.5 proving that a violation deletes nothing. Write these before the executor.
+- Run tests inside the dev container so hard-link, symlink and inode behavior matches Linux.
+- **Accuracy corpus** (`tests/corpus/*.yaml`): at least 500 naming patterns with expected identities. The run prints precision and auto-match rate and fails below the gates in §4.8.
+- **Scale fixture:** one series with 1,000 episodes in 20 seasons, and a 500-series library, all as empty files.
+- **Budget tests:** run the scale fixture against a fake source that counts and timestamps requests. Assert every rule in §5.7: rate never above the ceiling, one search per series, zero calls on a second scan, `429` pauses and halves.
+- **Footprint check** (`tools/measure.sh`): image size, idle RAM, and peak RAM during the scale scan, compared with §3.1.
+- **UI acceptance:** one browser-driven check per item in §11.2 – §11.8, run on the scale fixture.
+- **Messy-library fixture:** Movies, TV and Anime folders seeded with misplaced items: a movie in TV, anime in TV, an episode in another series' folder, episodes in the wrong season folder and loose in the series folder, wrong names, two copies of one episode, and an unidentifiable file. The expected end tree and the expected Needs-you and duplicate lists are stored beside it.
+
+---
+
+## 15. Build phases
+
+One Claude Code session per phase. Each ends with a single proving check.
+
+| Phase | Builds | Read these sections | Check |
+| --- | --- | --- | --- |
+| 0 | Repo scaffold, Docker image, settings, auth, health, empty UI shell | 1, 3, 11.1 – 11.3, 12, 13 | `docker compose up`; login works; `/api/v1/health` returns 200; image size within §3.1 |
+| 1 | Watch rules, discovery, parsing, fixture generator | 4.1 – 4.3, 14 | golden parse tests pass |
+| 2 | HTTP wrapper, TMDB + TVmaze + Kitsu clients, Sources settings screen | 5.1 – 5.3, 5.6, 5.7, 16 | provider tests pass on recorded fixtures; budget tests pass |
+| 3 | Folder picker, identify, review queue, templates, plan / apply / journal / undo, tidy in place for movies and TV | 4.4 – 4.9, 6, 11 | end-to-end on the fixture tree: dry-run plan equals expected tree, then apply, then undo; accuracy gates pass for movies and TV; Home shows sorted versus left to sort; the messy-library fixture ends in the expected tree for movies and TV |
+| 4 | Mapping datasets, local-dataset provider, title index, anime classification, numbering schemes, AniList + AniDB + Jikan + TVDB | 4.3, 5.3 – 5.5, 5.7, 4.8, 4.9, 6.2 | golden anime cases pass, including `ENTRIES ↔ SEASONS` conversion and `Unmappable`; accuracy gates pass for anime; the 1,000-episode scale fixture resolves from the local dataset with zero calls; anime in the messy-library fixture lands in Series → Season folders through the offline mapping |
+| 5 | Duplicate scan, ranking, review screen, delete executor, audit | 8, 13 | executor precondition tests pass; end-to-end on fixture duplicates in dry-run and live |
+| 6 | Language tokens, routing rules, media-server refresh, webhook, Unraid template | 3.1, 6.3, 7, 4.7, 11, 12 | fixture run routes by language and by 4K; refresh call is mocked and asserted; footprint check within §3.1; UI acceptance checklist passes |
+| 7 (optional) | Speech-based language detection, NFO writing, OMDb | 7 | detection test on generated speech samples |
+
+---
+
+## 16. Verify at build
+
+Confirm from official documentation before coding each item, record the result in `docs/providers.md`, and follow the documentation where it differs from this spec.
+
+- OMDb: key tiers and daily limits (not checked).
+- Kitsu: official rate limit and terms (none published that I found; the figure in §5.3 is a conservative choice).
+- Jikan: current rate limits and terms (third-party figure only).
+- AniList: whether the 30 / min degraded cap is still in force.
+- TVDB: current licensing terms; they reserve the right to change them.
+- TMDB: current rate-limit guidance.
+- anime-offline-database: whether it still updates after the 2026-07-04 archive, whether a successor exists, the current license, and the release asset names.
+- Fribb/anime-lists: whether it includes per-season episode offsets.
+- Plex and Jellyfin ID-tag syntax for folder names.
+- guessit license.
+- Fewest-calls endpoints assumed in §5.7: seasons appended per TMDB request, TVmaze embedded episodes, page sizes for TVDB, Kitsu and Jikan, IDs per AniList query.

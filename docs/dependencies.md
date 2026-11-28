@@ -1,0 +1,32 @@
+# Runtime dependencies
+
+One line of justification per runtime dependency (SPEC §3.1). Dev-only tools are listed separately.
+
+## Backend (Python)
+
+| Package | Why |
+| --- | --- |
+| fastapi | HTTP API framework chosen in SPEC §3. |
+| uvicorn | ASGI server; one process, one worker. Installed without extras to stay small. |
+| pydantic-settings | Environment configuration (SPEC §3). |
+| sqlalchemy | ORM / SQL toolkit for SQLite (SPEC §3). |
+| alembic | Schema migrations (SPEC §3). |
+| argon2-cffi | argon2id password hashing for the admin account (SPEC §3). |
+
+## Frontend (shipped JavaScript)
+
+| Package | Why |
+| --- | --- |
+| react, react-dom | UI library chosen in SPEC §3. |
+| react-router-dom | Client routing and code-split routes (SPEC §3, §3.1). |
+| @tanstack/react-query | Server-state cache; SSE events invalidate it instead of polling (SPEC §3, §11.3). |
+
+## Image
+
+| Component | Why |
+| --- | --- |
+| ffprobe (static build from `mwader/static-ffmpeg`) | Media info (SPEC §3); ffprobe only, not full ffmpeg (SPEC §3.1). |
+
+## Dev only (not in the image)
+
+pytest, httpx (test client), vite, @vitejs/plugin-react, typescript, @types/react, @types/react-dom, hatchling (build backend).

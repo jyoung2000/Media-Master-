@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>mediamaster</Name>
+  <Repository>mediamaster:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <Overview>Self-hosted media organizer: identifies movies, TV and anime, files them into your library, and finds duplicates for reviewed deletion. Preview (dry-run) is on by default.</Overview>
+  <Category>MediaApp:Other Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8642]/</WebUI>
+  <Icon/>
+  <ExtraParams>--health-cmd="python -c &quot;import urllib.request; urllib.request.urlopen('http://127.0.0.1:8642/api/v1/health', timeout=4)&quot;" --health-interval=30s</ExtraParams>
+  <Config Name="WebUI port" Target="8642" Default="8642" Mode="tcp" Description="Web interface and API" Type="Port" Display="always" Required="true" Mask="false">8642</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/mediamaster" Mode="rw" Description="Database, cache, mapping datasets and logs" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/mediamaster</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/data" Mode="rw" Description="One share holding staging AND libraries, so hard links and instant moves work (same disk or pool)" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/data</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Description="User ID the app runs as" Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Description="Group ID the app runs as" Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
+  <Config Name="UMASK" Target="UMASK" Default="002" Description="File creation mask" Type="Variable" Display="advanced" Required="true" Mask="false">002</Config>
+  <Config Name="TZ" Target="TZ" Default="America/Chicago" Description="Time zone" Type="Variable" Display="advanced" Required="false" Mask="false">America/Chicago</Config>
+</Container>

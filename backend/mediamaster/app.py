@@ -1,0 +1,129 @@
+"""FastAPI application factory and process entry point."""
+
+import asyncio
+import logging
+import logging.handlers
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from mediamaster import __version__
+from mediamaster.api.routes import router
+from mediamaster.config import Settings, get_settings
+from mediamaster.db import dispose_db, init_db
+from mediamaster.events import bus
+
+log = logging.getLogger("mediamaster")
+
+_CSP = (
+    "default-src 'self'; img-src 'self' data: https:; connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+)
+_SECURITY_HEADERS = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"same-origin"),
+    (b"content-security-policy", _CSP.encode()),
+]
+
+
+class SecurityHeaders:
+    """Pure ASGI middleware (does not buffer streaming responses)."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                message.setdefault("headers", [])
+                message["headers"] = list(message["headers"]) + _SECURITY_HEADERS
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+def setup_logging(settings: Settings) -> None:
+    root = logging.getLogger("mediamaster")
+    if any(getattr(h, "_mediamaster", False) for h in root.handlers):
+        return
+    settings.log_dir.mkdir(parents=True, exist_ok=True)
+    # SPEC §3.1 retention: logs 10 MB × 5 files.
+    handler = logging.handlers.RotatingFileHandler(
+        settings.log_dir / "mediamaster.log", maxBytes=10 * 1024 * 1024, backupCount=5
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    handler._mediamaster = True  # type: ignore[attr-defined]
+    root.addHandler(handler)
+    root.setLevel(settings.log_level.upper())
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        settings.config_dir.mkdir(parents=True, exist_ok=True)
+        setup_logging(settings)
+        init_db(settings.db_path)
+        bus.bind_loop(asyncio.get_running_loop())
+        log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
+        yield
+        dispose_db()
+
+    app = FastAPI(
+        title="mediamaster",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/api/docs",
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+    )
+    app.add_middleware(SecurityHeaders)
+    app.include_router(router)
+    _mount_frontend(app, settings.frontend_dir)
+    return app
+
+
+def _mount_frontend(app: FastAPI, dist: Path) -> None:
+    index = dist / "index.html"
+    if (dist / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+    root = dist.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str) -> FileResponse:
+        if path.startswith("api/") or path == "api":
+            raise HTTPException(404, "Not found")
+        if path:
+            candidate = (dist / path).resolve()
+            if candidate.is_file() and candidate.is_relative_to(root):
+                return FileResponse(candidate)
+        if not index.is_file():
+            raise HTTPException(404, "Frontend not built")
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+def main() -> None:
+    settings = get_settings()
+    uvicorn.run(
+        "mediamaster.app:create_app",
+        factory=True,
+        host=settings.host,
+        port=settings.port,
+        workers=1,
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
+        log_level=settings.log_level.lower(),
+    )
+
+
+if __name__ == "__main__":
+    main()

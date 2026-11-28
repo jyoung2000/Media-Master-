@@ -1,0 +1,174 @@
+"""HTTP API, version 1."""
+
+import threading
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import func, select, text
+
+from mediamaster import __version__
+from mediamaster.auth import (
+    AuthDep,
+    DbDep,
+    StreamAuthDep,
+    clear_cookie,
+    create_session,
+    login_throttle,
+    rotate_api_key,
+)
+from mediamaster.config import get_settings
+from mediamaster.events import bus
+from mediamaster.models import User, UserSession
+from mediamaster.security import hash_password, verify_password
+from mediamaster.settings_store import get_setting, set_setting
+
+router = APIRouter(prefix="/api/v1")
+
+_setup_lock = threading.Lock()
+
+Username = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^\S+$")
+]
+
+
+class Credentials(BaseModel):
+    username: Username
+    password: str = Field(min_length=1, max_length=256)
+
+
+class SetupRequest(BaseModel):
+    username: Username
+    password: str = Field(min_length=8, max_length=256)
+
+
+class SetupResponse(BaseModel):
+    username: str
+    api_key: str
+
+
+class Me(BaseModel):
+    username: str
+    via: str
+
+
+class PublicSettings(BaseModel):
+    dry_run: bool
+
+
+class SettingsPatch(BaseModel):
+    dry_run: bool | None = None
+
+
+class Summary(BaseModel):
+    total: int
+    sorted: int
+    waiting: int
+    ready: int
+    needs_you: int
+    problems: int
+    skipped: int
+
+
+def _user_count(db) -> int:
+    return db.scalar(select(func.count()).select_from(User)) or 0
+
+
+@router.get("/health")
+def health(db: DbDep) -> dict:
+    db.execute(text("SELECT 1"))
+    return {"status": "ok", "version": __version__}
+
+
+@router.get("/setup")
+def setup_status(db: DbDep) -> dict:
+    return {"needs_setup": _user_count(db) == 0}
+
+
+@router.post("/setup", status_code=status.HTTP_201_CREATED)
+def setup(body: SetupRequest, response: Response, db: DbDep) -> SetupResponse:
+    """First-run only: create the single admin account and its API key."""
+    with _setup_lock:
+        if _user_count(db) > 0:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Setup is already complete")
+        user = User(username=body.username, password_hash=hash_password(body.password))
+        db.add(user)
+        db.flush()
+        api_key = rotate_api_key(db)  # commits
+    create_session(db, user, response)
+    return SetupResponse(username=user.username, api_key=api_key)
+
+
+@router.post("/auth/login", status_code=status.HTTP_204_NO_CONTENT)
+def login(body: Credentials, request: Request, response: Response, db: DbDep) -> None:
+    client = request.client.host if request.client else "unknown"
+    wait = login_throttle.retry_after(client)
+    if wait:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many failed sign-ins. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+    user = db.scalars(select(User).where(User.username == body.username)).first()
+    if not verify_password(user.password_hash if user else None, body.password):
+        login_throttle.fail(client)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong username or password")
+    login_throttle.reset(client)
+    create_session(db, user, response)
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(principal: AuthDep, response: Response, db: DbDep) -> None:
+    if principal.token_hash:
+        session = db.get(UserSession, principal.token_hash)
+        if session is not None:
+            db.delete(session)
+            db.commit()
+    clear_cookie(response)
+
+
+@router.get("/auth/me")
+def me(principal: AuthDep) -> Me:
+    return Me(username=principal.username, via=principal.via)
+
+
+@router.post("/auth/api-key")
+def new_api_key(_: AuthDep, db: DbDep) -> dict:
+    """Replace the API key. The old key stops working at once."""
+    return {"api_key": rotate_api_key(db)}
+
+
+@router.get("/settings")
+def read_settings(_: AuthDep, db: DbDep) -> PublicSettings:
+    return PublicSettings(dry_run=bool(get_setting(db, "dry_run")))
+
+
+@router.patch("/settings")
+def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSettings:
+    if body.dry_run is not None:
+        set_setting(db, "dry_run", body.dry_run)
+        db.commit()
+    result = PublicSettings(dry_run=bool(get_setting(db, "dry_run")))
+    bus.publish("settings", result.model_dump())
+    return result
+
+
+@router.get("/summary")
+def summary(_: AuthDep) -> Summary:
+    # Stub until the pipeline exists (Phase 1+). Counts come from the item table later.
+    return Summary(total=0, sorted=0, waiting=0, ready=0, needs_you=0, problems=0, skipped=0)
+
+
+@router.get("/events")
+async def events(_: StreamAuthDep) -> StreamingResponse:
+    return StreamingResponse(
+        bus.stream(get_settings().sse_heartbeat_seconds),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+def api_not_found(path: str) -> None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")

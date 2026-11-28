@@ -1,0 +1,15 @@
+# Development: generated fixtures only (./testdata), never a real library.
+services:
+  mediamaster:
+    build: .
+    image: mediamaster:dev
+    ports: ["8642:8642"]
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      UMASK: "002"
+      TZ: "America/Chicago"
+    volumes:
+      - ./devconfig:/config
+      - ./testdata:/data
+    restart: unless-stopped

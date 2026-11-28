@@ -1,0 +1,34 @@
+[project]
+name = "mediamaster"
+version = "0.0.1"
+description = "Self-hosted media organizer"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.32,<1",
+    "pydantic-settings>=2.6,<3",
+    "sqlalchemy>=2.0.36,<2.1",
+    "alembic>=1.14,<2",
+    "argon2-cffi>=23.1,<26",
+]
+
+[project.scripts]
+mediamaster = "mediamaster.app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<10",
+    "httpx>=0.28,<1",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/mediamaster"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
