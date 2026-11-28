@@ -6,6 +6,8 @@ Read this first in every session. Update it before you stop.
 
 - Phase 1 is built; `tools/check_phase1.sh` passes in the cloud workspace (SUMMARY: 4 passed, 0 failed; 148 golden cases). `tools/check_phase0.sh` still passes there (17 passed, 1 deferred). Next: Phase 2 (HTTP wrapper, TMDB + TVmaze + Kitsu clients, Sources settings screen, budget tests; read SPEC 5.1 – 5.3, 5.6, 5.7, 16).
 - Phase 0 is built and its native check passes (`tools/check_phase0.sh`).
+- Phase 1 was built by Claude Code (`claude -p`) in the cloud workspace and re-checked natively on Jalon's PC, the same way as Phase 0.
+- `UI_SPEC.md` (UI spec v1, written 2026-11-28) appeared in this folder at 07:45Z, during the Phase 1 run. It is untracked and Phase 1 did not read it (Phase 1 has no UI work). It replaces SPEC §11 and asks that its section 7 be applied to SPEC.md as v0.5. That edit has not been made. Its section 7 changes Phase 2: build the Sources and API keys cards in the UI_SPEC layout.
 - In this folder: `SPEC.md` (v0.4, source of truth), `CLAUDE_CODE_PROMPT.md`, `RUN_NEXT_PHASE.md`, this file, and the Phase 0 – 1 code below.
 - Run the checks: `tools/check_phase0.sh` (needs uv, Node 22, npm, curl; builds from scratch, temp config dir, prints PASS/FAIL per item) and `tools/check_phase1.sh` (needs uv; ffmpeg/ffprobe optional; about 15 s).
 - Fixtures: `python3 tools/make_fixtures.py OUT_DIR [--no-video] [--scale]` (stdlib only). OUT_DIR must be missing, empty, or made by the tool before; inside the repo only `testdata/` (gitignored) is allowed.
@@ -86,7 +88,7 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
 | Phase | Status | Started | Check result | Unverified |
 | --- | --- | --- | --- | --- |
 | 0 | done | 2026-11-28T07:20Z | `tools/check_phase0.sh` on Jalon's PC 2026-11-28T07:38Z: SUMMARY: 17 passed, 0 failed, 1 deferred (image size) | Docker image build and size (§3.1), `docker compose up`, PUID/PGID entrypoint, `mwader/static-ffmpeg:7.1.1` tag, Unraid template, container healthcheck |
-| 1 | in progress | 2026-11-28T07:39Z | | |
+| 1 | done | 2026-11-28T07:39Z | `tools/check_phase1.sh` on Jalon's PC 2026-11-28T08:01Z (ffmpeg 4.4): SUMMARY: 4 passed, 0 failed (148 golden cases); `tools/check_phase0.sh` still SUMMARY: 17 passed, 0 failed, 1 deferred | Live watching (`watchfiles` not wired, timer rescans only); 50,000-file first-scan time and RAM on the PC; golden tests check parse only, not destinations (Phase 3) |
 | 2 | not started | | | |
 | 3 | not started | | | |
 | 4 | not started | | | |
@@ -107,6 +109,8 @@ Docker image: unverified.
 - §14 golden tests: filename → expected parse and category only; "expected destination, per preset" is added in Phase 3 with templates. The messy-library fixture is Phase 3. The fixture generator has `--scale` (1,000 episodes in 20 seasons + 500 series, empty files) for Phase 2 budget tests.
 
 ## Open questions
+
+- `UI_SPEC.md` asks for SPEC.md to be updated to v0.5 (section 7 of UI_SPEC.md: ffmpeg in the image, 400 MB image and 800 MB `/config` targets, "New files" instead of "Inbox", new endpoints, the Phase 2/3/5/6 changes). Nobody has applied it yet. The next run should read UI_SPEC.md before Phase 2, or Jalon can apply v0.5 first.
 
 - ffprobe in the image comes from `mwader/static-ffmpeg:7.1.1` (static binary, ffprobe only). Tag and size are unverified; check the image stays ≤ 300 MB when Jalon builds it. The uv stage uses `ghcr.io/astral-sh/uv:0.11`.
 - Image size: deferred (no Docker). Healthcheck uses python + urllib (no curl in the slim image).
