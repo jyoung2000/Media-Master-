@@ -13,12 +13,19 @@ httpx (a test enforces this). Per source it provides:
 - a circuit breaker, an identifying User-Agent and key redaction in logs.
 
 There are no polling loops: a queue's dispatcher task exists only while requests wait.
+
+Ordering is decided synchronously, at the moment `get_json` is called, never by how fast
+a thread finishes: the coalescing slot and the request's place in its lane are taken
+before the first `await`. A request keeps its place while its cache lookup runs in a
+thread; the dispatcher never grants a later or lower-priority request ahead of it. All
+database writes go through one writer thread, so they never contend for SQLite's lock.
 """
 
 from __future__ import annotations
 
 import asyncio
 import email.utils
+import functools
 import hashlib
 import heapq
 import itertools
@@ -28,6 +35,7 @@ import math
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -104,11 +112,24 @@ class CacheEntry:
 
 
 class Store:
-    """Synchronous persistence; the scheduler calls it through `asyncio.to_thread`."""
+    """Synchronous persistence. Reads run in the default thread pool (WAL readers never
+    block); writes run on one dedicated writer thread, in submission order."""
 
     def __init__(self, session_factory: Callable[[], Session]) -> None:
         self._sf = session_factory
         self._puts = 0
+        self._writer: ThreadPoolExecutor | None = None
+
+    @property
+    def writer(self) -> ThreadPoolExecutor:
+        if self._writer is None:
+            self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mm-db-write")
+        return self._writer
+
+    def close(self) -> None:
+        if self._writer is not None:
+            self._writer.shutdown(wait=True)
+            self._writer = None
 
     def load_state(self, source: str) -> dict:
         with self._sf() as db:
@@ -182,6 +203,20 @@ class Store:
         return removed
 
 
+class _Ticket:
+    """A request's place in its source's line: (lane, arrival order)."""
+
+    __slots__ = ("lane", "seq", "fut", "ready", "done")
+
+    def __init__(self, lane: int, seq: int, fut: asyncio.Future) -> None:
+        self.lane, self.seq, self.fut = lane, seq, fut
+        self.ready = False
+        self.done = False
+
+    def __lt__(self, other: _Ticket) -> bool:
+        return (self.lane, self.seq) < (other.lane, other.seq)
+
+
 class SourceQueue:
     def __init__(self, sched: Scheduler, sdef: SourceDef, state: dict) -> None:
         self.s = sched
@@ -204,8 +239,10 @@ class SourceQueue:
         self.next_allowed = now
         if last is not None and now - last < longest + 1:
             self.next_allowed = last + longest + 1
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._sem = asyncio.Semaphore(max(1, sdef.concurrency))
-        self._waiters: list[tuple[int, int, asyncio.Future]] = []
+        self._changed = asyncio.Event()
+        self._waiters: list[_Ticket] = []
         self._seq = itertools.count()
         self._dispatcher: asyncio.Task | None = None
         # Statistics for Settings → Sources (visibility, §5.7).
@@ -247,49 +284,93 @@ class SourceQueue:
                                            f"{self.sdef.daily_cap} lookups is used up; "
                                            "it resets at midnight UTC.")
 
-    async def acquire(self, lane: int, wait_if_paused: bool) -> None:
-        self._check_open(self.s.clock.now(), wait_if_paused)
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        heapq.heappush(self._waiters, (lane, next(self._seq), fut))
-        if self._dispatcher is None or self._dispatcher.done():
-            self._dispatcher = asyncio.create_task(self._dispatch())
-        await fut
+    def _bind(self) -> None:
+        """asyncio primitives belong to one loop; rebuild them if the loop changed (tests
+        run several loops in one process; production has one)."""
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._loop = loop
+            self._sem = asyncio.Semaphore(max(1, self.sdef.concurrency))
+            self._changed = asyncio.Event()
+            self._waiters = []
+            self._dispatcher = None
+
+    def reserve(self, lane: int) -> _Ticket:
+        """Take a place in line now (synchronously). The ticket is not ready until the
+        caller has checked the cache; until then nothing behind it is granted."""
+        self._bind()
+        t = _Ticket(lane, next(self._seq), self._loop.create_future())
+        heapq.heappush(self._waiters, t)
+        return t
+
+    def ready(self, t: _Ticket, wait_if_paused: bool) -> None:
+        self._check_open(self.s.clock.now(), wait_if_paused)  # raises: caller withdraws
+        t.ready = True
+        self._kick()
+
+    def withdraw(self, t: _Ticket) -> None:
+        if not t.done:
+            t.done = True
+            self._kick()
+
+    async def wait(self, t: _Ticket) -> None:
+        try:
+            await t.fut
+        except asyncio.CancelledError:
+            # Granted, but the caller went away before using it: give the slot back.
+            if t.fut.done() and not t.fut.cancelled() and t.fut.exception() is None:
+                self._sem.release()
+            self.withdraw(t)
+            raise
 
     def release(self) -> None:
         self._sem.release()
 
+    def _kick(self) -> None:
+        self._changed.set()
+        if self._waiters and (self._dispatcher is None or self._dispatcher.done()):
+            self._dispatcher = self._loop.create_task(self._dispatch())
+
+    def _head(self) -> _Ticket | None:
+        while self._waiters and (self._waiters[0].done or self._waiters[0].fut.done()):
+            heapq.heappop(self._waiters)
+        return self._waiters[0] if self._waiters else None
+
+    def _gate(self) -> float:
+        return max(self.next_allowed, self.paused_until or 0.0)
+
     async def _dispatch(self) -> None:
         clock = self.s.clock
-        while self._waiters:
+        while True:
+            head = self._head()
+            if head is None:
+                return
+            if not head.ready:  # its cache lookup is still running: keep its place
+                self._changed.clear()
+                await self._changed.wait()
+                continue
             now = clock.now()
-            gate = max(self.next_allowed, self.paused_until or 0.0)
-            if gate > now:
-                await clock.sleep(gate - now)
+            if self._gate() > now:
+                await clock.sleep(self._gate() - now)
                 continue
             await self._sem.acquire()
+            head = self._head()  # a higher-priority request may have arrived meanwhile
             now = clock.now()
-            if max(self.next_allowed, self.paused_until or 0.0) > now:
+            if head is None or not head.ready or self._gate() > now:
                 self._sem.release()
                 continue
-            fut = None
-            while self._waiters:
-                _, _, f = heapq.heappop(self._waiters)
-                if not f.done():
-                    fut = f
-                    break
-            if fut is None:
-                self._sem.release()
-                break
+            heapq.heappop(self._waiters)
+            head.done = True
             try:
                 self._check_open(now, wait_if_paused=True)
             except Exception as exc:  # circuit opened or cap reached while waiting
                 self._sem.release()
-                fut.set_exception(exc)
+                head.fut.set_exception(exc)
                 continue
             # The tiny margin keeps float rounding from ever fitting one extra request.
             self.next_allowed = now + self.spacing(now) + 1e-6
             self._grant(now)
-            fut.set_result(now)
+            head.fut.set_result(now)
 
     def _grant(self, now: float) -> None:
         self.starts.append(now)
@@ -436,16 +517,23 @@ class Scheduler:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+        await asyncio.to_thread(self.store.close)
 
-    async def queue(self, source: str) -> SourceQueue:
+    def queue_now(self, source: str) -> SourceQueue:
+        """The source's queue, created synchronously on first use (one primary-key read
+        per source per process), so callers can take their place in line at once."""
         q = self._queues.get(source)
         if q is None:
-            state = await asyncio.to_thread(self.store.load_state, source)
-            q = self._queues.get(source)  # another task may have created it meanwhile
-            if q is None:
-                q = SourceQueue(self, self.sources[source], state)
-                self._queues[source] = q
+            q = SourceQueue(self, self.sources[source], self.store.load_state(source))
+            self._queues[source] = q
         return q
+
+    async def queue(self, source: str) -> SourceQueue:
+        return self.queue_now(source)
+
+    async def _write(self, fn: Callable, *args: Any) -> Any:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self.store.writer, functools.partial(fn, *args))
 
     def _persist(self, source: str, **fields: Any) -> None:
         """Queue a limiter-state write. Writes per source are merged and applied in order
@@ -462,15 +550,25 @@ class Scheduler:
             while self._pending.get(source):
                 fields = self._pending.pop(source)
                 try:
-                    await asyncio.to_thread(self.store.save_state, source, fields)
+                    await self._write(self.store.save_state, source, fields)
                 except Exception:  # noqa: BLE001 - state is re-written on the next change
                     log.exception("could not save limiter state for %s", source)
         finally:
             self._writers.pop(source, None)
+            # Remove itself here rather than only through a done-callback: flush() must
+            # never see a finished writer as outstanding.
+            self._writes.discard(asyncio.current_task())  # type: ignore[arg-type]
 
     async def flush(self) -> None:
-        while self._writes:
-            await asyncio.gather(*list(self._writes), return_exceptions=True)
+        """Wait until every queued write is on disk. Waits only on unfinished tasks, so it
+        cannot spin: it returns when none are left and otherwise truly blocks."""
+        while True:
+            finished = [t for t in self._writes if t.done()]
+            self._writes.difference_update(finished)
+            live = list(self._writes)
+            if not live:
+                return
+            await asyncio.wait(live)
 
     # --- requests ----------------------------------------------------------------------
 
@@ -478,15 +576,10 @@ class Scheduler:
                        headers: dict | None = None, ttl: TTL = TTL_SEARCH,
                        lane: int = BACKGROUND, wait_if_paused: bool = True,
                        use_cache: bool = True, not_found_ttl: float = TTL_NOT_FOUND) -> Any:
-        q = await self.queue(source)
+        q = self.queue_now(source)
         key = cache_key(source, url, params)
-        entry: CacheEntry | None = None
-        if use_cache:
-            entry = await asyncio.to_thread(self.store.cache_get, key)
-            if entry is not None and entry.expires_at > self.clock.now():
-                q.cache_hits += 1
-                return self._decode(source, entry.status, entry.body)
-            q.cache_misses += 1
+        # Everything up to here is synchronous: an identical request already in flight
+        # (even one still checking the cache) is joined, never duplicated (rule 8).
         shared = self._inflight.get(key)
         if shared is not None:
             status, body = await asyncio.shield(shared)
@@ -494,24 +587,44 @@ class Scheduler:
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         fut.add_done_callback(lambda f: f.cancelled() or f.exception())
         self._inflight[key] = fut
+        ticket = q.reserve(lane)  # place in line taken at call time (rule 2)
         try:
-            status, body = await self._fetch(q, key, url, params, headers, ttl, lane,
-                                             wait_if_paused, entry, not_found_ttl)
+            status, body = await self._resolve(q, ticket, key, url, params, headers, ttl,
+                                               wait_if_paused, use_cache, not_found_ttl)
             fut.set_result((status, body))
+        except asyncio.CancelledError:
+            fut.cancel()
+            raise
         except BaseException as exc:
             fut.set_exception(exc)
             raise
         finally:
             self._inflight.pop(key, None)
+            q.withdraw(ticket)
         return self._decode(source, status, body)
+
+    async def _resolve(self, q: SourceQueue, ticket: _Ticket, key: str, url: str,
+                       params: dict | None, headers: dict | None, ttl: TTL,
+                       wait_if_paused: bool, use_cache: bool,
+                       not_found_ttl: float) -> tuple[int, str | None]:
+        entry: CacheEntry | None = None
+        if use_cache:
+            entry = await asyncio.to_thread(self.store.cache_get, key)
+            if entry is not None and entry.expires_at > self.clock.now():
+                q.cache_hits += 1
+                q.withdraw(ticket)
+                return entry.status, entry.body
+            q.cache_misses += 1
+        return await self._fetch(q, ticket, key, url, params, headers, ttl, wait_if_paused,
+                                 entry, not_found_ttl)
 
     def _decode(self, source: str, status: int, body: str | None) -> Any:
         if status == 404:
             raise NotFound(source, f"{self.sources[source].name} has no entry for this.")
         return json.loads(body) if body else None
 
-    async def _fetch(self, q: SourceQueue, key: str, url: str, params: dict | None,
-                     headers: dict | None, ttl: TTL, lane: int, wait_if_paused: bool,
+    async def _fetch(self, q: SourceQueue, ticket: _Ticket, key: str, url: str,
+                     params: dict | None, headers: dict | None, ttl: TTL, wait_if_paused: bool,
                      entry: CacheEntry | None, not_found_ttl: float) -> tuple[int, str | None]:
         sid, name = q.sdef.id, q.sdef.name
         hdrs = dict(headers or {})
@@ -520,7 +633,8 @@ class Scheduler:
                 hdrs["If-None-Match"] = entry.etag
             if entry.last_modified:
                 hdrs["If-Modified-Since"] = entry.last_modified
-        await q.acquire(lane, wait_if_paused)
+        q.ready(ticket, wait_if_paused)
+        await q.wait(ticket)
         try:
             resp = await self._http().get(url, params=params, headers=hdrs)
         except httpx.HTTPError as exc:
@@ -544,12 +658,12 @@ class Scheduler:
             raise BadKey(sid, f"{name} did not accept the key.")
         if code == 304 and entry is not None:
             q.success()
-            await asyncio.to_thread(self.store.cache_touch, key, now,
+            await self._write(self.store.cache_touch, key, now,
                                     self._ttl(ttl, entry.body))
             return entry.status, entry.body
         if code == 404:
             q.success()
-            await asyncio.to_thread(self.store.cache_put, key, sid, safe_url, 404, None,
+            await self._write(self.store.cache_put, key, sid, safe_url, 404, None,
                                     None, None, now, not_found_ttl)
             return 404, None
         if code >= 500:
@@ -564,7 +678,7 @@ class Scheduler:
             json.loads(body)
         except ValueError:
             raise NotReachable(sid, f"{name} sent something that is not valid data.") from None
-        await asyncio.to_thread(
+        await self._write(
             self.store.cache_put, key, sid, safe_url, 200, body,
             resp.headers.get("etag"), resp.headers.get("last-modified"), now,
             self._ttl(ttl, body))
@@ -589,7 +703,7 @@ class Scheduler:
             raise DailyCapReached(source, "The AniDB title list was already downloaded in "
                                           "the last 24 hours; mediamaster uses that copy.")
         q.titles_dump_at = now
-        await asyncio.to_thread(self.store.save_state, source, {"titles_dump_at": now})
+        await self._write(self.store.save_state, source, {"titles_dump_at": now})
 
     async def budget(self) -> list[dict]:
         now = self.clock.now()
