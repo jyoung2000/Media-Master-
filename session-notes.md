@@ -9,6 +9,7 @@ Read this first in every session. Update it before you stop.
 - Phase 1 is built; `tools/check_phase1.sh` passes (148 golden cases).
 - Phase 0 is built and its native check passes (`tools/check_phase0.sh`).
 - Phase 1 was built by Claude Code (`claude -p`) in the cloud workspace and re-checked natively on Jalon's PC, the same way as Phase 0.
+- Phase 2 (with the SPEC v0.5 edit first) was built the same way. The first PC check found flaky budget tests (scheduler races plus a rare `flush()` spin), and a second Claude Code pass fixed them in `28eab60`.
 - `UI_SPEC.md` (UI spec v1, written 2026-11-28) and `design/Main.dc.html`, `design/Settings.dc.html` are committed. UI_SPEC.md is the UI source of truth and replaces SPEC §11 (only the §11.2 state mapping stays in SPEC). Its section 7 was applied to SPEC.md as v0.5 in commit "spec v0.5: apply UI_SPEC.md", before Phase 2.
 - In this folder: `SPEC.md` (v0.5, source of truth), `UI_SPEC.md` (UI source of truth), `design/`, `CLAUDE_CODE_PROMPT.md`, `RUN_NEXT_PHASE.md`, this file, and the Phase 0 – 1 code below.
 - Run the checks: `tools/check_phase2.sh` (needs uv, Node 22, npm; offline, about 60 s; `MEDIAMASTER_LIVE=1` adds the live smoke tests), `tools/check_phase0.sh` (needs uv, Node 22, npm, curl; builds from scratch, temp config dir, prints PASS/FAIL per item) and `tools/check_phase1.sh` (needs uv; ffmpeg/ffprobe optional; about 15 s).
@@ -122,7 +123,7 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
 | --- | --- | --- | --- | --- |
 | 0 | done | 2026-11-28T07:20Z | `tools/check_phase0.sh` on Jalon's PC 2026-11-28T07:38Z: SUMMARY: 17 passed, 0 failed, 1 deferred (image size) | Docker image build and size (§3.1), `docker compose up`, PUID/PGID entrypoint, `mwader/static-ffmpeg:7.1.1` tag, Unraid template, container healthcheck |
 | 1 | done | 2026-11-28T07:39Z | `tools/check_phase1.sh` on Jalon's PC 2026-11-28T08:01Z (ffmpeg 4.4): SUMMARY: 4 passed, 0 failed (148 golden cases); `tools/check_phase0.sh` still SUMMARY: 17 passed, 0 failed, 1 deferred | Live watching (`watchfiles` not wired, timer rescans only); 50,000-file first-scan time and RAM on the PC; golden tests check parse only, not destinations (Phase 3) |
-| 2 | in progress | 2026-11-28T08:14Z | | |
+| 2 | done | 2026-11-28T08:14Z | `tools/check_phase2.sh` on Jalon's PC 2026-11-28T10:11Z: SUMMARY: 18 passed, 0 failed, 1 skipped (live smoke tests); budget tests 24/24 clean runs on the PC after the race fix (2 of 6 failed before); checks 0 and 1 still pass | TMDB, TVmaze and Kitsu clients never hit the real services: hosts unreachable from both shells, fixtures hand-written from docs (synthetic, not live-verified), docs read through search results only; no TMDB key; TMDB attribution rules; Sources/API keys cards not checked in a browser |
 | 3 | not started | | | |
 | 4 | not started | | | |
 | 5 | not started | | | |
