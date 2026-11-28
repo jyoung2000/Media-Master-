@@ -20,6 +20,7 @@ PASSES=0
 FAILS=0
 SKIPS=0
 SERVER_PID=""
+STUB_PID=""
 
 pass() { printf 'PASS  %s\n' "$1"; PASSES=$((PASSES + 1)); }
 fail() { printf 'FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
@@ -34,7 +35,10 @@ stop_server() {
     SERVER_PID=""
   fi
 }
-cleanup() { stop_server; rm -rf "$WORK"; }
+stop_stub() {
+  if [ -n "$STUB_PID" ]; then kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null; STUB_PID=""; fi
+}
+cleanup() { stop_server; stop_stub; rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 
 summary() {
@@ -100,6 +104,16 @@ check "organize, review, memo, naming, folders, thumbnails and playback tests ($
 [ $rc -ne 0 ] && show_fail "$WORK/org.log"
 grep -q "SKIPPED.*ffmpeg" "$WORK/org.log" && skip "thumbnail / stills / Range tests (ffmpeg or ffprobe not installed)"
 
+# ---- 4b. audit fixes (pass 5b, docs/audits/2026-11-28-phases-2-4.md) -------------------
+# Watching ON for folders and watch rules (B1, I5); never overwrite at apply time, also in the
+# race where a file appears after the check (I3); hard-linked sorts counted in the library
+# folders (I1); Undo never deletes the only copy (B2) and checks roots before acting (M3); a
+# move to another drive keeps the original (I2); and the minor fixes.
+offline_pytest 240 tests/test_watch_on.py tests/test_audit_5b.py -rs >"$WORK/audit.log" 2>&1
+rc=$?
+check "audit 5b fixes: watching ON, never overwrite at apply time, links in library folders, undo safety ($(count "$WORK/audit.log" $rc))" $rc
+[ $rc -ne 0 ] && show_fail "$WORK/audit.log"
+
 # ---- 5. frontend build, first-load JS (SPEC §3.1), Browse + Settings in the bundle ---
 (cd frontend && timeout -k 10 90 npm ci --no-audit --no-fund && timeout -k 10 60 npm run build) >"$WORK/npm.log" 2>&1
 rc=$?
@@ -116,15 +130,17 @@ PY
 )"
   "$PY" -c "import sys; sys.exit(0 if float('$js_kb') <= 300 else 1)"
   check "first-load JS ${js_kb} KB gzipped (<= 300 KB, routes code-split)" $?
-  strings_ok=0
-  for s in "sorted" "left to sort" "need you" "Sort all" "Preview mode: nothing moves until you say so" \
-           "Where it will go" "Back to files" "Save changes" "New files folder (optional)"; do
-    grep -rqF "$s" frontend/dist/assets/ || { echo "  missing in bundle: $s"; strings_ok=1; }
-  done
-  check "Browse and Settings screens built (UI_SPEC wording present in the bundle)" $strings_ok
+  # The screens are proven in step 6 by rendering them against the live server (no browser).
+  (cd frontend && timeout -k 10 60 npx vite build --config render-check/vite.config.ts --outDir "$WORK/rc") \
+    >"$WORK/rc.log" 2>&1
+  check "render check built (the real Browse and Settings components, for Node)" $?
 fi
 
 # ---- 6. live server: Browse API shows sorted versus left to sort ---------------------
+# Runs the way the app ships: watching ON (the default; audit B1 / I5). Metadata comes from a
+# local stand-in for TMDB and TVmaze (tests/fake_metadata_server.py, the synthetic world of
+# tests/fakeworld.py) through the app's real scheduler, cache and HTTP client; no internet.
+# Part of the planned files are sorted, so both sorted and left to sort are above zero.
 if ! command -v curl >/dev/null; then
   skip "live server checks (curl not installed)"
 else
@@ -132,9 +148,15 @@ else
   BASE="http://127.0.0.1:$PORT"
   DATA="$WORK/data"
   timeout 60 "$PY" tools/make_fixtures.py "$DATA/tree" >"$WORK/fix.log" 2>&1
-  mkdir -p "$DATA/lib/Movies" "$DATA/lib/TV" "$DATA/lib/Anime"
+  mkdir -p "$DATA/lib/Movies" "$DATA/lib/TV" "$DATA/lib/Anime" "$DATA/extra"
+  timeout -k 5 150 "$PY" tests/fake_metadata_server.py "$WORK/stub.port" >"$WORK/stub.log" 2>&1 &
+  STUB_PID=$!
+  for _ in $(seq 1 40); do [ -s "$WORK/stub.port" ] && break; sleep 0.25; done
+  STUB="http://127.0.0.1:$(cat "$WORK/stub.port" 2>/dev/null)"
   "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
-    MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
+    MEDIAMASTER_WATCH_ENABLED=true MEDIAMASTER_DATASETS_AUTO=false \
+    MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$STUB/tmdb/3" \
+    MEDIAMASTER_TVMAZE_BASE_URL="$STUB/tvmaze" MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
     MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
     timeout -k 5 120 "$ROOT/.venv/bin/mediamaster" >"$WORK/server.log" 2>&1 &
   SERVER_PID=$!
@@ -143,19 +165,42 @@ else
     if curl -fsS -o /dev/null "$BASE/api/v1/health" 2>/dev/null; then up=0; break; fi
     sleep 0.25
   done
-  check "server starts (uvicorn, temp config)" $up
+  check "server starts (uvicorn, temp config, watching ON, local metadata stand-in)" $up
   if [ $up -eq 0 ]; then
     J="$WORK/jar"
     c() { curl -s --max-time 30 -b "$J" -c "$J" -H 'Content-Type: application/json' "$@"; }
-    c -X POST -d '{"username":"admin","password":"correct horse"}' "$BASE/api/v1/setup" >/dev/null
-    libs="$(c -X PUT -d "{\"movie\":\"$DATA/lib/Movies\",\"tv\":\"$DATA/lib/TV\",\"anime\":\"$DATA/lib/Anime\",\"new\":\"$DATA/tree/staging\"}" "$BASE/api/v1/libraries")"
-    rid="$("$PY" -c 'import json,sys; print(json.loads(sys.argv[1])["new_rule_id"])' "$libs" 2>/dev/null)"
-    c -X PATCH -d '{"stability_seconds":0}' "$BASE/api/v1/watch-rules/$rid" >/dev/null
-    c -X POST "$BASE/api/v1/watch-rules/$rid/scan?wait=true" >/dev/null
+    # cw OUT ARGS...: the body goes to OUT, the HTTP status code is printed.
+    cw() { local out="$1"; shift; c -o "$out" -w '%{http_code}' "$@"; }
+    c -X POST -d '{"username":"admin","password":"correct horse"}' "$BASE/api/v1/setup" >"$WORK/setup.json"
+    codes="$(cw "$WORK/libs.json" -X PUT -d "{\"movie\":\"$DATA/lib/Movies\",\"tv\":\"$DATA/lib/TV\",\"anime\":\"$DATA/lib/Anime\",\"new\":\"$DATA/tree/staging\"}" "$BASE/api/v1/libraries")"
+    rid="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["new_rule_id"])' "$WORK/libs.json" 2>/dev/null)"
+    codes="$codes $(cw /dev/null -X PATCH -d '{"stability_seconds":0}' "$BASE/api/v1/watch-rules/$rid")"
+    codes="$codes $(cw "$WORK/rule.json" -X POST -d "{\"path\":\"$DATA/extra\"}" "$BASE/api/v1/watch-rules")"
+    xid="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$WORK/rule.json" 2>/dev/null)"
+    codes="$codes $(cw /dev/null -X PATCH -d '{"enabled":false}' "$BASE/api/v1/watch-rules/$xid")"
+    codes="$codes $(cw /dev/null -X DELETE "$BASE/api/v1/watch-rules/$xid")"
+    [ "$codes" = "200 200 201 200 204" ]
+    check "watching ON: save folders, add / switch off / remove a watch rule answer 200 200 201 200 204 (got: $codes)" $?
+    # The rule's own timer scans right after the save; a manual scan meanwhile answers 409.
+    for _ in $(seq 1 60); do
+      code="$(cw "$WORK/scan.json" -X POST "$BASE/api/v1/watch-rules/$rid/scan?wait=true")"
+      [ "$code" = "202" ] && break
+      sleep 0.5
+    done
     c -X POST "$BASE/api/v1/organize/run?wait=true" >"$WORK/run.json"
+    c "$BASE/api/v1/plans?status=planned&limit=500" >"$WORK/plans.json"
+    ids="$("$PY" - "$WORK/plans.json" <<'PY'
+import json, sys
+items = json.load(open(sys.argv[1]))["items"]
+# Sort every movie and leave the TV episodes for later: both counts end above zero.
+print(json.dumps([p["file_id"] for p in items if "/Movies/" in p["dst"]]))
+PY
+)"
+    c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" >"$WORK/apply.json"
     c "$BASE/api/v1/summary" >"$WORK/summary.json"
-    c "$BASE/api/v1/browse/groups?view=left&limit=50" >"$WORK/left.json"
-    c "$BASE/api/v1/browse/groups?view=sorted&limit=50" >"$WORK/sorted.json"
+    c "$BASE/api/v1/browse/groups?view=left&limit=200" >"$WORK/left.json"
+    c "$BASE/api/v1/browse/files?view=sorted&limit=200" >"$WORK/sorted.json"
+    c "$BASE/api/v1/browse/folder?view=all&path=$DATA/lib/Movies" >"$WORK/movies.json"
     line="$("$PY" - "$WORK" <<'PY'
 import json, sys
 from pathlib import Path
@@ -163,16 +208,68 @@ w = Path(sys.argv[1])
 s = json.loads((w / "summary.json").read_text())
 left = json.loads((w / "left.json").read_text())
 srt = json.loads((w / "sorted.json").read_text())
+applied = json.loads((w / "apply.json").read_text())
+movies = json.loads((w / "movies.json").read_text())
+calls = (w / "stub.port.calls").read_text().split()
+assert calls, "the app never asked the metadata stand-in"
 assert s["total"] > 0, s
+assert applied["applied"] > 0 and applied["failed"] == 0, applied
+assert s["sorted"] == applied["applied"] > 0, (s, applied)
+assert s["left"] > 0 and s["ready"] > 0, s
 assert s["left"] == s["ready"] + s["waiting"], s
 assert s["total"] == s["sorted"] + s["left"] + s["needs_you"] + s["duplicates"] + s["problems"], s
-assert {f["key"] for f in s["folders"]} == {"new", "movie", "tv", "anime"}, s["folders"]
-assert sum(g["count"] for g in left["items"]) == s["left"] and srt["total"] == 0
-print(f"{s['sorted']} of {s['total']} sorted · {s['left']} left to sort · {s['needs_you']} need you")
+folders = {f["key"]: f for f in s["folders"]}
+assert set(folders) == {"new", "movie", "tv", "anime"}, s["folders"]
+# Hard-linked sorts count in the library folder that holds them (audit I1).
+assert folders["movie"]["sorted"] == folders["movie"]["total"] == s["sorted"], folders["movie"]
+assert sum(f["count"] for f in movies["folders"]) == s["sorted"], movies
+assert sum(g["count"] for g in left["items"]) == s["left"]
+assert srt["total"] == s["sorted"]
+print(f"{s['sorted']} of {s['total']} sorted · {s['left']} left to sort · {s['needs_you']} need you"
+      f" · Movies folder {folders['movie']['sorted']} / {folders['movie']['total']}"
+      f" · {len(calls)} metadata calls")
 PY
 )"
     rc=$?
     check "Browse API shows sorted versus left to sort (summary, folder counts, status views): ${line:-?}" $rc
+    # The real screens, rendered by React in Node against this server (render-check/render.tsx):
+    # what a user would see, without a browser. Replaces the old bundle string grep.
+    key="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_key"])' "$WORK/setup.json" 2>/dev/null)"
+    pick() { c "$BASE/api/v1/browse/files?view=$1&limit=1" | "$PY" -c 'import json,sys; i=json.load(sys.stdin)["items"]; print(i[0]["id"] if i else 0)'; }
+    sid="$(pick sorted)"; yid="$(pick left)"; nid="$(pick needs_you)"
+    if [ -f "$WORK/rc/render.mjs" ]; then
+      timeout -k 5 60 node "$WORK/rc/render.mjs" "$BASE#$key" "browse:/?view=sorted" "browse:/?view=left" settings \
+        "preview:$sid" "preview:$yid" "preview:$nid" >"$WORK/render.json" 2>"$WORK/render.log"
+      "$PY" - "$WORK" "$sid" "$yid" "$nid" <<'PY'
+import html, json, re, sys
+from pathlib import Path
+w = Path(sys.argv[1])
+sid, yid, nid = sys.argv[2:5]
+r = json.loads((w / "render.json").read_text())
+s = json.loads((w / "summary.json").read_text())
+text = {k: html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", v))) for k, v in r.items()}
+def need(page, *words):
+    for word in words:
+        assert word in text[page], (page, word, text[page][:400])
+srt, left, st = text["browse:/?view=sorted"], "browse:/?view=left", "settings"
+# Header sentence and sidebar counts come from /summary; folder counts include hard links (I1).
+need("browse:/?view=sorted", f"{s['sorted']} of {s['total']} sorted", f"{s['left']} left to sort",
+     f"{s['needs_you']} need you", "Preview mode: nothing moves until you say so",
+     f"Sorted {s['sorted']}", f"Movies {s['sorted']}", "Movies/", "Data from")
+need(left, f"Sort all {s['ready']} ready files", "Goes to TV/")
+need(st, "Back to files", "Save changes", "New files folder (optional)", "Used first", "API keys",
+     "calls in the last", "Offline anime lists", "Download the lists now", "Linked ", " from ",
+     "Activity", "About")
+need(f"preview:{sid}", "Undo, put it back", "Change match", "In your library as")
+need(f"preview:{yid}", "Sort this file", "Change match", "Where it will go")
+need(f"preview:{nid}", "Leave it here", "Search for a title")
+PY
+      rc=$?
+      check "Browse, Settings and preview pane render the live data (React in Node, no browser): progress sentence, Sort all, sidebar counts, footer credits, source pace line, anime lists, actions per status" $rc
+      [ $rc -ne 0 ] && tail -n 20 "$WORK/render.log"
+    else
+      fail "render check: bundle missing (see step 5)"
+    fi
     index="$(curl -s "$BASE/")"; deep="$(curl -s "$BASE/settings")"
     grep -q '<div id="root">' <<<"$index" && grep -q '<div id="root">' <<<"$deep"
     check "Browse (/) and Settings (/settings) served" $?
@@ -235,6 +332,7 @@ JS
     tail -n 20 "$WORK/server.log"
   fi
   stop_server
+  stop_stub
 fi
 
 # ---- 7. image ships ffmpeg and ffprobe (SPEC §3 v0.5); the build itself is not run ----

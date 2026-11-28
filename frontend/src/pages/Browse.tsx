@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Link, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type About,
   api,
   keys,
   post,
@@ -57,6 +58,13 @@ export default function Browse() {
   const [q, setQ] = useState(params.get("q") ?? "");
   const [query, setQuery] = useState(q);
   const [selected, setSelected] = useState<number | null>(null);
+  // On a phone the preview pane sits below the list: a tap scrolls it into view once the
+  // pane has loaded (audit M5). Each tap bumps the key; 0 means "do not scroll".
+  const [scrollKey, setScrollKey] = useState(0);
+  const pick = useCallback((id: number) => {
+    if (!window.matchMedia("(min-width: 900px)").matches) setScrollKey((k) => k + 1);
+    setSelected(id);
+  }, []);
   const [open, setOpen] = useState<Record<string, number>>({}); // group key -> files shown
   const [confirmAll, setConfirmAll] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -397,7 +405,7 @@ export default function Browse() {
                       );
                     return (
                       <FileRowView file={r.file} indent={r.indent} selected={r.file.id === selected}
-                        onPick={() => setSelected(r.file.id)} />
+                        onPick={() => pick(r.file.id)} />
                     );
                   }}
                 />
@@ -407,12 +415,32 @@ export default function Browse() {
 
           {selected !== null && (
             <Suspense fallback={<aside className="preview" aria-label="Preview"><p className="muted">Loading…</p></aside>}>
-              <PreviewPane id={selected} onClose={() => setSelected(null)} dryRun={settings.data?.dry_run !== false} />
+              <PreviewPane id={selected} onClose={() => setSelected(null)} dryRun={settings.data?.dry_run !== false}
+                scrollKey={scrollKey} />
             </Suspense>
           )}
         </main>
       </div>
+      <CreditsFooter />
     </div>
+  );
+}
+
+/** SPEC §5.6: every enabled source with its credit and link, on the About card and here. */
+function CreditsFooter() {
+  const { data } = useQuery({ queryKey: keys.about, queryFn: () => api<About>("/about"), staleTime: 300_000 });
+  if (!data || data.credits.length === 0) return null;
+  return (
+    <footer className="app-footer">
+      Data from{" "}
+      {data.credits.map((c, i) => (
+        <span key={c.id}>
+          {i > 0 && " · "}
+          <a href={c.url} target="_blank" rel="noreferrer noopener" title={c.text}>{c.name}</a>
+        </span>
+      ))}
+      .
+    </footer>
   );
 }
 

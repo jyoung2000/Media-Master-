@@ -16,6 +16,7 @@ from mediamaster.api.pipeline_routes import router as pipeline_router
 from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
+from mediamaster.api.source_routes import mapping_router
 from mediamaster.api.source_routes import router as source_router
 from mediamaster.config import Settings, get_settings
 from mediamaster.db import dispose_db, init_db, new_session
@@ -91,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await watch.start()
         scheduler = Scheduler(new_session)
         _app.state.scheduler = scheduler
+        await scheduler.preload()  # limiter state read once, off the event loop
         set_scheduler(scheduler)
         processor = Processor(new_session, lambda: _app.state.scheduler)
         processor.bind(asyncio.get_running_loop())
@@ -135,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(SecurityHeaders)
     app.include_router(source_router)
+    app.include_router(mapping_router)
     app.include_router(duplicate_router)
     app.include_router(organize_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all

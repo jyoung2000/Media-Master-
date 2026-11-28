@@ -10,6 +10,8 @@ it would have to delete the original outside the executor.
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import json
 import logging
 import os
@@ -36,6 +38,54 @@ class ApplyError(Exception):
 CROSS_DRIVE = ("The destination is on another drive. A move there would have to delete the "
                "original, so it was not done; use hard link or copy, or keep the folders on "
                "one drive.")
+NO_SAFE_MOVE = ("This drive cannot move a file without the risk of replacing another one, so "
+                "it was not moved; use hard link or copy instead.")
+EXISTS = "A file already exists at the destination; nothing was overwritten."
+DUP_AT_APPLY = ("A file appeared at the destination before sorting; both are kept for "
+                "duplicate review and nothing was overwritten.")
+
+# --- a rename that never replaces (audit I3) --------------------------------------------
+# os.rename silently replaces an existing destination. renameat2(RENAME_NOREPLACE) refuses
+# atomically (Linux 3.15+, glibc 2.28+). Where the call or the filesystem does not support it,
+# a hard link (which cannot replace a name either) plus dropping the old name does the move.
+
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+_UNSUPPORTED = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def _load_renameat2():
+    try:
+        fn = ctypes.CDLL(None, use_errno=True).renameat2
+    except (OSError, AttributeError):
+        return None
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    return fn
+
+
+_renameat2 = _load_renameat2()
+
+
+def rename_noreplace(src: Path | str, dst: Path | str) -> None:
+    """Rename on one filesystem. Raises FileExistsError, never replaces an existing ``dst``."""
+    fn = _renameat2
+    if fn is not None:
+        if fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst), _RENAME_NOREPLACE) == 0:
+            return
+        e = ctypes.get_errno()
+        if e not in _UNSUPPORTED:
+            raise OSError(e, os.strerror(e), str(dst))
+    try:
+        os.link(src, dst, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (errno.EEXIST, errno.ENOENT, errno.EACCES, errno.EXDEV, errno.EROFS):
+            raise
+        raise ApplyError(NO_SAFE_MOVE) from None
+    try:  # the same file now has both names; dropping the old one removes no data
+        executor.drop_old_name(src, dst)
+    except (executor.RemovalRefused, OSError) as exc:
+        raise ApplyError(f"The file now has two names; the old one was kept ({exc}).") from None
 
 
 @dataclass
@@ -82,7 +132,7 @@ def _do(op: str, src: Path, dst: Path, fallback: str) -> str:
     if op == "move":
         if os.stat(src).st_dev != os.stat(dst.parent).st_dev:
             raise ApplyError(CROSS_DRIVE)
-        os.rename(src, dst)  # same filesystem: atomic rename
+        rename_noreplace(src, dst)  # same filesystem; refuses to replace a file that appeared
         return "move"
     if op == "hardlink":
         try:
@@ -153,6 +203,24 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
         try:
             _apply_one(db, plan, m, allowed, fallback, stats.batch)
             stats.applied += 1
+        except FileExistsError as exc:
+            if not os.path.lexists(plan.dst):  # a folder race, not a file at the destination
+                db.rollback()
+                plan.status, plan.reason = "failed", _plain(exc)
+                m.state, m.state_reason = "failed", _plain(exc)
+                db.commit()
+                stats.failed += 1
+                stats.errors.append(f"{m.path}: {_plain(exc)}")
+                continue
+            # Something appeared at the destination after planning: never overwrite; both
+            # files are kept as a duplicate pair, as the plan stage does (SPEC §13 rule 1).
+            db.rollback()
+            plan.action, plan.status, plan.reason = "none", "duplicate", DUP_AT_APPLY
+            m.duplicate_of = db.scalar(select(MediaFile.id).where(MediaFile.path == plan.dst))
+            m.state, m.state_reason = "skipped", DUP_AT_APPLY
+            db.commit()
+            stats.failed += 1
+            stats.errors.append(f"{m.path}: {EXISTS}")
         except (OSError, ApplyError) as exc:
             db.rollback()
             msg = _plain(exc)
@@ -166,7 +234,7 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
 
 def _plain(exc: Exception) -> str:
     if isinstance(exc, FileExistsError):
-        return "A file already exists at the destination; nothing was overwritten."
+        return EXISTS
     if isinstance(exc, PermissionError):
         return "mediaMaster may not write there."
     if isinstance(exc, OSError) and exc.errno == 18:
@@ -189,7 +257,12 @@ def _apply_one(db: Session, plan: PlanRow, m: MediaFile, allowed: list[Path], fa
         raise ApplyError("The file changed since it was found; it will be checked again.")
     _makedirs(db, batch, m.id, dst.parent, allowed)
     j = _journal(db, batch, m.id, plan.action, str(src), str(dst), st.st_size, st.st_mtime)
-    ran = _do(plan.action, src, dst, fallback)
+    try:
+        ran = _do(plan.action, src, dst, fallback)
+    except (OSError, ApplyError) as exc:
+        j.status, j.error = "failed", _plain(exc)
+        db.commit()
+        raise
     j.op, j.status = ran, "done"
     db.commit()
     moved = ran == "move"
@@ -208,7 +281,7 @@ def _apply_one(db: Session, plan: PlanRow, m: MediaFile, allowed: list[Path], fa
                 if row is not None:
                     row.path = str(dp)
                     row.unit_path = str(dst)
-        except OSError as exc:
+        except (OSError, ApplyError) as exc:  # the video is sorted; a sidecar never undoes that
             sj.status, sj.error = "failed", _plain(exc)
         db.commit()
     plan.status, plan.reason = "applied", None
@@ -254,8 +327,13 @@ def undo_file(db: Session, file_id: int) -> dict:
                                                   JournalOp.status == "done")
                           .order_by(JournalOp.id.desc())))
     allowed = libraries.allowed_roots(db)
-    # Check every file op first: undo only while the files are unchanged.
+    # Check every file op first: undo only while the files are unchanged, and every place a
+    # file or folder goes back to is inside your folders (checked before anything is made).
     for j in ops:
+        if j.op == "move" and not libraries.is_allowed(Path(j.src), allowed):
+            raise ApplyError("The original folder is outside your folders.")
+        if j.op == "rmdir" and not libraries.is_allowed(Path(j.src), allowed):
+            raise ApplyError("The original folder is outside your folders.")
         if j.op in ("move", "copy", "hardlink", "symlink"):
             if not _unchanged(Path(j.dst), j.size, j.mtime):
                 raise ApplyError("The file changed after it was sorted, so it cannot be put back.")
@@ -269,26 +347,24 @@ def undo_file(db: Session, file_id: int) -> dict:
                  and j.op in ("move", "copy", "hardlink", "symlink")), last)
     for j in ops:
         src, dst = Path(j.src), Path(j.dst)
+        # Journaled before it runs (SPEC §13 rule 5): the row says "undoing" while the step
+        # is in flight, "undone" after.
+        j.status = "undoing"
+        db.commit()
+        try:
+            _undo_step(j, src, dst, allowed)
+        except (OSError, ApplyError, executor.RemovalRefused) as exc:
+            j.status = "done"  # nothing was changed by the failed step
+            db.commit()
+            if isinstance(exc, FileExistsError):
+                raise ApplyError("Something else now sits where the file was.") from None
+            if isinstance(exc, executor.RemovalRefused):
+                raise ApplyError(str(exc)) from None
+            raise
         if j.op == "move":
-            src.parent.mkdir(parents=True, exist_ok=True)
-            if not libraries.is_allowed(src, allowed):
-                raise ApplyError("The original folder is outside your folders.")
-            os.rename(dst, src)
             row = db.scalar(select(MediaFile).where(MediaFile.path == str(dst)))
             if row is not None:
                 row.path = str(src)
-        elif j.op in ("copy", "hardlink", "symlink"):
-            try:  # this app made it; removed only while unchanged and the original is in place
-                executor.remove_own_copy(j.op, j.src, j.dst, j.size, j.mtime, allowed)
-            except executor.RemovalRefused as exc:
-                raise ApplyError(str(exc)) from None
-        elif j.op == "mkdir":
-            try:
-                os.rmdir(dst)
-            except OSError:
-                pass  # not empty (something else lives there now): leave it
-        elif j.op == "rmdir":
-            src.mkdir(parents=True, exist_ok=True)
         j.status, j.undone_at = "undone", utcnow()
         db.commit()
     if m is not None:
@@ -305,6 +381,22 @@ def undo_file(db: Session, file_id: int) -> dict:
         m.state, m.state_reason = "planned", "Put back by Undo; it stays here until you sort it."
         db.commit()
     return {"undone": len(ops), "batch": last.batch}
+
+
+def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
+    if j.op == "move":
+        src.parent.mkdir(parents=True, exist_ok=True)  # inside your folders: checked above
+        rename_noreplace(dst, src)  # never replaces a file that now sits at the old place
+    elif j.op in ("copy", "hardlink", "symlink"):
+        # this app made it; removed only while unchanged and the original is in place
+        executor.remove_own_copy(j.op, j.src, j.dst, j.size, j.mtime, allowed)
+    elif j.op == "mkdir":
+        try:
+            os.rmdir(dst)
+        except OSError:
+            pass  # not empty (something else lives there now): leave it
+    elif j.op == "rmdir":
+        src.mkdir(parents=True, exist_ok=True)
 
 
 def _owning_rule(db: Session, path: str) -> WatchRule | None:

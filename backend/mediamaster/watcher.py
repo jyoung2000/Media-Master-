@@ -31,6 +31,10 @@ class WatchService:
         self._threshold = threshold
         self._tasks: dict[int, asyncio.Task] = {}
         self._manual: set[asyncio.Task] = set()
+        # The loop the service was started on. The folder and watch-rule endpoints are
+        # plain ``def`` (FastAPI runs them in a worker thread), so ``reload`` and
+        # ``scan_background`` hand their work to this loop (audit B1).
+        self._loop: asyncio.AbstractEventLoop | None = None
         # Called (from the scan thread) after every finished scan; Phase 3 hooks the
         # organize processor here.
         self.on_scanned: Callable[[int], None] | None = None
@@ -38,6 +42,7 @@ class WatchService:
     # --- lifecycle -------------------------------------------------------
 
     async def start(self) -> None:
+        self._loop = asyncio.get_running_loop()
         if not self._timers:
             return
         with self._sf() as db:
@@ -53,8 +58,30 @@ class WatchService:
         self._tasks.clear()
         self._manual.clear()
 
+    def _on_loop(self, fn: Callable[..., None], *args) -> None:
+        """Run ``fn`` on the service's event loop, from that loop or from any thread."""
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        loop = self._loop
+        if running is not None and (loop is None or running is loop):
+            fn(*args)
+            return
+        if loop is None or loop.is_closed():
+            log.warning("watch service is not running; %s skipped", getattr(fn, "__name__", fn))
+            return
+        loop.call_soon_threadsafe(fn, *args)
+
     def reload(self, rule_id: int) -> None:
-        """Restart the timer of one rule after it was created, changed or removed."""
+        """Restart the timer of one rule after it was created, changed or removed.
+
+        Safe to call from a worker thread (sync endpoints): the timer is restarted on
+        the service's loop.
+        """
+        self._on_loop(self._reload, rule_id)
+
+    def _reload(self, rule_id: int) -> None:
         t = self._tasks.pop(rule_id, None)
         if t is not None:
             t.cancel()
@@ -86,6 +113,9 @@ class WatchService:
         return stats
 
     def scan_background(self, rule_id: int) -> None:
+        self._on_loop(self._start_background, rule_id)
+
+    def _start_background(self, rule_id: int) -> None:
         task = asyncio.get_running_loop().create_task(self._scan_quiet(rule_id))
         self._manual.add(task)
         task.add_done_callback(self._manual.discard)

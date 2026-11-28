@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
@@ -6,6 +6,7 @@ import {
   post,
   type About,
   type AuditRow,
+  type DatasetStatus,
   type JournalEntry,
   type Libraries,
   type MatchRuleRow,
@@ -23,11 +24,11 @@ type Preview = Record<"movie" | "tv", { sample: string; result: string | null; e
 export function NamingCard({ reg }: { reg?: CardReg }) {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: keys.templates, queryFn: () => api<Naming>("/templates") });
-  const [form, setForm] = useState<{ preset: string; movie: string; tv: string; colon: string } | null>(null);
+  const [edited, setForm] = useState<{ preset: string; movie: string; tv: string; colon: string } | null>(null);
+  // Memoized: the live preview below re-runs when `form` changes, so it must keep its identity.
+  const form = useMemo(() => edited ?? (data ? { preset: data.preset, movie: data.movie ?? "", tv: data.tv ?? "", colon: data.colon } : null),
+    [edited, data]);
   const [preview, setPreview] = useState<Preview | null>(null);
-  useEffect(() => {
-    if (data && !form) setForm({ preset: data.preset, movie: data.movie ?? "", tv: data.tv ?? "", colon: data.colon });
-  }, [data, form]);
   useEffect(() => {
     if (!form) return;
     const t = window.setTimeout(async () => {
@@ -155,11 +156,9 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: keys.settings, queryFn: () => api<PublicSettings>("/settings") });
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
-  const [form, setForm] = useState<PublicSettings | null>(null);
+  const [edited, setForm] = useState<PublicSettings | null>(null);
+  const form = edited ?? settings.data ?? null;
   const [libForm, setLibForm] = useState<Record<number, { organize_in_place: boolean; deletions_allowed: boolean }>>({});
-  useEffect(() => {
-    if (settings.data && !form) setForm(settings.data);
-  }, [settings.data, form]);
   const libDirty = Object.entries(libForm).some(([id, v]) => {
     const l = libs.data?.libraries.find((x) => x.id === Number(id));
     return l && (l.organize_in_place !== v.organize_in_place || l.deletions_allowed !== v.deletions_allowed);
@@ -206,13 +205,20 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
       </div>
       <div className="mm-key">
         <label htmlFor="anime-layout" className="mm-label">Anime layout</label>
-        <div className="mm-help">Series › Season folders, like TV, or one folder per entry as anime databases list them. Anime sorting arrives in a later version.</div>
+        <div className="mm-help">Series › Season folders, like TV: each anime entry is converted to a season and episode through the offline lists below. Or one folder per entry, the way anime databases list them (every season or film is its own folder).</div>
         <select id="anime-layout" className="mm-select" value={form.anime_layout}
           onChange={(e) => setForm({ ...form, anime_layout: e.target.value as PublicSettings["anime_layout"] })}>
           <option value="seasons">Series › Season (like TV)</option>
           <option value="entries">One folder per entry</option>
         </select>
+        {form.anime_layout === "entries" && settings.data?.anime_layout !== "entries" && (
+          <p className="mm-warn" role="status">
+            Plex, Jellyfin and Emby expect Series › Season folders with their default scanners. With one folder per entry,
+            your media server needs an anime-aware agent or plugin to show these folders correctly.
+          </p>
+        )}
       </div>
+      <DatasetsBlock />
       <div className="mm-toggle-row">
         <span className="mm-src-text">
           <span className="mm-src-name">Trash for deleted duplicates</span>
@@ -249,6 +255,31 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
         );
       })}
     </section>
+  );
+}
+
+/** Phase 4 offline anime lists: status in words and a refresh button (SPEC §5.5, §10 Mapping). */
+function DatasetsBlock() {
+  const qc = useQueryClient();
+  const st = useQuery({ queryKey: keys.datasets, queryFn: () => api<DatasetStatus>("/mapping/status") });
+  const refresh = useMutation({
+    mutationFn: () => post<DatasetStatus & { outcome: unknown }>("/mapping/refresh"),
+    onSuccess: (r) => qc.setQueryData(keys.datasets, r),
+  });
+  return (
+    <div className="mm-key">
+      <span className="mm-label" id="datasets-label">Offline anime lists</span>
+      <div className="mm-help">Two free lists that name every anime and map it to TV seasons. They download by themselves once a week and work offline.</div>
+      <p className={st.data?.ready ? "mm-result ok" : "mm-result"} aria-live="polite" aria-labelledby="datasets-label">
+        {st.isPending ? "Checking…" : st.isError ? (st.error as Error).message : st.data?.message}
+      </p>
+      <div className="mm-key-row">
+        <button type="button" className="mm-btn" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
+          {refresh.isPending ? "Downloading…" : "Download the lists now"}
+        </button>
+      </div>
+      {refresh.error && <p className="mm-result" role="alert">{(refresh.error as Error).message}</p>}
+    </div>
   );
 }
 

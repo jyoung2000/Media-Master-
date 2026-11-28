@@ -79,7 +79,8 @@ def token_values(ident: Identity, match: Match | None, parsed, media: dict, ext:
     langs = media.get("audio_langs") or []
     subs = media.get("sub_langs") or []
     return dict(
-        title=ident.title, original_title=ident.original_title or ident.title, year=ident.year,
+        title=_without_year(ident.title, ident.year),
+        original_title=_without_year(ident.original_title or ident.title, ident.year), year=ident.year,
         id=id_value, id_source=id_source,
         season=match.season if match else None,
         episode=eps if len(eps) > 1 else (eps[0] if eps else None),
@@ -93,6 +94,14 @@ def token_values(ident: Identity, match: Match | None, parsed, media: dict, ext:
         audio_langs=",".join(langs) or None, sub_langs=",".join(subs) or None,
         part=effective_part(ident.title, getattr(parsed, "part", None)), ext=ext,
     )
+
+
+def _without_year(title: str, year: int | None) -> str:
+    """"Hunter x Hunter (2011)" with year 2011 → "Hunter x Hunter": the templates add the year
+    themselves, so a title that already ends in it would show it twice (audit M2)."""
+    if year and title.endswith(f" ({year})"):
+        return title[: -len(f" ({year})")].rstrip() or title
+    return title
 
 
 def what_label(match: Match | None, ident: Identity) -> str:

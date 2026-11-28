@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from mediamaster.models import MediaFile, ParsedNameRow, WatchRule
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
 from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, walk_rule
+from mediamaster.pipeline.media_types import EXTRA_REASON
 from mediamaster.pipeline.parse import parse_path
 
 PARSER_VERSION = 1
@@ -182,7 +183,7 @@ class _Batch:
         c = classify(p, hint=self.hint, **self.kw)
         row.category, row.classify_rule, row.anime_score = c.category, c.rule, c.anime_score
         if p.is_extra:
-            row.state, row.state_reason = "skipped", "sample or extra"
+            row.state, row.state_reason = "skipped", EXTRA_REASON
         else:
             row.state, row.state_reason = "classified", None
         pn = self.db.get(ParsedNameRow, row.id) if row.id is not None else None

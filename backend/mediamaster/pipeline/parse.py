@@ -121,6 +121,9 @@ class ParsedName:
     leading_group_tag: bool = False
     is_extra: bool = False
     guess_type: str | None = None  # guessit's own movie / episode guess
+    # The file's own name carried no title (or only a scene abbreviation): the title is the
+    # folder's. Such files are asked about one by one, not as a group (audit M9).
+    title_from_folder: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -459,6 +462,8 @@ def parse_path(filename: str, folders: list[str] | None = None) -> ParsedName:
     if fp is not None:
         if _terse(p.title, fp):
             if fp.title:
+                if not p.title or _norm(p.title) != _norm(fp.title):
+                    p.title_from_folder = True
                 p.title = fp.title
                 p.alt_title = p.alt_title or fp.alt_title
             if p.year is None:

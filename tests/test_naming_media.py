@@ -33,6 +33,11 @@ def test_fixed_nesting_specials_and_sanitize():
         naming.render_path("{title}.{ext}", {"title": "a", "ext": "mkv"}, "movie")
     assert naming.sanitize_component("Name. ") == "Name"
     assert len(naming.sanitize_component("a" * 300 + ".mkv").encode()) <= 255
+    # Audit M14: a name made of dots never becomes a hidden folder.
+    assert naming.sanitize_component("../..") == "_"
+    assert naming.sanitize_component("../../etc") == "etc"
+    assert naming.sanitize_component(".hidden") == "hidden"
+    assert not naming.sanitize_component(" ...x").startswith(".")
 
 
 def test_presets_carry_server_id_tags():

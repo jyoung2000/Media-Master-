@@ -118,6 +118,11 @@ def assign_groups(db: Session, batch: int = 500) -> list[int]:
             p = parsed_from_json(pn.data)
             folder = group_folder(m.path)
             key = f"{m.category}|{key_title(p.title)}|{p.year or ''}|{folder}"
+            if (p.title_from_folder and not p.episodes and p.absolute_episode is None
+                    and p.air_date is None and p.part is None):
+                # Nothing in the name ties it to the other files in the folder (IMG_1234.mp4,
+                # video.mkv): one answer must not assign unrelated files together (audit M9).
+                key += f"|file{m.id}"
             g = cache.get(key) or db.scalar(select(SeriesGroup).where(SeriesGroup.key == key))
             if g is None:
                 g = SeriesGroup(key=key, memo_key=memo_key(m.category, p.title, p.year),
@@ -225,6 +230,8 @@ def save_decision(db: Session, gid: int, dec: Decision, decided_by: str = "auto"
     g.status = "matched"
     _close_review(db, g)
     for m in files:
+        if m.state == "applied":
+            continue  # sorted files stay as they are; Change match on one undoes it first
         pl = dec.placements.get(m.id) or Placement(m.id, ok=False, reason="Not placed.")
         mt = db.get(Match, m.id) or Match(media_file_id=m.id)
         if not pl.ok:

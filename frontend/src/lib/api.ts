@@ -75,7 +75,25 @@ export const keys = {
   duplicates: ["duplicates"] as const,
   dupGroup: (id: number) => ["duplicates", "group", id] as const,
   about: ["about"] as const,
+  budget: ["sources", "budget"] as const,
+  datasets: ["sources", "local", "datasets"] as const,
 };
+
+/** One row of GET /sources/budget (SPEC §5.7 "Visibility"); `status` is the plain-words line. */
+export interface BudgetRow {
+  id: string;
+  name: string;
+  status: string;
+}
+
+/** GET /sources/local/datasets (Phase 4 offline anime lists). */
+export interface DatasetStatus {
+  ready: boolean;
+  entries: number;
+  mappings: number;
+  message?: string;
+  [k: string]: unknown;
+}
 
 // --- Phase 3: browse, files, folders, naming (SPEC §10, UI_SPEC §2 – §4) ---
 
@@ -127,6 +145,7 @@ export interface Candidate {
 export interface FileDetail {
   id: number;
   path: string;
+  category: string | null;
   size: number;
   status: UiStatus;
   ui: FileRow;

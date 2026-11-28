@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
   keys,
+  type BudgetRow,
   type KeyRow,
   type SourceCategory,
   type SourcesView,
@@ -44,16 +45,25 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
     queryKey: keys.sources,
     queryFn: () => api<SourcesView>("/sources"),
   });
-  const [order, setOrder] = useState<Order | null>(null);
+  // SPEC §5.7 "Visibility": pace, calls against the ceiling, cache use, daily cap, pauses.
+  const budget = useQuery({
+    queryKey: keys.budget,
+    queryFn: () => api<BudgetRow[]>("/sources/budget"),
+    refetchInterval: 30_000,
+  });
+  const budgetLine = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const b of budget.data ?? []) m[b.id] = b.status;
+    return m;
+  }, [budget.data]);
+  // Edits start from the server's order; no effect needed, so the card renders on first pass.
+  const [edited, setOrder] = useState<Order | null>(null);
+  const order = edited ?? (data ? orderOf(data) : null);
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [extra, setExtra] = useState<Record<string, string>>({});
   const [show, setShow] = useState<Record<string, boolean>>({});
   const [tests, setTests] = useState<Record<string, TestResult | "running">>({});
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    if (data && order === null) setOrder(orderOf(data));
-  }, [data, order]);
 
   const server = useMemo(() => (data ? orderOf(data) : null), [data]);
   const names = useMemo(() => {
@@ -163,6 +173,7 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
                       <span className="mm-src-text">
                         <span className="mm-src-name">{info.name}</span>
                         <span className="mm-note">{role} · {keyNote}</span>
+                        {on && budgetLine[id] && <span className="mm-note mm-budget">{budgetLine[id]}</span>}
                       </span>
                       <button type="button" className="mm-icon-btn" aria-label={`Move ${info.name} up`}
                         disabled={i === 0} onClick={() => move(g.cat, i, -1)}>

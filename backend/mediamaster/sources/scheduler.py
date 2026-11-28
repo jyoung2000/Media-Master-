@@ -148,6 +148,12 @@ class Store:
                 return {}
             return {c.name: getattr(row, c.name) for c in SourceState.__table__.columns}
 
+    def load_states(self, sources: list[str]) -> dict[str, dict]:
+        with self._sf() as db:
+            rows = db.scalars(select(SourceState).where(SourceState.source_id.in_(sources))) if sources else []
+            return {r.source_id: {c.name: getattr(r, c.name) for c in SourceState.__table__.columns}
+                    for r in rows}
+
     def save_state(self, source: str, fields: dict) -> None:
         with self._sf() as db:
             row = db.get(SourceState, source)
@@ -459,7 +465,7 @@ class SourceQueue:
         n, _ = min(self.sdef.limits, key=lambda w: w[0] / w[1]) if self.sdef.limits else (0, 1)
         looked = self.cache_hits + self.cache_misses
         factor = self.current_factor(now)
-        return {
+        out = {
             "rate": self.sdef.rate_text(factor) if self.sdef.limits else "no network",
             "ceiling": self.sdef.rate_text(1.0) if self.sdef.limits else "no network",
             "rate_percent": round(factor * 100),
@@ -473,6 +479,40 @@ class SourceQueue:
             "pause_reason": self.pause_reason if (self.paused_until or 0) > now else None,
             "degraded_until": self.circuit_until if (self.circuit_until or 0) > now else None,
         }
+        out["status"] = budget_words(out, bool(self.sdef.limits))
+        return out
+
+
+def _span(seconds: float) -> str:
+    if seconds == 1:
+        return "second"
+    if seconds == 60:
+        return "minute"
+    if seconds % 3600 == 0:
+        return f"{seconds / 3600:g} hours" if seconds != 3600 else "hour"
+    return f"{seconds:g} seconds"
+
+
+def budget_words(b: dict, networked: bool) -> str:
+    """One plain-words line for Settings › Sources (SPEC §5.7 "Visibility")."""
+    if not networked:
+        return "Works from the downloaded lists; makes no calls to look things up."
+    parts = []
+    if b["rate_percent"] < 100:
+        parts.append(f"Slowed to {b['rate']} after being asked to slow down (most {b['ceiling']})")
+    else:
+        parts.append(f"At most {b['ceiling']}")
+    parts.append(f"{b['calls_in_window']} of {b['window_ceiling']} calls in the last {_span(b['window_seconds'])}")
+    hit = b["cache_hit_rate"]
+    parts.append("nothing looked up yet" if hit is None else f"{round(hit * 100)}% answered from the cache")
+    if b["daily_cap"]:
+        parts.append(f"{b['daily_used']} of {b['daily_cap']} calls today")
+    if b["paused_until"]:
+        parts.append(f"paused until {_hhmm(b['paused_until'])}"
+                     + (f" ({b['pause_reason']})" if b.get("pause_reason") else ""))
+    if b["degraded_until"]:
+        parts.append(f"not answering; tried again after {_hhmm(b['degraded_until'])}")
+    return " · ".join(parts)
 
 
 def _raw_wanted(url: str) -> bool:
@@ -544,7 +584,27 @@ class Scheduler:
         return q
 
     async def queue(self, source: str) -> SourceQueue:
-        return self.queue_now(source)
+        """The source's queue; a missing one reads its state in a worker thread, never on
+        the event loop (a blocking pool checkout there can deadlock with the threadpool)."""
+        q = self._queues.get(source)
+        if q is None:
+            state = await asyncio.to_thread(self.store.load_state, source)
+            q = self._queues.get(source)  # created meanwhile by another caller
+            if q is None:
+                q = SourceQueue(self, self.sources[source], state)
+                self._queues[source] = q
+        return q
+
+    async def preload(self) -> None:
+        """Create every source's queue at startup in one worker-thread read, so requests
+        never read limiter state on the event loop. Without it, the first Settings load
+        (about nine requests at once, all holding pool connections in threads whose
+        teardown needs the loop) could stall the loop on the pool for 30 s and answer 500."""
+        missing = [sid for sid in self.sources if sid not in self._queues]
+        states = await asyncio.to_thread(self.store.load_states, missing)
+        for sid in missing:
+            if sid not in self._queues:
+                self._queues[sid] = SourceQueue(self, self.sources[sid], states.get(sid, {}))
 
     async def _write(self, fn: Callable, *args: Any) -> Any:
         loop = asyncio.get_running_loop()

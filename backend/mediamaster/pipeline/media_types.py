@@ -37,3 +37,7 @@ _EXTRA_RE = re.compile(
 def is_extra_name(name: str) -> bool:
     """True for samples, trailers and other extras (never the main feature)."""
     return bool(_EXTRA_RE.search(name.strip()))
+
+
+# Plain-words reason for a sample, trailer or extra that is left alone (UI_SPEC §5; audit M8).
+EXTRA_REASON = "This looks like a sample or an extra, so it was left alone."

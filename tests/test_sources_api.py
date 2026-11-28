@@ -116,6 +116,10 @@ def test_test_button_ok_goes_through_scheduler(client, admin):
     assert budget["tmdb"]["calls_in_window"] == 1
     assert budget["tmdb"]["ceiling"] == "20 per second"
     assert budget["anidb"]["daily_cap"] == 200
+    # Audit I4: one plain-words line per source for Settings › Sources (SPEC §5.7 "Visibility").
+    assert budget["tmdb"]["status"].startswith("At most 20 per second · 1 of 20 calls in the last second")
+    assert budget["anidb"]["status"].endswith("0 of 200 calls today")
+    assert budget["local"]["status"].startswith("Works from the downloaded lists")
 
 
 def test_test_button_bad_key(client, admin):
@@ -147,3 +151,63 @@ def test_test_button_keyless_anime_sources(client, admin):
         r1 = client.post("/api/v1/sources/anilist/test").json()
         r2 = client.post("/api/v1/sources/jikan/test").json()
     assert r1["ok"] and r2["ok"] and al.call_count == 1 and jk.call_count == 1
+
+
+def test_budget_words_slowed_paused_and_offline():
+    """Audit I4: the Sources card line names a slowed rate, a pause and a broken source."""
+    import time
+
+    from mediamaster.sources.scheduler import budget_words
+
+    now = time.time()
+    b = dict(rate="10 per second", ceiling="20 per second", rate_percent=50, calls_in_window=3,
+             window_seconds=60.0, window_ceiling=20, cache_hit_rate=0.875, daily_cap=None,
+             daily_used=0, paused_until=now + 120, pause_reason="asked to wait",
+             degraded_until=now + 600)
+    w = budget_words(b, True)
+    assert w.startswith("Slowed to 10 per second after being asked to slow down (most 20 per second)")
+    assert "3 of 20 calls in the last minute" in w and "88% answered from the cache" in w
+    assert "paused until " in w and "(asked to wait)" in w and "not answering" in w
+    assert "today" not in w
+    assert budget_words(b, False).startswith("Works from the downloaded lists")
+
+
+def test_no_limiter_state_read_on_the_event_loop(client, admin, monkeypatch):
+    """Found in pass 5b: the first /sources/budget created each queue with a blocking DB read
+    on the event loop. With Settings' nine requests in flight that stalled the loop on the
+    connection pool for 30 s and answered 500. Queues are now preloaded at startup in a
+    thread, and a missing queue reads its state in a thread."""
+    import asyncio
+
+    sched = client.app.state.scheduler
+    assert set(sched._queues) == set(sched.sources)  # preloaded at startup
+    real = sched.store.load_state
+
+    def guarded(source):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return real(source)
+        raise AssertionError(f"limiter state of {source} read on the event loop")
+
+    monkeypatch.setattr(sched.store, "load_state", guarded)
+    sched._queues.pop("tvmaze")  # a queue made later goes through the worker thread too
+    r = client.get("/api/v1/sources/budget")
+    assert r.status_code == 200, r.text
+    assert {b["id"] for b in r.json()} == set(sched.sources)
+
+
+def test_settings_burst_of_requests_never_stalls(client, admin):
+    """Many requests at once (Settings fires nine; several tabs or a script more) must all
+    answer: the connection pool is larger than the threadpool, so a request waiting for its
+    session's teardown can never be starved by threads waiting for a connection."""
+    import concurrent.futures
+    import time
+
+    paths = ["/sources", "/sources/budget", "/about", "/settings", "/libraries", "/templates",
+             "/match-rules", "/journal?limit=25&offset=0", "/mapping/status"] * 9
+    t0 = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(len(paths)) as ex:
+        codes = list(ex.map(lambda p: client.get("/api/v1" + p).status_code, paths))
+    assert codes == [200] * len(paths), codes
+    assert time.monotonic() - t0 < 25

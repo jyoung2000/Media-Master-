@@ -111,6 +111,7 @@ grep -qE '^(FAILED|ERROR)' "$WORK/budget.log" && grep -E '^(FAILED|ERROR)' "$WOR
 offline_pytest 120 --ignore=tests/test_budget.py --ignore=tests/test_provider_tmdb.py \
   --ignore=tests/test_provider_tvmaze.py --ignore=tests/test_provider_kitsu.py \
   --ignore=tests/test_anime.py --ignore=tests/test_anime_e2e.py \
+  --ignore=tests/test_audit_5b.py --ignore=tests/test_watch_on.py \
   --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py \
   >"$WORK/pytest.log" 2>&1
 rc=$?
@@ -146,10 +147,44 @@ PY
   "$PY" -c "import sys; sys.exit(0 if float('${js_kb:-9999}') <= 300 else 1)"
   check "first-load JS ${js_kb} KB gzipped (target <= 300 KB)" $?
   chunk="$(ls frontend/dist/assets/SourcesCards-*.js 2>/dev/null | head -n1)"
-  rc=1
-  if [ -n "$chunk" ] && grep -q 'API keys' "$chunk" && grep -q 'Needs a key, add it below' "$chunk" \
-     && grep -q '/test' "$chunk"; then rc=0; fi
-  check "Sources and API keys cards built as a lazy chunk (${chunk##*/})" $rc
+  # The cards are proven by rendering them (React in Node, render-check/render.tsx) from the
+  # real API responses of a fresh, offline app (no browser): rows, notes, key fields.
+  mkdir -p "$WORK/api"
+  timeout -k 5 60 env -u TMDB_API_KEY -u MEDIAMASTER_TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$WORK/rcconfig" \
+    MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_DATASETS_AUTO=false HTTP_PROXY=http://127.0.0.1:9 \
+    HTTPS_PROXY=http://127.0.0.1:9 "$PY" - "$WORK/api" >"$WORK/api.log" 2>&1 <<'PY'
+import json, sys
+from pathlib import Path
+from fastapi.testclient import TestClient
+from mediamaster.app import create_app
+out = Path(sys.argv[1])
+with TestClient(create_app()) as c:
+    assert c.post("/api/v1/setup", json={"username": "admin", "password": "correct horse"}).status_code == 201
+    for path in ("sources", "sources/budget"):
+        r = c.get(f"/api/v1/{path}")
+        assert r.status_code == 200, r.text
+        (out / (path.replace("/", "_") + ".json")).write_text(r.text)
+PY
+  rc=$?
+  if [ $rc -eq 0 ]; then
+    (cd frontend && timeout -k 10 60 npx vite build --config render-check/vite.config.ts --outDir "$WORK/rc") \
+      >"$WORK/rc.log" 2>&1 && timeout -k 5 60 node "$WORK/rc/render.mjs" "dir:$WORK/api" sources \
+      >"$WORK/render.json" 2>"$WORK/render.log" && "$PY" - "$WORK/render.json" <<'PY'
+import html, json, re, sys
+t = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", json.load(open(sys.argv[1]))["sources"])))
+for words in ("Movies 1 . TMDB Used first · Needs a key, add it below",  # first-run order, SPEC §5.3
+              "TV 1 . TMDB Used first", "2 . TVmaze Backup · No key needed",
+              "Anime 1 . Local anime dataset (works offline) Used first · No key needed",
+              "2 . Kitsu Backup · No key needed", "Switched off",
+              "At most 20 per second", "calls in the last",  # §5.7 visibility line
+              "API keys", "TMDB key Not set", "Show", "Test"):
+    assert words in t, (words, t[:600])
+assert "OMDb" in t and "AniDB" in t
+PY
+    rc=$?
+  fi
+  [ -n "$chunk" ] || rc=1
+  check "Sources and API keys cards: a lazy chunk (${chunk##*/}) that renders the API's order, notes, pace line and key fields" $rc
 else
   tail -n 30 "$WORK/npm.log"
 fi

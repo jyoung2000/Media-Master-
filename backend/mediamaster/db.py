@@ -32,8 +32,14 @@ def make_engine(db_path: Path) -> Engine:
     eng = create_engine(
         f"sqlite:///{db_path}",
         connect_args={"check_same_thread": False},
+        # The pool must be larger than everything that can hold a connection at once: the
+        # 40 threadpool tokens of sync endpoints, asyncio.to_thread workers, the cache writer
+        # and scans. A sync `get_db` teardown needs a threadpool token, so with a smaller pool
+        # 40 threads waiting for a connection starve the requests holding one, and everything
+        # stalls for the 30 s pool timeout (found in pass 5b). SQLite connections are cheap;
+        # connections above pool_size are closed when returned, so idle memory is unchanged.
         pool_size=4,
-        max_overflow=4,
+        max_overflow=96,
     )
     event.listen(eng, "connect", _on_connect)
     return eng

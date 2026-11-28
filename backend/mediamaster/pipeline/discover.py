@@ -22,6 +22,7 @@ from mediamaster.pipeline.media_types import (
     DEFAULT_IGNORE_PATTERNS,
     DISC_FOLDER_MARKERS,
     DISC_IMAGE_EXTENSIONS,
+    EXTRA_REASON,
     SIDECAR_EXTENSIONS,
     VIDEO_EXTENSIONS,
 )
@@ -246,7 +247,7 @@ def walk_rule(spec: RuleSpec, now: float) -> Iterator[ReleaseUnit]:
                 yield finish(ReleaseUnit("file", v.path, v, group))
             for c in [*sidecars, *extras, *others]:
                 if c.path not in claimed:
-                    reason = "sample or extra" if c.role == "extra" else "no video"
+                    reason = EXTRA_REASON if c.role == "extra" else "no video"
                     yield finish(ReleaseUnit("leftover", c.path, None, [c], reason))
             # Attached folders with no single release to belong to are walked
             # as ordinary folders so nothing is silently dropped.

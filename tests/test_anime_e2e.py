@@ -111,5 +111,5 @@ def test_unmappable_goes_to_review_and_can_keep_its_own_folder(world_client, tmp
     assert r.status_code == 200 and r.json()["matched"] == 1, r.text
     plans = [p for p in all_plans(c) if p["status"] == "planned"]
     assert [str(Path(p["dst"]).relative_to(lib)) for p in plans] == [
-        "Anime/Hunter x Hunter (2011) (2011) [anidb-8550]/Hunter x Hunter (2011) - 100.mkv"]
+        "Anime/Hunter x Hunter (2011) [anidb-8550]/Hunter x Hunter - 100.mkv"]  # audit M2: one year
     assert world.calls == []

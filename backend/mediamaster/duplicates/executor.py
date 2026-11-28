@@ -124,6 +124,17 @@ def remove_own_copy(op: str, src: str, dst: str, size: int | None, mtime: float 
     _remove_file(d)
 
 
+def drop_old_name(old: str | Path, new: str | Path) -> None:
+    """Finish a move done as hard link + unlink (organize.apply.rename_noreplace).
+
+    Removes the name `old` only while `new` is the very same file (same device and inode,
+    at least two links), so no data is removed: the file stays at `new`."""
+    o, n = os.lstat(old), os.lstat(new)
+    if (o.st_dev, o.st_ino) != (n.st_dev, n.st_ino) or o.st_nlink < 2:
+        raise RemovalRefused("The new name is not the same file, so the old name was kept.")
+    _remove_file(old)
+
+
 # --- the duplicate delete executor (SPEC §8.5) --------------------------------------------
 
 

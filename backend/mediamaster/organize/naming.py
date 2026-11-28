@@ -134,6 +134,8 @@ def sanitize_component(name: str, colon: str = " - ") -> str:
     name = _ILLEGAL.sub("", name)
     name = re.sub(r"\s{2,}", " ", name).strip()
     name = name.rstrip(" .")
+    # A leading dot would make a hidden file or folder ("../.." gives "...."); audit M14.
+    name = name.lstrip(" .")
     if name in ("", ".", ".."):
         name = "_"
     b = name.encode("utf-8")

@@ -327,11 +327,15 @@ def _facts(m: MediaFile, parsed: dict | None, info: dict) -> dict:
 async def _ensure_probe(file_id: int) -> tuple[MediaFile | None, dict]:
     def _load():
         with new_session() as db:
-            return db.get(MediaFile, file_id)
+            return db.get(MediaFile, file_id), libraries.allowed_roots(db)
 
-    m = await asyncio.to_thread(_load)
+    m, allowed = await asyncio.to_thread(_load)
     if m is None:
         return None, {}
+    # ffprobe / ffmpeg only read files inside your folders (SPEC §13 rule 3; audit M4): a
+    # symlink in a watched folder that points elsewhere gets no probe, poster or stills.
+    if not libraries.is_allowed(Path(m.path), allowed):
+        return m, {"error": "The file is outside your folders."}
     try:
         st = os.stat(m.path)
     except OSError:

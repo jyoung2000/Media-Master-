@@ -17,12 +17,10 @@ const FIELDS: { key: Key; label: string; help: string }[] = [
 export default function FoldersCard({ reg }: { reg?: CardReg }) {
   const qc = useQueryClient();
   const { data, isPending, isError, error } = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
-  const [paths, setPaths] = useState<Record<Key, string> | null>(null);
+  // Edits start from the saved folders (no effect needed: the card renders on first pass).
+  const [edited, setPaths] = useState<Record<Key, string> | null>(null);
+  const paths = edited ?? (data ? { movie: data.movie, tv: data.tv, anime: data.anime, new: data.new } : null);
   const [picking, setPicking] = useState<Key | null>(null);
-
-  useEffect(() => {
-    if (data && paths === null) setPaths({ movie: data.movie, tv: data.tv, anime: data.anime, new: data.new });
-  }, [data, paths]);
 
   const dirty = !!data && !!paths && FIELDS.some((f) => (paths[f.key] ?? "") !== (data[f.key] ?? ""));
   useCard(reg, "folders", dirty, async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, post, type Candidate, type FileDetail } from "../lib/api";
 import { formatDuration, formatSize, langNames } from "../lib/format";
@@ -13,16 +13,21 @@ function canPlayInBrowser(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   const type = ext === "mp4" || ext === "m4v" ? "video/mp4" : ext === "webm" ? "video/webm"
     : ext === "mov" ? "video/quicktime" : ext === "mkv" ? "video/x-matroska" : "";
-  if (!type) return false;
+  if (!type || typeof document === "undefined") return false; // no DOM (server render check)
   return document.createElement("video").canPlayType(type) !== "";
 }
 
-export default function PreviewPane({ id, onClose, dryRun }: { id: number; onClose: () => void; dryRun: boolean }) {
+export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
+  id: number; onClose: () => void; dryRun: boolean;
+  /** Bumped by Browse when a row is tapped on a narrow screen: scroll the pane into view. */
+  scrollKey?: number;
+}) {
   const qc = useQueryClient();
   const { data: f, isPending, isError, error } = useQuery({
     queryKey: keys.file(id),
     queryFn: () => api<FileDetail>(`/files/${id}`),
   });
+  const paneRef = useRef<HTMLElement>(null);
   const [playing, setPlaying] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -33,6 +38,11 @@ export default function PreviewPane({ id, onClose, dryRun }: { id: number; onClo
     setChanging(false);
     setComparing(false);
   }, [id]);
+
+  useEffect(() => {
+    // After the data is in, so the pane has its full height and the page can scroll to it.
+    if (scrollKey > 0 && !isPending) paneRef.current?.scrollIntoView({ block: "start" });
+  }, [scrollKey, isPending]);
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: keys.summary });
@@ -62,7 +72,7 @@ export default function PreviewPane({ id, onClose, dryRun }: { id: number; onClo
   const err = act.error as Error | null;
 
   return (
-    <aside className="preview" aria-label="Preview">
+    <aside className="preview" aria-label="Preview" ref={paneRef}>
       <div className="preview-top">
         <button type="button" className="btn close-btn" onClick={onClose} aria-label="Close preview">Close</button>
       </div>
@@ -158,6 +168,9 @@ export default function PreviewPane({ id, onClose, dryRun }: { id: number; onClo
             Undo, put it back
           </button>
         )}
+        {f.status === "sorted" && f.can_undo && (
+          <button type="button" className="btn" onClick={() => setChanging((v) => !v)}>Change match</button>
+        )}
         {f.status === "needs_you" && (
           <button type="button" className="btn" disabled={busy || !f.group?.review_id}
             onClick={() => act.mutate({ path: `/review/${f.group!.review_id}/skip` })}>
@@ -183,10 +196,14 @@ export default function PreviewPane({ id, onClose, dryRun }: { id: number; onClo
       {f.status === "needs_you" && f.group?.review_id && (
         <Chooser key={`r${id}`} candidates={f.group.candidates} reason={f.group.reason ?? f.ui.sub}
           searchPath={`/review/${f.group.review_id}/search`} choosePath={`/review/${f.group.review_id}/choose`}
-          initial={f.group.title ?? ""} onDone={refresh} primary />
+          initial={f.group.title ?? ""} onDone={refresh} primary ownFolder={f.category === "anime"} />
       )}
-      {changing && f.status === "ready" && (
-        <Chooser key={`c${id}`} candidates={f.group?.candidates ?? []} reason="Pick the right title. The choice applies to the whole group and is remembered."
+      {changing && (f.status === "ready" || f.status === "sorted") && (
+        <Chooser key={`c${id}`} candidates={f.group?.candidates ?? []}
+          reason={f.status === "sorted"
+            ? "Pick the right title. The file is put back first, then waits for you to sort it again under the new title. The choice applies to the whole group and is remembered."
+            : "Pick the right title. The choice applies to the whole group and is remembered."}
+          beforeChoose={f.status === "sorted" ? () => post<unknown>(`/files/${id}/undo`) : undefined}
           searchPath={`/files/${id}/search`} choosePath={`/files/${id}/choose`}
           initial={m?.title ?? f.group?.title ?? ""} onDone={() => { setChanging(false); refresh(); }} />
       )}
@@ -214,6 +231,10 @@ function Chooser(props: {
   initial: string;
   onDone: () => void;
   primary?: boolean;
+  /** Anime: offer "Keep as its own series folder" (layout "entries", SPEC §4.9). */
+  ownFolder?: boolean;
+  /** Runs before the choice is sent (Change match on a sorted file puts it back first). */
+  beforeChoose?: () => Promise<unknown>;
 }) {
   const [title, setTitle] = useState(props.initial);
   const [year, setYear] = useState("");
@@ -225,7 +246,10 @@ function Chooser(props: {
     onSuccess: (r) => setFound(r.items),
   });
   const choose = useMutation({
-    mutationFn: (c: Candidate) => post<{ matched: number }>(props.choosePath, { source: c.source, ext_id: c.ext_id }),
+    mutationFn: async ({ c, own }: { c: Candidate; own?: boolean }) => {
+      if (props.beforeChoose) await props.beforeChoose();
+      return post<{ matched: number }>(props.choosePath, { source: c.source, ext_id: c.ext_id, ...(own ? { layout: "entries" } : {}) });
+    },
     onSuccess: props.onDone,
   });
   const list = (found ?? props.candidates).slice(0, 5);
@@ -241,10 +265,16 @@ function Chooser(props: {
           {list.map((c, i) => (
             <li key={`${c.source}-${c.ext_id}`}>
               <button type="button" id={i === 0 && props.primary ? "mm-primary-action" : undefined}
-                className="btn cand" disabled={choose.isPending} onClick={() => choose.mutate(c)}>
+                className="btn cand" disabled={choose.isPending} onClick={() => choose.mutate({ c })}>
                 <span className="strong">{c.title}{c.year ? ` (${c.year})` : ""}</span>
                 <span className="muted small">{c.kind === "movie" ? "Movie" : "Series"} · {c.source.toUpperCase()}{c.score != null ? ` · ${c.score}% fit` : ""}</span>
               </button>
+              {props.ownFolder && c.source === "local" && c.kind !== "movie" && (
+                <button type="button" className="link-btn own-folder" disabled={choose.isPending}
+                  onClick={() => choose.mutate({ c, own: true })}>
+                  Keep {c.title} as its own series folder
+                </button>
+              )}
             </li>
           ))}
         </ul>

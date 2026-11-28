@@ -8,8 +8,8 @@ from __future__ import annotations
 import json
 from pathlib import PurePosixPath
 
-from sqlalchemy import and_, case, func, literal, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, exists, func, literal, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from mediamaster.models import (
     DuplicateGroup,
@@ -56,8 +56,34 @@ VIEWS = {
 }
 
 
+# A sorted file whose library copy is a hard link, copy or symlink (the default for New files)
+# lives in two places: the original stays, and the copy sits at the plan's destination. It is
+# counted and listed under both folders (audit I1).
+LINKED = and_(PlanRow.status == "applied", PlanRow.dst != MediaFile.path)
+
+# A library scan finds that copy as a file of its own. Until grouping marks it as a link row
+# (role "link"), it is the same file again and must not count as one more file to sort.
+_Mirror = aliased(PlanRow)
+NOT_A_MIRROR = ~exists().where(_Mirror.dst == MediaFile.path, _Mirror.status == "applied",
+                               _Mirror.media_file_id != MediaFile.id)
+
+
+def _under(path_col, prefix: str):
+    return func.substr(path_col, 1, len(prefix)) == prefix
+
+
+def in_folder(prefix: str):
+    """The file sits under ``prefix`` itself, or its sorted link / copy does."""
+    return or_(_under(MediaFile.path, prefix), and_(LINKED, _under(PlanRow.dst, prefix)))
+
+
+def path_in(prefix: str):
+    """The path to show inside the folder ``prefix``: the file's own, else its library copy."""
+    return case((_under(MediaFile.path, prefix), MediaFile.path), else_=PlanRow.dst)
+
+
 def _base(view: str, q: str | None):
-    conds = [MediaFile.role == "video", MediaFile.gone_at.is_(None)]
+    conds = [MediaFile.role == "video", MediaFile.gone_at.is_(None), NOT_A_MIRROR]
     if VIEWS.get(view) is not None:
         conds.append(VIEWS[view])
     if q:
@@ -114,8 +140,9 @@ def folder_counts(db: Session) -> list[dict]:
         prefix = path.rstrip("/") + "/"
         total, done = db.execute(
             select(func.count(), func.coalesce(func.sum(case((MediaFile.state == "applied", 1), else_=0)), 0))
-            .where(MediaFile.role == "video", MediaFile.gone_at.is_(None),
-                   func.substr(MediaFile.path, 1, len(prefix)) == prefix)).one()
+            .select_from(MediaFile).outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+            .where(MediaFile.role == "video", MediaFile.gone_at.is_(None), NOT_A_MIRROR,
+                   in_folder(prefix))).one()
         out.append({"key": key, "label": LABELS[key], "path": path, "total": total, "sorted": done})
     return out
 
@@ -180,27 +207,29 @@ def list_files(db: Session, view: str, q: str | None, limit: int, offset: int,
     conds = _base(view, q)
     if group:
         conds.append(_group_filter(group))
+    shown = MediaFile.path
     if folder is not None:
         prefix = folder.rstrip("/") + "/"
-        rest = func.substr(MediaFile.path, len(prefix) + 1)
-        conds.append(func.substr(MediaFile.path, 1, len(prefix)) == prefix)
+        shown = path_in(prefix)
+        rest = func.substr(shown, len(prefix) + 1)
+        conds.append(in_folder(prefix))
         conds.append(func.instr(rest, "/") == 0)
-    stmt = _joined(select(MediaFile, STATUS, PlanRow, Match, Identity).where(*conds))
+    stmt = _joined(select(MediaFile, STATUS, PlanRow, Match, Identity, shown).where(*conds))
     total = db.scalar(_joined(select(func.count()).where(*conds))) or 0
-    order = (Match.season, Match.episodes, MediaFile.path) if group else (MediaFile.path,)
+    order = (Match.season, Match.episodes, MediaFile.path) if group else (shown,)
     rows = db.execute(stmt.order_by(*order).limit(limit).offset(offset)).all()
     roots = _root_parents(db)
-    return {"items": [row_out(m, st, plan, mt, ident, roots) for m, st, plan, mt, ident in rows],
+    return {"items": [row_out(m, st, plan, mt, ident, roots, shown=sp)
+                      for m, st, plan, mt, ident, sp in rows],
             "total": total, "limit": limit, "offset": offset}
 
 
 def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, offset: int) -> dict:
     """Subfolders (with sorted / total) first, then the files directly in the folder."""
     prefix = folder.rstrip("/") + "/"
-    rest = func.substr(MediaFile.path, len(prefix) + 1)
+    rest = func.substr(path_in(prefix), len(prefix) + 1)
     name = func.substr(rest, 1, func.instr(rest, "/") - 1).label("name")
-    conds = _base(view, q) + [func.substr(MediaFile.path, 1, len(prefix)) == prefix,
-                              func.instr(rest, "/") > 0]
+    conds = _base(view, q) + [in_folder(prefix), func.instr(rest, "/") > 0]
     stmt = _joined(select(name, func.count(),
                           func.sum(case((MediaFile.state == "applied", 1), else_=0)))
                    .where(*conds).group_by(name))
@@ -236,7 +265,7 @@ def episode_label(mt: Match | None) -> str | None:
 
 
 def row_out(m: MediaFile, status: str, plan: PlanRow | None, mt: Match | None,
-            ident: Identity | None, roots: list[str]) -> dict:
+            ident: Identity | None, roots: list[str], shown: str | None = None) -> dict:
     if status == "ready" and plan is not None and plan.dst:
         sub = "Goes to " + short_path(plan.dst, roots)
     elif status == "ready":
@@ -256,7 +285,7 @@ def row_out(m: MediaFile, status: str, plan: PlanRow | None, mt: Match | None,
     info = json.loads(m.media_info) if m.media_info else {}
     return {
         "id": m.id,
-        "name": PurePosixPath(m.path).name,
+        "name": PurePosixPath(shown or m.path).name,
         "sub": sub,
         "status": status,
         "size": m.size,

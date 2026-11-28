@@ -192,3 +192,17 @@ async def datasets_refresh(_: AuthDep) -> dict:
     st = await asyncio.to_thread(_st)
     bus.publish("sources", {"datasets": outcome})
     return {"outcome": outcome, **st}
+
+
+# SPEC §10 "Mapping": the same two actions at the paths the SPEC names (audit M10).
+mapping_router = APIRouter(prefix="/api/v1/mapping", tags=["mapping"])
+
+
+@mapping_router.get("/status")
+def mapping_status(_: AuthDep, db: DbDep) -> dict:
+    return datasets_status(_, db)
+
+
+@mapping_router.post("/refresh")
+async def mapping_refresh(_: AuthDep) -> dict:
+    return await datasets_refresh(_)
