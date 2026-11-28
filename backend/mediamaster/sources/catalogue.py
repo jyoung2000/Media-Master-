@@ -69,7 +69,12 @@ SOURCES: dict[str, SourceDef] = {
                 CredentialField("api_key", "TVDB key"),
                 CredentialField("pin", "TVDB subscriber PIN", required=False),
             ),
-            attribution=Attribution("Metadata provided by TheTVDB.", "https://thetvdb.com/"),
+            attribution=Attribution(
+                "TV information and images are provided by TheTVDB.com, but we are not "
+                "endorsed or certified by TheTVDB.com or its affiliates.",
+                "https://thetvdb.com/",
+            ),
+            built=True,
             key_help="Needed for TVDB. Leave it empty if you do not use TVDB.",
         ),
         SourceDef(
@@ -94,11 +99,13 @@ SOURCES: dict[str, SourceDef] = {
                 "anime-offline-database by manami-project (ODbL).",
                 "https://github.com/manami-project/anime-offline-database",
             ),
+            built=True,
         ),
         SourceDef(
             "anilist", "AniList", frozenset({A}), NumberingScheme.ENTRIES,
             limits=((15, 60.0),),
             attribution=Attribution("Anime data from AniList.", "https://anilist.co/"),
+            built=True,
         ),
         SourceDef(
             "anidb", "AniDB", frozenset({A}), NumberingScheme.ENTRIES,
@@ -108,6 +115,7 @@ SOURCES: dict[str, SourceDef] = {
                 CredentialField("clientver", "AniDB client version", secret=False),
             ),
             attribution=Attribution("Anime data from AniDB.", "https://anidb.net/"),
+            built=True,
             key_help="Needed for AniDB. The client name you registered there.",
         ),
         SourceDef(
@@ -116,6 +124,7 @@ SOURCES: dict[str, SourceDef] = {
             attribution=Attribution(
                 "MyAnimeList data through the Jikan API (unofficial).", "https://jikan.moe/"
             ),
+            built=True,
         ),
         SourceDef(
             "kitsu", "Kitsu", frozenset({A}), NumberingScheme.ENTRIES,

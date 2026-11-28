@@ -1,0 +1,19 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://wiki.anidb.net/HTTP_API_Definition (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/httpapi",
+    "params": {
+      "request": "anime",
+      "client": "mediamastertest",
+      "clientver": "1",
+      "protover": "1",
+      "aid": "99999999"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/xml"
+  },
+  "body_text": "<error>Anime not found</error>"
+}

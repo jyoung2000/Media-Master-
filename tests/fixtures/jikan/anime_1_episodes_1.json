@@ -1,0 +1,55 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://docs.api.jikan.moe/#tag/anime/operation/getAnimeEpisodes (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime/1/episodes",
+    "params": {
+      "page": "1"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "mal_id": 1,
+        "url": "https://myanimelist.net/anime/1/Cowboy_Bebop/episode/1",
+        "title": "Asteroid Blues",
+        "title_japanese": null,
+        "title_romanji": null,
+        "aired": "1998-10-24T00:00:00+00:00",
+        "score": 4.5,
+        "filler": false,
+        "recap": false
+      },
+      {
+        "mal_id": 2,
+        "url": "https://myanimelist.net/anime/1/Cowboy_Bebop/episode/2",
+        "title": "Stray Dog Strut",
+        "title_japanese": null,
+        "title_romanji": null,
+        "aired": "1998-10-31T00:00:00+00:00",
+        "score": 4.5,
+        "filler": false,
+        "recap": false
+      },
+      {
+        "mal_id": 3,
+        "url": "https://myanimelist.net/anime/1/Cowboy_Bebop/episode/3",
+        "title": "Honky Tonk Women",
+        "title_japanese": null,
+        "title_romanji": null,
+        "aired": "1998-11-07T00:00:00+00:00",
+        "score": 4.5,
+        "filler": false,
+        "recap": false
+      }
+    ],
+    "pagination": {
+      "last_visible_page": 2,
+      "has_next_page": true
+    }
+  }
+}

@@ -57,18 +57,24 @@ class PublicSettings(BaseModel):
     dry_run: bool
     hardlink_fallback: str = "fail"
     anime_layout: str = "seasons"
+    anime_episode_titles: bool = True
+    anime_season_source: str = "tmdb"
 
 
 class SettingsPatch(BaseModel):
     dry_run: bool | None = None
     hardlink_fallback: Literal["copy", "fail"] | None = None
     anime_layout: Literal["seasons", "entries"] | None = None
+    anime_episode_titles: bool | None = None
+    anime_season_source: Literal["tmdb", "tvdb"] | None = None
 
 
 def _public(db) -> PublicSettings:
     return PublicSettings(dry_run=bool(get_setting(db, "dry_run")),
                           hardlink_fallback=get_setting(db, "hardlink_fallback"),
-                          anime_layout=get_setting(db, "anime_layout"))
+                          anime_layout=get_setting(db, "anime_layout"),
+                          anime_episode_titles=get_setting(db, "anime_episode_titles"),
+                          anime_season_source=get_setting(db, "anime_season_source"))
 
 
 class Summary(BaseModel):
@@ -159,7 +165,8 @@ def read_settings(_: AuthDep, db: DbDep) -> PublicSettings:
 
 @router.patch("/settings")
 def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSettings:
-    for field in ("dry_run", "hardlink_fallback", "anime_layout"):
+    for field in ("dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
+                  "anime_season_source"):
         value = getattr(body, field)
         if value is not None:
             set_setting(db, field, value)

@@ -151,15 +151,18 @@ def render_path(template: str, values: dict[str, Any], category: str, colon: str
     # Split on "/" outside braces and optional segments before rendering, so a "/" in a
     # title can never create a folder.
     segments = split_segments(template)
-    want = 2 if category == "movie" else 3
+    flat = category in ("movie", "anime_entries")
+    want = 2 if flat else 3
     if len(segments) != want:
         raise TemplateError(
             "A movie template needs a folder and a file name (one /)." if category == "movie"
+            else "A one-folder-per-entry template needs a folder and a file name (one /)."
+            if category == "anime_entries"
             else "A TV template needs a series folder, a season folder and a file name (two /)."
         )
     parts = []
     for idx, seg in enumerate(segments):
-        if category != "movie" and idx == 1 and values.get("season") == 0:
+        if not flat and idx == 1 and values.get("season") == 0:
             parts.append("Specials")
             continue
         parts.append(sanitize_component(render(seg, values), colon))

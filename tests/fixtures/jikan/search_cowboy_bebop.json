@@ -1,0 +1,117 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://docs.api.jikan.moe/#tag/anime/operation/getAnimeSearch (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime",
+    "params": {
+      "q": "Cowboy Bebop",
+      "limit": "10"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "mal_id": 1,
+        "url": "https://myanimelist.net/anime/1/Cowboy_Bebop",
+        "title": "Cowboy Bebop",
+        "title_english": "Cowboy Bebop",
+        "title_japanese": "カウボーイビバップ",
+        "title_synonyms": [],
+        "titles": [
+          {
+            "type": "Default",
+            "title": "Cowboy Bebop"
+          },
+          {
+            "type": "Japanese",
+            "title": "カウボーイビバップ"
+          },
+          {
+            "type": "English",
+            "title": "Cowboy Bebop"
+          }
+        ],
+        "type": "TV",
+        "episodes": 26,
+        "status": "Finished Airing",
+        "airing": false,
+        "aired": {
+          "from": "1998-04-03T00:00:00+00:00",
+          "to": "1999-04-24T00:00:00+00:00",
+          "prop": {
+            "from": {
+              "day": 3,
+              "month": 4,
+              "year": 1998
+            },
+            "to": {
+              "day": 24,
+              "month": 4,
+              "year": 1999
+            }
+          }
+        },
+        "duration": "24 min per ep",
+        "members": 1900000,
+        "year": 1998
+      },
+      {
+        "mal_id": 5,
+        "url": "https://myanimelist.net/anime/5/Cowboy_Bebop__Tengoku_no_Tobira",
+        "title": "Cowboy Bebop: Tengoku no Tobira",
+        "title_english": "Cowboy Bebop: The Movie",
+        "title_japanese": "カウボーイビバップ 天国の扉",
+        "title_synonyms": [
+          "Cowboy Bebop: Knockin' on Heaven's Door"
+        ],
+        "titles": [
+          {
+            "type": "Default",
+            "title": "Cowboy Bebop: Tengoku no Tobira"
+          },
+          {
+            "type": "English",
+            "title": "Cowboy Bebop: The Movie"
+          }
+        ],
+        "type": "Movie",
+        "episodes": 1,
+        "status": "Finished Airing",
+        "airing": false,
+        "aired": {
+          "from": "2001-09-01T00:00:00+00:00",
+          "to": null,
+          "prop": {
+            "from": {
+              "day": 1,
+              "month": 9,
+              "year": 2001
+            },
+            "to": {
+              "day": null,
+              "month": null,
+              "year": null
+            }
+          }
+        },
+        "duration": "1 hr 55 min",
+        "members": 400000,
+        "year": null
+      }
+    ],
+    "pagination": {
+      "last_visible_page": 1,
+      "has_next_page": false,
+      "current_page": 1,
+      "items": {
+        "count": 2,
+        "total": 2,
+        "per_page": 10
+      }
+    }
+  }
+}

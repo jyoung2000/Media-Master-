@@ -1,0 +1,42 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://thetvdb.github.io/v4-api/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/series/76885/episodes/default",
+    "params": {
+      "page": "1"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "status": "success",
+    "data": {
+      "series": {
+        "id": 76885,
+        "name": "Cowboy Bebop"
+      },
+      "episodes": [
+        {
+          "id": 1126,
+          "seriesId": 76885,
+          "name": "The Real Folk Blues (2)",
+          "aired": "1999-04-24",
+          "runtime": 25,
+          "seasonNumber": 1,
+          "number": 26,
+          "absoluteNumber": 26
+        }
+      ]
+    },
+    "links": {
+      "prev": "https://api4.thetvdb.com/v4/series/76885/episodes/default?page=0",
+      "self": "https://api4.thetvdb.com/v4/series/76885/episodes/default?page=1",
+      "next": null,
+      "total_items": 4,
+      "page_size": 500
+    }
+  }
+}

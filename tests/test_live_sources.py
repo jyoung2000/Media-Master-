@@ -1,6 +1,7 @@
 """Opt-in live smoke tests, one per source (SPEC §14). Skipped unless MEDIAMASTER_LIVE=1.
 
-Run: MEDIAMASTER_LIVE=1 [TMDB_API_KEY=...] uv run pytest tests/test_live_sources.py -v
+Run: MEDIAMASTER_LIVE=1 [TMDB_API_KEY=...] [TVDB_API_KEY=... TVDB_PIN=...]
+[ANIDB_CLIENT=... ANIDB_CLIENTVER=...] uv run pytest tests/test_live_sources.py -v
 They go through the real scheduler (real clock, mediamaster rates) and make a handful of
 requests each. They also confirm the response shapes the synthetic fixtures assume.
 """
@@ -10,10 +11,14 @@ import os
 
 import pytest
 
+from mediamaster.sources.anidb import AniDBProvider
+from mediamaster.sources.anilist import AniListProvider
 from mediamaster.sources.base import Kind
+from mediamaster.sources.jikan import JikanProvider
 from mediamaster.sources.kitsu import KitsuProvider
 from mediamaster.sources.scheduler import Scheduler
 from mediamaster.sources.tmdb import TmdbProvider
+from mediamaster.sources.tvdb import TvdbProvider
 from mediamaster.sources.tvmaze import TvmazeProvider
 from sources_util import BASES, session_factory
 
@@ -76,3 +81,74 @@ def test_live_kitsu(tmp_path):
     res, d, eps = asyncio.run(go())
     assert any(c.ext_id == "1" for c in res) and d.external_ids.get("mal") == "1"
     assert len(eps) == 26
+
+
+def test_live_anilist(tmp_path):
+    s = sched(tmp_path)
+    p = AniListProvider(s, BASES["anilist"])
+
+    async def go():
+        try:
+            res = await p.search("Cowboy Bebop", 1998, Kind.SERIES)
+            return res, await p.details("1"), await p.details_many(["1", "5", "6"])
+        finally:
+            await s.close()
+
+    res, d, many = asyncio.run(go())
+    assert any(c.ext_id == "1" for c in res) and d.external_ids.get("mal") == "1"
+    assert d.episode_count == 26 and set(many) == {"1", "5", "6"}
+
+
+def test_live_jikan(tmp_path):
+    s = sched(tmp_path)
+    p = JikanProvider(s, BASES["jikan"])
+
+    async def go():
+        try:
+            res = await p.search("Cowboy Bebop", 1998, Kind.SERIES)
+            return res, await p.details("1"), await p.episodes("1")
+        finally:
+            await s.close()
+
+    res, d, eps = asyncio.run(go())
+    assert any(c.ext_id == "1" for c in res) and d.external_ids.get("anidb") == "23"
+    assert len(eps) == 26
+
+
+def test_live_anidb(tmp_path):
+    client = os.environ.get("ANIDB_CLIENT")
+    if not client:
+        pytest.skip("ANIDB_CLIENT not set (a registered AniDB HTTP client name)")
+    cfg = {"host": "api.anidb.net", "port": 9001, "client": client,
+           "clientver": os.environ.get("ANIDB_CLIENTVER", "1")}
+    s = sched(tmp_path)
+    p = AniDBProvider(s, lambda: cfg)
+
+    async def go():
+        try:  # one lookup only: AniDB bans repeated requests
+            return await p.details("23"), await p.episodes("23")
+        finally:
+            await s.close()
+
+    d, eps = asyncio.run(go())
+    assert d.title and d.external_ids.get("mal") == "1" and len(eps) >= 26
+
+
+def test_live_tvdb(tmp_path):
+    key = os.environ.get("TVDB_API_KEY")
+    if not key:
+        pytest.skip("TVDB_API_KEY not set")
+    creds = {"api_key": key, "pin": os.environ.get("TVDB_PIN", "")}
+    s = sched(tmp_path)
+    p = TvdbProvider(s, lambda: creds, BASES["tvdb"])
+
+    async def go():
+        try:
+            res = await p.search("Cowboy Bebop", 1998, Kind.SERIES)
+            return res, await p.details("76885"), await p.episodes("76885")
+        finally:
+            await s.close()
+
+    res, d, eps = asyncio.run(go())
+    assert any(c.ext_id == "76885" for c in res) and d.external_ids.get("imdb") == "tt0213338"
+    assert len([e for e in eps if e.season == 1]) == 26

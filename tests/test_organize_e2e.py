@@ -16,7 +16,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from organize_util import all_plans, empty_dirs, make_client, run, set_folders, setup_admin, tree
+from organize_util import (
+    all_plans,
+    empty_dirs,
+    load_anime,
+    make_client,
+    run,
+    set_folders,
+    setup_admin,
+    tree,
+)
 
 HERE = Path(__file__).resolve().parent
 EXPECTED_TREE = yaml.safe_load((HERE / "e2e" / "fixture_tree.yaml").read_text())
@@ -35,6 +44,7 @@ def world_client(config_dir, monkeypatch):
     c, world = make_client(monkeypatch)
     with c:
         setup_admin(c)
+        load_anime(c)
         yield c, world
 
 
@@ -84,7 +94,7 @@ def test_fixture_tree_dry_run_apply_undo(world_client, tmp_path):
     assert len(world.calls) == calls_before  # applying needs no source calls
     sorted_view = c.get("/api/v1/browse/files?view=sorted&limit=200").json()
     assert sorted_view["total"] == len(plans)
-    assert all(i["sub"].startswith(("Movies/", "TV/")) for i in sorted_view["items"])
+    assert all(i["sub"].startswith(("Movies/", "TV/", "Anime/")) for i in sorted_view["items"])
 
     # A second scan of an unchanged tree costs no calls and changes nothing.
     c.post(f"/api/v1/watch-rules/{f['new_rule_id']}/scan?wait=true")
@@ -122,7 +132,8 @@ def test_messy_library_tidy_in_place(world_client, tmp_path):
     assert sorted(by_status["sorted"]) == EXPECTED_MESSY["sorted_in_place"]
     assert sorted(by_status["needs_you"]) == EXPECTED_MESSY["needs_you"]
     assert sorted(by_status["duplicate"]) == EXPECTED_MESSY["duplicates"]
-    assert sorted(by_status["waiting"]) == EXPECTED_MESSY["waiting"]
+    assert sorted(by_status.get("waiting", [])) == EXPECTED_MESSY["waiting"]
+    assert sorted(by_status.get("ready", [])) == EXPECTED_MESSY["ready"]
     dup = next(i for i in files if i["status"] == "duplicate")
     assert dup["sub"] == "Second copy of S01E01"
     review = c.get("/api/v1/review").json()
@@ -134,6 +145,7 @@ def test_messy_library_tidy_in_place(world_client, tmp_path):
     assert empty_dirs(m) == []  # folders left empty by moves are removed
     folders = {x["key"]: x for x in c.get("/api/v1/summary").json()["folders"]}
     assert folders["tv"]["sorted"] == 6 and folders["movie"]["sorted"] == 4
+    assert folders["anime"]["sorted"] == 2  # incl. the anime file that sat in TV
 
     # Folder view: breadcrumbs work on the TV folder (series first, with sorted / total).
     fv = c.get("/api/v1/browse/folder", params={"path": str(m / "TV")}).json()

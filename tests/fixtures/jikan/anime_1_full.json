@@ -1,0 +1,77 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://docs.api.jikan.moe/#tag/anime/operation/getAnimeFullById (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime/1/full",
+    "params": {}
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": {
+      "mal_id": 1,
+      "url": "https://myanimelist.net/anime/1/Cowboy_Bebop",
+      "title": "Cowboy Bebop",
+      "title_english": "Cowboy Bebop",
+      "title_japanese": "カウボーイビバップ",
+      "title_synonyms": [],
+      "titles": [
+        {
+          "type": "Default",
+          "title": "Cowboy Bebop"
+        },
+        {
+          "type": "Japanese",
+          "title": "カウボーイビバップ"
+        },
+        {
+          "type": "English",
+          "title": "Cowboy Bebop"
+        }
+      ],
+      "type": "TV",
+      "episodes": 26,
+      "status": "Finished Airing",
+      "airing": false,
+      "aired": {
+        "from": "1998-04-03T00:00:00+00:00",
+        "to": "1999-04-24T00:00:00+00:00",
+        "prop": {
+          "from": {
+            "day": 3,
+            "month": 4,
+            "year": 1998
+          },
+          "to": {
+            "day": 24,
+            "month": 4,
+            "year": 1999
+          }
+        }
+      },
+      "duration": "24 min per ep",
+      "members": 1900000,
+      "year": 1998,
+      "external": [
+        {
+          "name": "Official Site",
+          "url": "http://www.cowboybebop.org/"
+        },
+        {
+          "name": "AniDB",
+          "url": "https://anidb.net/perl-bin/animedb.pl?show=anime&aid=23"
+        },
+        {
+          "name": "ANN",
+          "url": "https://www.animenewsnetwork.com/encyclopedia/anime.php?id=13"
+        },
+        {
+          "name": "Wikipedia",
+          "url": "https://en.wikipedia.org/wiki/Cowboy_Bebop"
+        }
+      ]
+    }
+  }
+}

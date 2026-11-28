@@ -1,0 +1,44 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://docs.api.jikan.moe/#tag/anime/operation/getAnimeEpisodes (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime/1/episodes",
+    "params": {
+      "page": "2"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "mal_id": 25,
+        "url": "https://myanimelist.net/anime/1/Cowboy_Bebop/episode/25",
+        "title": "The Real Folk Blues (Part 1)",
+        "title_japanese": null,
+        "title_romanji": null,
+        "aired": "1999-04-24T00:00:00+00:00",
+        "score": 4.5,
+        "filler": false,
+        "recap": false
+      },
+      {
+        "mal_id": 26,
+        "url": "https://myanimelist.net/anime/1/Cowboy_Bebop/episode/26",
+        "title": "The Real Folk Blues (Part 2)",
+        "title_japanese": null,
+        "title_romanji": null,
+        "aired": "1999-04-24T00:00:00+00:00",
+        "score": 4.5,
+        "filler": false,
+        "recap": false
+      }
+    ],
+    "pagination": {
+      "last_visible_page": 2,
+      "has_next_page": false
+    }
+  }
+}

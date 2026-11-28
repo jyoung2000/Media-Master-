@@ -45,6 +45,21 @@ def make_client(monkeypatch, world=None):
     return TestClient(app_mod.create_app()), world
 
 
+ANIME_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "anime_datasets"
+
+
+def load_anime(c: TestClient, episode_titles: bool = False) -> dict:
+    """Load the real anime dataset sample into the app's database (offline anime, SPEC §5.5)."""
+    from mediamaster.anime.datasets import load_files
+    from mediamaster.db import new_session
+
+    counts = load_files(new_session, ANIME_SAMPLE / "anime-offline-database-sample.jsonl",
+                        ANIME_SAMPLE / "anime-list-sample.xml")
+    r = c.patch("/api/v1/settings", json={"anime_episode_titles": episode_titles})
+    assert r.status_code == 200, r.text
+    return counts
+
+
 def setup_admin(c: TestClient) -> None:
     r = c.post("/api/v1/setup", json={"username": "admin", "password": "correct horse"})
     assert r.status_code == 201, r.text

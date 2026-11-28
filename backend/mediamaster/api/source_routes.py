@@ -160,3 +160,35 @@ def put_credentials(source_id: str, body: CredentialsBody, _: AuthDep, db: DbDep
 async def test_source(source_id: str, _: AuthDep) -> dict:
     _known(source_id)
     return await run_test(source_id, get_scheduler())
+
+
+# --- offline anime datasets (SPEC §5.5) ------------------------------------------------
+
+
+@router.get("/local/datasets")
+def datasets_status(_: AuthDep, db: DbDep) -> dict:
+    from mediamaster.anime.datasets import dataset_status
+
+    return dataset_status(db)
+
+
+@router.post("/local/datasets/refresh")
+async def datasets_refresh(_: AuthDep) -> dict:
+    """Download the datasets now (conditional; the previous copy stays on failure)."""
+    import asyncio
+
+    from mediamaster.anime.datasets import dataset_status, refresh
+    from mediamaster.config import get_settings
+    from mediamaster.db import new_session
+
+    s = get_settings()
+    urls = {"aod": s.anime_offline_db_url, "lists": s.anime_lists_url}
+    outcome = await refresh(get_scheduler(), new_session, s.config_dir, urls, force=True)
+
+    def _st() -> dict:
+        with new_session() as db:
+            return dataset_status(db)
+
+    st = await asyncio.to_thread(_st)
+    bus.publish("sources", {"datasets": outcome})
+    return {"outcome": outcome, **st}

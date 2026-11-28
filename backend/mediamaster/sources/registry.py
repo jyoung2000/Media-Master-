@@ -5,17 +5,31 @@ from __future__ import annotations
 from mediamaster.config import get_settings
 from mediamaster.db import new_session
 from mediamaster.sources.base import NoKey, NotBuilt, SourceError
+from mediamaster.sources.anidb import AniDBProvider
+from mediamaster.sources.anilist import AniListProvider
 from mediamaster.sources.catalogue import SOURCES
-from mediamaster.sources.config_store import get_credentials
+from mediamaster.sources.config_store import get_anidb, get_credentials
+from mediamaster.sources.jikan import JikanProvider
 from mediamaster.sources.kitsu import KitsuProvider
 from mediamaster.sources.scheduler import BACKGROUND, Scheduler
 from mediamaster.sources.tmdb import TmdbProvider
+from mediamaster.sources.tvdb import TvdbProvider
 from mediamaster.sources.tvmaze import TvmazeProvider
 
 
 def _tmdb_key() -> str | None:
     with new_session() as db:
         return get_credentials(db, "tmdb").get("api_key")
+
+
+def _tvdb_creds() -> dict:
+    with new_session() as db:
+        return get_credentials(db, "tvdb")
+
+
+def _anidb_config() -> dict:
+    with new_session() as db:
+        return get_anidb(db)
 
 
 def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND):
@@ -26,6 +40,18 @@ def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND):
         return TvmazeProvider(scheduler, settings.tvmaze_base_url, lane)
     if source == "kitsu":
         return KitsuProvider(scheduler, settings.kitsu_base_url, lane)
+    if source == "anilist":
+        return AniListProvider(scheduler, settings.anilist_base_url, lane)
+    if source == "jikan":
+        return JikanProvider(scheduler, settings.jikan_base_url, lane)
+    if source == "tvdb":
+        return TvdbProvider(scheduler, _tvdb_creds, settings.tvdb_base_url, lane)
+    if source == "anidb":
+        return AniDBProvider(scheduler, _anidb_config, lane)
+    if source == "local":
+        from mediamaster.sources.local import LocalAnimeProvider
+
+        return LocalAnimeProvider(new_session)
     raise NotBuilt(source, f"{SOURCES[source].name} is not built yet; it arrives in a later "
                            "version of mediamaster.")
 
@@ -34,6 +60,10 @@ _OK = {
     "tmdb": "TMDB answered and accepted the key.",
     "tvmaze": "TVmaze answered. No key needed.",
     "kitsu": "Kitsu answered. No key needed.",
+    "anilist": "AniList answered. No key needed.",
+    "jikan": "Jikan (MyAnimeList) answered. No key needed.",
+    "tvdb": "TVDB answered and accepted the key.",
+    "anidb": "AniDB answered and accepted the client name.",
 }
 
 
@@ -42,8 +72,13 @@ async def run_test(source: str, scheduler: Scheduler) -> dict:
     sdef = SOURCES[source]
     try:
         if source == "local":
-            raise NotBuilt(source, "The local anime dataset is downloaded by a later version "
-                                   "of mediamaster; it needs no network once it is there.")
+            from mediamaster.anime.datasets import dataset_status
+
+            with new_session() as db:
+                st = dataset_status(db)
+            if not st["ready"]:
+                return {"ok": False, "result": "not_ready", "message": st["message"]}
+            return {"ok": True, "result": "ok", "message": st["message"]}
         if source == "anidb":
             with new_session() as db:
                 if not get_credentials(db, "anidb").get("client"):

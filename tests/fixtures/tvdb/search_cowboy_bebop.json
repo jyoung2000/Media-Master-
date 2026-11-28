@@ -1,0 +1,60 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://thetvdb.github.io/v4-api/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/search",
+    "params": {
+      "query": "Cowboy Bebop",
+      "type": "series"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "status": "success",
+    "data": [
+      {
+        "objectID": "series-76885",
+        "id": "series-76885",
+        "tvdb_id": "76885",
+        "type": "series",
+        "name": "Cowboy Bebop",
+        "translations": {
+          "eng": "Cowboy Bebop",
+          "jpn": "カウボーイビバップ"
+        },
+        "aliases": [
+          "COWBOY BEBOP"
+        ],
+        "year": "1998",
+        "first_air_time": "1998-04-03",
+        "country": "jpn",
+        "primary_language": "jpn",
+        "network": "TV Tokyo",
+        "status": "Ended"
+      },
+      {
+        "objectID": "series-359003",
+        "id": "series-359003",
+        "tvdb_id": "359003",
+        "type": "series",
+        "name": "Cowboy Bebop (2021)",
+        "aliases": [],
+        "year": "2021",
+        "first_air_time": "2021-11-19",
+        "country": "usa",
+        "primary_language": "eng",
+        "status": "Ended"
+      }
+    ],
+    "links": {
+      "prev": null,
+      "self": "https://api4.thetvdb.com/v4/search?query=Cowboy%20Bebop&type=series&page=0",
+      "next": null,
+      "total_items": 2,
+      "page_size": 50
+    }
+  }
+}

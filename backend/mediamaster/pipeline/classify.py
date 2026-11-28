@@ -5,7 +5,7 @@
 3. Season or episode present -> ``tv``.
 4. Otherwise ``movie``.
 
-The local anime title index (SPEC §5.5) arrives in Phase 4; until then
+The local anime title index (SPEC §5.5) is passed in as ``title_index``; without it
 ``title_index`` is ``None`` and that signal contributes nothing.
 """
 

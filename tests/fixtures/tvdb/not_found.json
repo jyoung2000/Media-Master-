@@ -1,0 +1,17 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://thetvdb.github.io/v4-api/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/series/99999999/extended",
+    "params": {}
+  },
+  "status": 404,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "status": "failure",
+    "message": "NotFoundException: series not found",
+    "data": null
+  }
+}

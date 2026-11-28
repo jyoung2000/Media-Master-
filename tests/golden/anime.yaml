@@ -1,0 +1,54 @@
+_about: >-
+  Golden anime cases (SPEC §15 Phase 4). Run against the real dataset sample in
+  tests/fixtures/anime_datasets. Every expected value is copied by hand from the
+  Anime-Lists XML attributes / mapping lines of that sample (quoted in each `why`), not
+  computed by mediamaster.
+translate:
+  # ENTRIES -> SEASONS
+- {anidb: 14444, episode: 1, to: tmdb, series: 1429, season: 3, episodes: [13], why: 'tmdbseason="3" tmdboffset="12"'}
+- {anidb: 14444, episode: 10, to: tvdb, series: 267440, season: 3, episodes: [22], why: 'defaulttvdbseason="3" episodeoffset="12"'}
+- {anidb: 9541, episode: 7, to: tvdb, series: 267440, season: 1, episodes: [7], why: 'defaulttvdbseason="1"; mapping list only for anidbseason 0'}
+- {anidb: 16177, episode: 12, to: tmdb, series: 1429, season: 4, episodes: [28], why: 'tmdboffset="16"'}
+- {anidb: 17303, episode: 1, to: tmdb, series: 1429, season: 4, episodes: [29], why: 'tmdbseason="4" tmdboffset="28"'}
+- {anidb: 14792, episode: 1, to: tvdb, series: 305089, season: 2, episodes: [1], why: 'defaulttvdbseason="2"'}
+- {anidb: 14792, episode: 1, to: tmdb, series: 65942, season: 1, episodes: [27], why: 'tmdbseason="1" tmdboffset="26" (TMDB and TVDB disagree)'}
+- {anidb: 18086, episode: 13, to: tmdb, series: 203737, season: 1, episodes: [24], why: 'tmdbseason="1" tmdboffset="11"'}
+- {anidb: 69, episode: 62, to: tmdb, series: 37854, season: 2, episodes: [1], why: 'tmdbseason="2" start="62" end="77" offset="-61"'}
+- {anidb: 69, episode: 1071, to: tmdb, series: 37854, season: 21, episodes: [180], why: 'tmdb range for season 21 (offset -891)'}
+- {anidb: 19, episode: 13, to: tvdb, series: 83692, season: 2, episodes: [1], why: 'tvdbseason="2" start="13" end="24" offset="-12"'}
+- {anidb: 69, episode: 9, to: tvdb, series: 81797, season: 2, episodes: [1], why: 'tvdbseason="2" start="9" end="30" offset="-8"'}
+- {anidb: 4880, episode: 250, to: tmdb, series: 31910, season: 12, episodes: [8], why: 'tmdbseason="12" start="243" end="275" offset="-242"'}
+- {anidb: 9826, episode: 2, to: tvdb, series: 267440, season: 0, episodes: [12], why: 'anidbseason="1" tvdbseason="0" ;2-12;'}
+- {anidb: 10583, episode: 2, to: tvdb, series: 267440, season: 0, episodes: [18], why: ';1-14;2-18;'}
+  # Unmappable: never guessed
+- {anidb: 239, episode: 100, to: tmdb, unmappable: true, why: 'Naruto: tmdbseason="a", ranges only for TVDB'}
+- {anidb: 19, episode: 13, to: tmdb, unmappable: true, why: 'tmdbseason="a", no TMDB ranges'}
+- {anidb: 8550, episode: 1, to: tmdb, unmappable: true, why: 'Hunter x Hunter (2011): tmdbseason="a"'}
+- {anidb: 112, episode: 1, to: tmdb, unmappable: true, why: 'tvdbid="movie", no series'}
+- {anidb: 9826, episode: 1, to: tmdb, unmappable: true, why: 'tmdbseason="0" and no TMDB pairs'}
+- {anidb: 999999, episode: 1, to: tmdb, unmappable: true, why: 'not in the mapping'}
+seasons_to_entries:
+- {target: tvdb, series: 267440, season: 3, episode: 13, anidb: 14444, entry_episode: 1}
+- {target: tmdb, series: 1429, season: 4, episode: 29, anidb: 17303, entry_episode: 1}
+- {target: tmdb, series: 1429, season: 4, episode: 16, anidb: 14977, entry_episode: 16}
+- {target: tmdb, series: 203737, season: 1, episode: 16, anidb: 18086, entry_episode: 5}
+- {target: tmdb, series: 65942, season: 1, episode: 40, anidb: 15593, entry_episode: 2}
+- {target: tmdb, series: 37854, season: 2, episode: 1, anidb: 69, entry_episode: 62}
+- {target: tvdb, series: 405920, season: 1, episode: 25, anidb: 17061, entry_episode: 13}
+- {target: tvdb, series: 405920, season: 1, episode: 26, unmappable: true}
+- {target: tvdb, series: 267440, season: 9, episode: 1, unmappable: true}
+resolve:
+- {name: '[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv', series: tmdb/tv/209867, title: Sousou no Frieren, year: 2023, season: 1, episodes: [5]}
+- {name: '[SubsPlease] Oshi no Ko S2 - 05 (1080p) [ABCD1234].mkv', series: tmdb/tv/203737, season: 1, episodes: [16]}
+- {name: '[Judas] One Piece - 1071v2 [1080p][HEVC x265 10bit][Multi-Subs].mkv', series: tmdb/tv/37854, season: 21, episodes: [180]}
+- {name: '[Group] Shingeki no Kyojin - 30 [1080p].mkv', series: tmdb/tv/1429, season: 2, episodes: [5]}
+- {name: '[Group] Attack on Titan - 05 [1080p].mkv', series: tmdb/tv/1429, season: 1, episodes: [5]}
+- {name: '[Group] Spy x Family - 15 [1080p].mkv', series: tmdb/tv/120089, season: 1, episodes: [15]}
+- {name: '[Group] Kimi no Na wa. (2016) [BD 1080p].mkv', series: anidb/11829, movie: true}
+- {name: '[Group] Shingeki no Kyojin Season 3 Part 2 - 01 [1080p].mkv', layout: tvdb, series: tvdb/267440, season: 3, episodes: [13]}
+- {name: '[Group] Rizelmine - 13 [DVD].mkv', layout: tvdb, series: tvdb/83692, season: 2, episodes: [1]}
+- {name: '[Group] Shingeki no Kyojin Season 3 Part 2 - 04 [1080p].mkv', layout: entries, series: anidb/14444, season: 1, episodes: [4]}
+- {name: '[Group] Hunter x Hunter - 05 [720p].mkv', review: More than one anime is called Hunter x Hunter}
+- {name: '[Group] Hunter x Hunter (2011) - 100 [720p].mkv', review: counts this show's episodes from the start}
+- {name: '[Group] Cowboy Bebop - 27 [DVD].mkv', review: past every entry}
+- {name: '[Group] Unknown Show - 01 [1080p].mkv', unknown: true}

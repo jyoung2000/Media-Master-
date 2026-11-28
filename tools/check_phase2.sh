@@ -105,8 +105,11 @@ done <"$WORK/budget.lines"
 grep -qE '^(FAILED|ERROR)' "$WORK/budget.log" && grep -E '^(FAILED|ERROR)' "$WORK/budget.log" | head -n 10
 
 # ---- 3. rest of the pytest suite ---------------------------------------------
-offline_pytest 60 --ignore=tests/test_budget.py --ignore=tests/test_provider_tmdb.py \
+# Phase 4's anime tests (scale fixture, corpus) have their own check (check_phase4.sh); the
+# limit is a hang guard and was raised from 60 s when the suite grew in Phase 4.
+offline_pytest 120 --ignore=tests/test_budget.py --ignore=tests/test_provider_tmdb.py \
   --ignore=tests/test_provider_tvmaze.py --ignore=tests/test_provider_kitsu.py \
+  --ignore=tests/test_anime.py --ignore=tests/test_anime_e2e.py \
   >"$WORK/pytest.log" 2>&1
 rc=$?
 check "rest of pytest suite (offline): $(count "$WORK/pytest.log" $rc)" $rc

@@ -665,6 +665,8 @@ class ChooseBody(BaseModel):
     source: str
     ext_id: str = Field(max_length=64)
     remember: bool = True
+    # Anime only: "entries" keeps the chosen entry as its own series folder (SPEC §4.9).
+    layout: Literal["seasons", "entries"] | None = None
 
 
 @router.post("/review/{review_id}/choose")
@@ -705,7 +707,14 @@ async def _choose(gid: int, category: str, memo: str, body: ChooseBody, request:
 
     inp = await asyncio.to_thread(_inp)
     try:
-        dec = await Identifier([prov]).from_details(inp, prov, body.ext_id, "user")
+        if category == "anime":
+            from mediamaster.organize.pipeline import resolve_anime_group
+
+            dec = await resolve_anime_group(new_session, list(provs.values()), inp,
+                                            forced=body.ext_id, layout=body.layout,
+                                            forced_source=body.source)
+        else:
+            dec = await Identifier([prov]).from_details(inp, prov, body.ext_id, "user")
     except SourceError as exc:
         raise _bad(exc.message, status.HTTP_502_BAD_GATEWAY) from None
     except ValueError as exc:
@@ -723,10 +732,20 @@ async def _choose(gid: int, category: str, memo: str, body: ChooseBody, request:
             db.commit()
             matched, review = save_decision(db, gid, dec, "user")
             if body.remember:
-                ident = db.scalar(select(Identity).where(Identity.source == dec.details.source,
-                                                         Identity.ext_id == dec.details.ext_id))
+                src, ext = dec.details.source, dec.details.ext_id
+                if category == "anime":
+                    src, ext = body.source, body.ext_id  # the chosen entry, not the series
+                ident = db.scalar(select(Identity).where(Identity.source == src,
+                                                         Identity.ext_id == ext))
+                if ident is None and category == "anime":
+                    ident = Identity(source=src, ext_id=ext, category="anime", kind="series",
+                                     title=dec.details.title, year=dec.details.year,
+                                     external_ids="{}", episodes_loaded=False)
+                    db.add(ident)
+                    db.flush()
+                action = "entry_folder" if body.layout == "entries" else "match"
                 db.add(MatchRule(pattern=memo, category=category, identity_id=ident.id if ident else None,
-                                 action="match", pinned=True))
+                                 action=action, pinned=True))
                 db.commit()
             plan_pending(db)
             return {"matched": matched, "still_need_you": review}

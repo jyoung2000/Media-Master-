@@ -1,0 +1,42 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://docs.anilist.co/guide/graphql/queries/media (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "POST",
+    "path": "/",
+    "params": {},
+    "json_variables": {
+      "id": 1
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "x-ratelimit-limit": "90",
+    "x-ratelimit-remaining": "88"
+  },
+  "body": {
+    "data": {
+      "Media": {
+        "id": 1,
+        "idMal": 1,
+        "format": "TV",
+        "status": "FINISHED",
+        "episodes": 26,
+        "duration": 24,
+        "countryOfOrigin": "JP",
+        "popularity": 380000,
+        "synonyms": [
+          "カウボーイ・ビバップ"
+        ],
+        "title": {
+          "romaji": "Cowboy Bebop",
+          "english": "Cowboy Bebop",
+          "native": "カウボーイビバップ"
+        },
+        "startDate": {
+          "year": 1998
+        }
+      }
+    }
+  }
+}

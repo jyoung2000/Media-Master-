@@ -59,22 +59,10 @@ machine that can reach the hosts to verify the shapes.
   the default is `https://kitsu.app/api/edge` and can be changed with
   `MEDIAMASTER_KITSU_BASE_URL`. Not verified live.
 
-## AniDB (settings only in Phase 2; client in Phase 4)
-
-- Docs: https://wiki.anidb.net/HTTP_API_Definition, forum threads
-  https://anidb.net/forum/thread/818569 (titles dump) and https://anidb.net/forum/thread/78853.
-- Every request needs a registered `client`, `clientver` and `protover=1`. Do not request
-  more than one page every two seconds; heavy local caching; requesting the same data more
-  than once a day can get the client banned; do not try to "download" AniDB. The titles dump
-  may be fetched at most once per day.
-- Phase 2 stores host (default `api.anidb.net`), port (default 9001), client name and client
-  version in settings (Settings → API keys → AniDB), and the scheduler enforces 1 request per
-  4 s, concurrency 1, 200 lookups per day and one titles-dump claim per 24 h, all persisted.
-
 ## Not yet checked (later phases)
 
-OMDb, AniList, Jikan, TVDB, anime-offline-database, Fribb/anime-lists, Plex/Jellyfin ID tags,
-guessit license: SPEC §16 items for Phases 4, 6 and 7. The OMDb daily cap in the catalogue
+OMDb, Plex/Jellyfin ID tags, guessit license: SPEC §16 items for later phases (AniList,
+AniDB, Jikan, TVDB, anime-offline-database and the anime mapping lists: see Phase 4 below). The OMDb daily cap in the catalogue
 (500) is a placeholder until its key tiers are checked.
 
 ## Phase 3 (2026-11-28)
@@ -89,3 +77,170 @@ guessit license: SPEC §16 items for Phases 4, 6 and 7. The OMDb daily cap in th
 - Identify tests run the real TMDB and TVmaze clients on the real scheduler against a synthetic
   catalogue (`tests/corpus/catalogue.json`): real titles and years; IDs (except a few well-known
   TMDB ones), episode counts and episode titles are made up.
+
+## Phase 4 sources (2026-11-28)
+
+**How it was checked:** graphql.anilist.co, anidb.net / api.anidb.net, api.jikan.moe and
+api4.thetvdb.com are not reachable from the build workspace, and page fetching is refused.
+The official pages below were **read through web-search results** (titles, snippets and
+quoted passages) on 2026-11-28, **not fetched**. Every entry and every fixture under
+`tests/fixtures/{anilist,anidb,jikan,tvdb}/` is **synthetic, not live-verified**. Run the
+opt-in smoke tests (`tests/test_live_sources.py`, `MEDIAMASTER_LIVE=1`) to verify.
+
+### AniList (built) — synthetic, not live-verified
+
+- Docs: https://docs.anilist.co/guide/rate-limiting, https://docs.anilist.co/guide/terms-of-use,
+  https://docs.anilist.co/reference/query, https://docs.anilist.co/guide/graphql/pagination,
+  https://docs.anilist.co/guide/graphql/queries/media.
+- Authentication: none for public media data (OAuth only for user data).
+- Rate limits: 90 requests / min normally; the same page says the API is **currently in a
+  degraded state limited to 30 / min** (still shown on 2026-11-28, so SPEC §16's question is
+  answered "yes, as far as the cached page shows"). Responses carry `X-RateLimit-Limit` and
+  `X-RateLimit-Remaining`; going over gives a 1-minute timeout with `429`, `Retry-After`
+  (seconds) and `X-RateLimit-Reset` (Unix time). A separate burst limiter exists. AniList may
+  lower limits further during outages. mediamaster: 15 / min (half of 30) and the scheduler's
+  header reserve and `Retry-After` handling. No deviation.
+- Terms: free (no permission needed) for apps earning under $150 / month; above that a
+  commercial license. No backup / data-storage use, no hoarding or mass collection, no use in
+  competing list / tracker services. mediamaster caches only what a library needs.
+- Batching: root `Page(perPage:)` maximum is 50; `id_in` accepts many ids. `details_many()`
+  sends at most 50 ids per query, so SPEC §5.7's "1 per 50 series" holds.
+- Shape: POST `{"query", "variables"}` to `https://graphql.anilist.co`
+  (`MEDIAMASTER_ANILIST_BASE_URL`); `Page.media(search:, type: ANIME)`, `Media(id:)`
+  (`404` with `errors[]` when missing). AniList has no episode titles; `episodes()` returns
+  numbered entries only. Cross-IDs: AniList id and `idMal`.
+
+### AniDB (built) — synthetic, not live-verified
+
+- Docs: https://wiki.anidb.net/HTTP_API_Definition, https://wiki.anidb.net/API (data dumps),
+  forum threads https://anidb.net/forum/thread/818569 (titles dump),
+  https://anidb.net/forum/thread/78853 (pacing), https://anidb.net/forum/thread/48863
+  ("Client Values Missing or Invalid"), https://anidb.net/post488014 (ban decay).
+- Authentication: every request needs a registered `client`, `clientver` and `protover=1`
+  (`http://api.anidb.net:9001/httpapi?request=anime&aid=…`). Host and port are settings.
+- Rate limits: heavy local caching required; requesting the same dataset several times a day
+  or flooding gets the client banned; at most one page every two seconds. Bans have no fixed
+  length: they decay, typically after about 24 hours without access, and further requests
+  extend them. mediamaster: 1 per 4 s, concurrency 1, 200 lookups / day, all responses
+  cached (90 days ended, 24 h airing). No deviation.
+- Errors: the HTTP API does **not** use HTTP status codes; an error is an XML body with one
+  tag, e.g. `<error>Banned</error>`. mediamaster gives such a body a TTL of 0 (never served
+  from the cache), never retries it, and pauses the AniDB queue: 24 hours on "banned", 1 hour
+  otherwise ("Client Values Missing or Invalid" is shown as a bad client name). An
+  `<error>Anime not found</error>` body (wording **not** confirmed in the docs) is cached
+  for 24 hours as "not found" without a pause.
+- Answers are gzip-compressed XML (decompressed by the HTTP layer). DOCTYPE / ENTITY
+  declarations are refused before parsing.
+- Title search: AniDB has none. The daily anime-titles dump
+  (`http://anidb.net/api/anime-titles.dat.gz`, gzip text, `aid|type|lang|title`, `#`
+  comment lines; type 1 primary, 2 synonym, 3 short, 4 official) may be fetched **at most
+  once per day**. `fetch_titles_dump()` records the 24-hour claim before downloading, so a
+  failed download is not retried until the next day; `parse_titles_dump()` reads it for the
+  offline title index. A forum user reports a bare `wget` getting `403` while a
+  browser-like request worked: not confirmed; watch for it in the live test.
+- Test button: answers from the cache when anime 1 was looked up in the last 24 hours, so
+  pressing Test repeatedly cannot get the client banned.
+- Resource types used for cross-IDs (2 MyAnimeList, 43 IMDb, 44 TMDB) are from memory,
+  **not confirmed** in the search results.
+
+### MyAnimeList via Jikan v4 (built) — synthetic, not live-verified
+
+- Docs: https://docs.api.jikan.moe/, https://jikan.moe/.
+- Authentication: none; read-only GET requests. Unofficial, open source, not affiliated with
+  MyAnimeList; it scrapes public MyAnimeList pages.
+- Rate limits: documented as 3 / s and 60 / min, no daily limit; `429` covers both Jikan's
+  limit and MyAnimeList limiting Jikan. Jikan caches every request for 24 hours (`Expires`,
+  `Last-Modified`). mediamaster: 1 / s and 30 / min (SPEC said "reported"; the official docs
+  now confirm the figures). No deviation.
+- Terms: the docs say use means agreeing to Jikan's terms of use; the policy text itself did
+  not appear in the results. **Not confirmed**; check https://jikan.moe/ before release.
+- Endpoints: `/anime?q=&limit=10`, `/anime/{id}/full` (includes `external` links, used for
+  the AniDB / AniList / Kitsu / IMDb cross-IDs so no separate `/anime/{id}/external` call is
+  needed), `/anime/{id}/episodes?page=N` (100 per page per a secondary report;
+  `pagination.has_next_page`), where an episode's `mal_id` is its number.
+
+### TVDB v4 (built) — synthetic, not live-verified; no key available
+
+- Docs: https://thetvdb.github.io/v4-api/ and its spec
+  https://github.com/thetvdb/v4-api/blob/main/docs/swagger.yml,
+  https://www.thetvdb.com/api-information, https://thetvdb.com/api-information/signup,
+  https://support.thetvdb.com/kb/faq.php?id=62 (licensed vs user-supported keys),
+  https://support.thetvdb.com/kb/faq.php?id=81, https://www.thetvdb.com/tos.
+- Authentication: `POST /login` with `{"apikey"}` plus `"pin"` only for a user-supported
+  key; returns `data.token`, a bearer token documented as valid for one month. mediamaster
+  keeps it in memory, never in the cache, and logs in again once when a call is refused.
+- Rate limits: **none published** (none in any result). mediamaster keeps SPEC's 5 / s.
+- Licensing: keys are per project, not per user; every key needs either a commercial license
+  or subscriptions enabled for end users. The sign-up page lists a free tier with
+  attribution and paid tiers of $1,000 and $10,000 a year; companies over $1M revenue
+  contact TVDB; the user subscription (PIN) is $11.99 / year. **SPEC's "$50k revenue"
+  threshold did not appear in any result.** Attribution with a direct link is required:
+  "TV information and images are provided by TheTVDB.com, but we are not endorsed or
+  certified by TheTVDB.com or its affiliates." (now the catalogue's attribution text). TVDB
+  may change interfaces, fees or terms without notice.
+- Endpoints: `/search?query=&type=series`, `/series/{id}/extended`,
+  `/series/{id}/episodes/default?page=N` (pages start at 0; followed until `links.next` is
+  empty). Page size not found in the results (SPEC §16 item stays open).
+
+
+## Offline anime datasets (Phase 4, 2026-11-28) — real data, checked by download
+
+These hosts **are** reachable from the build workspace (github.com release assets and
+raw.githubusercontent.com). The files were downloaded once into a temporary directory to
+learn their real format; only a hand-trimmed sample is committed
+(`tests/fixtures/anime_datasets/`, see `tests/fixtures/README.md`). The GitHub REST API was
+refused for this session, so repository metadata (archive flag, latest release tag) was
+read from the README and the downloaded files, not from the API.
+
+### anime-offline-database (manami-project) — used
+
+- URL used at runtime: `https://github.com/manami-project/anime-offline-database/releases/latest/download/anime-offline-database.jsonl`
+  (`MEDIAMASTER_ANIME_OFFLINE_DB_URL`). The README (2026-11-28) says dataset files moved
+  from the repo to releases after 2025-25, with a **latest** release that always holds the
+  newest files plus weekly named releases. Assets: `anime-offline-database.jsonl` (first
+  line metadata, then one anime per line), `-minified.json`, `.zst` variants and schemas.
+  mediamaster uses the plain `.jsonl` (about 62 MB; streamed line by line; `.zst` would
+  need a new dependency).
+- Still updated? The README badge and the file both say **week 27 [2026]**, `lastUpdate`
+  2026-07-04, and nothing newer existed on 2026-11-28: consistent with the archive SPEC
+  §5.5 mentions. Treat it as frozen; no successor was named in the README. The weekly
+  conditional refresh costs one `304` when nothing changed.
+- Licence: **ODbL 1.0 + DbCL 1.0** (file metadata and README). Attribution is shown in the
+  source credits.
+- Shape used: `sources` (provider URLs → AniDB / AniList / MyAnimeList / Kitsu ids),
+  `title`, `synonyms`, `type` (TV, MOVIE, OVA, ONA, SPECIAL, UNKNOWN), `episodes`,
+  `status`, `animeSeason.year`, `duration`. About 41,500 entries. Some entries carry none of
+  the four ids (only anime-planet, simkl, …); they are ignored for identification.
+
+### Anime-Lists/anime-lists — used
+
+- URL: `https://raw.githubusercontent.com/Anime-Lists/anime-lists/master/anime-list-master.xml`
+  (`MEDIAMASTER_ANIME_LISTS_URL`), about 3.5 MB.
+- Shape: `<anime anidbid tvdbid defaulttvdbseason episodeoffset tmdbtv tmdbseason
+  tmdboffset tmdbid imdbid>` with `<name>` and an optional `<mapping-list>` of
+  `<mapping anidbseason tvdbseason|tmdbseason [start end offset]>;a-b;c-d;</mapping>`.
+  `tvdbid` can be a word (`movie`, `OVA`, `hentai`, …) for entries with no series;
+  `defaulttvdbseason="a"` (75 entries) means "numbered from the start of the show" at TVDB,
+  usually with range mappings per season (One Piece, Naruto); TMDB has its own
+  `tmdbseason` / `tmdboffset` and ranges, and the two sometimes disagree (Re:Zero season 2
+  is TVDB season 2 but TMDB season 1 from episode 27).
+
+### Fribb/anime-lists — checked, not used
+
+- `anime-list-full.json` (about 7.5 MB, 39,846 entries) merges the ids and carries
+  `season: {tvdb, tmdb}` and `episode_offset: {tvdb, tmdb}` (695 entries), so it **does**
+  carry the per-entry offsets SPEC §16 asks about. It does **not** carry the
+  `<mapping-list>` exceptions (explicit episode pairs, per-season ranges for "a" shows)
+  and has no titles. mediamaster therefore loads manami (titles, cross-ids) + Anime-Lists
+  (mapping) instead: two downloads, nothing guessed. Recorded as a deviation from SPEC §5.5's
+  "simplest single download" in session-notes.md.
+
+### Local dataset (built) — offline, real data
+
+- No network at identification time (SPEC §5.7 rule 10). Downloads go through the scheduler
+  as source `local` (one queue, circuit breaker, no retry loop), weekly, conditional on
+  ETag / Last-Modified; a failed refresh keeps the previous tables and waits a day. The
+  downloaded file is removed from `/config/datasets` after it is parsed (the only file
+  removal in this code, limited to `*.download` files the app wrote there).
+- Tables: `anime_entry`, `anime_title` (title index; keys normalized with season words as
+  digits; keys without any Latin letter or digit are not stored), `anime_map`.

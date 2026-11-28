@@ -46,7 +46,6 @@ from mediamaster.sources.base import Details, EpisodeRef, Kind, SourceError
 
 log = logging.getLogger(__name__)
 
-ANIME_WAIT = "Anime is identified by a later version of mediaMaster; it waits until then."
 _SEASON_DIR = ("season ", "specials", "series ", "s0", "s1", "s2")
 
 
@@ -115,10 +114,6 @@ def assign_groups(db: Session, batch: int = 500) -> list[int]:
                 # The hard link, copy or symlink this app made for a sorted file: counted once.
                 m.role, m.parent_id, m.state = "link", mirror, "applied"
                 m.state_reason = "A link or copy of a sorted file."
-                continue
-            if m.category == "anime":
-                if m.state_reason != ANIME_WAIT:
-                    m.state_reason = ANIME_WAIT
                 continue
             p = parsed_from_json(pn.data)
             folder = group_folder(m.path)
@@ -314,6 +309,22 @@ async def identify_pending(session_factory: Callable[[], Session],
             with session_factory() as db:
                 return reuse_decision(db, gid)
 
+        category0 = await asyncio.to_thread(lambda: _with(session_factory, _group_category, gid))
+        if category0 == "anime":
+            dec = await asyncio.to_thread(lambda: _with(session_factory, _anime_rule, gid))
+            if dec is not None and dec.reason == "leave":
+                await asyncio.to_thread(lambda: _with(session_factory, leave_group, gid))
+                continue
+            dec, decided_by = await _resolve_anime(session_factory, providers_for, gid, dec,
+                                                   auto_score, auto_margin, stats)
+            if dec is None:
+                continue
+            stats.resolved += 1
+            m, r = await asyncio.to_thread(
+                lambda d=dec, by=decided_by: _with(session_factory, save_decision, gid, d, by))
+            stats.matched_files += m
+            stats.review_files += r
+            continue
         dec = await asyncio.to_thread(_reuse)
         if dec is not None and dec.method == "rule" and dec.reason == "leave":
             await asyncio.to_thread(lambda: _with(session_factory, leave_group, gid))
@@ -345,6 +356,102 @@ async def identify_pending(session_factory: Callable[[], Session],
         stats.matched_files += m
         stats.review_files += r
     return stats
+
+
+def _group_category(db: Session, gid: int) -> str:
+    g = db.get(SeriesGroup, gid)
+    return g.category if g else ""
+
+
+def _anime_rule(db: Session, gid: int) -> Decision | None:
+    """A remembered answer for an anime group: leave it, or a chosen entry / layout."""
+    g = db.get(SeriesGroup, gid)
+    rule = db.scalar(select(MatchRule).where(MatchRule.pattern == g.memo_key)
+                     .order_by(MatchRule.id.desc()))
+    if rule is None:
+        return None
+    if rule.action == "leave":
+        return Decision("needs_review", method="rule", reason="leave")
+    ident = db.get(Identity, rule.identity_id) if rule.identity_id else None
+    if ident is None:
+        return None
+    layout = "entries" if rule.action == "entry_folder" else None
+    return Decision("matched", method="rule", reason=f"{ident.source}|{ident.ext_id}|{layout or ''}")
+
+
+def anime_settings(db: Session) -> dict:
+    from mediamaster.settings_store import get_setting
+
+    return {"layout": get_setting(db, "anime_layout") or "seasons",
+            "episode_titles": bool(get_setting(db, "anime_episode_titles")),
+            "prefer": get_setting(db, "anime_season_source") or "tmdb"}
+
+
+def anime_resolver(session_factory, providers: list, auto_score: int = 85):
+    from mediamaster.anime.resolve import AnimeResolver
+
+    with session_factory() as db:
+        cfg = anime_settings(db)
+    online = [p for p in providers if p.id != "local"]
+    return AnimeResolver(session_factory, layout=cfg["layout"], prefer=cfg["prefer"],
+                         online=online, episode_titles=cfg["episode_titles"],
+                         auto_score=auto_score), any(p.id == "local" for p in providers), online
+
+
+async def resolve_anime_group(session_factory, providers: list, inp: GroupInput, *,
+                              forced: str | None = None, layout: str | None = None,
+                              forced_source: str | None = None, auto_score: int = 85,
+                              auto_margin: int = 10) -> Decision:
+    """Anime: local dataset first (zero calls), then the next enabled online sources; an
+    online ENTRIES answer is converted to the Series → Season layout offline."""
+    resolver, use_local, online = await asyncio.to_thread(anime_resolver, session_factory,
+                                                          providers, auto_score)
+    if forced_source is not None and forced_source != "local":
+        prov = next((p for p in online if p.id == forced_source), None)
+        if prov is None:
+            return Decision("needs_review", reason="That source is switched off or not available.")
+        dec = await Identifier([prov]).from_details(inp, prov, forced or "", "user")
+        return await resolver.from_online(inp, dec, layout=layout)
+    if use_local or forced:
+        dec = await resolver.resolve(inp, forced=forced, layout=layout)
+        if dec is not None:
+            return dec
+    if not online:
+        return Decision("needs_review", reason="The local anime dataset does not know this "
+                        "title, and no online anime source is switched on.")
+    dec = await Identifier(online, auto_score=auto_score, auto_margin=auto_margin).resolve(inp)
+    return await resolver.from_online(inp, dec, layout=layout)
+
+
+async def _resolve_anime(session_factory, providers_for, gid: int, rule: Decision | None,
+                         auto_score: int, auto_margin: int,
+                         stats: IdentifyStats) -> tuple[Decision | None, str]:
+    def _load() -> tuple[GroupInput, str]:
+        with session_factory() as db:
+            g, inp, _ = load_group(db, gid)
+            return inp, g.status
+
+    inp, status = await asyncio.to_thread(_load)
+    if not inp.files:
+        return None, "auto"
+    forced = layout = source = None
+    decided_by = "auto"
+    if rule is not None and rule.reason:
+        source, ext, layout = (rule.reason.split("|") + ["", "", ""])[:3]
+        forced, layout, decided_by = ext, layout or None, "user"
+        stats.reused += 1
+    elif status == "needs_review" and _all_review(session_factory, gid):
+        return None, "auto"
+    try:
+        dec = await resolve_anime_group(session_factory, providers_for("anime"), inp,
+                                        forced=forced, layout=layout, forced_source=source,
+                                        auto_score=auto_score, auto_margin=auto_margin)
+    except SourceError as exc:
+        stats.errors.append(exc.message)
+        dec = Decision("needs_review", reason="No source could be asked: " + exc.message)
+    if decided_by == "user" and dec.status == "matched":
+        dec.method = "rule"
+    return dec, decided_by
 
 
 def _with(session_factory, fn, *args):

@@ -1,0 +1,62 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://thetvdb.github.io/v4-api/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/series/76885/episodes/default",
+    "params": {
+      "page": "0"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "status": "success",
+    "data": {
+      "series": {
+        "id": 76885,
+        "name": "Cowboy Bebop"
+      },
+      "episodes": [
+        {
+          "id": 1001,
+          "seriesId": 76885,
+          "name": "Session XX: Mish-Mash Blues",
+          "aired": "1998-06-26",
+          "runtime": 25,
+          "seasonNumber": 0,
+          "number": 1,
+          "absoluteNumber": 0
+        },
+        {
+          "id": 1101,
+          "seriesId": 76885,
+          "name": "Asteroid Blues",
+          "aired": "1998-10-24",
+          "runtime": 25,
+          "seasonNumber": 1,
+          "number": 1,
+          "absoluteNumber": 1
+        },
+        {
+          "id": 1102,
+          "seriesId": 76885,
+          "name": "Stray Dog Strut",
+          "aired": "1998-10-31",
+          "runtime": 25,
+          "seasonNumber": 1,
+          "number": 2,
+          "absoluteNumber": 2
+        }
+      ]
+    },
+    "links": {
+      "prev": null,
+      "self": "https://api4.thetvdb.com/v4/series/76885/episodes/default?page=0",
+      "next": "https://api4.thetvdb.com/v4/series/76885/episodes/default?page=1",
+      "total_items": 4,
+      "page_size": 500
+    }
+  }
+}

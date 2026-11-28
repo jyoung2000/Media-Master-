@@ -127,9 +127,23 @@ def test_test_button_bad_key(client, admin):
 
 
 def test_test_button_unbuilt_sources(client, admin):
-    for sid in ("tvdb", "omdb", "anilist", "jikan", "local"):
+    r = client.post("/api/v1/sources/omdb/test").json()
+    assert r["ok"] is False and r["result"] == "not_built"
+    # The local dataset is built; before its first download Test says so in plain words.
+    r = client.post("/api/v1/sources/local/test").json()
+    assert r["ok"] is False and r["result"] == "not_ready" and "not been downloaded" in r["message"]
+    st = client.get("/api/v1/sources/local/datasets").json()
+    assert st["ready"] is False and st["entries"] == 0
+    for sid in ("anidb", "tvdb"):
         r = client.post(f"/api/v1/sources/{sid}/test").json()
-        assert r["ok"] is False and r["result"] == "not_built", sid
-    r = client.post("/api/v1/sources/anidb/test").json()
-    assert r["result"] == "no_key"
+        assert r["result"] == "no_key", sid
     assert client.post("/api/v1/sources/nope/test").status_code == 404
+
+
+def test_test_button_keyless_anime_sources(client, admin):
+    with respx.mock(assert_all_mocked=True) as m:
+        al = m.post(BASES["anilist"] + "/").respond(200, json={"data": {"Media": {"id": 1}}})
+        jk = m.get(BASES["jikan"] + "/anime/1").respond(200, json={"data": {"mal_id": 1}})
+        r1 = client.post("/api/v1/sources/anilist/test").json()
+        r2 = client.post("/api/v1/sources/jikan/test").json()
+    assert r1["ok"] and r2["ok"] and al.call_count == 1 and jk.call_count == 1

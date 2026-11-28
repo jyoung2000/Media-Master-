@@ -95,11 +95,21 @@ def _utc_day(ts: float) -> str:
     return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
 
 
-def cache_key(source: str, url: str, params: dict | None) -> str:
+def cache_key(source: str, url: str, params: dict | None, method: str = "GET",
+              body: Any = None) -> str:
     # Credentials are left out of the key, so the cache never depends on (or stores) them.
     safe = {k: v for k, v in (params or {}).items() if k not in _SECRET_PARAMS}
     q = urlencode(sorted(safe.items()), doseq=True)
-    return hashlib.sha256(f"{source} GET {url}?{q}".encode()).hexdigest()
+    extra = "" if body is None else " " + json.dumps(body, sort_keys=True)
+    return hashlib.sha256(f"{source} {method} {url}?{q}{extra}".encode()).hexdigest()
+
+
+@dataclass
+class _ReqOpts:
+    method: str = "GET"
+    json_body: Any = None
+    parse: str = "json"  # json | text
+    store: bool = True
 
 
 @dataclass
@@ -465,6 +475,11 @@ class SourceQueue:
         }
 
 
+def _raw_wanted(url: str) -> bool:
+    """A .gz file is kept compressed on disk (the parser streams it through gzip)."""
+    return url.endswith(".gz")
+
+
 def _hhmm(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%H:%M")
 
@@ -575,22 +590,30 @@ class Scheduler:
     async def get_json(self, source: str, url: str, *, params: dict | None = None,
                        headers: dict | None = None, ttl: TTL = TTL_SEARCH,
                        lane: int = BACKGROUND, wait_if_paused: bool = True,
-                       use_cache: bool = True, not_found_ttl: float = TTL_NOT_FOUND) -> Any:
+                       use_cache: bool = True, not_found_ttl: float = TTL_NOT_FOUND,
+                       method: str = "GET", json_body: Any = None, parse: str = "json",
+                       store: bool = True) -> Any:
+        """One request through the source's queue.
+
+        `method` / `json_body` serve GraphQL (AniList) and logins (TVDB); `parse="text"`
+        returns the body as text (AniDB XML); `store=False` keeps the response out of the
+        cache (a login answer carries a token)."""
         q = self.queue_now(source)
-        key = cache_key(source, url, params)
+        key = cache_key(source, url, params, method, json_body)
+        opts = _ReqOpts(method, json_body, parse, store)
         # Everything up to here is synchronous: an identical request already in flight
         # (even one still checking the cache) is joined, never duplicated (rule 8).
         shared = self._inflight.get(key)
         if shared is not None:
             status, body = await asyncio.shield(shared)
-            return self._decode(source, status, body)
+            return self._decode(source, status, body, parse)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         fut.add_done_callback(lambda f: f.cancelled() or f.exception())
         self._inflight[key] = fut
         ticket = q.reserve(lane)  # place in line taken at call time (rule 2)
         try:
             status, body = await self._resolve(q, ticket, key, url, params, headers, ttl,
-                                               wait_if_paused, use_cache, not_found_ttl)
+                                               wait_if_paused, use_cache, not_found_ttl, opts)
             fut.set_result((status, body))
         except asyncio.CancelledError:
             fut.cancel()
@@ -601,12 +624,12 @@ class Scheduler:
         finally:
             self._inflight.pop(key, None)
             q.withdraw(ticket)
-        return self._decode(source, status, body)
+        return self._decode(source, status, body, parse)
 
     async def _resolve(self, q: SourceQueue, ticket: _Ticket, key: str, url: str,
                        params: dict | None, headers: dict | None, ttl: TTL,
                        wait_if_paused: bool, use_cache: bool,
-                       not_found_ttl: float) -> tuple[int, str | None]:
+                       not_found_ttl: float, opts: _ReqOpts) -> tuple[int, str | None]:
         entry: CacheEntry | None = None
         if use_cache:
             entry = await asyncio.to_thread(self.store.cache_get, key)
@@ -616,16 +639,20 @@ class Scheduler:
                 return entry.status, entry.body
             q.cache_misses += 1
         return await self._fetch(q, ticket, key, url, params, headers, ttl, wait_if_paused,
-                                 entry, not_found_ttl)
+                                 entry, not_found_ttl, opts)
 
-    def _decode(self, source: str, status: int, body: str | None) -> Any:
+    def _decode(self, source: str, status: int, body: str | None, parse: str = "json") -> Any:
         if status == 404:
             raise NotFound(source, f"{self.sources[source].name} has no entry for this.")
+        if parse == "text":
+            return body
         return json.loads(body) if body else None
 
     async def _fetch(self, q: SourceQueue, ticket: _Ticket, key: str, url: str,
                      params: dict | None, headers: dict | None, ttl: TTL, wait_if_paused: bool,
-                     entry: CacheEntry | None, not_found_ttl: float) -> tuple[int, str | None]:
+                     entry: CacheEntry | None, not_found_ttl: float,
+                     opts: _ReqOpts | None = None) -> tuple[int, str | None]:
+        opts = opts or _ReqOpts()
         sid, name = q.sdef.id, q.sdef.name
         hdrs = dict(headers or {})
         if entry is not None and entry.status == 200:
@@ -636,7 +663,8 @@ class Scheduler:
         q.ready(ticket, wait_if_paused)
         await q.wait(ticket)
         try:
-            resp = await self._http().get(url, params=params, headers=hdrs)
+            resp = await self._http().request(opts.method, url, params=params, headers=hdrs,
+                                              json=opts.json_body)
         except httpx.HTTPError as exc:
             q.failure()
             log.info("%s request failed: %s", sid, redact(f"{type(exc).__name__} {url}"))
@@ -656,15 +684,16 @@ class Scheduler:
         if code in (401, 403):
             q.success()
             raise BadKey(sid, f"{name} did not accept the key.")
-        if code == 304 and entry is not None:
+        if code == 304 and entry is not None and opts.store:
             q.success()
             await self._write(self.store.cache_touch, key, now,
                                     self._ttl(ttl, entry.body))
             return entry.status, entry.body
         if code == 404:
             q.success()
-            await self._write(self.store.cache_put, key, sid, safe_url, 404, None,
-                                    None, None, now, not_found_ttl)
+            if opts.store:
+                await self._write(self.store.cache_put, key, sid, safe_url, 404, None,
+                                  None, None, now, not_found_ttl)
             return 404, None
         if code >= 500:
             q.failure()
@@ -674,10 +703,14 @@ class Scheduler:
             raise NotReachable(sid, f"{name} gave an unexpected answer ({code}).")
         q.success()
         body = resp.text
-        try:
-            json.loads(body)
-        except ValueError:
-            raise NotReachable(sid, f"{name} sent something that is not valid data.") from None
+        if opts.parse == "json":
+            try:
+                json.loads(body)
+            except ValueError:
+                raise NotReachable(sid, f"{name} sent something that is not valid data.") \
+                    from None
+        if not opts.store:
+            return 200, body
         await self._write(
             self.store.cache_put, key, sid, safe_url, 200, body,
             resp.headers.get("etag"), resp.headers.get("last-modified"), now,
@@ -688,7 +721,11 @@ class Scheduler:
     def _ttl(ttl: TTL, body: str | None) -> float:
         if callable(ttl):
             try:
-                return float(ttl(json.loads(body) if body else None))
+                try:
+                    data = json.loads(body) if body else None
+                except ValueError:
+                    data = body  # a text body (AniDB XML) is passed as it is
+                return float(ttl(data))
             except Exception:  # noqa: BLE001 - fall back to the shortest TTL
                 return TTL_AIRING
         return float(ttl)
@@ -704,6 +741,64 @@ class Scheduler:
                                           "the last 24 hours; mediamaster uses that copy.")
         q.titles_dump_at = now
         await self._write(self.store.save_state, source, {"titles_dump_at": now})
+
+    # --- whole-file downloads (mapping datasets, SPEC §5.5) ----------------------------
+
+    async def download(self, source: str, url: str, dest: str, *, etag: str | None = None,
+                       last_modified: str | None = None, max_bytes: int = 512 * 1024 * 1024,
+                       lane: int = BACKGROUND) -> dict:
+        """Stream one file to `dest` through the source's queue (spacing, pause, circuit
+        breaker). Conditional when `etag` / `last_modified` are given. Returns
+        {"status": 200 | 304, "etag", "last_modified", "bytes"}. Never retries."""
+        q = self.queue_now(source)
+        sid, name = q.sdef.id, q.sdef.name
+        ticket = q.reserve(lane)
+        try:
+            hdrs = {"Accept": "*/*"}
+            if etag:
+                hdrs["If-None-Match"] = etag
+            if last_modified:
+                hdrs["If-Modified-Since"] = last_modified
+            q.ready(ticket, True)
+            await q.wait(ticket)
+            try:
+                async with self._http().stream("GET", url, headers=hdrs,
+                                               timeout=httpx.Timeout(120.0, connect=15.0)) as resp:
+                    code = resp.status_code
+                    q.observe_headers(resp.headers)
+                    if code == 429:
+                        until = _retry_after(resp.headers.get("retry-after"), self.clock.now())
+                        q.pause(until, "the source answered 429 Too Many Requests", halve=True)
+                        raise SourcePaused(sid, f"{name} asked mediamaster to slow down; "
+                                                f"paused until {_hhmm(until)}.", until)
+                    if code == 304:
+                        q.success()
+                        return {"status": 304, "etag": etag, "last_modified": last_modified,
+                                "bytes": 0}
+                    if code != 200:
+                        q.failure()
+                        raise NotReachable(sid, f"{name} gave an unexpected answer ({code}).")
+                    size = 0
+                    with open(dest, "wb") as fh:
+                        async for chunk in resp.aiter_raw() if _raw_wanted(url) \
+                                else resp.aiter_bytes():
+                            size += len(chunk)
+                            if size > max_bytes:
+                                raise NotReachable(sid, f"{name} sent a file larger than "
+                                                        "expected; it was not used.")
+                            await asyncio.to_thread(fh.write, chunk)
+                    q.success()
+                    return {"status": 200, "etag": resp.headers.get("etag"),
+                            "last_modified": resp.headers.get("last-modified"), "bytes": size}
+            except httpx.HTTPError as exc:
+                q.failure()
+                log.info("%s download failed: %s", sid, redact(f"{type(exc).__name__} {url}"))
+                raise NotReachable(sid, f"{name} is not reachable from this server right now.") \
+                    from None
+            finally:
+                q.release()
+        finally:
+            q.withdraw(ticket)
 
     async def budget(self) -> list[dict]:
         now = self.clock.now()

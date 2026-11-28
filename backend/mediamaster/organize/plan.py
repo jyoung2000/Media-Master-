@@ -23,7 +23,14 @@ from mediamaster.models import (
     utcnow,
 )
 from mediamaster.organize import libraries
-from mediamaster.organize.naming import DEFAULT_PRESET, PRESETS, TemplateError, render_path
+from mediamaster.organize.naming import (
+    ANIME_ENTRIES,
+    ANIME_SEASONS,
+    DEFAULT_PRESET,
+    PRESETS,
+    TemplateError,
+    render_path,
+)
 from mediamaster.organize.pipeline import parsed_from_json
 from mediamaster.settings_store import get_setting
 
@@ -34,9 +41,13 @@ NO_ROOT = "Choose a {label} folder in Settings so mediaMaster knows where this g
 def naming_config(db: Session) -> dict:
     cfg = get_setting(db, "naming") or {}
     preset = PRESETS.get(cfg.get("preset") or DEFAULT_PRESET, PRESETS[DEFAULT_PRESET])
+    layout = get_setting(db, "anime_layout") or "seasons"
     return {
         "movie": cfg.get("movie") or preset.movie,
         "tv": cfg.get("tv") or preset.tv,
+        # SPEC §6.2 anime presets: Series → Season by default, one folder per entry if chosen.
+        "anime": cfg.get("anime") or (ANIME_ENTRIES if layout == "entries" else ANIME_SEASONS),
+        "anime_layout": layout,
         "colon": cfg.get("colon", " - "),
     }
 
@@ -53,8 +64,13 @@ def effective_part(title: str, part: int | None) -> int | None:
 def token_values(ident: Identity, match: Match | None, parsed, media: dict, ext: str) -> dict:
     ids = json.loads(ident.external_ids or "{}")
     id_source, id_value = None, None
+    if ident.source == "local" and not ident.ext_id.startswith(("tmdb/", "tvdb/")):
+        # An anime entry (one folder per entry): its own ID, AniDB first.
+        site, _, value = ident.ext_id.partition("/")
+        if site != "entry":
+            id_source, id_value = site, value
     for src in ("tmdb", "tvdb", "imdb"):
-        if ids.get(src):
+        if id_value is None and ids.get(src):
             id_source, id_value = src, ids[src]
             break
     if id_value is None and ident.source in ("tmdb", "tvdb"):
@@ -126,15 +142,27 @@ def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
     t.parsed = parsed = parsed_from_json(pn.data) if pn else None
     media = json.loads(m.media_info) if m.media_info else {}
     rule = db.get(WatchRule, m.watch_rule_id) if m.watch_rule_id else None
-    category = ident.category if ident.category in ("movie", "tv") else m.category
+    category = ident.category if ident.category in ("movie", "tv", "anime") else m.category
     root = libraries.root_for(db, category, target_id=rule.target_library_id if rule else None)
     if root is None:
         t.error = NO_ROOT.format(label=libraries.LABELS[category])
         return t
     ext = PurePosixPath(m.path).suffix.lstrip(".").lower()
+    template, shape = cfg.get(category, cfg["tv"]), category
+    if category == "anime":
+        if ident.kind == "movie":
+            template, shape = cfg["movie"], "movie"  # anime films: Title (Year)/Title (Year)
+        elif ident.source == "local" and not ident.ext_id.startswith(("tmdb/", "tvdb/")):
+            shape = "anime_entries"  # one folder per entry (SPEC §5.4)
+            if template == ANIME_SEASONS:
+                template = ANIME_ENTRIES  # "keep it as its own series folder" (§4.9)
+        else:
+            shape = "tv"
+            if template == ANIME_ENTRIES:
+                template = ANIME_SEASONS  # a series identity always nests seasons (§4.9)
     try:
-        parts = render_path(cfg[category], token_values(ident, mt, parsed, media, ext),
-                            category, cfg["colon"])
+        parts = render_path(template, token_values(ident, mt, parsed, media, ext),
+                            shape, cfg["colon"])
     except TemplateError as exc:
         t.error, t.error_state = f"The naming template does not work: {exc}", "failed"
         return t

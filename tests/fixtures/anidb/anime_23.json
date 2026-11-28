@@ -1,0 +1,19 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://wiki.anidb.net/HTTP_API_Definition (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/httpapi",
+    "params": {
+      "request": "anime",
+      "client": "mediamastertest",
+      "clientver": "1",
+      "protover": "1",
+      "aid": "23"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/xml"
+  },
+  "body_text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<anime id=\"23\" restricted=\"false\">\n  <type>TV Series</type>\n  <episodecount>26</episodecount>\n  <startdate>1998-04-03</startdate>\n  <enddate>1999-04-24</enddate>\n  <titles>\n    <title xml:lang=\"x-jat\" type=\"main\">Cowboy Bebop</title>\n    <title xml:lang=\"ja\" type=\"official\">カウボーイビバップ</title>\n    <title xml:lang=\"en\" type=\"official\">Cowboy Bebop</title>\n    <title xml:lang=\"en\" type=\"short\">CB</title>\n  </titles>\n  <resources>\n    <resource type=\"2\"><externalentity><identifier>1</identifier></externalentity></resource>\n    <resource type=\"43\"><externalentity><identifier>tt0213338</identifier></externalentity></resource>\n    <resource type=\"44\"><externalentity><identifier>30991</identifier><identifier>tv</identifier></externalentity></resource>\n  </resources>\n  <episodes>\n    <episode id=\"230\" update=\"2011-07-01\"><epno type=\"1\">1</epno><length>25</length><airdate>1998-10-24</airdate><title xml:lang=\"ja\">アステロイド・ブルース</title><title xml:lang=\"en\">Asteroid Blues</title><title xml:lang=\"x-jat\">Asteroid Blues</title></episode>\n    <episode id=\"231\" update=\"2011-07-01\"><epno type=\"1\">2</epno><length>25</length><airdate>1998-10-31</airdate><title xml:lang=\"en\">Stray Dog Strut</title></episode>\n    <episode id=\"255\" update=\"2011-07-01\"><epno type=\"1\">26</epno><length>25</length><airdate>1999-04-24</airdate><title xml:lang=\"en\">The Real Folk Blues (Part 2)</title></episode>\n    <episode id=\"1560\" update=\"2011-07-01\"><epno type=\"2\">S1</epno><length>25</length><airdate>1998-06-26</airdate><title xml:lang=\"en\">Session XX: Mish-Mash Blues</title></episode>\n    <episode id=\"99003\" update=\"2011-07-01\"><epno type=\"3\">C1</epno><length>2</length><title xml:lang=\"en\">Opening</title></episode>\n  </episodes>\n</anime>\n"
+}

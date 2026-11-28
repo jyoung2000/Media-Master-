@@ -208,6 +208,11 @@ def scan_rule(
     if not lock.acquire(blocking=False):
         raise ScanBusy(f"watch rule {rule_id} is already scanning")
     t0 = time.monotonic()
+    if title_index is None:
+        # SPEC §4.3: a hit in the local anime title index is an anime signal (Phase 4).
+        from mediamaster.anime.resolve import title_index_check
+
+        title_index = title_index_check(session_factory)
     try:
         with session_factory() as db:
             rule = db.get(WatchRule, rule_id)

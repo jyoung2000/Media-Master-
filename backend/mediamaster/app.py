@@ -95,8 +95,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         processor.bind(asyncio.get_running_loop())
         _app.state.processor = processor
         watch.on_scanned = lambda _rid: processor.kick()
+        datasets = None
+        if settings.datasets_auto:
+            from mediamaster.anime.datasets import DatasetTimer
+            from mediamaster.sources.config_store import get_order
+
+            def _local_on() -> bool:
+                with new_session() as db:
+                    return any(sid == "local" and on for sid, on in get_order(db)["anime"])
+
+            datasets = DatasetTimer(lambda: _app.state.scheduler, new_session, settings, _local_on)
+            datasets.start()
         log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
         yield
+        if datasets is not None:
+            await datasets.stop()
         await watch.stop()
         await processor.stop()
         await scheduler.close()

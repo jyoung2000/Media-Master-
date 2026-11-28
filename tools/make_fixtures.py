@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a staging tree of fixture files (SPEC §14). Never real media.
 
-    python tools/make_fixtures.py OUT_DIR [--no-video] [--scale] [--messy]
+    python tools/make_fixtures.py OUT_DIR [--no-video] [--scale] [--messy] [--anime-scale]
 
 - Tiny files with realistic names for movies, TV, anime and junk, plus
   sidecars, samples, a disc folder and a disc image.
@@ -10,6 +10,7 @@
   tested. Skipped with a notice when ffmpeg is missing or ``--no-video``.
 - ``--scale`` adds the scale fixture: one series with 1,000 episodes in 20
   seasons, and a 500-series library, all as empty files.
+- ``--anime-scale`` adds 1,000 anime episodes of one show with absolute numbers.
 - ``--messy`` adds the messy-library fixture under ``messy/`` (Movies, TV, Anime).
 - Writes ``manifest.json`` (what was made) next to the tree.
 
@@ -108,7 +109,8 @@ MESSY = [
     "TV/Godzilla (2014)/Godzilla.2014.1080p.mkv",  # a movie in TV
     "TV/Trailer Park Boys (2001)/Season 01/trailer.park.boys.s01e02.720p.mkv",  # wrong name
     "TV/Random Stuff/clip0001.mkv",  # cannot be identified
-    "Anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv",  # anime: Phase 4
+    "Anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv",  # loose in Anime
+    "TV/Frieren/[SubsPlease] Sousou no Frieren - 06 (1080p) [0BADF00D].mkv",  # anime in TV
 ]
 
 # (relative path, language tag, title) — one-second real videos via lavfi
@@ -199,7 +201,14 @@ def scale_paths() -> list[str]:
     return paths
 
 
-def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = False) -> dict:
+def anime_scale_paths() -> list[str]:
+    """SPEC §15 Phase 4: 1,000 episodes of one anime (absolute numbers, fansub style). With
+    the real dataset sample, One Piece maps to 20+ TMDB seasons with zero source calls."""
+    return [f"anime-scale/One Piece/[Group] One Piece - {n:04d} [1080p].mkv" for n in range(1, 1001)]
+
+
+def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = False,
+          anime_scale: bool = False) -> dict:
     check_target(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / MARKER).touch(exist_ok=True)
@@ -216,6 +225,9 @@ def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = F
     if messy:
         for rel in MESSY:
             _touch(out / "messy" / rel, 2048, made, out)
+    if anime_scale:
+        for rel in anime_scale_paths():
+            _touch(out / rel, 0, made, out)
     videos: list[str] = []
     video_note = "skipped (--no-video)"
     if video:
@@ -233,6 +245,7 @@ def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = F
         "video_languages": {f"staging/{r}": lang for r, lang, _ in VIDEOS} if videos else {},
         "scale": scale,
         "messy": messy,
+        "anime_scale": anime_scale,
     }
     mpath = out / "manifest.json"
     tmp = out / ".manifest.json.tmp"
@@ -247,9 +260,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-video", action="store_true", help="skip the ffmpeg-generated videos")
     ap.add_argument("--scale", action="store_true", help="add the 1,000-episode and 500-series fixtures")
     ap.add_argument("--messy", action="store_true", help="add the messy-library fixture (messy/)")
+    ap.add_argument("--anime-scale", action="store_true",
+                    help="add 1,000 anime episodes with absolute numbers (anime-scale/)")
     args = ap.parse_args(argv)
     try:
-        m = build(args.out_dir, video=not args.no_video, scale=args.scale, messy=args.messy)
+        m = build(args.out_dir, video=not args.no_video, scale=args.scale, messy=args.messy,
+                  anime_scale=args.anime_scale)
     except Refused as e:
         print(f"make_fixtures: {e.code}", file=sys.stderr)
         return 2

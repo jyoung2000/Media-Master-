@@ -11,6 +11,7 @@ def config_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MEDIAMASTER_CONFIG_DIR", str(d))
     monkeypatch.setenv("MEDIAMASTER_FRONTEND_DIR", str(tmp_path / "no-frontend"))
     monkeypatch.setenv("MEDIAMASTER_WATCH_ENABLED", "false")
+    monkeypatch.setenv("MEDIAMASTER_DATASETS_AUTO", "false")
     monkeypatch.setenv("MEDIAMASTER_BROWSE_ROOTS", str(tmp_path))
     get_settings.cache_clear()
     login_throttle._fails.clear()

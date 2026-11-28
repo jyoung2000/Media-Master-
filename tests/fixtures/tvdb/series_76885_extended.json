@@ -1,0 +1,86 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://thetvdb.github.io/v4-api/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/series/76885/extended",
+    "params": {}
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "status": "success",
+    "data": {
+      "id": 76885,
+      "name": "Cowboy Bebop",
+      "slug": "cowboy-bebop",
+      "firstAired": "1998-04-03",
+      "lastAired": "1999-04-24",
+      "year": "1998",
+      "status": {
+        "id": 2,
+        "name": "Ended",
+        "recordType": "series",
+        "keepUpdated": false
+      },
+      "originalCountry": "jpn",
+      "originalLanguage": "jpn",
+      "averageRuntime": 25,
+      "aliases": [
+        {
+          "language": "jpn",
+          "name": "カウボーイビバップ"
+        },
+        {
+          "language": "eng",
+          "name": "COWBOY BEBOP"
+        }
+      ],
+      "remoteIds": [
+        {
+          "id": "tt0213338",
+          "type": 2,
+          "sourceName": "IMDB"
+        },
+        {
+          "id": "30991",
+          "type": 12,
+          "sourceName": "TheMovieDB.com"
+        }
+      ],
+      "seasons": [
+        {
+          "id": 1,
+          "seriesId": 76885,
+          "number": 0,
+          "type": {
+            "id": 1,
+            "name": "Aired Order",
+            "type": "official"
+          }
+        },
+        {
+          "id": 2,
+          "seriesId": 76885,
+          "number": 1,
+          "type": {
+            "id": 1,
+            "name": "Aired Order",
+            "type": "official"
+          }
+        },
+        {
+          "id": 3,
+          "seriesId": 76885,
+          "number": 1,
+          "type": {
+            "id": 3,
+            "name": "Absolute Order",
+            "type": "absolute"
+          }
+        }
+      ]
+    }
+  }
+}

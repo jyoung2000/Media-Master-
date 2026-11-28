@@ -1,10 +1,9 @@
-_about: >-
-  SPEC §14 messy-library fixture (tools/make_fixtures.py --messy): Movies, TV and Anime folders
-  with Organize in place on. After scan → plan → apply the tree must be exactly `end_tree`;
-  `needs_you` and `duplicates` list what stays for the user. Undo restores `tools/make_fixtures.py`'s
-  MESSY list exactly. Anime in TV and anime layout are Phase 4.
+_about: 'SPEC §14 messy-library fixture (tools/make_fixtures.py --messy): Movies, TV and Anime folders with Organize in place on. After scan → plan → apply the tree must be exactly `end_tree`; `needs_you`
+  and `duplicates` list what stays for the user. Undo restores `tools/make_fixtures.py`''s MESSY list exactly. Phase 4: the loose anime file and the anime file inside TV land in Anime/Series (Year)/Season
+  NN through the offline mapping (real dataset sample, zero source calls).'
 end_tree:
-- Anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv
+- Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E05.mkv
+- Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E06.mkv
 - Movies/Blade Runner (1982)/Blade Runner (1982).en.srt
 - Movies/Blade Runner (1982)/Blade Runner (1982).mkv
 - Movies/Godzilla (2014)/Godzilla (2014).mkv
@@ -27,5 +26,15 @@ needs_you:
 - TV/Random Stuff/clip0001.mkv
 duplicates:
 - TV/Show Name (2019)/Show.Name.S01E01.720p.WEB.mkv
-waiting:
+waiting: []
+ready:
 - Anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv
+- Movies/Blade Runner (1982)/blade.runner.1982.1080p.mkv
+- Movies/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01 - Pilot.mkv
+- Movies/Inception.2010.1080p.BluRay.x264-GRP.mkv
+- TV/Frieren/[SubsPlease] Sousou no Frieren - 06 (1080p) [0BADF00D].mkv
+- TV/Godzilla (2014)/Godzilla.2014.1080p.mkv
+- TV/Show Name (2019)/Season 01/Breaking Bad - S01E02.mkv
+- TV/Show Name (2019)/Season 02/Show Name - S01E02 - Second.mkv
+- TV/Show Name (2019)/Show Name - S01E03 - Episode 3.mkv
+- TV/Trailer Park Boys (2001)/Season 01/trailer.park.boys.s01e02.720p.mkv

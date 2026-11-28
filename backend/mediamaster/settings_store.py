@@ -10,7 +10,11 @@ from mediamaster.models import Setting, utcnow
 DEFAULTS: dict[str, Any] = {
     "dry_run": True,  # SPEC §13.4
     "hardlink_fallback": "fail",  # SPEC §4.6: copy | fail
-    "anime_layout": "seasons",  # SPEC §4.9: seasons | entries (used from Phase 4)
+    "anime_layout": "seasons",  # SPEC §4.9: seasons | entries
+    # SPEC §5.7 rule 10: off = anime needs no network at all (episode titles left out).
+    "anime_episode_titles": True,
+    # Which series numbering the anime Series → Season layout follows (SPEC §5.5 mapping).
+    "anime_season_source": "tmdb",  # tmdb | tvdb
     "naming": {"preset": "plain", "movie": None, "tv": None, "colon": " - "},
 }
 

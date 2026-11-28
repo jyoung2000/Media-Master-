@@ -1,5 +1,10 @@
-_about: 'SPEC §15 Phase 3 check: the fixture tree (tools/make_fixtures.py, --no-video) organized into Movies / TV / Anime with the default naming preset and hard links.'
+_about: 'SPEC §15 Phase 3 / 4 check: the fixture tree (tools/make_fixtures.py, --no-video) organized into Movies / TV / Anime with the default naming preset and hard links. Phase 4: anime is identified
+  offline from the real dataset sample (tests/fixtures/anime_datasets) and laid out Series → Season through the TMDB mapping.'
 plan:
+  anime/[Judas] One Piece - 1071v2 [1080p][HEVC x265 10bit][Multi-Subs].mkv: Anime/One Piece (1999)/Season 21/One Piece - S21E180.mkv
+  anime/[SubsPlease] Oshi no Ko S2 - 05 (1080p) [ABCD1234].mkv: Anime/[Oshi no Ko] (2023)/Season 01/[Oshi no Ko] - S01E16.mkv
+  anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv: Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E05.mkv
+  anime/[SubsPlease] Sousou no Frieren - 06 (1080p) [0BADF00D].mkv: Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E06.mkv
   movies/Amelie.2001.FRENCH.1080p.BluRay.mkv: Movies/Amélie (2001)/Amélie (2001).mkv
   movies/Blade.Runner.1982.Final.Cut.1080p.BluRay.DV.HDR10.TrueHD.Atmos.7.1-X.mkv: Movies/Blade Runner (1982)/Blade Runner (1982) - Final Cut.mkv
   movies/Dune Part Two (2024) {tmdb-693134} [Bluray-2160p][DV HDR10]-GRP.mkv: Movies/Dune - Part Two (2024)/Dune - Part Two (2024).mkv
@@ -22,16 +27,16 @@ plan:
   tv/Trailer.Park.Boys.S01E01.mkv: TV/Trailer Park Boys (2001)/Season 01/Trailer Park Boys - S01E01 - Episode 1.mkv
 not_planned:
   anime/[Group] Some Anime - NCOP [1080p].mkv: problem
-  anime/[Group] Title (01-03) [BD 1080p]/[Group] Title - 01 [BD 1080p].mkv: waiting
-  anime/[Group] Title (01-03) [BD 1080p]/[Group] Title - 02 [BD 1080p].mkv: waiting
-  anime/[Group] Title (01-03) [BD 1080p]/[Group] Title - 03 [BD 1080p].mkv: waiting
-  anime/[Judas] One Piece - 1071v2 [1080p][HEVC x265 10bit][Multi-Subs].mkv: waiting
-  anime/[SubsPlease] Oshi no Ko S2 - 05 (1080p) [ABCD1234].mkv: waiting
-  anime/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv: waiting
-  anime/[SubsPlease] Sousou no Frieren - 06 (1080p) [0BADF00D].mkv: waiting
+  anime/[Group] Title (01-03) [BD 1080p]/[Group] Title - 01 [BD 1080p].mkv: needs_you
+  anime/[Group] Title (01-03) [BD 1080p]/[Group] Title - 02 [BD 1080p].mkv: needs_you
+  anime/[Group] Title (01-03) [BD 1080p]/[Group] Title - 03 [BD 1080p].mkv: needs_you
   junk/IMG_1234.mp4: needs_you
   junk/video.mkv: needs_you
 library_after_apply:
+- Anime/One Piece (1999)/Season 21/One Piece - S21E180.mkv
+- Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E05.mkv
+- Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E06.mkv
+- Anime/[Oshi no Ko] (2023)/Season 01/[Oshi no Ko] - S01E16.mkv
 - Movies/Amélie (2001)/Amélie (2001).mkv
 - Movies/Blade Runner (1982)/Blade Runner (1982) - Final Cut.en.srt
 - Movies/Blade Runner (1982)/Blade Runner (1982) - Final Cut.mkv

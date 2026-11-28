@@ -39,6 +39,17 @@ class Settings(BaseSettings):
     tmdb_base_url: str = "https://api.themoviedb.org/3"
     tvmaze_base_url: str = "https://api.tvmaze.com"
     kitsu_base_url: str = "https://kitsu.app/api/edge"
+    anilist_base_url: str = "https://graphql.anilist.co"
+    jikan_base_url: str = "https://api.jikan.moe/v4"
+    tvdb_base_url: str = "https://api4.thetvdb.com/v4"
+    # Offline anime datasets (SPEC §5.5), downloaded into <config_dir>/datasets at runtime,
+    # stream-parsed into SQLite, then the downloaded file is removed. Weekly refresh.
+    datasets_auto: bool = True
+    datasets_first_delay_seconds: float = 120.0
+    anime_offline_db_url: str = ("https://github.com/manami-project/anime-offline-database/"
+                                 "releases/latest/download/anime-offline-database.jsonl")
+    anime_lists_url: str = ("https://raw.githubusercontent.com/Anime-Lists/anime-lists/"
+                            "master/anime-list-master.xml")
 
     @property
     def browse_root_paths(self) -> list[Path]:
