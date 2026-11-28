@@ -1,0 +1,108 @@
+# Golden parse cases: anime pre-parser (SPEC §4.2) and anime classification
+# signals (SPEC §4.3). The title-index signal arrives in Phase 4.
+cases:
+  - path: "[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv"
+    category: anime
+    expect: {title: Sousou no Frieren, release_group: SubsPlease, episodes: [5], absolute_episode: 5, season: null, crc32: F00DBA12, resolution: 1080p, leading_group_tag: true}
+  - path: Frieren/[SubsPlease] Sousou no Frieren - 05 (1080p) [F00DBA12].mkv
+    category: anime
+    expect: {title: Sousou no Frieren, episodes: [5], crc32: F00DBA12}
+  - path: "[Erai-raws] Shingeki no Kyojin - The Final Season - 28 [1080p][Multiple Subtitle][ABCDEF12].mkv"
+    category: anime
+    expect: {title: Shingeki no Kyojin - The Final Season, episodes: [28], absolute_episode: 28, crc32: ABCDEF12, release_group: Erai-raws}
+  - path: "[Judas] One Piece - 1071v2 [1080p][HEVC x265 10bit][Multi-Subs].mkv"
+    category: anime
+    expect: {title: One Piece, episodes: [1071], absolute_episode: 1071, version: 2, release_group: Judas, video_codec: H.265}
+  - path: "[Group] Mob Psycho 100 II - 03 [720p].mkv"
+    category: anime
+    expect: {title: Mob Psycho 100 II, episodes: [3], absolute_episode: 3, resolution: 720p}
+  - path: "[SubsPlease] Oshi no Ko S2 - 05 (1080p) [ABCD1234].mkv"
+    category: anime
+    expect: {title: Oshi no Ko, season: 2, episodes: [5], absolute_episode: null, language_hints: []}
+  - path: "[Group] Title - 01-12 (BD 1080p) [Batch]"
+    category: anime
+    expect: {title: Title, episodes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], release_group: Group, source: Blu-ray}
+  - path: "[Group] Title (01-26) [BD 1080p]"
+    category: anime
+    expect: {title: Title, episodes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]}
+  - path: "[Group] Title - 01~03 [720p].mkv"
+    category: anime
+    expect: {title: Title, episodes: [1, 2, 3]}
+  - path: "[HorribleSubs] Boku no Hero Academia - 88 [720p].mkv"
+    category: anime
+    expect: {title: Boku no Hero Academia, episodes: [88], absolute_episode: 88, release_group: HorribleSubs}
+  - path: "[Group] Kimetsu no Yaiba - 26 END [1080p].mkv"
+    category: anime
+    expect: {title: Kimetsu no Yaiba, episodes: [26]}
+  - path: "[Group] Show Title - 05 - The Episode Name [1080p].mkv"
+    category: anime
+    expect: {title: Show Title, episodes: [5], episode_title: The Episode Name}
+  - path: "[Group] Show - 05 [1080p][Dual Audio][ENG].mkv"
+    category: anime
+    expect: {title: Show, episodes: [5], language_hints: [eng, dual-audio]}
+  - path: "[Group] Show - 05 [VOSTFR].mkv"
+    category: anime
+    expect: {title: Show, episodes: [5], language_hints: ["sub:fra"]}
+  - path: "[Group]_Show_Name_-_12_[720p][1234ABCD].mkv"
+    category: anime
+    expect: {title: Show Name, episodes: [12], crc32: 1234ABCD}
+  - path: "[Group] Steins;Gate - 01 [BD 1080p].mkv"
+    category: anime
+    expect: {title: Steins;Gate, episodes: [1]}
+  - path: "[Group] Re:Zero kara Hajimeru Isekai Seikatsu - 25 [1080p].mkv"
+    category: anime
+    expect: {title: Re:Zero kara Hajimeru Isekai Seikatsu, episodes: [25]}
+  - path: "[Group] Kaguya-sama wa Kokurasetai - Ultra Romantic - 13 [1080p].mkv"
+    category: anime
+    expect: {title: Kaguya-sama wa Kokurasetai - Ultra Romantic, episodes: [13]}
+  - path: "[Group] Spy x Family - 12 [1080p].mkv"
+    category: anime
+    expect: {title: Spy x Family, episodes: [12]}
+  - path: "[Group] 86 - 05 [1080p].mkv"
+    category: anime
+    expect: {title: "86", episodes: [5]}
+  - path: "[Group] Mushoku Tensei S2 - 13 [1080p][ABCDEF01].mkv"
+    category: anime
+    expect: {title: Mushoku Tensei, season: 2, episodes: [13]}
+  - path: "[Group] Bocchi the Rock! - 12 (1080p) [DEADBEEF].mkv"
+    category: anime
+    expect: {title: Bocchi the Rock!, episodes: [12], crc32: DEADBEEF}
+  - path: "[Group] Sword Art Online - 01 [anidb-8692] [1080p].mkv"
+    category: anime
+    expect: {title: Sword Art Online, episodes: [1], external_ids: {anidb: "8692"}}
+  - path: "[Group] Cowboy Bebop - 01 [BD 1080p][12345678].mkv"
+    category: anime
+    expect: {title: Cowboy Bebop, episodes: [1], crc32: "12345678"}
+  - path: "Fullmetal Alchemist Brotherhood - 001 [1080p] [ABCD1234].mkv"
+    category: anime
+    expect: {title: Fullmetal Alchemist Brotherhood, episodes: [1], absolute_episode: 1, crc32: ABCD1234, leading_group_tag: false}
+  - path: "[Group] Some Anime - 07v3 [720p].mkv"
+    category: anime
+    expect: {title: Some Anime, episodes: [7], version: 3}
+  - path: "[Group] Some Anime - NCOP [1080p].mkv"
+    category: movie
+    expect: {is_extra: true}
+  - path: "[Group] Some Anime - NCED1 [1080p].mkv"
+    category: movie
+    expect: {is_extra: true}
+  - path: "[Group] Some Anime S01E05 [1080p].mkv"
+    category: tv
+    expect: {title: Some Anime, season: 1, episodes: [5], leading_group_tag: true}
+  - path: "[YTS] Some Movie (2019) [1080p].mp4"
+    category: movie
+    expect: {title: Some Movie, year: 2019, leading_group_tag: true}
+  - path: Bocchi.the.Rock.E05.1080p.mkv
+    category: tv
+    expect: {title: Bocchi the Rock, episodes: [5], absolute_episode: 5, season: null}
+  - path: Anime Show/[Group] Anime Show - 03 [720p].mkv
+    category: anime
+    expect: {title: Anime Show, episodes: [3]}
+  - path: "[Group] One Punch Man - 01 [1080p] [ABCDEF12]/[Group] One Punch Man - 01 [1080p] [ABCDEF12].mkv"
+    category: anime
+    expect: {title: One Punch Man, episodes: [1]}
+  - path: "[Group] Shingeki no Kyojin [01-25] [BD 1080p]/[Group] Shingeki no Kyojin - 07 [BD 1080p].mkv"
+    category: anime
+    expect: {title: Shingeki no Kyojin, episodes: [7]}
+  - path: "[ www.Site.com ] - Show.Name.S01E01.720p.mkv"
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1], leading_group_tag: false, release_group: null}

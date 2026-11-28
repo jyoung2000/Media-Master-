@@ -12,10 +12,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from mediamaster import __version__
+from mediamaster.api.pipeline_routes import router as pipeline_router
 from mediamaster.api.routes import router
 from mediamaster.config import Settings, get_settings
-from mediamaster.db import dispose_db, init_db
+from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.events import bus
+from mediamaster.watcher import WatchService
 
 log = logging.getLogger("mediamaster")
 
@@ -74,8 +76,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         setup_logging(settings)
         init_db(settings.db_path)
         bus.bind_loop(asyncio.get_running_loop())
+        watch = WatchService(
+            new_session, timers=settings.watch_enabled, threshold=settings.anime_threshold
+        )
+        _app.state.watch_service = watch
+        await watch.start()
         log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
         yield
+        await watch.stop()
         dispose_db()
 
     app = FastAPI(
@@ -87,6 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.add_middleware(SecurityHeaders)
+    app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)
     _mount_frontend(app, settings.frontend_dir)
     return app

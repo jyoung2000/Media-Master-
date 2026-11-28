@@ -10,6 +10,7 @@ dependencies = [
     "sqlalchemy>=2.0.36,<2.1",
     "alembic>=1.14,<2",
     "argon2-cffi>=23.1,<26",
+    "guessit>=3.8,<4",
 ]
 
 [project.scripts]
@@ -19,6 +20,7 @@ mediamaster = "mediamaster.app:main"
 dev = [
     "pytest>=8.3,<10",
     "httpx>=0.28,<1",
+    "pyyaml>=6,<7",
 ]
 
 [build-system]

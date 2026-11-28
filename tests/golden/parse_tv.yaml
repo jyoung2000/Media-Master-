@@ -1,0 +1,140 @@
+# Golden parse cases: TV (SPEC §4.2, §4.8 multi-episode / date / specials).
+cases:
+  - path: Breaking.Bad.S01E01.720p.BluRay.x264-GRP.mkv
+    category: tv
+    expect: {title: Breaking Bad, season: 1, episodes: [1], resolution: 720p, release_group: GRP, absolute_episode: null}
+  - path: Breaking Bad - S02E05 - Breakage.mkv
+    category: tv
+    expect: {title: Breaking Bad, season: 2, episodes: [5], episode_title: Breakage}
+  - path: Breaking Bad/Season 02/05 - Breakage.mkv
+    category: tv
+    expect: {title: Breaking Bad, season: 2, episodes: [5], episode_title: Breakage}
+  - path: Breaking.Bad.S02.1080p.BluRay.x264-GRP/breaking.bad.s02e05.1080p.bluray.x264-grp.mkv
+    category: tv
+    expect: {title: breaking bad, season: 2, episodes: [5]}
+  - path: Stuff/Show Name/Season 3/s03e04.mkv
+    category: tv
+    expect: {title: Show Name, season: 3, episodes: [4]}
+  - path: Show Name/Season 1/S01E02.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [2]}
+  - path: Show Name (2019)/Season 01/Show Name (2019) - S01E01 - Pilot.mkv
+    category: tv
+    expect: {title: Show Name, year: 2019, season: 1, episodes: [1], episode_title: Pilot}
+  - path: Show Name (2019)/Specials/Show Name - S00E01 - Special.mkv
+    category: tv
+    expect: {title: Show Name, year: 2019, season: 0, episodes: [1]}
+  - path: Show Name (2019)/Specials/Behind the Story.mkv
+    category: movie
+    expect: {season: null}
+  - path: Show.Name.S01E01E02.720p.WEB-DL.DDP5.1.H.264-NTb.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1, 2], source: Web, audio_codec: Dolby Digital Plus, release_group: NTb}
+  - path: Show.S01E01-E03.mkv
+    category: tv
+    expect: {title: Show, season: 1, episodes: [1, 2, 3]}
+  - path: Show.Name.S01E01-02.1080p.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1, 2]}
+  - path: Show - 1x05 - Title.avi
+    category: tv
+    expect: {title: Show, season: 1, episodes: [5], episode_title: Title}
+  - path: Show.Name.1x05x06.avi
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [5, 6]}
+  - path: The.Daily.Show.2026.11.27.Guest.720p.WEB.h264-EDITH.mkv
+    category: tv
+    expect: {title: The Daily Show, air_date: "2026-11-27", season: null, episodes: [], absolute_episode: null}
+  - path: Late.Night.Show.2026-11-27.1080p.WEB.mkv
+    category: tv
+    expect: {title: Late Night Show, air_date: "2026-11-27"}
+  - path: Doctor.Who.2005.S13E00.Special.mkv
+    category: tv
+    expect: {title: Doctor Who, year: 2005, season: 13, episodes: [0]}
+  - path: Show.Name.US.S02E03.mkv
+    category: tv
+    expect: {title: Show Name, country: US, season: 2, episodes: [3]}
+  - path: Show.Name.UK.S01E01.mkv
+    category: tv
+    expect: {title: Show Name, country: GB, season: 1, episodes: [1]}
+  - path: The Office (US)/Season 1/The Office (US) - S01E01 - Pilot.mkv
+    category: tv
+    expect: {title: The Office, country: US, season: 1, episodes: [1], episode_title: Pilot}
+  - path: Show.Name.2005.S01E01.mkv
+    category: tv
+    expect: {title: Show Name, year: 2005, season: 1, episodes: [1]}
+  - path: Trailer.Park.Boys.S01E01.mkv
+    category: tv
+    expect: {title: Trailer Park Boys, season: 1, episodes: [1], is_extra: false}
+  - path: Show.Name.S03E10.1080p.WEB.H264-GRP[TGx].mkv
+    category: tv
+    expect: {title: Show Name, season: 3, episodes: [10]}
+  - path: show.name.s10e22.hdtv.x264-lol.mp4
+    category: tv
+    expect: {title: show name, season: 10, episodes: [22], source: HDTV}
+  - path: Show Name - Season 2 Episode 3.mkv
+    category: tv
+    expect: {title: Show Name, season: 2, episodes: [3]}
+  - path: Show Name S2 E3.mkv
+    category: tv
+    expect: {title: Show Name, season: 2, episodes: [3]}
+  - path: Show.Name.S01E01.Episode.Title.Here.1080p.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1], episode_title: Episode Title Here}
+  - path: Show.Name.S01.1080p.BluRay.x264-GRP/Show.Name.S01E07.1080p.BluRay.x264-GRP.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [7]}
+  - path: Show Name/Season 4/Show Name - 4x12 - Finale.mkv
+    category: tv
+    expect: {title: Show Name, season: 4, episodes: [12], episode_title: Finale}
+  - path: Show Name/S05/Show.Name.S05E01.mkv
+    category: tv
+    expect: {title: Show Name, season: 5, episodes: [1]}
+  - path: Show Name/Season 2/Episode 3.mkv
+    category: tv
+    expect: {title: Show Name, season: 2, episodes: [3]}
+  - path: Show Name/Season 2/3.mkv
+    category: tv
+    expect: {title: Show Name, season: 2, episodes: [3]}
+  - path: Game.of.Thrones.S08E06.The.Iron.Throne.2160p.AMZN.WEB-DL.DDP5.1.HDR.HEVC-GRP.mkv
+    category: tv
+    expect: {title: Game of Thrones, season: 8, episodes: [6], episode_title: The Iron Throne, resolution: 2160p, video_codec: H.265}
+  - path: 'Marvel''s.Agents.of.S.H.I.E.L.D.S01E01.720p.mkv'
+    category: tv
+    expect: {season: 1, episodes: [1]}
+  - path: Grey's Anatomy - S19E01.mkv
+    category: tv
+    expect: {title: Grey's Anatomy, season: 19, episodes: [1]}
+  - path: Law & Order - S01E01.mkv
+    category: tv
+    expect: {title: Law & Order, season: 1, episodes: [1]}
+  - path: The.Simpsons.S35E100.mkv
+    category: tv
+    expect: {title: The Simpsons, season: 35, episodes: [100]}
+  - path: Long Show/Season 20/Long Show - S20E150.mkv
+    category: tv
+    expect: {title: Long Show, season: 20, episodes: [150]}
+  - path: Show.Name.S01E01.FRENCH.720p.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1], language_hints: [fra]}
+  - path: Show.Name.S01E01.1080p.WEB.H264-GRP-sample.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1], is_extra: true}
+  - path: Show Name {tvdb-81189}/Season 1/Show Name - S01E01.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1], external_ids: {tvdb: "81189"}}
+  - path: Show Name [tvdbid-81189]/Show Name - S01E01.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1], external_ids: {tvdb: "81189"}}
+  - path: Show.Name.S01E05.v2.720p.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [5]}
+  - path: Show Name - S01E01-E02 - Two Parter.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [1, 2]}
+  - path: Show.Name.S02E01.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GRP.mkv
+    category: tv
+    expect: {title: Show Name, season: 2, episodes: [1]}
+  - path: Show_Name_S01E03_720p.mkv
+    category: tv
+    expect: {title: Show Name, season: 1, episodes: [3]}

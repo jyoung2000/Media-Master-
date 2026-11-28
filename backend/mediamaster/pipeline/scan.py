@@ -1,0 +1,257 @@
+"""Scan a watch rule: discover → parse → classify, persisted in batches.
+
+- Work is done once per file, keyed on (device, inode, size, mtime). An
+  unchanged file costs one ``stat`` and no database write (SPEC §3.1).
+- Release units are pulled from the discovery generator and written in
+  transactions of about 500 files.
+- Files still being copied (stability window) stay ``discovered`` with a
+  reason and are parsed on a later scan.
+- Files that disappeared are marked ``gone_at``; their rows are kept.
+  Nothing on disk is modified.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mediamaster.models import MediaFile, ParsedNameRow, WatchRule
+from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
+from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, walk_rule
+from mediamaster.pipeline.parse import parse_path
+
+PARSER_VERSION = 1
+BATCH_FILES = 500
+WAITING_REASON = "waiting for the file to finish copying"
+
+
+@dataclass
+class ScanStats:
+    units: int = 0
+    files: int = 0
+    new: int = 0
+    changed: int = 0
+    unchanged: int = 0
+    classified: int = 0
+    waiting: int = 0
+    skipped: int = 0
+    gone: int = 0
+    seconds: float = 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class ScanBusy(RuntimeError):
+    pass
+
+
+_locks: dict[int, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _rule_lock(rule_id: int) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(rule_id, threading.Lock())
+
+
+def is_scanning(rule_id: int) -> bool:
+    return _rule_lock(rule_id).locked()
+
+
+def rule_spec(rule: WatchRule) -> RuleSpec:
+    return RuleSpec(
+        path=Path(rule.path),
+        recursive=rule.recursive,
+        include_extensions=frozenset(e.lower() for e in json.loads(rule.include_extensions)),
+        ignore_patterns=tuple(json.loads(rule.ignore_patterns)),
+        min_size_bytes=rule.min_size_bytes,
+        stability_seconds=rule.stability_seconds,
+    )
+
+
+def _now_dt() -> datetime:
+    return datetime.now(UTC)
+
+
+def _apply_stat(row: MediaFile, e: FileEntry) -> None:
+    row.dev, row.inode, row.size, row.mtime = e.dev, e.inode, e.size, e.mtime
+
+
+def _same_key(row: MediaFile, e: FileEntry) -> bool:
+    return (row.dev, row.inode, row.size, row.mtime) == e.key
+
+
+class _Batch:
+    def __init__(self, db: Session, rule_id: int, hint: str, stats: ScanStats, classify_kw: dict) -> None:
+        self.db, self.rule_id, self.hint, self.stats, self.kw = db, rule_id, hint, stats, classify_kw
+        self.units: list[ReleaseUnit] = []
+        self.nfiles = 0
+
+    def add(self, u: ReleaseUnit) -> None:
+        self.units.append(u)
+        self.nfiles += len(u.members)
+        if self.nfiles >= BATCH_FILES:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self.units:
+            return
+        db, now = self.db, _now_dt()
+        paths = [str(m.path) for u in self.units for m in u.members]
+        existing: dict[str, MediaFile] = {}
+        for i in range(0, len(paths), BATCH_FILES):
+            chunk = paths[i : i + BATCH_FILES]
+            for row in db.scalars(select(MediaFile).where(MediaFile.path.in_(chunk))):
+                existing[row.path] = row
+        for u in self.units:
+            self._unit(u, existing, now)
+        db.commit()
+        db.expunge_all()
+        self.units.clear()
+        self.nfiles = 0
+
+    def _upsert(self, e: FileEntry, u: ReleaseUnit, existing: dict[str, MediaFile], now) -> tuple[MediaFile, bool]:
+        """Return (row, needs_work). needs_work is False for an unchanged, settled file."""
+        st = self.stats
+        st.files += 1
+        row = existing.get(str(e.path))
+        if row is not None and _same_key(row, e) and row.state != "discovered":
+            if row.gone_at is not None or row.unit_path != str(u.path) or row.role != e.role:
+                row.gone_at = None
+                row.unit_path, row.unit_kind, row.role = str(u.path), u.kind, e.role
+                row.last_seen_at = now
+            st.unchanged += 1
+            return row, False
+        if row is None:
+            row = MediaFile(path=str(e.path), first_seen_at=now, state="discovered")
+            self.db.add(row)
+            st.new += 1
+        elif not _same_key(row, e):
+            st.changed += 1
+        row.watch_rule_id = self.rule_id
+        row.unit_path, row.unit_kind, row.role = str(u.path), u.kind, e.role
+        _apply_stat(row, e)
+        row.gone_at = None
+        row.last_seen_at = row.updated_at = now
+        return row, True
+
+    def _unit(self, u: ReleaseUnit, existing: dict[str, MediaFile], now) -> None:
+        st, db = self.stats, self.db
+        st.units += 1
+        main_row: MediaFile | None = None
+        main_work = False
+        if u.main is not None:
+            main_row, main_work = self._upsert(u.main, u, existing, now)
+            if main_work:
+                if not u.stable:
+                    main_row.state, main_row.state_reason = "discovered", WAITING_REASON
+                    st.waiting += 1
+                else:
+                    self._parse_and_classify(main_row, u)
+                    st.classified += 1
+            db.flush()
+        for m in u.members:
+            if u.main is not None and m is u.main:
+                continue
+            row, work = self._upsert(m, u, existing, now)
+            if main_row is not None:
+                row.parent_id = main_row.id
+            if work:
+                if u.skipped_reason:
+                    row.state, row.state_reason = "skipped", u.skipped_reason
+                    st.skipped += 1
+                else:
+                    # Sidecars and extras travel with their video; they are
+                    # not parsed or identified on their own.
+                    row.state = "discovered"
+                    row.state_reason = "attached" if main_row is not None else None
+
+    def _parse_and_classify(self, row: MediaFile, u: ReleaseUnit) -> None:
+        assert u.main is not None
+        p = parse_path(u.main.path.name, u.folders)
+        row.state = "parsed"  # parsed and classified commit together with the batch
+        c = classify(p, hint=self.hint, **self.kw)
+        row.category, row.classify_rule, row.anime_score = c.category, c.rule, c.anime_score
+        if p.is_extra:
+            row.state, row.state_reason = "skipped", "sample or extra"
+        else:
+            row.state, row.state_reason = "classified", None
+        pn = self.db.get(ParsedNameRow, row.id) if row.id is not None else None
+        if pn is None:
+            self.db.flush()
+            pn = ParsedNameRow(media_file_id=row.id)
+            self.db.add(pn)
+        pn.parser_version = PARSER_VERSION
+        pn.title, pn.year, pn.season = p.title, p.year, p.season
+        pn.data = json.dumps(p.to_dict(), separators=(",", ":"))
+
+
+def scan_rule(
+    session_factory: Callable[[], Session],
+    rule_id: int,
+    *,
+    now: float | None = None,
+    threshold: int = DEFAULT_ANIME_THRESHOLD,
+    title_index: Callable[[str], bool] | None = None,
+) -> ScanStats:
+    """Scan one watch rule. Raises ScanBusy if that rule is already scanning."""
+    lock = _rule_lock(rule_id)
+    if not lock.acquire(blocking=False):
+        raise ScanBusy(f"watch rule {rule_id} is already scanning")
+    t0 = time.monotonic()
+    try:
+        with session_factory() as db:
+            rule = db.get(WatchRule, rule_id)
+            if rule is None:
+                raise LookupError(f"watch rule {rule_id} not found")
+            spec = rule_spec(rule)
+            hint = rule.category_hint
+            stats = ScanStats()
+            batch = _Batch(db, rule_id, hint, stats, {"threshold": threshold, "title_index": title_index})
+            seen: set[str] = set()
+            if spec.path.is_dir():
+                for unit in walk_rule(spec, time.time() if now is None else now):
+                    seen.update(str(m.path) for m in unit.members)
+                    batch.add(unit)
+            batch.flush()
+            stats.gone = _mark_gone(db, rule_id, seen)
+            rule = db.get(WatchRule, rule_id)
+            if rule is not None:
+                rule.last_scan_at = _now_dt()
+            db.commit()
+            stats.seconds = round(time.monotonic() - t0, 3)
+            return stats
+    finally:
+        lock.release()
+
+
+def _mark_gone(db: Session, rule_id: int, seen: set[str]) -> int:
+    gone = 0
+    now = _now_dt()
+    last_id = 0
+    while True:
+        rows = db.scalars(
+            select(MediaFile)
+            .where(MediaFile.watch_rule_id == rule_id, MediaFile.gone_at.is_(None), MediaFile.id > last_id)
+            .order_by(MediaFile.id)
+            .limit(BATCH_FILES)
+        ).all()
+        if not rows:
+            break
+        for r in rows:
+            if r.path not in seen:
+                r.gone_at = now
+                gone += 1
+        last_id = rows[-1].id
+        db.commit()
+        db.expunge_all()
+    return gone

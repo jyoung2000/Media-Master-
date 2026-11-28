@@ -1,0 +1,48 @@
+# Golden parse cases: junk and terse names (SPEC §4.8 "names that carry no
+# usable information" must still parse without crashing; extras are flagged).
+cases:
+  - path: Sample.mkv
+    category: movie
+    expect: {is_extra: true}
+  - path: sample-movie.name.2010.mkv
+    category: movie
+    expect: {is_extra: true}
+  - path: Movie.2010-sample.mkv
+    category: movie
+    expect: {is_extra: true}
+  - path: Movie.Name.2010.Featurettes.mkv
+    category: movie
+    expect: {is_extra: true}
+  - path: Movie.Name.2010-behind.the.scenes.mkv
+    category: movie
+    expect: {is_extra: true}
+  - path: video.mkv
+    category: movie
+    expect: {year: null, season: null, episodes: []}
+  - path: abc123.mkv
+    category: movie
+    expect: {year: null, season: null}
+  - path: VTS_01_1.vob
+    category: movie
+    expect: {season: null}
+  - path: 2026-11-27 12-00-00.mp4
+    category: tv
+    expect: {air_date: "2026-11-27"}
+  - path: IMG_1234.mp4
+    category: movie
+    expect: {season: null, episodes: []}
+  - path: "!!!.mkv"
+    category: movie
+    expect: {season: null}
+  - path: x.mkv
+    category: movie
+    expect: {season: null}
+  - path: Unknown/Season 1/garbage.mkv
+    category: movie
+    expect: {season: null}
+  - path: Movie.Name.2010.1080p.mkv.part
+    category: movie
+    expect: {}
+  - path: Extras.S01E01.mkv
+    category: tv
+    expect: {season: 1, episodes: [1], is_extra: false}

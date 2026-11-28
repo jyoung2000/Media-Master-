@@ -4,9 +4,11 @@ Read this first in every session. Update it before you stop.
 
 ## State
 
-- Phase 0 is built and its native check passes (`tools/check_phase0.sh`). Next: Phase 1 (watch rules, discovery, parsing, fixture generator; read SPEC 4.1 – 4.3 and 14).
-- In this folder: `SPEC.md` (v0.4, source of truth), `CLAUDE_CODE_PROMPT.md`, `RUN_NEXT_PHASE.md`, this file, and the Phase 0 code below.
-- Run the check: `tools/check_phase0.sh` (needs uv, Node 22, npm, curl; builds from scratch, temp config dir, prints PASS/FAIL per item).
+- Phase 1 is built; `tools/check_phase1.sh` passes in the cloud workspace (SUMMARY: 4 passed, 0 failed; 148 golden cases). `tools/check_phase0.sh` still passes there (17 passed, 1 deferred). Next: Phase 2 (HTTP wrapper, TMDB + TVmaze + Kitsu clients, Sources settings screen, budget tests; read SPEC 5.1 – 5.3, 5.6, 5.7, 16).
+- Phase 0 is built and its native check passes (`tools/check_phase0.sh`).
+- In this folder: `SPEC.md` (v0.4, source of truth), `CLAUDE_CODE_PROMPT.md`, `RUN_NEXT_PHASE.md`, this file, and the Phase 0 – 1 code below.
+- Run the checks: `tools/check_phase0.sh` (needs uv, Node 22, npm, curl; builds from scratch, temp config dir, prints PASS/FAIL per item) and `tools/check_phase1.sh` (needs uv; ffmpeg/ffprobe optional; about 15 s).
+- Fixtures: `python3 tools/make_fixtures.py OUT_DIR [--no-video] [--scale]` (stdlib only). OUT_DIR must be missing, empty, or made by the tool before; inside the repo only `testdata/` (gitignored) is allowed.
 - Dev server: `uv sync && MEDIAMASTER_CONFIG_DIR=./devconfig .venv/bin/mediamaster` (port 8642) and `cd frontend && npm run dev` (Vite proxies /api to 8642).
 
 ### Files created in Phase 0
@@ -20,9 +22,22 @@ Read this first in every session. Update it before you stop.
 - `Dockerfile`, `.dockerignore`, `docker-compose.yml` (dev: ./testdata → /data, ./devconfig → /config), `unraid/mediamaster.xml`.
 - `docs/dependencies.md`, `.gitignore`, `.env.example`.
 
+### Files created or changed in Phase 1
+
+- `backend/mediamaster/pipeline/` — `media_types.py` (extension tables, extras detector), `parse.py` (anime pre-parser, provider-ID extraction, guessit on file + up to two folders, merge, `ParsedName`), `classify.py` (§4.3 rules, anime score), `discover.py` (scandir generator, release units, disc folders, stability), `scan.py` (batched persistence, do-work-once key, gone marking).
+- `backend/mediamaster/watcher.py` — per-rule rescan timers (asyncio sleep, no polling), manual and background scans, SSE `scan` events.
+- `backend/mediamaster/api/pipeline_routes.py` — watch-rule CRUD + scan, `GET /files`, `GET /files/{id}`.
+- `backend/mediamaster/models.py`, `migrations/versions/0002_discovery.py` — `watch_rule`, `media_file`, `parsed_name`.
+- `backend/mediamaster/config.py` — `MEDIAMASTER_BROWSE_ROOTS`, `MEDIAMASTER_WATCH_ENABLED`, `MEDIAMASTER_ANIME_THRESHOLD`. `app.py` — starts and stops the watch service; mounts the new router before the /api 404 catch-all.
+- `tools/make_fixtures.py`, `tools/check_phase1.sh`.
+- `tests/golden/parse_{movies,tv,anime,junk}.yaml` (148 cases), `tests/test_golden_parse.py`, `test_discovery.py`, `test_scan.py`, `test_watch_rules_api.py`, `test_make_fixtures.py`; `conftest.py` (watch timers off, browse root = tmp_path, session-scoped fixture tree in a pytest temp dir).
+- `pyproject.toml` / `uv.lock` (guessit; dev: pyyaml), `docs/dependencies.md`.
+
 ### API so far (all under /api/v1)
 
 `GET health` · `GET/POST setup` · `POST auth/login` · `POST auth/logout` · `GET auth/me` · `POST auth/api-key` (rotate) · `GET/PATCH settings` (`dry_run`) · `GET summary` (stub, zeros) · `GET events` (SSE; heartbeat every 15 s, `MEDIAMASTER_SSE_HEARTBEAT_SECONDS`).
+
+Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST watch-rules/{id}/scan` (202; `?wait=true` runs to completion and returns counts; 409 while scanning) · `GET files` (filters state, category, role [default video], watch_rule_id, include_gone; sort; limit ≤ 500, offset) · `GET files/{id}` (with parsed name). SSE event `scan` (started / finished with counts / failed).
 
 ## Build environment (overrides the prompts where they differ)
 
@@ -56,13 +71,22 @@ Read this first in every session. Update it before you stop.
 - Phase 0: SSE uses a plain StreamingResponse and an in-process bus with bounded queues (no sse-starlette). The SSE auth check releases its DB connection before streaming.
 - Phase 0: the preview banner is shown unless the server says `dry_run` is false (fail safe). Settings › Advanced holds the toggle; every other Settings section is empty.
 - Phase 0: the container starts as root only to apply PUID/PGID, chowns `/config` (never `/data`), then drops privileges with `setpriv`; it refuses PUID=0.
+- Phase 1: parsing is pure (no I/O). guessit is imported lazily (idle RSS unchanged, about 80 MB). The anime pre-parser runs on every name; when a leading `[Group]` or a CRC32 tag is present, the `Title - 12` dash split overrides guessit's title and episode (guessit breaks on titles with numbers, e.g. "Mob Psycho 100 II").
+- Phase 1: `ParsedName` adds `air_date`, `version`, `country`, `external_ids`, `leading_group_tag`, `is_extra` and `guess_type` to the §4.2 field list. `absolute_episode` is set only when episode numbers exist with no season (from the name or a season folder) and no air date. Language hints are ISO 639-3 codes, subtitle languages prefixed `sub:`, plus `mul` and `dual-audio`.
+- Phase 1: merge: the folder title (nearest non-generic of the two nearest folders) replaces the file title when the file title is missing, equal, a short lowercase scene abbreviation, or a substring of the folder title; the folder year fills a missing year; a `Season NN` folder fills a missing season; a `Specials` folder gives season 0.
+- Phase 1: anime score weights: group tag 40, CRC32 35, absolute numbering without season 30, title-index hit 50 (Phase 4 hook, inactive); threshold 60 (`MEDIAMASTER_ANIME_THRESHOLD`). No single release-name signal reaches the threshold alone.
+- Phase 1: discovery: hidden files are skipped (covers rsync temp files); symlinked directories are not followed. A folder (not the watch root) with exactly one main video is a folder release including attached subfolders (Sample, Subs, Extras …); otherwise each video is its own unit with the sidecars sharing its stem (`stem.` or `stem-`). Unclaimed files become `leftover` units (skipped, reason shown). Disc folders (`VIDEO_TS`, `BDMV`, `HVDVD_TS`) and disc images (`.iso` …) are skipped with a reason.
+- Phase 1: ignore patterns: a plain word matches only in release-name positions (end of stem, `word-` at the start, after ` - `, or a whole folder name), so "Trailer Park Boys" and "Extra Ordinary" are not extras. Patterns with `*?[` are globs on the whole name.
+- Phase 1: stability: a file is stable when max(mtime, ctime) is at least `stability_seconds` old. Writes bump mtime and renames / `cp -p` bump ctime, so this is "unchanged for N seconds" without stored observations. Unstable files stay `discovered` ("waiting for the file to finish copying") and the rule's next scan is brought forward to just after the window.
+- Phase 1: persistence: only main videos are parsed and classified (`discovered → parsed → classified`, committed with their ~500-file batch; names the parser flags as extras go to `skipped`). Sidecars, extras and other files are rows with `role` and `parent_id`, state `discovered`, reason `attached`. Vanished files get `gone_at`; a scan never deletes rows or files. An unchanged file (same dev, inode, size, mtime) costs one stat and no DB write.
+- Phase 1: watch-rule defaults: hint `auto`, recursive, action mode `hardlink` (keeps staging intact; nothing is applied before Phase 3), video extensions, ignore `sample, trailer, extras, featurettes`, min size 0, stability 60 s, rescan 60 min. Paths must be absolute, existing, inside the browse roots after resolving symlinks, and not nested in or containing another rule's folder. Deleting a rule removes only the rule row.
 
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |
 | --- | --- | --- | --- | --- |
 | 0 | done | 2026-11-28T07:20Z | `tools/check_phase0.sh` on Jalon's PC 2026-11-28T07:38Z: SUMMARY: 17 passed, 0 failed, 1 deferred (image size) | Docker image build and size (§3.1), `docker compose up`, PUID/PGID entrypoint, `mwader/static-ffmpeg:7.1.1` tag, Unraid template, container healthcheck |
-| 1 | not started | | | |
+| 1 | in progress | 2026-11-28T07:39Z | | |
 | 2 | not started | | | |
 | 3 | not started | | | |
 | 4 | not started | | | |
@@ -78,6 +102,9 @@ Docker image: unverified.
 - §3 `/config` "secret key": not created yet; nothing needs one (tokens are random and stored hashed). Add it when provider secrets need encrypting.
 - §11.1 wizard: steps 2 – 4 (folders, sources, preview run) are placeholders with Next; only the account step works. The folder browser belongs to a later phase.
 - §11.3 progress header links: "waiting" and "problems" go to `/activity?status=…`, "need you" to `/?filter=needs_you`; the filtered lists do not exist yet.
+- §3 Watching with `watchfiles`: not wired in Phase 1. Rules are rescanned on their interval by sleeping asyncio timers and on demand. watchfiles' Rust loop wakes every `step` ms (default 50 ms) per watcher, which conflicts with "CPU idle near zero"; decide with the jobs work (Phase 3) whether to add it with a large `step`.
+- §4.1 target library: stored as `target_library_id` without a foreign key until `library_root` exists (Phase 3).
+- §14 golden tests: filename → expected parse and category only; "expected destination, per preset" is added in Phase 3 with templates. The messy-library fixture is Phase 3. The fixture generator has `--scale` (1,000 episodes in 20 seasons + 500 series, empty files) for Phase 2 budget tests.
 
 ## Open questions
 
@@ -86,3 +113,7 @@ Docker image: unverified.
 - Uvicorn trusts `X-Forwarded-For` only from 127.0.0.1. Behind a reverse proxy on another host, the login throttle counts the proxy's address. Make the trusted proxy list a setting later?
 - Session cookie is not `Secure` by default because most Unraid installs are plain HTTP on the LAN; set `MEDIAMASTER_COOKIE_SECURE=true` behind HTTPS.
 - Minimum password length chosen as 8 (SPEC is silent).
+- Phase 1: first-scan cost is dominated by guessit, about 6 ms per name on the cloud CPU (5,000 files took about 60 s before folder results were cached, peak RSS 75 MB; a 50,000-file first scan is several minutes). Later scans cost one stat per file (5,000 unchanged files in 0.4 s). Acceptable, or add a parser worker (more RAM)?
+- Phase 1: "Part Two" spelled out stays in the title ("Dune Part Two", "Dead Reckoning Part One"); numeric "Part 2" / "CD2" is `part`. "Deathly Hallows Part 1" therefore parses as part 1 and relies on identification (Phase 3) to pick the right title.
+- Phase 1: default `min_size_bytes` is 0 so nothing is hidden silently; samples are caught by name and folder. Should the wizard suggest a minimum (for example 50 MB)?
+- Phase 1: an ISO-looking date in the name overrides guessit's date (guessit read "2026-11-27 12-00-00" as 2012-11-27), and season = year without an explicit `S2017` token is dropped ("Blade Runner 2049 (2017)").

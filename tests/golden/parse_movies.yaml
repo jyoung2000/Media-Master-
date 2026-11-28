@@ -1,0 +1,162 @@
+# Golden parse cases: movies (SPEC §4.2, §14).
+# Each case: path (folders separated by "/", relative to the watch root),
+# category (classification with hint "auto"), and expect (only the listed
+# ParsedName fields are compared). Expected destinations per preset are
+# added in Phase 3 when templates exist.
+cases:
+  - path: The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv
+    category: movie
+    expect: {title: The Matrix, year: 1999, resolution: 1080p, source: Blu-ray, video_codec: H.264, release_group: GROUP, season: null, episodes: []}
+  - path: The.Matrix.1999.2160p.UHD.BluRay.x265.10bit.HDR.DTS-HD.MA.5.1-GROUP.mkv
+    category: movie
+    expect: {title: The Matrix, year: 1999, resolution: 2160p, source: Ultra HD Blu-ray, video_codec: H.265, hdr: HDR10, audio_codec: DTS-HD}
+  - path: Blade.Runner.1982.Final.Cut.1080p.BluRay.DV.HDR10.TrueHD.Atmos.7.1-X.mkv
+    category: movie
+    expect: {title: Blade Runner, year: 1982, edition: Final Cut, hdr: DV HDR10, episode_title: null}
+  - path: Blade Runner 2049 (2017) [2160p] [HDR].mkv
+    category: movie
+    expect: {title: Blade Runner 2049, year: 2017, resolution: 2160p}
+  - path: Movie.Name.2010.Directors.Cut.1080p.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, edition: Director's Cut}
+  - path: Movie Name 2010 Extended Edition 1080p.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, edition: Extended, release_group: null}
+  - path: Aliens.1986.Special.Edition.1080p.BluRay.mkv
+    category: movie
+    expect: {title: Aliens, year: 1986, edition: Special}
+  - path: Movie.Name.2010.CD1.avi
+    category: movie
+    expect: {title: Movie Name, year: 2010, part: 1}
+  - path: Movie.Name.2010.CD2.avi
+    category: movie
+    expect: {title: Movie Name, year: 2010, part: 2}
+  - path: Movie.Name.2010.Part.2.1080p.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, part: 2}
+  - path: Dune Part Two (2024) {tmdb-693134} [Bluray-2160p][DV HDR10][EAC3 Atmos 7.1][EN+DE]-GRP.mkv
+    category: movie
+    expect: {title: Dune Part Two, year: 2024, part: null, external_ids: {tmdb: "693134"}, language_hints: [eng, deu], release_group: GRP}
+  - path: Inception (2010) {imdb-tt1375666}.mkv
+    category: movie
+    expect: {title: Inception, year: 2010, external_ids: {imdb: tt1375666}}
+  - path: Inception.2010.tt1375666.1080p.mkv
+    category: movie
+    expect: {title: Inception, year: 2010, external_ids: {imdb: tt1375666}}
+  - path: Matrix (1999) [imdbid-tt0133093]/Matrix.mkv
+    category: movie
+    expect: {title: Matrix, year: 1999, external_ids: {imdb: tt0133093}}
+  - path: The Matrix (1999) [tmdbid-603]/The Matrix (1999).mkv
+    category: movie
+    expect: {title: The Matrix, year: 1999, external_ids: {tmdb: "603"}}
+  - path: Movie.Name.2010.1080p.BluRay.x264-GRP/mn-1080p.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, resolution: 1080p}
+  - path: Some.Film.2015.720p.WEB-DL.DD5.1.H264-FGT/Some.Film.2015.720p.WEB-DL.DD5.1.H264-FGT.mkv
+    category: movie
+    expect: {title: Some Film, year: 2015, resolution: 720p, source: Web, audio_codec: Dolby Digital, release_group: FGT}
+  - path: Some Film (2015)/movie.mkv
+    category: movie
+    expect: {title: Some Film, year: 2015}
+  - path: 2001.A.Space.Odyssey.1968.1080p.BluRay.mkv
+    category: movie
+    expect: {title: 2001 A Space Odyssey, year: 1968}
+  - path: 1917.2019.1080p.WEB-DL.mkv
+    category: movie
+    expect: {title: "1917", year: 2019}
+  - path: Movie.Name.2010.MULTi.1080p.BluRay.x264-FRENCH.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, language_hints: [mul]}
+  - path: Amelie.2001.FRENCH.1080p.BluRay.mkv
+    category: movie
+    expect: {title: Amelie, year: 2001, language_hints: [fra]}
+  - path: Parasite.2019.KOREAN.1080p.BluRay.x264.mkv
+    category: movie
+    expect: {title: Parasite, year: 2019, language_hints: [kor]}
+  - path: Movie.Name.2010.1080p.BluRay.x264.ENG.SUBS.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010}
+  - path: Tron.Legacy.2010.3D.1080p.mkv
+    category: movie
+    expect: {title: Tron Legacy, year: 2010}
+  - path: The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.EXTENDED.1080p.BluRay.mkv
+    category: movie
+    expect: {title: The Lord of the Rings The Fellowship of the Ring, year: 2001, edition: Extended}
+  - path: Star.Wars.Episode.IV.A.New.Hope.1977.1080p.mkv
+    category: movie
+    expect: {year: 1977, season: null}
+  - path: Mission.Impossible.Dead.Reckoning.Part.One.2023.1080p.mkv
+    category: movie
+    expect: {title: Mission Impossible Dead Reckoning Part One, year: 2023, part: null}
+  - path: Spider-Man.No.Way.Home.2021.2160p.WEB-DL.DDP5.1.HDR.HEVC-GRP.mkv
+    category: movie
+    expect: {title: Spider-Man No Way Home, year: 2021, resolution: 2160p, video_codec: H.265}
+  - path: Godzilla.1954.1080p.mkv
+    category: movie
+    expect: {title: Godzilla, year: 1954}
+  - path: Godzilla.2014.1080p.mkv
+    category: movie
+    expect: {title: Godzilla, year: 2014}
+  - path: Movie Name (2010).avi
+    category: movie
+    expect: {title: Movie Name, year: 2010}
+  - path: movie_name_2010_720p.mp4
+    category: movie
+    expect: {title: movie name, year: 2010, resolution: 720p}
+  - path: Movie.Name.2010.REMASTERED.1080p.BluRay.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, edition: Remastered}
+  - path: Movie.Name.2010.UNRATED.DVDRip.XviD-GRP.avi
+    category: movie
+    expect: {title: Movie Name, year: 2010, edition: Unrated, source: DVD, video_codec: Xvid}
+  - path: Movie.Name.2010.IMAX.2160p.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, edition: IMAX}
+  - path: Movie.Name.2010.HDTV.720p.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, source: HDTV}
+  - path: The.Thing.1982.REMUX.1080p.BluRay.AVC.DTS-HD.MA.5.1.mkv
+    category: movie
+    expect: {title: The Thing, year: 1982, resolution: 1080p}
+  - path: Movies/Heat (1995)/Heat (1995) - 1080p.mkv
+    category: movie
+    expect: {title: Heat, year: 1995}
+  - path: Old.Boy.2003.DVDRip.avi
+    category: movie
+    expect: {title: Old Boy, year: 2003, source: DVD}
+  - path: Movie.Name.2010.720p.WEBRip.x264.AAC-YTS.mp4
+    category: movie
+    expect: {title: Movie Name, year: 2010, source: Web, audio_codec: AAC, release_group: YTS}
+  - path: "[YTS.MX] Movie Name (2010) [1080p].mp4"
+    category: movie
+    expect: {title: Movie Name, year: 2010}
+  - path: Amélie (2001).mkv
+    category: movie
+    expect: {title: Amélie, year: 2001}
+  - path: Léon.The.Professional.1994.1080p.mkv
+    category: movie
+    expect: {title: Léon The Professional, year: 1994}
+  - path: Fast & Furious 6 (2013).mkv
+    category: movie
+    expect: {title: Fast & Furious 6, year: 2013}
+  - path: The.Office.Christmas.Party.2016.1080p.mkv
+    category: movie
+    expect: {title: The Office Christmas Party, year: 2016, season: null}
+  - path: Toy.Story.3.2010.1080p.mkv
+    category: movie
+    expect: {title: Toy Story 3, year: 2010, episodes: []}
+  - path: Movie.Name.2010.1080p.Bluray.DTS.x264-GRP.Sample.mkv
+    category: movie
+    expect: {title: Movie Name, year: 2010, is_extra: true}
+  - path: Movie Name (2010) - Trailer.mp4
+    category: movie
+    expect: {title: Movie Name, year: 2010, is_extra: true}
+  - path: Extra.Ordinary.2019.1080p.mkv
+    category: movie
+    expect: {title: Extra Ordinary, year: 2019, is_extra: false}
+  - path: The.Interview.2014.1080p.mkv
+    category: movie
+    expect: {title: The Interview, year: 2014, is_extra: false}
+  - path: Godzilla Minus One (2023) [tmdb-940721] [2160p].mkv
+    category: movie
+    expect: {title: Godzilla Minus One, year: 2023, external_ids: {tmdb: "940721"}}

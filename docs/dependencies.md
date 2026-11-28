@@ -12,6 +12,7 @@ One line of justification per runtime dependency (SPEC §3.1). Dev-only tools ar
 | sqlalchemy | ORM / SQL toolkit for SQLite (SPEC §3). |
 | alembic | Schema migrations (SPEC §3). |
 | argon2-cffi | argon2id password hashing for the admin account (SPEC §3). |
+| guessit | Release-name parser chosen in SPEC §3 / §4.2; pulls in rebulk, babelfish and python-dateutil (pure Python). Imported lazily so idle RAM does not pay for it. |
 
 ## Frontend (shipped JavaScript)
 
@@ -29,4 +30,4 @@ One line of justification per runtime dependency (SPEC §3.1). Dev-only tools ar
 
 ## Dev only (not in the image)
 
-pytest, httpx (test client), vite, @vitejs/plugin-react, typescript, @types/react, @types/react-dom, hatchling (build backend).
+pytest, httpx (test client), pyyaml (golden test tables), vite, @vitejs/plugin-react, typescript, @types/react, @types/react-dom, hatchling (build backend).

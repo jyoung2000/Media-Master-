@@ -21,6 +21,17 @@ class Settings(BaseSettings):
     session_days: int = 30
     sse_heartbeat_seconds: float = 15.0
     log_level: str = "INFO"
+    # Folders the UI may browse and watch rules may point into (SPEC §4.9).
+    # Separated by ":" or ","; empty means data_dir.
+    browse_roots: str = ""
+    # Periodic rescans of watch rules (SPEC §4.1). Off in tests.
+    watch_enabled: bool = True
+    anime_threshold: int = 60
+
+    @property
+    def browse_root_paths(self) -> list[Path]:
+        raw = [p.strip() for p in self.browse_roots.replace(",", ":").split(":") if p.strip()]
+        return [Path(p) for p in raw] if raw else [self.data_dir]
 
     @property
     def db_path(self) -> Path:
