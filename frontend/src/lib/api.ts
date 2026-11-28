@@ -51,6 +51,8 @@ export interface PublicSettings {
   dry_run: boolean;
   hardlink_fallback: "copy" | "fail";
   anime_layout: "seasons" | "entries";
+  duplicate_trash?: boolean;
+  duplicate_trash_days?: number;
 }
 
 export interface Me {
@@ -70,6 +72,8 @@ export const keys = {
   file: (id: number) => ["file", id] as const,
   rules: ["match-rules"] as const,
   journal: ["journal"] as const,
+  duplicates: ["duplicates"] as const,
+  dupGroup: (id: number) => ["duplicates", "group", id] as const,
   about: ["about"] as const,
 };
 
@@ -164,6 +168,7 @@ export interface FileDetail {
     reason: string | null;
   } | null;
   duplicate_of: number | null;
+  duplicate_group_id?: number | null;
 }
 
 export interface Libraries {
@@ -269,4 +274,84 @@ export interface TestResult {
   ok: boolean;
   result: string;
   message: string;
+}
+
+// --- Phase 5: duplicates (SPEC §8, §10) ---
+
+export interface DupSpecs {
+  resolution: string | null;
+  source: string | null;
+  hdr: string | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  lossless_audio: boolean;
+  channels: number | null;
+  audio_langs: string[];
+  sub_langs: string[];
+  duration: number | null;
+  bitrate: number | null;
+  size: number;
+  proper: boolean;
+  exact?: boolean;
+  linked?: string[];
+}
+
+export interface DupMember {
+  media_file_id: number;
+  path: string;
+  size: number;
+  rank: number;
+  action: "keep" | "delete";
+  keeper: boolean;
+  specs: DupSpecs;
+  reasons: { facts: string[]; why: string };
+  is_link: boolean;
+  result: string | null;
+}
+
+export interface DupGroup {
+  id: number;
+  kind: "exact" | "identity";
+  category: string | null;
+  label: string;
+  status: "open" | "approved" | "executed" | "dismissed" | "stale";
+  keeper_id: number | null;
+  keeper_by: "rank" | "user";
+  reclaimable: number;
+  resolution_differs: boolean;
+  reason: string | null;
+  files: number;
+  delete_count: number;
+  members?: DupMember[];
+  dry_run?: boolean;
+}
+
+export interface DupList {
+  items: DupGroup[];
+  total: number;
+  reclaimable: number;
+  dry_run: boolean;
+}
+
+export interface ExecuteResult {
+  dry_run: boolean;
+  groups: number;
+  executed: number;
+  stale: number;
+  deleted: number;
+  would_delete: number;
+  freed: number;
+  results: { group_id: number; status: string; would_delete: string[]; deleted: string[]; reason: string | null; notes: string[] }[];
+}
+
+export interface AuditRow {
+  id: number;
+  at: string;
+  path: string;
+  size: number;
+  group_id: number | null;
+  keeper_path: string;
+  mode: "deleted" | "trashed";
+  kind: "video" | "sidecar" | "link";
+  freed: number;
 }

@@ -282,7 +282,9 @@ def _remove_download(path: Path, config_dir: Path) -> None:
     p = Path(path).resolve()
     if p.parent != base or not p.name.endswith(".download"):
         raise ValueError(f"refusing to remove {p}: not a dataset download")
-    p.unlink(missing_ok=True)
+    from mediamaster.duplicates.executor import discard_app_file
+
+    discard_app_file(p, base, (".download",))
 
 
 async def refresh(scheduler, session_factory: Callable[[], Session], config_dir: Path,

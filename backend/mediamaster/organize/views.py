@@ -12,6 +12,8 @@ from sqlalchemy import and_, case, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster.models import (
+    DuplicateGroup,
+    DuplicateMember,
     Identity,
     LibraryRoot,
     Match,
@@ -25,8 +27,14 @@ from mediamaster.models import (
 WAITING = ("discovered", "parsed", "classified")
 READY = ("matched", "planned")
 
+# A file in an open (or approved, not yet executed) duplicate group shows Duplicate.
+IN_DUP_GROUP = MediaFile.id.in_(
+    select(DuplicateMember.media_file_id).join(DuplicateGroup, DuplicateGroup.id == DuplicateMember.group_id)
+    .where(DuplicateGroup.status.in_(("open", "approved"))))
+
 # UI status per file (UI_SPEC §2 "Statuses"): word + color, never color alone.
 STATUS = case(
+    (IN_DUP_GROUP, literal("duplicate")),
     (MediaFile.state == "applied", literal("sorted")),
     (MediaFile.state.in_(READY), literal("ready")),
     (MediaFile.state.in_(WAITING), literal("waiting")),
@@ -41,8 +49,8 @@ VIEWS = {
     "left": MediaFile.state.in_(READY + WAITING),
     "needs_you": MediaFile.state == "needs_review",
     "sorted": MediaFile.state == "applied",
-    "duplicates": or_(MediaFile.duplicate_of.is_not(None), PlanRow.status == "duplicate"),
-    "problems": and_(MediaFile.state.in_(("failed", "skipped")),
+    "duplicates": or_(IN_DUP_GROUP, MediaFile.duplicate_of.is_not(None), PlanRow.status == "duplicate"),
+    "problems": and_(MediaFile.state.in_(("failed", "skipped")), ~IN_DUP_GROUP,
                      MediaFile.duplicate_of.is_(None),
                      or_(PlanRow.status.is_(None), PlanRow.status != "duplicate")),
 }
@@ -239,6 +247,8 @@ def row_out(m: MediaFile, status: str, plan: PlanRow | None, mt: Match | None,
     elif status == "duplicate":
         lbl = episode_label(mt) or (ident.title if ident else "another file")
         sub = f"Second copy of {lbl}"
+        if m.state == "applied" and plan is not None and plan.status == "applied":
+            sub = f"Copy of {lbl} in your library; compare the copies"
     elif status == "waiting":
         sub = m.state_reason or "Waiting to be identified."
     else:

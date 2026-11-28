@@ -92,6 +92,7 @@ class MediaFile(Base):
     mtime: Mapped[float] = mapped_column(Float, nullable=False)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     full_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fingerprint_key: Mapped[str | None] = mapped_column(String(80), nullable=True)  # dev:ino:size:mtime
     state: Mapped[str] = mapped_column(String(16), nullable=False)
     state_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str | None] = mapped_column(String(10), nullable=True)
@@ -315,3 +316,83 @@ class Job(Base):
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# --- Phase 5: duplicates (SPEC §8) ------------------------------------------------------
+
+
+class DuplicateGroup(Base):
+    """Files that are the same movie / episode or the same bytes (SPEC §8.1).
+
+    status: open → approved → executed, or dismissed (kept as an exception), or stale."""
+
+    __tablename__ = "duplicate_group"
+    __table_args__ = (Index("ix_duplicate_group_status", "status", "reclaimable"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, index=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)  # exact | identity
+    category: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="open", nullable=False)
+    keeper_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # media_file.id
+    keeper_by: Mapped[str] = mapped_column(String(8), default="rank", nullable=False)  # rank | user
+    reclaimable: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # bytes
+    resolution_differs: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DuplicateMember(Base):
+    """One file of a group with the values the scan recorded (checked again by §8.5)."""
+
+    __tablename__ = "duplicate_member"
+    __table_args__ = (Index("ux_duplicate_member", "group_id", "media_file_id", unique=True),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("duplicate_group.id", ondelete="CASCADE"),
+                                          index=True, nullable=False)
+    media_file_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    mtime: Mapped[float] = mapped_column(Float, nullable=False)
+    dev: Mapped[int] = mapped_column(Integer, nullable=False)
+    inode: Mapped[int] = mapped_column(Integer, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    full_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    link_target: Mapped[str | None] = mapped_column(Text, nullable=True)  # set for a symlink
+    rank: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    specs: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
+    reasons: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON
+    action: Mapped[str] = mapped_column(String(10), default="delete", nullable=False)  # keep | delete
+    result: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class DuplicateException(Base):
+    """A dismissed group, kept so the same set of files is never offered again (§8.4)."""
+
+    __tablename__ = "duplicate_exception"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, index=True, nullable=False)
+    signature: Mapped[str] = mapped_column(String(64), nullable=False)  # sha256 of member paths
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DeletionAudit(Base):
+    __tablename__ = "deletion_audit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    group_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    keeper_path: Mapped[str] = mapped_column(Text, nullable=False)
+    mode: Mapped[str] = mapped_column(String(10), nullable=False)  # deleted | trashed
+    kind: Mapped[str] = mapped_column(String(10), default="video", nullable=False)  # video | sidecar | link
+    freed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # bytes actually freed

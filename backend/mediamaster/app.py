@@ -15,6 +15,7 @@ from mediamaster import __version__
 from mediamaster.api.pipeline_routes import router as pipeline_router
 from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
+from mediamaster.api.duplicate_routes import router as duplicate_router
 from mediamaster.api.source_routes import router as source_router
 from mediamaster.config import Settings, get_settings
 from mediamaster.db import dispose_db, init_db, new_session
@@ -106,8 +107,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             datasets = DatasetTimer(lambda: _app.state.scheduler, new_session, settings, _local_on)
             datasets.start()
+        dup_timer = None
+        if settings.watch_enabled:
+            from mediamaster.duplicates.scan import ScanTimer
+
+            dup_timer = ScanTimer(new_session, settings.duplicate_scan_hours)
+            dup_timer.start()
         log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
         yield
+        if dup_timer is not None:
+            await dup_timer.stop()
         if datasets is not None:
             await datasets.stop()
         await watch.stop()
@@ -126,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(SecurityHeaders)
     app.include_router(source_router)
+    app.include_router(duplicate_router)
     app.include_router(organize_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)

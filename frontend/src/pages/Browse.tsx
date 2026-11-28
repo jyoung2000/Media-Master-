@@ -17,6 +17,7 @@ import { formatDuration, formatSize } from "../lib/format";
 import { StatusChip } from "../components/Status";
 import { Brand } from "../components/Brand";
 import { VirtualList } from "../components/VirtualList";
+import DuplicatesBar from "../components/DuplicatesBar";
 
 const PreviewPane = lazy(() => import("../components/PreviewPane"));
 
@@ -36,7 +37,7 @@ const EMPTY: Record<View, string> = {
   left: "Everything found so far is sorted. New files show up here on their own.",
   needs_you: "No questions for you right now.",
   sorted: "Nothing is sorted yet. Pick a file under Left to sort, or use Sort all.",
-  duplicates: "No second copies found.",
+  duplicates: "No duplicates to review. Choose Find duplicates to look through your folders.",
   problems: "No problems.",
 };
 
@@ -323,6 +324,7 @@ export default function Browse() {
                 <button type="button" className="btn" onClick={() => setConfirmAll(false)}>Cancel</button>
               </div>
             )}
+            {!folder && view === "duplicates" && <DuplicatesBar dryRun={settings.data?.dry_run !== false} />}
             {sortAll.data && sortAll.data.failed > 0 && (
               <p className="error">{sortAll.data.failed} files could not be sorted; they are listed under Problems.</p>
             )}

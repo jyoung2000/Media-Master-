@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a staging tree of fixture files (SPEC §14). Never real media.
 
-    python tools/make_fixtures.py OUT_DIR [--no-video] [--scale] [--messy] [--anime-scale]
+    python tools/make_fixtures.py OUT_DIR [--no-video] [--scale] [--messy] [--anime-scale] [--duplicates]
 
 - Tiny files with realistic names for movies, TV, anime and junk, plus
   sidecars, samples, a disc folder and a disc image.
@@ -12,6 +12,10 @@
   seasons, and a 500-series library, all as empty files.
 - ``--anime-scale`` adds 1,000 anime episodes of one show with absolute numbers.
 - ``--messy`` adds the messy-library fixture under ``messy/`` (Movies, TV, Anime).
+- ``--duplicates`` adds the Phase 5 duplicate library under ``dups/`` (needs ffmpeg: every
+  file is a real, distinct little video so the keeper passes ffprobe): an identity pair
+  (Alien, a better and a worse copy, the worse one with an .en.srt and an .nfo), an exact
+  pair (Home Movie, byte-identical) and a two-part movie (not duplicates).
 - Writes ``manifest.json`` (what was made) next to the tree.
 
 Safety: OUT_DIR must be empty or missing, or a directory this tool created
@@ -191,6 +195,57 @@ def _make_video(ffmpeg: str, path: Path, lang: str, title: str) -> bool:
         return False
 
 
+# Phase 5 duplicate library (SPEC §8): (path under dups/, width, height, seconds, pattern)
+DUP_VIDEOS = [
+    ("Movies/Alien (1979)/Alien (1979).mkv", 320, 180, 2, "testsrc"),
+    ("Movies/Alien (1979) SD/Alien.1979.DVDRip.mkv", 160, 90, 2, "testsrc2"),
+    ("Movies/Home Movie (2004)/Home Movie (2004).mkv", 160, 90, 1, "smptebars"),
+    ("Movies/Aliens (1986)/Aliens (1986) - cd1.mkv", 160, 90, 1, "rgbtestsrc"),
+    ("Movies/Aliens (1986)/Aliens (1986) - cd2.mkv", 160, 90, 2, "rgbtestsrc"),
+]
+DUP_COPIES = [("Movies/Home Movie (2004)/Home Movie (2004).mkv", "Movies/Backup/Home Movie (2004).mkv")]
+DUP_SIDECARS = [("Movies/Alien (1979) SD/Alien.1979.DVDRip.en.srt", b"1\n00:00:00,000 --> 00:00:01,000\nHello\n"),
+                ("Movies/Alien (1979) SD/Alien.1979.DVDRip.nfo", b"<movie><title>Alien</title></movie>\n")]
+
+
+def _make_dup_video(ffmpeg: str, path: Path, w: int, h: int, secs: int, pattern: str) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        return True
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+           "-f", "lavfi", "-i", f"{pattern}=size={w}x{h}:rate=10:duration={secs}",
+           "-c:v", "mpeg4", "-q:v", "8", str(path)]  # fmt: skip
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def build_duplicates(out: Path, made: list[str]) -> str:
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return "skipped (ffmpeg not found)"
+    root = out / "dups"
+    for rel, w, h, secs, pat in DUP_VIDEOS:
+        if not (root / rel).exists():
+            if not _make_dup_video(ffmpeg, root / rel, w, h, secs, pat):
+                return "failed"
+            made.append((root / rel).relative_to(out).as_posix())
+    for src, dst in DUP_COPIES:
+        d = root / dst
+        if not d.exists():
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / src, d)
+            made.append(d.relative_to(out).as_posix())
+    for rel, data in DUP_SIDECARS:
+        p = root / rel
+        if not p.exists():
+            p.write_bytes(data)
+            made.append(p.relative_to(out).as_posix())
+    return "made"
+
+
 def scale_paths() -> list[str]:
     paths = [
         f"scale/Huge Show (2001)/Season {s:02d}/Huge Show - S{s:02d}E{e:03d}.mkv"
@@ -208,7 +263,7 @@ def anime_scale_paths() -> list[str]:
 
 
 def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = False,
-          anime_scale: bool = False) -> dict:
+          anime_scale: bool = False, duplicates: bool = False) -> dict:
     check_target(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / MARKER).touch(exist_ok=True)
@@ -228,6 +283,7 @@ def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = F
     if anime_scale:
         for rel in anime_scale_paths():
             _touch(out / rel, 0, made, out)
+    dup_note = build_duplicates(out, made) if duplicates else "not requested"
     videos: list[str] = []
     video_note = "skipped (--no-video)"
     if video:
@@ -246,6 +302,7 @@ def build(out: Path, *, video: bool = True, scale: bool = False, messy: bool = F
         "scale": scale,
         "messy": messy,
         "anime_scale": anime_scale,
+        "duplicates": dup_note,
     }
     mpath = out / "manifest.json"
     tmp = out / ".manifest.json.tmp"
@@ -262,15 +319,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--messy", action="store_true", help="add the messy-library fixture (messy/)")
     ap.add_argument("--anime-scale", action="store_true",
                     help="add 1,000 anime episodes with absolute numbers (anime-scale/)")
+    ap.add_argument("--duplicates", action="store_true",
+                    help="add the Phase 5 duplicate library (dups/, needs ffmpeg)")
     args = ap.parse_args(argv)
     try:
         m = build(args.out_dir, video=not args.no_video, scale=args.scale, messy=args.messy,
-                  anime_scale=args.anime_scale)
+                  anime_scale=args.anime_scale, duplicates=args.duplicates)
     except Refused as e:
         print(f"make_fixtures: {e.code}", file=sys.stderr)
         return 2
     print(f"make_fixtures: {len(m['files'])} new files, videos {m['video_status']}, in {args.out_dir}")
-    return 1 if m["video_status"] == "failed" else 0
+    return 1 if "failed" in (m["video_status"], m["duplicates"]) else 0
 
 
 if __name__ == "__main__":

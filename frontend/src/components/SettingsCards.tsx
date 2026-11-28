@@ -5,6 +5,7 @@ import {
   keys,
   post,
   type About,
+  type AuditRow,
   type JournalEntry,
   type Libraries,
   type MatchRuleRow,
@@ -12,6 +13,7 @@ import {
   type Page,
   type PublicSettings,
 } from "../lib/api";
+import { formatSize } from "../lib/format";
 import { useCard, type CardReg } from "../lib/saveRegistry";
 
 /** UI_SPEC §4 "more cards in the same style": Naming, Rules, Advanced, Activity, About. */
@@ -163,7 +165,8 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
     return l && (l.organize_in_place !== v.organize_in_place || l.deletions_allowed !== v.deletions_allowed);
   });
   const dirty = !!form && !!settings.data && (form.dry_run !== settings.data.dry_run ||
-    form.hardlink_fallback !== settings.data.hardlink_fallback || form.anime_layout !== settings.data.anime_layout) || libDirty;
+    form.hardlink_fallback !== settings.data.hardlink_fallback || form.anime_layout !== settings.data.anime_layout ||
+    form.duplicate_trash !== settings.data.duplicate_trash || form.duplicate_trash_days !== settings.data.duplicate_trash_days) || libDirty;
   useCard(reg, "advanced", dirty, async () => {
     const s = await api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify(form) });
     qc.setQueryData(keys.settings, s);
@@ -210,6 +213,23 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
           <option value="entries">One folder per entry</option>
         </select>
       </div>
+      <div className="mm-toggle-row">
+        <span className="mm-src-text">
+          <span className="mm-src-name">Trash for deleted duplicates</span>
+          <span className="mm-note">While on, deleted copies move to a .mediamaster-trash folder next to your library folders and are removed after {form.duplicate_trash_days ?? 30} days. Off deletes them at once.</span>
+        </span>
+        <button type="button" className={form.duplicate_trash ? "mm-switch on" : "mm-switch"} aria-pressed={!!form.duplicate_trash}
+          aria-label="Trash for deleted duplicates" onClick={() => setForm({ ...form, duplicate_trash: !form.duplicate_trash })}>
+          {form.duplicate_trash ? "On" : "Off"}
+        </button>
+      </div>
+      {form.duplicate_trash && (
+        <div className="mm-key">
+          <label htmlFor="trash-days" className="mm-label">Keep trashed copies for (days)</label>
+          <input id="trash-days" className="mm-select" type="number" min={1} max={365} value={form.duplicate_trash_days ?? 30}
+            onChange={(e) => setForm({ ...form, duplicate_trash_days: Math.max(1, Math.min(365, Number(e.target.value) || 30)) })} />
+        </div>
+      )}
       {libs.data?.libraries.map((l) => {
         const v = lib(l.id, l);
         return (
@@ -223,7 +243,7 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
             <label className="mm-check">
               <input type="checkbox" checked={v.deletions_allowed}
                 onChange={(e) => setLibForm({ ...libForm, [l.id]: { ...v, deletions_allowed: e.target.checked } })} />
-              Deletions allowed: second copies here may be deleted after you review them (a later version).
+              Deletions allowed: second copies here may be deleted after you review and approve them. Off means nothing in this folder is ever deleted.
             </label>
           </fieldset>
         );
@@ -278,7 +298,38 @@ export function ActivityCard() {
       {journal.hasNextPage && (
         <button type="button" className="mm-btn" onClick={() => journal.fetchNextPage()}>Show older</button>
       )}
+      <DeletedList />
     </section>
+  );
+}
+
+function DeletedList() {
+  const audit = useInfiniteQuery({
+    queryKey: [...keys.duplicates, "audit"],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api<Page<AuditRow>>(`/duplicates/audit?limit=25&offset=${pageParam}`),
+    getNextPageParam: (p) => (p.offset + p.limit < p.total ? p.offset + p.limit : undefined),
+  });
+  const items = audit.data?.pages.flatMap((p) => p.items) ?? [];
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <h3 className="mm-label">Deleted duplicates</h3>
+      <ul className="mm-list">
+        {items.map((a) => (
+          <li key={a.id} className="mm-list-row">
+            <span className="mm-src-text">
+              <span className="mm-src-name">{a.mode === "trashed" ? "Moved to trash" : "Deleted"} {a.path.split("/").pop()}</span>
+              <span className="mm-note">
+                {a.path} · {formatSize(a.size)}{a.kind === "link" ? " · a link (its target stays)" : ""}
+                {a.kind === "sidecar" ? " · file next to the copy" : ""} · kept {a.keeper_path.split("/").pop()} · {new Date(a.at).toLocaleString()}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {audit.hasNextPage && <button type="button" className="mm-btn" onClick={() => audit.fetchNextPage()}>Show older</button>}
+    </div>
   );
 }
 

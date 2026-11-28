@@ -106,10 +106,12 @@ grep -qE '^(FAILED|ERROR)' "$WORK/budget.log" && grep -E '^(FAILED|ERROR)' "$WOR
 
 # ---- 3. rest of the pytest suite ---------------------------------------------
 # Phase 4's anime tests (scale fixture, corpus) have their own check (check_phase4.sh); the
-# limit is a hang guard and was raised from 60 s when the suite grew in Phase 4.
+# limit is a hang guard and was raised from 60 s when the suite grew in Phase 4. Phase 5's
+# duplicate / executor tests have their own check (check_phase5.sh).
 offline_pytest 120 --ignore=tests/test_budget.py --ignore=tests/test_provider_tmdb.py \
   --ignore=tests/test_provider_tvmaze.py --ignore=tests/test_provider_kitsu.py \
   --ignore=tests/test_anime.py --ignore=tests/test_anime_e2e.py \
+  --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py \
   >"$WORK/pytest.log" 2>&1
 rc=$?
 check "rest of pytest suite (offline): $(count "$WORK/pytest.log" $rc)" $rc

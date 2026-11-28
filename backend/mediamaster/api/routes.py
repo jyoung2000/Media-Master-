@@ -59,6 +59,10 @@ class PublicSettings(BaseModel):
     anime_layout: str = "seasons"
     anime_episode_titles: bool = True
     anime_season_source: str = "tmdb"
+    duplicate_trash: bool = False
+    duplicate_trash_days: int = 30
+    duplicate_scan_staging: bool = False
+    duplicate_editions: bool = False
 
 
 class SettingsPatch(BaseModel):
@@ -67,14 +71,21 @@ class SettingsPatch(BaseModel):
     anime_layout: Literal["seasons", "entries"] | None = None
     anime_episode_titles: bool | None = None
     anime_season_source: Literal["tmdb", "tvdb"] | None = None
+    duplicate_trash: bool | None = None
+    duplicate_trash_days: int | None = Field(default=None, ge=1, le=365)
+    duplicate_scan_staging: bool | None = None
+    duplicate_editions: bool | None = None
+
+
+SETTING_FIELDS = ("dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
+                  "anime_season_source", "duplicate_trash", "duplicate_trash_days",
+                  "duplicate_scan_staging", "duplicate_editions")
 
 
 def _public(db) -> PublicSettings:
-    return PublicSettings(dry_run=bool(get_setting(db, "dry_run")),
-                          hardlink_fallback=get_setting(db, "hardlink_fallback"),
-                          anime_layout=get_setting(db, "anime_layout"),
-                          anime_episode_titles=get_setting(db, "anime_episode_titles"),
-                          anime_season_source=get_setting(db, "anime_season_source"))
+    vals = {f: get_setting(db, f) for f in SETTING_FIELDS}
+    vals["dry_run"] = bool(vals["dry_run"])
+    return PublicSettings(**vals)
 
 
 class Summary(BaseModel):
@@ -165,8 +176,7 @@ def read_settings(_: AuthDep, db: DbDep) -> PublicSettings:
 
 @router.patch("/settings")
 def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSettings:
-    for field in ("dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
-                  "anime_season_source"):
+    for field in SETTING_FIELDS:
         value = getattr(body, field)
         if value is not None:
             set_setting(db, field, value)

@@ -389,6 +389,13 @@ def _file_detail(file_id: int, info: dict) -> dict:
                         "status": plan.status, "reason": plan.reason} if plan else None)
         out["where_now"] = m.path
         out["duplicate_of"] = m.duplicate_of
+        from mediamaster.models import DuplicateGroup, DuplicateMember
+
+        out["duplicate_group_id"] = db.scalar(
+            select(DuplicateGroup.id).join(DuplicateMember, DuplicateMember.group_id == DuplicateGroup.id)
+            .where(DuplicateMember.media_file_id == file_id,
+                   DuplicateGroup.status.in_(("open", "approved", "stale")))
+            .order_by(DuplicateGroup.id.desc()))
         out["note"] = _note(m, mt, plan, st)
         out["can_undo"] = db.scalar(select(func.count()).select_from(JournalOp).where(
             JournalOp.media_file_id == file_id, JournalOp.status == "done",

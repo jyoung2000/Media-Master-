@@ -129,12 +129,17 @@ def test_messy_library_tidy_in_place(world_client, tmp_path):
     by_status: dict[str, list[str]] = {}
     for i in files:
         by_status.setdefault(i["status"], []).append(_rel(i["path"], m))
-    assert sorted(by_status["sorted"]) == EXPECTED_MESSY["sorted_in_place"]
+    # Phase 5: the second copy is grouped with the sorted pilot at once (SPEC §8.2 incremental
+    # scan), and every file of an open duplicate group shows Duplicate (UI_SPEC §2).
+    pilot = "TV/Show Name (2019)/Season 01/Show Name - S01E01 - Pilot.mkv"
+    assert sorted(by_status["sorted"] + [pilot]) == EXPECTED_MESSY["sorted_in_place"]
     assert sorted(by_status["needs_you"]) == EXPECTED_MESSY["needs_you"]
-    assert sorted(by_status["duplicate"]) == EXPECTED_MESSY["duplicates"]
+    assert sorted(by_status["duplicate"]) == sorted(EXPECTED_MESSY["duplicates"] + [pilot])
+    groups = c.get("/api/v1/duplicates?members=true").json()["items"]
+    assert len(groups) == 1 and groups[0]["kind"] == "identity" and groups[0]["files"] == 2
     assert sorted(by_status.get("waiting", [])) == EXPECTED_MESSY["waiting"]
     assert sorted(by_status.get("ready", [])) == EXPECTED_MESSY["ready"]
-    dup = next(i for i in files if i["status"] == "duplicate")
+    dup = next(i for i in files if i["status"] == "duplicate" and "720p" in i["name"])
     assert dup["sub"] == "Second copy of S01E01"
     review = c.get("/api/v1/review").json()
     assert review["total"] == len(EXPECTED_MESSY["needs_you"])

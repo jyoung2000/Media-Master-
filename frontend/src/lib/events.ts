@@ -16,11 +16,13 @@ export function useLiveUpdates(enabled: boolean) {
         qc.invalidateQueries({ queryKey: keys.summary });
         qc.invalidateQueries({ queryKey: keys.browse });
         qc.invalidateQueries({ queryKey: ["file"] });
+        qc.invalidateQueries({ queryKey: keys.duplicates });
       }, 250);
     };
     es.addEventListener("summary", refresh);
     es.addEventListener("files", refresh);
     es.addEventListener("scan", refresh);
+    es.addEventListener("duplicates", refresh);
     es.addEventListener("settings", (e) => {
       qc.setQueryData<PublicSettings>(keys.settings, JSON.parse((e as MessageEvent).data));
     });

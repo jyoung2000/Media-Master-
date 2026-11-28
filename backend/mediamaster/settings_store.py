@@ -15,6 +15,15 @@ DEFAULTS: dict[str, Any] = {
     "anime_episode_titles": True,
     # Which series numbering the anime Series → Season layout follows (SPEC §5.5 mapping).
     "anime_season_source": "tmdb",  # tmdb | tvdb
+    # Phase 5, SPEC §8.5: trash mode (off) moves deletions to <data>/.mediamaster-trash/<date>/.
+    "duplicate_trash": False,
+    "duplicate_trash_days": 30,
+    "duplicate_scan_staging": False,  # §8.2: scopes are library roots, optionally staging
+    "duplicate_editions": False,  # §8.1: different editions are not duplicates unless opted in
+    # §8.3 keeper ranking: the order is the weight; preferences fill the codec / language steps.
+    "duplicate_rank": {"order": ["resolution", "source", "hdr", "codec", "audio",
+                                 "audio_language", "subtitle_language", "bitrate", "size"],
+                       "codec": "hevc", "audio_language": "eng", "subtitle_language": "eng"},
     "naming": {"preset": "plain", "movie": None, "tv": None, "colon": " - "},
 }
 

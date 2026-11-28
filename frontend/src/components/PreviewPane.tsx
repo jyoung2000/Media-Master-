@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, post, type Candidate, type FileDetail } from "../lib/api";
 import { formatDuration, formatSize, langNames } from "../lib/format";
 import { StatusChip } from "./Status";
+import DuplicateCompare from "./DuplicateCompare";
 
 /** UI_SPEC §2 preview pane and §3 stills / playback (reference: design/Main.dc.html). */
 
@@ -165,7 +166,7 @@ export default function PreviewPane({ id, onClose, dryRun }: { id: number; onClo
         )}
         {f.status === "duplicate" && (
           <button id="mm-primary-action" type="button" className="btn-primary" onClick={() => setComparing((v) => !v)}>
-            Compare the two copies
+            Compare the copies
           </button>
         )}
         {f.status === "problem" && (
@@ -189,10 +190,8 @@ export default function PreviewPane({ id, onClose, dryRun }: { id: number; onClo
           searchPath={`/files/${id}/search`} choosePath={`/files/${id}/choose`}
           initial={m?.title ?? f.group?.title ?? ""} onDone={() => { setChanging(false); refresh(); }} />
       )}
-      {comparing && f.duplicate_of && <Compare a={f} otherId={f.duplicate_of} />}
-      {comparing && !f.duplicate_of && (
-        <p className="note">The other copy is already in your library at {f.plan?.dst ?? "the destination"}.</p>
-      )}
+      {comparing && f.duplicate_group_id && <DuplicateCompare groupId={f.duplicate_group_id} fileId={id} />}
+      {comparing && !f.duplicate_group_id && <FindCopies onDone={refresh} />}
     </aside>
   );
 }
@@ -268,29 +267,15 @@ function Chooser(props: {
   );
 }
 
-function Compare({ a, otherId }: { a: FileDetail; otherId: number }) {
-  const { data: b } = useQuery({ queryKey: keys.file(otherId), queryFn: () => api<FileDetail>(`/files/${otherId}`) });
-  const rows: [string, (f: FileDetail) => string][] = [
-    ["Where", (f) => f.where_now],
-    ["Quality", (f) => f.facts.quality ?? "Not known"],
-    ["Length", (f) => formatDuration(f.facts.duration) || "Not known"],
-    ["Size", (f) => formatSize(f.size)],
-    ["Audio", (f) => langNames(f.facts.audio)],
-  ];
+function FindCopies({ onDone }: { onDone: () => void }) {
+  const scan = useMutation({ mutationFn: () => post<{ groups: number }>("/duplicates/scan"), onSuccess: onDone });
   return (
     <div className="compare">
-      <table>
-        <thead><tr><th scope="col" /><th scope="col">This copy</th><th scope="col">Kept copy</th></tr></thead>
-        <tbody>
-          {rows.map(([label, fn]) => (
-            <tr key={label}><th scope="row">{label}</th><td>{fn(a)}</td><td>{b ? fn(b) : "…"}</td></tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="muted small">
-        Both copies stay where they are. Reviewing and deleting second copies arrives in a later version of mediaMaster;
-        nothing is deleted without your review.
-      </p>
+      <p className="note">The copies are not grouped yet. Look for duplicates in your folders to compare them side by side.</p>
+      <button type="button" className="btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>
+        {scan.isPending ? "Looking…" : "Find duplicates"}
+      </button>
+      {scan.error && <p className="error">{(scan.error as Error).message}</p>}
     </div>
   );
 }

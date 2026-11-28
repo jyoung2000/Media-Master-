@@ -172,7 +172,9 @@ def _frame_sync(src: str, out: Path, at: float, width: int) -> bool:
     except subprocess.TimeoutExpired:
         return False
     if cp.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
-        tmp.unlink(missing_ok=True)
+        from mediamaster.duplicates.executor import discard_app_file
+
+        discard_app_file(tmp, out.parent, (".tmp.jpg",))
         return False
     os.replace(tmp, out)
     return True
@@ -190,12 +192,14 @@ def evict(config_dir: Path, cap: int = THUMB_CAP_BYTES) -> int:
             continue
         files.append((st.st_mtime, st.st_size, p))
         total += st.st_size
+    from mediamaster.duplicates.executor import discard_app_file
+
     removed = 0
     files.sort()
     for _mt, size, p in files:
         if total <= cap:
             break
-        p.unlink(missing_ok=True)
+        discard_app_file(p, d, (".jpg",))
         total -= size
         removed += 1
     return removed

@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     # stream-parsed into SQLite, then the downloaded file is removed. Weekly refresh.
     datasets_auto: bool = True
     datasets_first_delay_seconds: float = 120.0
+    # Phase 5, SPEC §8.2 / §3.1: scheduled duplicate scan of the library roots (weekly).
+    duplicate_scan_hours: float = 168.0
     anime_offline_db_url: str = ("https://github.com/manami-project/anime-offline-database/"
                                  "releases/latest/download/anime-offline-database.jsonl")
     anime_lists_url: str = ("https://raw.githubusercontent.com/Anime-Lists/anime-lists/"

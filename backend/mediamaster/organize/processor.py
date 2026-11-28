@@ -44,6 +44,24 @@ def providers_factory(session_factory: Callable[[], Session], scheduler) -> Call
     return providers_for
 
 
+def _incremental_duplicates(db: Session) -> int:
+    """SPEC §8.2: when a plan hits an existing destination (a second copy), group it with
+    the copies of the same item. Only those files are read (fingerprints), nothing else."""
+    from sqlalchemy import select
+
+    from mediamaster.duplicates.scan import scan
+    from mediamaster.models import DuplicateGroup, DuplicateMember, PlanRow
+
+    grouped = select(DuplicateMember.media_file_id).join(
+        DuplicateGroup, DuplicateGroup.id == DuplicateMember.group_id).where(
+        DuplicateGroup.status.in_(("open", "approved", "stale", "dismissed")))
+    ids = list(db.scalars(select(PlanRow.media_file_id).where(
+        PlanRow.status == "duplicate", PlanRow.media_file_id.not_in(grouped)).limit(500)))
+    if not ids:
+        return 0
+    return scan(db, file_ids=ids)["groups"]
+
+
 class Processor:
     def __init__(self, session_factory: Callable[[], Session], scheduler_getter: Callable) -> None:
         self._sf = session_factory
@@ -96,10 +114,11 @@ class Processor:
         def _plan_and_apply() -> dict:
             with self._sf() as db:
                 planned = plan_pending(db)
+                dups = _incremental_duplicates(db)
                 applied = None
                 if get_setting(db, "dry_run") is False:
                     applied = apply_plans(db, include_held=False).to_dict()
-                return {"planned": planned, "applied": applied}
+                return {"planned": planned, "applied": applied, "duplicates": dups}
 
         rest = await asyncio.to_thread(_plan_and_apply)
         self.last = {"identify": ident.to_dict(), **rest}

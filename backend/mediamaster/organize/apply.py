@@ -3,7 +3,9 @@
 Safety: never overwrite (an existing destination is a duplicate pair, not a target); every
 write is journaled before it runs; every path is resolved and must sit inside a configured
 folder; the only removals are folders a move left empty and, on undo, the link or copy this
-app made itself while it is unchanged.
+app made itself while it is unchanged and the original is still in place. File removal goes
+through mediamaster.duplicates.executor (SPEC §13 rule 2). A move across drives is refused:
+it would have to delete the original outside the executor.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mediamaster.duplicates import executor
 from mediamaster.models import JournalOp, MediaFile, PlanRow, WatchRule, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
@@ -28,6 +31,11 @@ log = logging.getLogger(__name__)
 
 class ApplyError(Exception):
     pass
+
+
+CROSS_DRIVE = ("The destination is on another drive. A move there would have to delete the "
+               "original, so it was not done; use hard link or copy, or keep the folders on "
+               "one drive.")
 
 
 @dataclass
@@ -72,11 +80,9 @@ def _do(op: str, src: Path, dst: Path, fallback: str) -> str:
     if os.path.lexists(dst):
         raise FileExistsError(str(dst))
     if op == "move":
-        if os.stat(src).st_dev == os.stat(dst.parent).st_dev:
-            os.rename(src, dst)  # same filesystem: atomic rename
-            return "move"
-        _copy_verified(src, dst)
-        os.unlink(src)  # cross-filesystem move: copy, verify size, then remove the source
+        if os.stat(src).st_dev != os.stat(dst.parent).st_dev:
+            raise ApplyError(CROSS_DRIVE)
+        os.rename(src, dst)  # same filesystem: atomic rename
         return "move"
     if op == "hardlink":
         try:
@@ -100,10 +106,12 @@ def _copy_verified(src: Path, dst: Path) -> None:
     tmp = dst.with_name(f".{dst.name}.mm-partial")
     shutil.copy2(src, tmp)
     if os.stat(tmp).st_size != os.stat(src).st_size:
-        os.unlink(tmp)
+        executor.discard_partial(tmp)
         raise ApplyError("The copy is not the same size as the original.")
-    os.link(tmp, dst)  # fails if dst appeared meanwhile: never overwrite
-    os.unlink(tmp)
+    try:
+        os.link(tmp, dst)  # fails if dst appeared meanwhile: never overwrite
+    finally:
+        executor.discard_partial(tmp)
 
 
 def _remove_empty_dirs(db: Session, batch: str, fid: int, start: Path, stop_at: list[Path]) -> None:
@@ -253,6 +261,9 @@ def undo_file(db: Session, file_id: int) -> dict:
                 raise ApplyError("The file changed after it was sorted, so it cannot be put back.")
             if j.op == "move" and os.path.lexists(j.src):
                 raise ApplyError("Something else now sits where the file was.")
+            if j.op in ("copy", "hardlink") and not os.path.exists(j.src):
+                raise ApplyError("The original is gone, so the sorted file is the only copy; "
+                                 "it was left in place.")
     m = db.get(MediaFile, file_id)
     main = next((j for j in ops if m is not None and j.dst == m.path
                  and j.op in ("move", "copy", "hardlink", "symlink")), last)
@@ -267,7 +278,10 @@ def undo_file(db: Session, file_id: int) -> dict:
             if row is not None:
                 row.path = str(src)
         elif j.op in ("copy", "hardlink", "symlink"):
-            os.unlink(dst)  # this app made it, and it is unchanged
+            try:  # this app made it; removed only while unchanged and the original is in place
+                executor.remove_own_copy(j.op, j.src, j.dst, j.size, j.mtime, allowed)
+            except executor.RemovalRefused as exc:
+                raise ApplyError(str(exc)) from None
         elif j.op == "mkdir":
             try:
                 os.rmdir(dst)
