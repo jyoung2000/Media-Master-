@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -27,6 +28,17 @@ class Settings(BaseSettings):
     # Periodic rescans of watch rules (SPEC §4.1). Off in tests.
     watch_enabled: bool = True
     anime_threshold: int = 60
+    # TMDB key from the environment or .env (MEDIAMASTER_TMDB_API_KEY or TMDB_API_KEY).
+    # A key entered in Settings → API keys takes precedence. Never logged.
+    tmdb_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MEDIAMASTER_TMDB_API_KEY", "TMDB_API_KEY"),
+        repr=False,
+    )
+    # Base URLs, overridable for tests and mirrors.
+    tmdb_base_url: str = "https://api.themoviedb.org/3"
+    tvmaze_base_url: str = "https://api.tvmaze.com"
+    kitsu_base_url: str = "https://kitsu.app/api/edge"
 
     @property
     def browse_root_paths(self) -> list[Path]:

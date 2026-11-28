@@ -1,0 +1,19 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://www.tvmaze.com/api#rate-limiting (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/search/shows",
+    "params": {
+      "q": "Breaking Bad"
+    }
+  },
+  "status": 429,
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "10"
+  },
+  "body": {
+    "name": "Too Many Requests",
+    "status": 429
+  }
+}

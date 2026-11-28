@@ -14,9 +14,13 @@ from fastapi.staticfiles import StaticFiles
 from mediamaster import __version__
 from mediamaster.api.pipeline_routes import router as pipeline_router
 from mediamaster.api.routes import router
+from mediamaster.api.source_routes import router as source_router
 from mediamaster.config import Settings, get_settings
 from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.events import bus
+from mediamaster.sources import set_scheduler
+from mediamaster.sources.scheduler import Scheduler
+from mediamaster.sources.secrets import RedactingFilter
 from mediamaster.watcher import WatchService
 
 log = logging.getLogger("mediamaster")
@@ -62,6 +66,7 @@ def setup_logging(settings: Settings) -> None:
         settings.log_dir / "mediamaster.log", maxBytes=10 * 1024 * 1024, backupCount=5
     )
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    handler.addFilter(RedactingFilter())  # SPEC §5.2: key redaction in logs
     handler._mediamaster = True  # type: ignore[attr-defined]
     root.addHandler(handler)
     root.setLevel(settings.log_level.upper())
@@ -81,9 +86,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         _app.state.watch_service = watch
         await watch.start()
+        scheduler = Scheduler(new_session)
+        _app.state.scheduler = scheduler
+        set_scheduler(scheduler)
         log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
         yield
         await watch.stop()
+        await scheduler.close()
+        set_scheduler(None)
         dispose_db()
 
     app = FastAPI(
@@ -95,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.add_middleware(SecurityHeaders)
+    app.include_router(source_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)
     _mount_frontend(app, settings.frontend_dir)

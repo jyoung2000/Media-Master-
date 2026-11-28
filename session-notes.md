@@ -4,12 +4,14 @@ Read this first in every session. Update it before you stop.
 
 ## State
 
-- Phase 1 is built; `tools/check_phase1.sh` passes in the cloud workspace (SUMMARY: 4 passed, 0 failed; 148 golden cases). `tools/check_phase0.sh` still passes there (17 passed, 1 deferred). Next: Phase 2 (HTTP wrapper, TMDB + TVmaze + Kitsu clients, Sources settings screen, budget tests; read SPEC 5.1 – 5.3, 5.6, 5.7, 16).
+- Phase 2 is built; `tools/check_phase2.sh` passes in the cloud workspace (SUMMARY: 18 passed, 0 failed, 1 skipped [live smoke tests]). `tools/check_phase0.sh` (17 passed, 1 deferred) and `tools/check_phase1.sh` (4 passed) still pass there. All TMDB / TVmaze / Kitsu fixtures are hand-written and **synthetic, not live-verified** (hosts unreachable; no TMDB key).
+- Next: Phase 3 (folder picker, identify, review queue, templates, plan / apply / journal / undo, tidy in place for movies and TV; rebuild the Phase 0 shell into the Browse and Settings screens; thumbnails, stills, playback). Read SPEC 4.4 – 4.9, 6, 11.2 and UI_SPEC.md. Identify must call providers only through `mediamaster.sources` (scheduler); use `registry.build_provider`.
+- Phase 1 is built; `tools/check_phase1.sh` passes (148 golden cases).
 - Phase 0 is built and its native check passes (`tools/check_phase0.sh`).
 - Phase 1 was built by Claude Code (`claude -p`) in the cloud workspace and re-checked natively on Jalon's PC, the same way as Phase 0.
 - `UI_SPEC.md` (UI spec v1, written 2026-11-28) and `design/Main.dc.html`, `design/Settings.dc.html` are committed. UI_SPEC.md is the UI source of truth and replaces SPEC §11 (only the §11.2 state mapping stays in SPEC). Its section 7 was applied to SPEC.md as v0.5 in commit "spec v0.5: apply UI_SPEC.md", before Phase 2.
 - In this folder: `SPEC.md` (v0.5, source of truth), `UI_SPEC.md` (UI source of truth), `design/`, `CLAUDE_CODE_PROMPT.md`, `RUN_NEXT_PHASE.md`, this file, and the Phase 0 – 1 code below.
-- Run the checks: `tools/check_phase0.sh` (needs uv, Node 22, npm, curl; builds from scratch, temp config dir, prints PASS/FAIL per item) and `tools/check_phase1.sh` (needs uv; ffmpeg/ffprobe optional; about 15 s).
+- Run the checks: `tools/check_phase2.sh` (needs uv, Node 22, npm; offline, about 60 s; `MEDIAMASTER_LIVE=1` adds the live smoke tests), `tools/check_phase0.sh` (needs uv, Node 22, npm, curl; builds from scratch, temp config dir, prints PASS/FAIL per item) and `tools/check_phase1.sh` (needs uv; ffmpeg/ffprobe optional; about 15 s).
 - Fixtures: `python3 tools/make_fixtures.py OUT_DIR [--no-video] [--scale]` (stdlib only). OUT_DIR must be missing, empty, or made by the tool before; inside the repo only `testdata/` (gitignored) is allowed.
 - Dev server: `uv sync && MEDIAMASTER_CONFIG_DIR=./devconfig .venv/bin/mediamaster` (port 8642) and `cd frontend && npm run dev` (Vite proxies /api to 8642).
 
@@ -35,9 +37,19 @@ Read this first in every session. Update it before you stop.
 - `tests/golden/parse_{movies,tv,anime,junk}.yaml` (148 cases), `tests/test_golden_parse.py`, `test_discovery.py`, `test_scan.py`, `test_watch_rules_api.py`, `test_make_fixtures.py`; `conftest.py` (watch timers off, browse root = tmp_path, session-scoped fixture tree in a pytest temp dir).
 - `pyproject.toml` / `uv.lock` (guessit; dev: pyyaml), `docs/dependencies.md`.
 
+### Files created or changed in Phase 2
+
+- `backend/mediamaster/sources/` — `base.py` (Provider protocol, Candidate / Details / EpisodeRef, plain-words errors), `catalogue.py` (§5.3 table: rates as (requests, seconds) windows, concurrency, daily caps, credentials, attribution, first-run order, AniDB defaults), `scheduler.py` (the one HTTP wrapper; the only module that imports httpx), `secrets.py` (Fernet key file `/config/secret.key`, log redaction filter), `config_store.py` (order / switches in the `setting` table, credentials encrypted in `source_credential`, AniDB host / port / client / clientver in setting `sources.anidb`), `tmdb.py`, `tvmaze.py`, `kitsu.py`, `registry.py` (build provider, Test action), `__init__.py` (process-wide scheduler).
+- `backend/mediamaster/api/source_routes.py`; `app.py` (starts / closes the scheduler, redaction filter on the log handler, mounts the router); `config.py` (`TMDB_API_KEY` / `MEDIAMASTER_TMDB_API_KEY`, base URLs); `models.py` + `migrations/versions/0003_sources.py` (`provider_cache`, `source_state`, `source_credential`).
+- `frontend/src/components/SourcesCards.tsx` (lazy chunk; Settings › Sources and wizard step 3), `lib/api.ts`, `pages/Settings.tsx`, `pages/Setup.tsx`, `styles.css` (`.mm-*` classes with UI_SPEC §6 tokens scoped to the cards).
+- `tests/fixtures/{tmdb,tvmaze,kitsu}/*.json` (17 envelopes + README), `tests/sources_util.py` (FakeClock, replay), `test_provider_{tmdb,tvmaze,kitsu}.py`, `test_budget.py` (one `test_rule<N>_` group per §5.7 rule), `test_sources_api.py`, `test_live_sources.py` (opt-in).
+- `tools/check_phase2.sh`, `docs/providers.md`, `docs/dependencies.md`, `pyproject.toml` / `uv.lock` (httpx and cryptography runtime; respx dev).
+
 ### API so far (all under /api/v1)
 
 `GET health` · `GET/POST setup` · `POST auth/login` · `POST auth/logout` · `GET auth/me` · `POST auth/api-key` (rotate) · `GET/PATCH settings` (`dry_run`) · `GET summary` (stub, zeros) · `GET events` (SSE; heartbeat every 15 s, `MEDIAMASTER_SSE_HEARTBEAT_SECONDS`).
+
+Phase 2: `GET sources` (three ordered lists with role and note, key rows without values, credits) · `PUT sources/{category}` (order + enabled) · `PUT sources/{id}/credentials` (empty value clears; never echoed) · `POST sources/{id}/test` (through the scheduler, interactive lane, never waits out a pause; returns `{ok, result, message}` with result `ok`, `no_key`, `bad_key`, `not_reachable`, `paused`, `daily_cap`, `not_built`) · `GET sources/budget` (per source: rate, ceiling, calls in window, cache hit rate, daily cap use, paused / degraded until). SSE event `sources`.
 
 Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST watch-rules/{id}/scan` (202; `?wait=true` runs to completion and returns counts; 409 while scanning) · `GET files` (filters state, category, role [default video], watch_rule_id, include_gone; sort; limit ≤ 500, offset) · `GET files/{id}` (with parsed name). SSE event `scan` (started / finished with counts / failed).
 
@@ -94,6 +106,15 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
 - Phase 1: persistence: only main videos are parsed and classified (`discovered → parsed → classified`, committed with their ~500-file batch; names the parser flags as extras go to `skipped`). Sidecars, extras and other files are rows with `role` and `parent_id`, state `discovered`, reason `attached`. Vanished files get `gone_at`; a scan never deletes rows or files. An unchanged file (same dev, inode, size, mtime) costs one stat and no DB write.
 - Phase 1: watch-rule defaults: hint `auto`, recursive, action mode `hardlink` (keeps staging intact; nothing is applied before Phase 3), video extensions, ignore `sample, trailer, extras, featurettes`, min size 0, stability 60 s, rescan 60 min. Paths must be absolute, existing, inside the browse roots after resolving symlinks, and not nested in or containing another rule's folder. Deleting a rule removes only the rule row.
 
+- Phase 2: the scheduler spaces request starts by the strictest window at the current rate (spacing = period / requests / factor, plus 1 µs), which guarantees no window is exceeded; no token-bucket bursts. One queue per source with a dispatcher task that exists only while requests wait (no idle loop), two lanes (interactive first), a semaphore for the concurrency cap (AniDB 1, others 2).
+- Phase 2: on `429` the request that got it is not retried: the caller gets `SourcePaused`, the queue pauses for Retry-After (60 s when absent), the rate halves (floor 1/64), and recovers ×1.1 per clean minute after the pause. Background requests already waiting stay parked until the pause ends; interactive callers (Test) are told at once. Quota headers (`X-RateLimit-*` / `RateLimit-*`) pause without halving when ≤ 10% remains.
+- Phase 2: circuit breaker: 5 consecutive failures (network error, 5xx, unexpected status) → the source is degraded for 10 minutes and calls fail fast with a plain-words reason.
+- Phase 2: limiter state (`source_state`) is written by a per-source writer task, merged, never blocking the request; `last_request_at` at most once per second. After a restart a source that was used within its longest window waits out that window plus 1 s.
+- Phase 2: cache key = sha256(source, URL, params without credentials). Cached: 200 bodies and 404 "not found" (24 h). TTLs from the response: search 7 d; TMDB / TVmaze / Kitsu details and episode lists 90 d when ended, 24 h otherwise. ETag / Last-Modified are stored and sent on refresh; 304 extends the entry. Cache cap 200 MB, oldest rows evicted every 200 writes (rows only, no files).
+- Phase 2: credentials: Fernet with `/config/secret.key` (created 0600 on first use). API responses carry only "entered" / "from environment"; values are registered with the log redaction filter (also strips `api_key=`, `token=`, `Bearer …`). A key in Settings beats `TMDB_API_KEY` from the environment / `.env`.
+- Phase 2: TMDB ext ids are `movie/<id>` and `tv/<id>`. Episodes: details (cached) for the season list, then seasons appended 20 per request: 1,000 episodes in 20 seasons = 3 calls including search, 4 with a specials season.
+- Phase 2: UI: the Sources and API keys cards live on Settings › Sources (existing subnav kept for Phase 3 to rebuild) and in wizard step 3. One "Save changes" bar for both cards. Test checks the saved key; with unsaved typing it says "Save changes first; Test checks the saved key." AniDB host, port and client version sit in a "connection details" disclosure under the AniDB client name. The anime list also carries TVDB (off) because SPEC §5.3 lists TVDB for anime; the design drew it without. MyAnimeList's id is `jikan`.
+
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |
@@ -119,7 +140,19 @@ Docker image: unverified.
 - §4.1 target library: stored as `target_library_id` without a foreign key until `library_root` exists (Phase 3).
 - §14 golden tests: filename → expected parse and category only; "expected destination, per preset" is added in Phase 3 with templates. The messy-library fixture is Phase 3. The fixture generator has `--scale` (1,000 episodes in 20 seasons + 500 series, empty files) for Phase 2 budget tests.
 
+- §5.3 Kitsu host: kitsu.app (Kitsu moved from kitsu.io), configurable. Documentation found no published rate limit, as SPEC says.
+- §5.7 rule 10 (offline first for anime) belongs to the local dataset (Phase 4); not tested in Phase 2. §5.7 rule 1 "one search per series" is shown on the scale fixture through cache + coalescing; Phase 3's identify must still group per series (§4.4).
+- §5.7 cost table: TMDB costs search + details + one call per 20 seasons: 3 calls for 20 seasons, 4 when a specials season makes 21 (SPEC: "about 3"); the budget test asserts ≤ 4.
+- §5.6 "About page and footer list every enabled source": `GET /sources` returns the credits; the About card is Phase 3 (UI_SPEC §4 "About (source credits)").
+- §14 "recorded JSON responses": hand-written from the docs, not recorded (hosts unreachable). Marked synthetic in every file's `_provenance` field and in `tests/fixtures/README.md`.
+
 ## Open questions
+
+- Phase 2: all three clients and their fixtures are synthetic, not live-verified. Jalon: run `MEDIAMASTER_LIVE=1 TMDB_API_KEY=… uv run pytest tests/test_live_sources.py -v` from a machine that can reach the hosts (TMDB, TVmaze, Kitsu), then replace the fixtures with real recordings if shapes differ.
+- Phase 2: TMDB attribution / logo requirements were not visible in search results; the credit text is SPEC's. Confirm on developer.themoviedb.org before release.
+- Phase 2: OMDb daily cap 500 in the catalogue is a placeholder (OMDb not checked; Phase 7).
+- Phase 2: idle RSS rose from about 80 MB to 88 MB (httpx and cryptography imported at startup). Within §3.1 (≤ 150 MB).
+- Phase 2: SPEC §0 / §4.9 still cite removed §11 subsections (§11, §11.4, §11.7); see the v0.5 note below.
 
 - SPEC v0.5 left three cross-references to removed §11 subsections untouched (the task said to change nothing else): §0 quality-bar row "§11", §4.9 "series page (§11.4)", §4.9 "preview is on by default (§11.7)". Read them as pointing to UI_SPEC.md (Browse screen and preview pill). In the §15 table, the "Read these sections" cells for phases 2, 3, 5 and 6 now name UI_SPEC.md.
 - The Dockerfile still ships ffprobe only (`mwader/static-ffmpeg`, ffprobe binary). SPEC v0.5 wants ffmpeg too (400 MB target); change the image when Phase 3 adds thumbnails.

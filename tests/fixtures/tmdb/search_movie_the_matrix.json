@@ -1,0 +1,56 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://developer.themoviedb.org/reference/search-movie (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/search/movie",
+    "params": {
+      "query": "The Matrix",
+      "year": "1999",
+      "include_adult": "false"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "page": 1,
+    "total_pages": 1,
+    "total_results": 2,
+    "results": [
+      {
+        "adult": false,
+        "id": 603,
+        "title": "The Matrix",
+        "original_title": "The Matrix",
+        "original_language": "en",
+        "release_date": "1999-03-31",
+        "popularity": 81.2,
+        "vote_average": 8.2,
+        "vote_count": 25000,
+        "genre_ids": [
+          28,
+          878
+        ],
+        "overview": "Set in the 22nd century, The Matrix tells the story of a computer hacker...",
+        "poster_path": "/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg"
+      },
+      {
+        "adult": false,
+        "id": 684731,
+        "title": "The Matrix Recalibrated",
+        "original_title": "The Matrix Recalibrated",
+        "original_language": "en",
+        "release_date": "1999-05-07",
+        "popularity": 2.1,
+        "vote_average": 7.0,
+        "vote_count": 30,
+        "genre_ids": [
+          99
+        ],
+        "overview": "A documentary.",
+        "poster_path": null
+      }
+    ]
+  }
+}

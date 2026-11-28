@@ -1,0 +1,96 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://hummingbird-me.github.io/api-docs/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime/1",
+    "params": {
+      "include": "mappings"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": {
+      "id": "1",
+      "type": "anime",
+      "attributes": {
+        "slug": "cowboy-bebop",
+        "canonicalTitle": "Cowboy Bebop",
+        "titles": {
+          "en": "Cowboy Bebop",
+          "en_jp": "Cowboy Bebop",
+          "ja_jp": "カウボーイビバップ"
+        },
+        "abbreviatedTitles": [
+          "COWBOY BEBOP"
+        ],
+        "startDate": "1998-04-03",
+        "endDate": "1999-04-24",
+        "subtype": "TV",
+        "status": "finished",
+        "episodeCount": 26,
+        "episodeLength": 25,
+        "userCount": 150000,
+        "ageRating": "R"
+      },
+      "relationships": {
+        "mappings": {
+          "data": [
+            {
+              "type": "mappings",
+              "id": "5686"
+            },
+            {
+              "type": "mappings",
+              "id": "14153"
+            },
+            {
+              "type": "mappings",
+              "id": "3"
+            },
+            {
+              "type": "mappings",
+              "id": "12"
+            }
+          ]
+        }
+      }
+    },
+    "included": [
+      {
+        "id": "5686",
+        "type": "mappings",
+        "attributes": {
+          "externalSite": "myanimelist/anime",
+          "externalId": "1"
+        }
+      },
+      {
+        "id": "14153",
+        "type": "mappings",
+        "attributes": {
+          "externalSite": "anilist/anime",
+          "externalId": "1"
+        }
+      },
+      {
+        "id": "3",
+        "type": "mappings",
+        "attributes": {
+          "externalSite": "anidb",
+          "externalId": "23"
+        }
+      },
+      {
+        "id": "12",
+        "type": "mappings",
+        "attributes": {
+          "externalSite": "thetvdb/series",
+          "externalId": "76885"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://hummingbird-me.github.io/api-docs/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime",
+    "params": {
+      "filter[text]": "Cowboy Bebop",
+      "page[limit]": "10"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "id": "1",
+        "type": "anime",
+        "attributes": {
+          "slug": "cowboy-bebop",
+          "canonicalTitle": "Cowboy Bebop",
+          "titles": {
+            "en": "Cowboy Bebop",
+            "en_jp": "Cowboy Bebop",
+            "ja_jp": "カウボーイビバップ"
+          },
+          "abbreviatedTitles": [
+            "COWBOY BEBOP"
+          ],
+          "startDate": "1998-04-03",
+          "endDate": "1999-04-24",
+          "subtype": "TV",
+          "status": "finished",
+          "episodeCount": 26,
+          "episodeLength": 25,
+          "userCount": 150000,
+          "ageRating": "R"
+        }
+      },
+      {
+        "id": "11",
+        "type": "anime",
+        "attributes": {
+          "slug": "cowboy-bebop-tengoku-no-tobira",
+          "canonicalTitle": "Cowboy Bebop: Tengoku no Tobira",
+          "titles": {
+            "en": "Cowboy Bebop: The Movie",
+            "en_jp": "Cowboy Bebop: Tengoku no Tobira",
+            "ja_jp": "カウボーイビバップ 天国の扉"
+          },
+          "abbreviatedTitles": [],
+          "startDate": "2001-09-01",
+          "endDate": "1999-04-24",
+          "subtype": "movie",
+          "status": "finished",
+          "episodeCount": 1,
+          "episodeLength": 115,
+          "userCount": 150000,
+          "ageRating": "R"
+        }
+      }
+    ],
+    "meta": {
+      "count": 2
+    },
+    "links": {
+      "first": "https://kitsu.app/api/edge/anime?filter%5Btext%5D=Cowboy%20Bebop&page%5Blimit%5D=10&page%5Boffset%5D=0"
+    }
+  }
+}

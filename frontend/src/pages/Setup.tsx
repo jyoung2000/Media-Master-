@@ -1,9 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, keys } from "../lib/api";
 
-/** SPEC §11.1 first-run wizard: account → folders → sources → preview run. */
+const SourcesCards = lazy(() => import("../components/SourcesCards"));
+
+/** First-run wizard (UI_SPEC §1; was SPEC §11.1): account → folders → sources → preview run. */
 const STEPS = ["Account", "Folders", "Sources", "Preview run"];
 
 export default function Setup() {
@@ -22,7 +24,13 @@ export default function Setup() {
             </li>
           ))}
         </ol>
-        {step === 1 ? <AccountStep onDone={next} /> : <LaterStep step={step} onNext={next} />}
+        {step === 1 ? (
+          <AccountStep onDone={next} />
+        ) : step === 3 ? (
+          <SourcesStep onNext={next} />
+        ) : (
+          <LaterStep step={step} onNext={next} />
+        )}
       </div>
     </div>
   );
@@ -114,15 +122,29 @@ const LATER: Record<number, { title: string; body: string }> = {
     title: "Folders",
     body: "Here you will choose a Movies, a TV and an Anime folder. This step is not available yet; you can set folders later in Settings › Folders.",
   },
-  3: {
-    title: "Sources",
-    body: "Here you will pick and order metadata sources for Movies, TV and Anime. This step is not available yet.",
-  },
   4: {
     title: "Preview run",
     body: "Here mediamaster will show what it would do, without changing any file. Preview mode stays on until you turn it off.",
   },
 };
+
+/** Wizard step 3 reuses the Settings Sources and API keys cards (UI_SPEC §1). */
+function SourcesStep({ onNext }: { onNext: () => void }) {
+  return (
+    <div>
+      <h1>Sources</h1>
+      <p className="muted">Pick which sources identify your media. You can change this later in Settings.</p>
+      <Suspense fallback={<p className="muted">Loading sources…</p>}>
+        <SourcesCards />
+      </Suspense>
+      <p>
+        <button type="button" onClick={onNext}>
+          Next
+        </button>
+      </p>
+    </div>
+  );
+}
 
 function LaterStep({ step, onNext }: { step: number; onNext: () => void }) {
   const info = LATER[step];

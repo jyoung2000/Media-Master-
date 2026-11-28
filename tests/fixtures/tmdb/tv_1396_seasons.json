@@ -1,0 +1,158 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://developer.themoviedb.org/docs/append-to-response (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/tv/1396",
+    "params": {
+      "append_to_response": "season/0,season/1,season/2,season/3,season/4,season/5"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": 1396,
+    "name": "Breaking Bad",
+    "status": "Ended",
+    "seasons": [
+      {
+        "season_number": 0,
+        "episode_count": 1,
+        "name": "Specials"
+      },
+      {
+        "season_number": 1,
+        "episode_count": 2,
+        "name": "Season 1"
+      },
+      {
+        "season_number": 2,
+        "episode_count": 2,
+        "name": "Season 2"
+      },
+      {
+        "season_number": 3,
+        "episode_count": 2,
+        "name": "Season 3"
+      },
+      {
+        "season_number": 4,
+        "episode_count": 2,
+        "name": "Season 4"
+      },
+      {
+        "season_number": 5,
+        "episode_count": 2,
+        "name": "Season 5"
+      }
+    ],
+    "season/0": {
+      "season_number": 0,
+      "episodes": [
+        {
+          "episode_number": 1,
+          "season_number": 0,
+          "name": "Good Cop / Bad Cop",
+          "air_date": "2009-02-17",
+          "runtime": 47
+        }
+      ]
+    },
+    "season/1": {
+      "season_number": 1,
+      "episodes": [
+        {
+          "episode_number": 1,
+          "season_number": 1,
+          "name": "Pilot",
+          "air_date": "2008-01-20",
+          "runtime": 47
+        },
+        {
+          "episode_number": 2,
+          "season_number": 1,
+          "name": "Cat's in the Bag...",
+          "air_date": "2008-01-27",
+          "runtime": 47
+        }
+      ]
+    },
+    "season/2": {
+      "season_number": 2,
+      "episodes": [
+        {
+          "episode_number": 1,
+          "season_number": 2,
+          "name": "Seven Thirty-Seven",
+          "air_date": "2009-03-08",
+          "runtime": 47
+        },
+        {
+          "episode_number": 2,
+          "season_number": 2,
+          "name": "Grilled",
+          "air_date": "2009-03-15",
+          "runtime": 47
+        }
+      ]
+    },
+    "season/3": {
+      "season_number": 3,
+      "episodes": [
+        {
+          "episode_number": 1,
+          "season_number": 3,
+          "name": "No Más",
+          "air_date": "2010-03-21",
+          "runtime": 47
+        },
+        {
+          "episode_number": 2,
+          "season_number": 3,
+          "name": "Caballo sin Nombre",
+          "air_date": "2010-03-28",
+          "runtime": 47
+        }
+      ]
+    },
+    "season/4": {
+      "season_number": 4,
+      "episodes": [
+        {
+          "episode_number": 1,
+          "season_number": 4,
+          "name": "Box Cutter",
+          "air_date": "2011-07-17",
+          "runtime": 47
+        },
+        {
+          "episode_number": 2,
+          "season_number": 4,
+          "name": "Thirty-Eight Snub",
+          "air_date": "2011-07-24",
+          "runtime": 47
+        }
+      ]
+    },
+    "season/5": {
+      "season_number": 5,
+      "episodes": [
+        {
+          "episode_number": 1,
+          "season_number": 5,
+          "name": "Live Free or Die",
+          "air_date": "2012-07-15",
+          "runtime": 47
+        },
+        {
+          "episode_number": 2,
+          "season_number": 5,
+          "name": "Madrigal",
+          "air_date": "2012-07-22",
+          "runtime": 47
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://www.tvmaze.com/api#show-search (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/search/shows",
+    "params": {
+      "q": "Breaking Bad"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": [
+    {
+      "score": 0.91,
+      "show": {
+        "id": 169,
+        "url": "https://www.tvmaze.com/shows/169/breaking-bad",
+        "name": "Breaking Bad",
+        "type": "Scripted",
+        "language": "English",
+        "genres": [
+          "Drama",
+          "Crime",
+          "Thriller"
+        ],
+        "status": "Ended",
+        "runtime": 60,
+        "averageRuntime": 60,
+        "premiered": "2008-01-20",
+        "ended": "2013-09-29",
+        "officialSite": "http://www.amc.com/shows/breaking-bad",
+        "rating": {
+          "average": 9.2
+        },
+        "weight": 98,
+        "network": {
+          "id": 20,
+          "name": "AMC",
+          "country": {
+            "name": "United States",
+            "code": "US"
+          }
+        },
+        "externals": {
+          "tvrage": 18164,
+          "thetvdb": 81189,
+          "imdb": "tt0903747"
+        },
+        "updated": 1704794122,
+        "_links": {
+          "self": {
+            "href": "https://api.tvmaze.com/shows/169"
+          }
+        }
+      }
+    },
+    {
+      "score": 0.52,
+      "show": {
+        "id": 61015,
+        "url": "https://www.tvmaze.com/shows/169/breaking-bad",
+        "name": "Breaking Bad: Original Minisodes",
+        "type": "Scripted",
+        "language": "English",
+        "genres": [
+          "Drama",
+          "Crime",
+          "Thriller"
+        ],
+        "status": "Ended",
+        "runtime": 60,
+        "averageRuntime": 60,
+        "premiered": "2009-02-17",
+        "ended": "2013-09-29",
+        "officialSite": "http://www.amc.com/shows/breaking-bad",
+        "rating": {
+          "average": 9.2
+        },
+        "weight": 98,
+        "network": {
+          "id": 20,
+          "name": "AMC",
+          "country": {
+            "name": "United States",
+            "code": "US"
+          }
+        },
+        "externals": {
+          "tvrage": null,
+          "thetvdb": null,
+          "imdb": null
+        },
+        "updated": 1704794122,
+        "_links": {
+          "self": {
+            "href": "https://api.tvmaze.com/shows/169"
+          }
+        }
+      }
+    }
+  ]
+}

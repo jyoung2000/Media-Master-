@@ -1,0 +1,328 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://hummingbird-me.github.io/api-docs/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime/1/episodes",
+    "params": {
+      "page[limit]": "20",
+      "page[offset]": "0",
+      "sort": "number"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "id": "101",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Asteroid Blues",
+          "titles": {
+            "en_us": "Asteroid Blues"
+          },
+          "seasonNumber": 1,
+          "number": 1,
+          "relativeNumber": 1,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "102",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Stray Dog Strut",
+          "titles": {
+            "en_us": "Stray Dog Strut"
+          },
+          "seasonNumber": 1,
+          "number": 2,
+          "relativeNumber": 2,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "103",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Honky Tonk Women",
+          "titles": {
+            "en_us": "Honky Tonk Women"
+          },
+          "seasonNumber": 1,
+          "number": 3,
+          "relativeNumber": 3,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "104",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Gateway Shuffle",
+          "titles": {
+            "en_us": "Gateway Shuffle"
+          },
+          "seasonNumber": 1,
+          "number": 4,
+          "relativeNumber": 4,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "105",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Ballad of Fallen Angels",
+          "titles": {
+            "en_us": "Ballad of Fallen Angels"
+          },
+          "seasonNumber": 1,
+          "number": 5,
+          "relativeNumber": 5,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "106",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Sympathy for the Devil",
+          "titles": {
+            "en_us": "Sympathy for the Devil"
+          },
+          "seasonNumber": 1,
+          "number": 6,
+          "relativeNumber": 6,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "107",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Heavy Metal Queen",
+          "titles": {
+            "en_us": "Heavy Metal Queen"
+          },
+          "seasonNumber": 1,
+          "number": 7,
+          "relativeNumber": 7,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "108",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Waltz for Venus",
+          "titles": {
+            "en_us": "Waltz for Venus"
+          },
+          "seasonNumber": 1,
+          "number": 8,
+          "relativeNumber": 8,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "109",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Jamming with Edward",
+          "titles": {
+            "en_us": "Jamming with Edward"
+          },
+          "seasonNumber": 1,
+          "number": 9,
+          "relativeNumber": 9,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "110",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Ganymede Elegy",
+          "titles": {
+            "en_us": "Ganymede Elegy"
+          },
+          "seasonNumber": 1,
+          "number": 10,
+          "relativeNumber": 10,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "111",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Toys in the Attic",
+          "titles": {
+            "en_us": "Toys in the Attic"
+          },
+          "seasonNumber": 1,
+          "number": 11,
+          "relativeNumber": 11,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "112",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Jupiter Jazz (Part 1)",
+          "titles": {
+            "en_us": "Jupiter Jazz (Part 1)"
+          },
+          "seasonNumber": 1,
+          "number": 12,
+          "relativeNumber": 12,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "113",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Jupiter Jazz (Part 2)",
+          "titles": {
+            "en_us": "Jupiter Jazz (Part 2)"
+          },
+          "seasonNumber": 1,
+          "number": 13,
+          "relativeNumber": 13,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "114",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Bohemian Rhapsody",
+          "titles": {
+            "en_us": "Bohemian Rhapsody"
+          },
+          "seasonNumber": 1,
+          "number": 14,
+          "relativeNumber": 14,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "115",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "My Funny Valentine",
+          "titles": {
+            "en_us": "My Funny Valentine"
+          },
+          "seasonNumber": 1,
+          "number": 15,
+          "relativeNumber": 15,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "116",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Black Dog Serenade",
+          "titles": {
+            "en_us": "Black Dog Serenade"
+          },
+          "seasonNumber": 1,
+          "number": 16,
+          "relativeNumber": 16,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "117",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Mushroom Samba",
+          "titles": {
+            "en_us": "Mushroom Samba"
+          },
+          "seasonNumber": 1,
+          "number": 17,
+          "relativeNumber": 17,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "118",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Speak Like a Child",
+          "titles": {
+            "en_us": "Speak Like a Child"
+          },
+          "seasonNumber": 1,
+          "number": 18,
+          "relativeNumber": 18,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "119",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Wild Horses",
+          "titles": {
+            "en_us": "Wild Horses"
+          },
+          "seasonNumber": 1,
+          "number": 19,
+          "relativeNumber": 19,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "120",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Pierrot le Fou",
+          "titles": {
+            "en_us": "Pierrot le Fou"
+          },
+          "seasonNumber": 1,
+          "number": 20,
+          "relativeNumber": 20,
+          "airdate": null,
+          "length": 24
+        }
+      }
+    ],
+    "meta": {
+      "count": 26
+    },
+    "links": {
+      "first": "https://kitsu.app/api/edge/anime/1/episodes?page%5Blimit%5D=20&sort=number&page%5Boffset%5D=0",
+      "next": "https://kitsu.app/api/edge/anime/1/episodes?page%5Blimit%5D=20&sort=number&page%5Boffset%5D=20",
+      "last": "https://kitsu.app/api/edge/anime/1/episodes?page%5Blimit%5D=20&sort=number&page%5Boffset%5D=20"
+    }
+  }
+}

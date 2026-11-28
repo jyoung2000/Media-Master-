@@ -1,6 +1,9 @@
+import { lazy, Suspense } from "react";
 import { NavLink, Outlet, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, type PublicSettings } from "../lib/api";
+
+const SourcesCards = lazy(() => import("../components/SourcesCards"));
 
 export const SETTINGS_SECTIONS = [
   { slug: "folders", label: "Folders" },
@@ -32,6 +35,12 @@ export function SettingsSection() {
   const meta = SETTINGS_SECTIONS.find((s) => s.slug === section);
   if (!meta) return <p className="muted">Unknown section.</p>;
   if (meta.slug === "advanced") return <Advanced />;
+  if (meta.slug === "sources")
+    return (
+      <Suspense fallback={<p className="muted">Loading sources…</p>}>
+        <SourcesCards />
+      </Suspense>
+    );
   return (
     <div>
       <h2>{meta.label}</h2>

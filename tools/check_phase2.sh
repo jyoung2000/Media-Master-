@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Phase 2 check (SPEC §15): provider tests pass on recorded fixtures; budget tests pass.
+# Self-contained and rerunnable from a fresh clone on Linux. Everything runs offline:
+# pytest runs with HTTP(S)_PROXY pointed at a closed local port, so any request that
+# escaped the respx replay would fail. Prints one PASS/FAIL line per item and a final
+# SUMMARY line. Needs: uv (installs Python 3.12 if missing), Node 22 + npm.
+# The opt-in live smoke tests run only with MEDIAMASTER_LIVE=1 (network + TMDB_API_KEY).
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/mediamaster-check2.XXXXXX")"
+PY="$ROOT/.venv/bin/python"
+PASSES=0
+FAILS=0
+SKIPS=0
+
+pass() { printf 'PASS  %s\n' "$1"; PASSES=$((PASSES + 1)); }
+fail() { printf 'FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
+skip() { printf 'SKIP  %s\n' "$1"; SKIPS=$((SKIPS + 1)); }
+check() { if [ "$2" = "0" ]; then pass "$1"; else fail "$1"; fi; }
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT
+
+summary() {
+  printf 'SUMMARY: %d passed, %d failed, %d skipped\n' "$PASSES" "$FAILS" "$SKIPS"
+  [ "$FAILS" -eq 0 ]
+  exit $?
+}
+
+offline_pytest() {
+  # Unroutable proxy + no live flag: a real network call cannot succeed.
+  env -u MEDIAMASTER_LIVE -u TMDB_API_KEY -u MEDIAMASTER_TMDB_API_KEY \
+    HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+    http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY= no_proxy= \
+    "$PY" -m pytest -p no:cacheprovider "$@"
+}
+
+count() { grep -Eo '[0-9]+ (passed|failed|error)[^=]*' "$1" | tail -n1; }
+
+# ---- environment -------------------------------------------------------------
+uv sync --frozen >"$WORK/uv.log" 2>&1
+rc=$?
+check "python env (uv sync --frozen)" $rc
+if [ $rc -ne 0 ]; then tail -n 20 "$WORK/uv.log"; summary; fi
+
+# ---- 1. provider tests on recorded fixtures, per source ----------------------
+for src in tmdb tvmaze kitsu; do
+  nfix="$(find "tests/fixtures/$src" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
+  offline_pytest "tests/test_provider_$src.py" >"$WORK/prov_$src.log" 2>&1
+  rc=$?
+  [ "${nfix:-0}" -ge 3 ] || rc=1
+  grep -q '"_provenance": "synthetic, not live-verified' "tests/fixtures/$src/"*.json || rc=1
+  check "provider tests $src: $(count "$WORK/prov_$src.log") on $nfix recorded fixtures (synthetic, not live-verified)" $rc
+  [ $rc -ne 0 ] && grep -E '^(FAILED|ERROR)' "$WORK/prov_$src.log" | head -n 10
+done
+
+# ---- 2. budget tests, one line per SPEC §5.7 rule ----------------------------
+offline_pytest tests/test_budget.py --junitxml="$WORK/budget.xml" >"$WORK/budget.log" 2>&1
+"$PY" - "$WORK/budget.xml" >"$WORK/budget.lines" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+LABELS = {
+    "1": "rule 1 half-rate ceiling: rate never above it on the scale fixture, one search per series",
+    "2": "rule 2 one queue per source, concurrency cap, interactive lane first",
+    "3": "rule 3 quota headers: stop at a 10% reserve, resume at reset",
+    "4": "rule 4 429 / Retry-After: pause, halve, +10% per clean minute, parked not looped",
+    "5": "rule 5 limiter state persisted; a restart cannot burst",
+    "6": "rule 6 AniDB hard caps: 200 lookups per day, titles dump once per 24 h",
+    "7": "rule 7 cache first: TTLs, conditional requests, zero calls on a second scan",
+    "8": "rule 8 identical in-flight requests coalesce",
+    "9": "rule 9 fewest-calls endpoints: TMDB <= 4, TVmaze 2, Kitsu 51 for 1,000 episodes",
+    "x": "wrapper: only the scheduler touches the network, circuit breaker, key redaction, User-Agent",
+}
+groups = {k: [0, 0] for k in LABELS}
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    cases = list(root.iter("testcase"))
+except Exception:
+    cases = []
+for c in cases:
+    m = re.match(r"test_rule(\d+)_", c.get("name", ""))
+    g = m.group(1) if m else "x"
+    ok = not any(ch.tag in ("failure", "error") for ch in c)
+    groups.setdefault(g, [0, 0])[0 if ok else 1] += 1
+for k, label in LABELS.items():
+    p, f = groups[k]
+    status = "PASS" if p and not f else "FAIL"
+    print(f"{status}|{label} ({p} passed, {f} failed)")
+PY
+while IFS='|' read -r st label; do
+  if [ "$st" = "PASS" ]; then pass "budget $label"; else fail "budget $label"; fi
+done <"$WORK/budget.lines"
+[ -s "$WORK/budget.lines" ] || { fail "budget tests did not run"; tail -n 20 "$WORK/budget.log"; }
+grep -qE '^(FAILED|ERROR)' "$WORK/budget.log" && grep -E '^(FAILED|ERROR)' "$WORK/budget.log" | head -n 10
+
+# ---- 3. rest of the pytest suite ---------------------------------------------
+offline_pytest --ignore=tests/test_budget.py --ignore=tests/test_provider_tmdb.py \
+  --ignore=tests/test_provider_tvmaze.py --ignore=tests/test_provider_kitsu.py \
+  >"$WORK/pytest.log" 2>&1
+rc=$?
+check "rest of pytest suite (offline): $(count "$WORK/pytest.log")" $rc
+[ $rc -ne 0 ] && tail -n 30 "$WORK/pytest.log"
+
+# ---- 4. live smoke tests (opt-in) --------------------------------------------
+if [ "${MEDIAMASTER_LIVE:-}" = "1" ]; then
+  "$PY" -m pytest -p no:cacheprovider tests/test_live_sources.py -rs >"$WORK/live.log" 2>&1
+  rc=$?
+  check "live smoke tests: $(count "$WORK/live.log")" $rc
+  [ $rc -ne 0 ] && tail -n 30 "$WORK/live.log"
+else
+  skip "live smoke tests (set MEDIAMASTER_LIVE=1, and TMDB_API_KEY for TMDB)"
+fi
+
+# ---- 5. frontend build and first-load JS (SPEC §3.1) -------------------------
+(cd frontend && npm ci --no-audit --no-fund && npm run build) >"$WORK/npm.log" 2>&1
+rc=$?
+check "frontend build (npm ci, tsc, vite)" $rc
+if [ $rc -eq 0 ]; then
+  js_kb="$("$PY" - "$ROOT/frontend/dist" <<'PY'
+import gzip, pathlib, re, sys
+dist = pathlib.Path(sys.argv[1])
+html = (dist / "index.html").read_text()
+srcs = set(re.findall(r'<script[^>]+type="module"[^>]+src="([^"]+\.js)"', html))
+srcs |= set(re.findall(r'<link[^>]+rel="modulepreload"[^>]+href="([^"]+\.js)"', html))
+print(round(sum(len(gzip.compress((dist / s.lstrip("/")).read_bytes(), 9)) for s in srcs) / 1024, 1))
+PY
+)"
+  "$PY" -c "import sys; sys.exit(0 if float('${js_kb:-9999}') <= 300 else 1)"
+  check "first-load JS ${js_kb} KB gzipped (target <= 300 KB)" $?
+  chunk="$(ls frontend/dist/assets/SourcesCards-*.js 2>/dev/null | head -n1)"
+  rc=1
+  if [ -n "$chunk" ] && grep -q 'API keys' "$chunk" && grep -q 'Needs a key, add it below' "$chunk" \
+     && grep -q '/test' "$chunk"; then rc=0; fi
+  check "Sources and API keys cards built as a lazy chunk (${chunk##*/})" $rc
+else
+  tail -n 30 "$WORK/npm.log"
+fi
+
+summary

@@ -1,0 +1,23 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://www.tvmaze.com/api#show-main-information (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/shows/1",
+    "params": {}
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": 1,
+    "name": "Under the Dome",
+    "status": "Ended",
+    "premiered": "2013-06-24",
+    "externals": {
+      "tvrage": 25988,
+      "thetvdb": 264492,
+      "imdb": "tt1553656"
+    }
+  }
+}

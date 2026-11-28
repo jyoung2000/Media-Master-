@@ -112,3 +112,48 @@ class ParsedNameRow(Base):
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     season: Mapped[int | None] = mapped_column(Integer, nullable=True)
     data: Mapped[str] = mapped_column(Text, nullable=False)  # ParsedName as JSON
+
+
+# --- Phase 2: source scheduler state, response cache, credentials (SPEC §5.2, §5.6, §5.7) ---
+
+
+class ProviderCache(Base):
+    __tablename__ = "provider_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256 of method+url+params
+    source_id: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)  # redacted
+    status: Mapped[int] = mapped_column(Integer, nullable=False)  # 200 or 404
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    etag: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    last_modified: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fetched_at: Mapped[float] = mapped_column(Float, nullable=False, index=True)
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class SourceState(Base):
+    """Limiter state per source, persisted so a restart cannot burst (§5.7 rule 5)."""
+
+    __tablename__ = "source_state"
+
+    source_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    rate_factor: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    paused_until: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pause_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_429_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_raise_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    circuit_open_until: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cap_day: Mapped[str | None] = mapped_column(String(10), nullable=True)  # UTC date
+    cap_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    titles_dump_at: Mapped[float | None] = mapped_column(Float, nullable=True)  # AniDB, rule 6
+    last_request_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class SourceCredential(Base):
+    __tablename__ = "source_credential"
+
+    source_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    data: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet token of a JSON object
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

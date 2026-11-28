@@ -1,0 +1,118 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://hummingbird-me.github.io/api-docs/ (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/anime/1/episodes",
+    "params": {
+      "page[limit]": "20",
+      "page[offset]": "20",
+      "sort": "number"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "id": "121",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Boogie Woogie Feng Shui",
+          "titles": {
+            "en_us": "Boogie Woogie Feng Shui"
+          },
+          "seasonNumber": 1,
+          "number": 21,
+          "relativeNumber": 21,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "122",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Cowboy Funk",
+          "titles": {
+            "en_us": "Cowboy Funk"
+          },
+          "seasonNumber": 1,
+          "number": 22,
+          "relativeNumber": 22,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "123",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Brain Scratch",
+          "titles": {
+            "en_us": "Brain Scratch"
+          },
+          "seasonNumber": 1,
+          "number": 23,
+          "relativeNumber": 23,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "124",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "Hard Luck Woman",
+          "titles": {
+            "en_us": "Hard Luck Woman"
+          },
+          "seasonNumber": 1,
+          "number": 24,
+          "relativeNumber": 24,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "125",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "The Real Folk Blues (Part 1)",
+          "titles": {
+            "en_us": "The Real Folk Blues (Part 1)"
+          },
+          "seasonNumber": 1,
+          "number": 25,
+          "relativeNumber": 25,
+          "airdate": null,
+          "length": 24
+        }
+      },
+      {
+        "id": "126",
+        "type": "episodes",
+        "attributes": {
+          "canonicalTitle": "The Real Folk Blues (Part 2)",
+          "titles": {
+            "en_us": "The Real Folk Blues (Part 2)"
+          },
+          "seasonNumber": 1,
+          "number": 26,
+          "relativeNumber": 26,
+          "airdate": null,
+          "length": 24
+        }
+      }
+    ],
+    "meta": {
+      "count": 26
+    },
+    "links": {
+      "first": "https://kitsu.app/api/edge/anime/1/episodes?page%5Blimit%5D=20&sort=number&page%5Boffset%5D=0",
+      "prev": "https://kitsu.app/api/edge/anime/1/episodes?page%5Blimit%5D=20&sort=number&page%5Boffset%5D=0",
+      "last": "https://kitsu.app/api/edge/anime/1/episodes?page%5Blimit%5D=20&sort=number&page%5Boffset%5D=20"
+    }
+  }
+}

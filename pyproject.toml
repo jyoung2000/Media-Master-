@@ -11,6 +11,8 @@ dependencies = [
     "alembic>=1.14,<2",
     "argon2-cffi>=23.1,<26",
     "guessit>=3.8,<4",
+    "httpx>=0.28,<1",
+    "cryptography>=43,<47",
 ]
 
 [project.scripts]
@@ -21,6 +23,7 @@ dev = [
     "pytest>=8.3,<10",
     "httpx>=0.28,<1",
     "pyyaml>=6,<7",
+    "respx>=0.21,<1",
 ]
 
 [build-system]

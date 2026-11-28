@@ -50,4 +50,43 @@ export const keys = {
   me: ["me"] as const,
   summary: ["summary"] as const,
   settings: ["settings"] as const,
+  sources: ["sources"] as const,
 };
+
+// --- Phase 2: sources (SPEC §5.1, §10) ---
+
+export type SourceCategory = "movie" | "tv" | "anime";
+
+export interface SourceRow {
+  id: string;
+  name: string;
+  position: number;
+  enabled: boolean;
+  role: "primary" | "backup" | "off";
+  needs_key: boolean;
+  key_entered: boolean;
+  built: boolean;
+  note: string;
+}
+
+export interface KeyRow {
+  id: string;
+  label: string;
+  help: string;
+  secret: boolean;
+  entered: boolean;
+  from_environment: boolean;
+  extra: Record<string, string | number>;
+}
+
+export interface SourcesView {
+  categories: Record<SourceCategory, SourceRow[]>;
+  keys: KeyRow[];
+  credits: { id: string; name: string; text: string; url: string }[];
+}
+
+export interface TestResult {
+  ok: boolean;
+  result: string;
+  message: string;
+}

@@ -1,0 +1,159 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://www.tvmaze.com/api#show-main-information (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/shows/169",
+    "params": {
+      "embed": "episodes"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": 169,
+    "url": "https://www.tvmaze.com/shows/169/breaking-bad",
+    "name": "Breaking Bad",
+    "type": "Scripted",
+    "language": "English",
+    "genres": [
+      "Drama",
+      "Crime",
+      "Thriller"
+    ],
+    "status": "Ended",
+    "runtime": 60,
+    "averageRuntime": 60,
+    "premiered": "2008-01-20",
+    "ended": "2013-09-29",
+    "officialSite": "http://www.amc.com/shows/breaking-bad",
+    "rating": {
+      "average": 9.2
+    },
+    "weight": 98,
+    "network": {
+      "id": 20,
+      "name": "AMC",
+      "country": {
+        "name": "United States",
+        "code": "US"
+      }
+    },
+    "externals": {
+      "tvrage": 18164,
+      "thetvdb": 81189,
+      "imdb": "tt0903747"
+    },
+    "updated": 1704794122,
+    "_links": {
+      "self": {
+        "href": "https://api.tvmaze.com/shows/169"
+      }
+    },
+    "_embedded": {
+      "episodes": [
+        {
+          "id": 12192,
+          "name": "Pilot",
+          "season": 1,
+          "number": 1,
+          "type": "regular",
+          "airdate": "2008-01-20",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12193,
+          "name": "Cat's in the Bag...",
+          "season": 1,
+          "number": 2,
+          "type": "regular",
+          "airdate": "2008-01-27",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12194,
+          "name": "Seven Thirty-Seven",
+          "season": 2,
+          "number": 1,
+          "type": "regular",
+          "airdate": "2009-03-08",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12195,
+          "name": "Grilled",
+          "season": 2,
+          "number": 2,
+          "type": "regular",
+          "airdate": "2009-03-15",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12196,
+          "name": "No Más",
+          "season": 3,
+          "number": 1,
+          "type": "regular",
+          "airdate": "2010-03-21",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12197,
+          "name": "Caballo sin Nombre",
+          "season": 3,
+          "number": 2,
+          "type": "regular",
+          "airdate": "2010-03-28",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12198,
+          "name": "Box Cutter",
+          "season": 4,
+          "number": 1,
+          "type": "regular",
+          "airdate": "2011-07-17",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12199,
+          "name": "Thirty-Eight Snub",
+          "season": 4,
+          "number": 2,
+          "type": "regular",
+          "airdate": "2011-07-24",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12200,
+          "name": "Live Free or Die",
+          "season": 5,
+          "number": 1,
+          "type": "regular",
+          "airdate": "2012-07-15",
+          "airtime": "22:00",
+          "runtime": 60
+        },
+        {
+          "id": 12201,
+          "name": "Madrigal",
+          "season": 5,
+          "number": 2,
+          "type": "regular",
+          "airdate": "2012-07-22",
+          "airtime": "22:00",
+          "runtime": 60
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,600 @@
+"""The one request scheduler (SPEC §5.2 HTTP wrapper, §5.7 rules 1 – 9).
+
+Every source request passes through `Scheduler.get_json`. No other module may import
+httpx (a test enforces this). Per source it provides:
+
+- spacing at or below the mediamaster rate (rule 1) with a concurrency cap and two
+  lanes, interactive ahead of background (rule 2);
+- quota headers with a 10% reserve (rule 3);
+- `429` / `Retry-After`: pause, halve, then +10% per clean minute (rule 4);
+- persisted limiter state (rule 5) and daily caps (rule 6);
+- a SQLite response cache with TTLs and conditional requests (rule 7);
+- coalescing of identical in-flight requests (rule 8);
+- a circuit breaker, an identifying User-Agent and key redaction in logs.
+
+There are no polling loops: a queue's dispatcher task exists only while requests wait.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import email.utils
+import hashlib
+import heapq
+import itertools
+import json
+import logging
+import math
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from mediamaster import __version__
+from mediamaster.models import ProviderCache, SourceState
+from mediamaster.sources.base import (
+    BadKey,
+    DailyCapReached,
+    NotFound,
+    NotReachable,
+    SourcePaused,
+)
+from mediamaster.sources.catalogue import SOURCES, SourceDef
+from mediamaster.sources.secrets import redact
+
+log = logging.getLogger("mediamaster.sources")
+
+INTERACTIVE = 0
+BACKGROUND = 1
+
+DAY = 86400
+TTL_SEARCH = 7 * DAY
+TTL_ENDED = 90 * DAY
+TTL_AIRING = DAY
+TTL_NOT_FOUND = DAY
+
+FAILURES_TO_OPEN = 5  # circuit breaker: N consecutive failures ...
+CIRCUIT_SECONDS = 600  # ... make the source degraded for M seconds
+DEFAULT_RETRY_AFTER = 60.0
+MIN_FACTOR = 1 / 64
+RESERVE = 0.10
+CACHE_CAP_BYTES = 200 * 1024 * 1024
+PRUNE_EVERY = 200
+
+_SECRET_PARAMS = {"api_key", "apikey", "key", "token"}
+
+USER_AGENT = f"mediamaster/{__version__} (self-hosted media organizer)"
+
+
+class Clock:
+    """Wall clock. Tests substitute a virtual clock so budget tests run instantly."""
+
+    def now(self) -> float:
+        return time.time()
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(max(0.0, seconds))
+
+
+def _utc_day(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
+
+
+def cache_key(source: str, url: str, params: dict | None) -> str:
+    # Credentials are left out of the key, so the cache never depends on (or stores) them.
+    safe = {k: v for k, v in (params or {}).items() if k not in _SECRET_PARAMS}
+    q = urlencode(sorted(safe.items()), doseq=True)
+    return hashlib.sha256(f"{source} GET {url}?{q}".encode()).hexdigest()
+
+
+@dataclass
+class CacheEntry:
+    status: int
+    body: str | None
+    etag: str | None
+    last_modified: str | None
+    expires_at: float
+
+
+class Store:
+    """Synchronous persistence; the scheduler calls it through `asyncio.to_thread`."""
+
+    def __init__(self, session_factory: Callable[[], Session]) -> None:
+        self._sf = session_factory
+        self._puts = 0
+
+    def load_state(self, source: str) -> dict:
+        with self._sf() as db:
+            row = db.get(SourceState, source)
+            if row is None:
+                return {}
+            return {c.name: getattr(row, c.name) for c in SourceState.__table__.columns}
+
+    def save_state(self, source: str, fields: dict) -> None:
+        with self._sf() as db:
+            row = db.get(SourceState, source)
+            if row is None:
+                row = SourceState(source_id=source, rate_factor=1.0, consecutive_failures=0,
+                                  cap_count=0)
+                db.add(row)
+            for k, v in fields.items():
+                setattr(row, k, v)
+            db.commit()
+
+    def cache_get(self, key: str) -> CacheEntry | None:
+        with self._sf() as db:
+            row = db.get(ProviderCache, key)
+            if row is None:
+                return None
+            return CacheEntry(row.status, row.body, row.etag, row.last_modified, row.expires_at)
+
+    def cache_put(self, key: str, source: str, url: str, status: int, body: str | None,
+                  etag: str | None, last_modified: str | None, now: float, ttl: float) -> None:
+        with self._sf() as db:
+            row = db.get(ProviderCache, key)
+            if row is None:
+                row = ProviderCache(key=key)
+                db.add(row)
+            row.source_id, row.url, row.status, row.body = source, url, status, body
+            row.etag, row.last_modified = etag, last_modified
+            row.fetched_at, row.expires_at = now, now + ttl
+            row.size = len(body or "") + len(url)
+            db.commit()
+        self._puts += 1
+        if self._puts % PRUNE_EVERY == 0:
+            self.prune(CACHE_CAP_BYTES)
+
+    def cache_touch(self, key: str, now: float, ttl: float) -> None:
+        with self._sf() as db:
+            row = db.get(ProviderCache, key)
+            if row is not None:
+                row.fetched_at, row.expires_at = now, now + ttl
+                db.commit()
+
+    def prune(self, cap_bytes: int) -> int:
+        """Retention (SPEC §3.1): evict the oldest cache rows above the cap. Rows only."""
+        removed = 0
+        with self._sf() as db:
+            total = db.scalar(select(func.coalesce(func.sum(ProviderCache.size), 0))) or 0
+            while total > cap_bytes:
+                rows = db.execute(
+                    select(ProviderCache.key, ProviderCache.size)
+                    .order_by(ProviderCache.fetched_at).limit(500)
+                ).all()
+                if not rows:
+                    break
+                keys = []
+                for k, size in rows:
+                    keys.append(k)
+                    total -= size
+                    if total <= cap_bytes:
+                        break
+                db.execute(delete(ProviderCache).where(ProviderCache.key.in_(keys)))
+                removed += len(keys)
+            db.commit()
+        return removed
+
+
+class SourceQueue:
+    def __init__(self, sched: Scheduler, sdef: SourceDef, state: dict) -> None:
+        self.s = sched
+        self.sdef = sdef
+        now = sched.clock.now()
+        self.factor: float = state.get("rate_factor") or 1.0
+        self.paused_until: float | None = state.get("paused_until")
+        self.pause_reason: str | None = state.get("pause_reason")
+        self.last_raise_at: float | None = state.get("last_raise_at")
+        self.failures: int = state.get("consecutive_failures") or 0
+        self.circuit_until: float | None = state.get("circuit_open_until")
+        self.cap_day: str | None = state.get("cap_day")
+        self.cap_count: int = state.get("cap_count") or 0
+        self.titles_dump_at: float | None = state.get("titles_dump_at")
+        last = state.get("last_request_at")
+        self._last_saved_request = last
+        # Restart safety (rule 5): if requests happened within the longest window before
+        # the restart, wait out that window before the first new request.
+        longest = max((p for _, p in sdef.limits), default=0.0)
+        self.next_allowed = now
+        if last is not None and now - last < longest + 1:
+            self.next_allowed = last + longest + 1
+        self._sem = asyncio.Semaphore(max(1, sdef.concurrency))
+        self._waiters: list[tuple[int, int, asyncio.Future]] = []
+        self._seq = itertools.count()
+        self._dispatcher: asyncio.Task | None = None
+        # Statistics for Settings → Sources (visibility, §5.7).
+        self.starts: deque[float] = deque(maxlen=2000)
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+    # --- rate --------------------------------------------------------------------------
+
+    def current_factor(self, now: float) -> float:
+        """Rule 4 recovery: +10% per clean minute after a pause, up to the ceiling."""
+        if self.factor < 1.0 and self.last_raise_at is not None and now >= self.last_raise_at:
+            minutes = int((now - self.last_raise_at) // 60)
+            if minutes > 0:
+                self.factor = min(1.0, self.factor * (1.1 ** minutes))
+                self.last_raise_at += minutes * 60
+                self.s._persist(self.sdef.id, rate_factor=self.factor,
+                                last_raise_at=self.last_raise_at)
+        return self.factor
+
+    def spacing(self, now: float) -> float:
+        return self.sdef.spacing / self.current_factor(now)
+
+    # --- admission ---------------------------------------------------------------------
+
+    def _check_open(self, now: float, wait_if_paused: bool) -> None:
+        sid = self.sdef.id
+        if self.circuit_until and self.circuit_until > now:
+            raise NotReachable(sid, f"{self.sdef.name} failed several times in a row; "
+                                    f"mediamaster is leaving it alone until "
+                                    f"{_hhmm(self.circuit_until)}.")
+        if self.paused_until and self.paused_until > now and not wait_if_paused:
+            raise SourcePaused(sid, f"{self.sdef.name} asked mediamaster to slow down; "
+                                    f"paused until {_hhmm(self.paused_until)}.",
+                               self.paused_until)
+        if self.sdef.daily_cap is not None:
+            if self.cap_day == _utc_day(now) and self.cap_count >= self.sdef.daily_cap:
+                raise DailyCapReached(sid, f"{self.sdef.name} daily limit of "
+                                           f"{self.sdef.daily_cap} lookups is used up; "
+                                           "it resets at midnight UTC.")
+
+    async def acquire(self, lane: int, wait_if_paused: bool) -> None:
+        self._check_open(self.s.clock.now(), wait_if_paused)
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        heapq.heappush(self._waiters, (lane, next(self._seq), fut))
+        if self._dispatcher is None or self._dispatcher.done():
+            self._dispatcher = asyncio.create_task(self._dispatch())
+        await fut
+
+    def release(self) -> None:
+        self._sem.release()
+
+    async def _dispatch(self) -> None:
+        clock = self.s.clock
+        while self._waiters:
+            now = clock.now()
+            gate = max(self.next_allowed, self.paused_until or 0.0)
+            if gate > now:
+                await clock.sleep(gate - now)
+                continue
+            await self._sem.acquire()
+            now = clock.now()
+            if max(self.next_allowed, self.paused_until or 0.0) > now:
+                self._sem.release()
+                continue
+            fut = None
+            while self._waiters:
+                _, _, f = heapq.heappop(self._waiters)
+                if not f.done():
+                    fut = f
+                    break
+            if fut is None:
+                self._sem.release()
+                break
+            try:
+                self._check_open(now, wait_if_paused=True)
+            except Exception as exc:  # circuit opened or cap reached while waiting
+                self._sem.release()
+                fut.set_exception(exc)
+                continue
+            # The tiny margin keeps float rounding from ever fitting one extra request.
+            self.next_allowed = now + self.spacing(now) + 1e-6
+            self._grant(now)
+            fut.set_result(now)
+
+    def _grant(self, now: float) -> None:
+        self.starts.append(now)
+        fields: dict[str, Any] = {}
+        if self.sdef.daily_cap is not None:
+            day = _utc_day(now)
+            if self.cap_day != day:
+                self.cap_day, self.cap_count = day, 0
+            self.cap_count += 1
+            fields.update(cap_day=self.cap_day, cap_count=self.cap_count)
+        if (self._last_saved_request is None or now - self._last_saved_request >= 1.0
+                or fields):
+            self._last_saved_request = now
+            fields["last_request_at"] = now
+        if fields:
+            self.s._persist(self.sdef.id, **fields)
+
+    # --- outcomes ----------------------------------------------------------------------
+
+    def pause(self, until: float, reason: str, halve: bool) -> None:
+        now = self.s.clock.now()
+        self.paused_until = max(until, self.paused_until or 0.0)
+        self.pause_reason = reason
+        fields: dict[str, Any] = {"paused_until": self.paused_until, "pause_reason": reason}
+        if halve:
+            self.factor = max(MIN_FACTOR, self.current_factor(now) / 2)
+            self.last_raise_at = self.paused_until
+            fields.update(rate_factor=self.factor, last_raise_at=self.last_raise_at,
+                          last_429_at=now)
+        self.s._persist(self.sdef.id, **fields)
+        log.warning("%s paused until %s (%s); rate now %.0f%% of ceiling",
+                    self.sdef.id, _hhmm(self.paused_until), reason, self.factor * 100)
+
+    def success(self) -> None:
+        if self.failures:
+            self.failures = 0
+            self.s._persist(self.sdef.id, consecutive_failures=0)
+
+    def failure(self) -> None:
+        self.failures += 1
+        fields: dict[str, Any] = {"consecutive_failures": self.failures}
+        if self.failures >= FAILURES_TO_OPEN:
+            self.circuit_until = self.s.clock.now() + CIRCUIT_SECONDS
+            self.failures = 0
+            fields.update(circuit_open_until=self.circuit_until, consecutive_failures=0)
+            log.warning("%s degraded until %s after repeated failures",
+                        self.sdef.id, _hhmm(self.circuit_until))
+        self.s._persist(self.sdef.id, **fields)
+
+    def observe_headers(self, headers: httpx.Headers) -> None:
+        """Rule 3: stop while a 10% reserve remains and resume at the reset time."""
+        rem = headers.get("x-ratelimit-remaining") or headers.get("ratelimit-remaining")
+        lim = headers.get("x-ratelimit-limit") or headers.get("ratelimit-limit")
+        if rem is None or lim is None:
+            return
+        try:
+            remaining, limit = int(float(rem)), int(float(lim))
+        except ValueError:
+            return
+        if limit <= 0 or remaining > math.ceil(limit * RESERVE):
+            return
+        reset = headers.get("x-ratelimit-reset") or headers.get("ratelimit-reset")
+        now = self.s.clock.now()
+        until = now + 60.0
+        if reset:
+            try:
+                r = float(reset)
+                until = r if r > 1e9 else now + r
+            except ValueError:
+                pass
+        self.pause(until, "quota reserve reached", halve=False)
+
+    def stats(self, now: float) -> dict:
+        window = max((p for _, p in self.sdef.limits), default=60.0)
+        recent = sum(1 for t in self.starts if t > now - window)
+        n, _ = min(self.sdef.limits, key=lambda w: w[0] / w[1]) if self.sdef.limits else (0, 1)
+        looked = self.cache_hits + self.cache_misses
+        factor = self.current_factor(now)
+        return {
+            "rate": self.sdef.rate_text(factor) if self.sdef.limits else "no network",
+            "ceiling": self.sdef.rate_text(1.0) if self.sdef.limits else "no network",
+            "rate_percent": round(factor * 100),
+            "calls_in_window": recent,
+            "window_seconds": window,
+            "window_ceiling": n,
+            "cache_hit_rate": round(self.cache_hits / looked, 3) if looked else None,
+            "daily_cap": self.sdef.daily_cap,
+            "daily_used": self.cap_count if self.cap_day == _utc_day(now) else 0,
+            "paused_until": self.paused_until if (self.paused_until or 0) > now else None,
+            "pause_reason": self.pause_reason if (self.paused_until or 0) > now else None,
+            "degraded_until": self.circuit_until if (self.circuit_until or 0) > now else None,
+        }
+
+
+def _hhmm(ts: float) -> str:
+    return datetime.fromtimestamp(ts).strftime("%H:%M")
+
+
+def _retry_after(value: str | None, now: float) -> float:
+    if not value:
+        return now + DEFAULT_RETRY_AFTER
+    try:
+        return now + max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        return email.utils.parsedate_to_datetime(value).timestamp()
+    except (TypeError, ValueError):
+        return now + DEFAULT_RETRY_AFTER
+
+
+TTL = int | float | Callable[[Any], float]
+
+
+class Scheduler:
+    def __init__(self, session_factory: Callable[[], Session], *, clock: Clock | None = None,
+                 transport: httpx.AsyncBaseTransport | None = None,
+                 sources: dict[str, SourceDef] | None = None) -> None:
+        self.clock = clock or Clock()
+        self.store = Store(session_factory)
+        self.sources = sources or SOURCES
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._queues: dict[str, SourceQueue] = {}
+        self._inflight: dict[str, asyncio.Future] = {}
+        self._writes: set[asyncio.Task] = set()
+        self._writers: dict[str, asyncio.Task] = {}
+        self._pending: dict[str, dict] = {}
+
+    # --- lifecycle ---------------------------------------------------------------------
+
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                transport=self._transport,
+                timeout=httpx.Timeout(20.0, connect=10.0),
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                follow_redirects=True,
+            )
+        return self._client
+
+    async def close(self) -> None:
+        await self.flush()
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def queue(self, source: str) -> SourceQueue:
+        q = self._queues.get(source)
+        if q is None:
+            state = await asyncio.to_thread(self.store.load_state, source)
+            q = self._queues.get(source)  # another task may have created it meanwhile
+            if q is None:
+                q = SourceQueue(self, self.sources[source], state)
+                self._queues[source] = q
+        return q
+
+    def _persist(self, source: str, **fields: Any) -> None:
+        """Queue a limiter-state write. Writes per source are merged and applied in order
+        by one short-lived writer task, so the caller never blocks on the database."""
+        self._pending.setdefault(source, {}).update(fields)
+        if source not in self._writers:
+            task = asyncio.get_running_loop().create_task(self._write_loop(source))
+            self._writers[source] = task
+            self._writes.add(task)
+            task.add_done_callback(self._writes.discard)
+
+    async def _write_loop(self, source: str) -> None:
+        try:
+            while self._pending.get(source):
+                fields = self._pending.pop(source)
+                try:
+                    await asyncio.to_thread(self.store.save_state, source, fields)
+                except Exception:  # noqa: BLE001 - state is re-written on the next change
+                    log.exception("could not save limiter state for %s", source)
+        finally:
+            self._writers.pop(source, None)
+
+    async def flush(self) -> None:
+        while self._writes:
+            await asyncio.gather(*list(self._writes), return_exceptions=True)
+
+    # --- requests ----------------------------------------------------------------------
+
+    async def get_json(self, source: str, url: str, *, params: dict | None = None,
+                       headers: dict | None = None, ttl: TTL = TTL_SEARCH,
+                       lane: int = BACKGROUND, wait_if_paused: bool = True,
+                       use_cache: bool = True, not_found_ttl: float = TTL_NOT_FOUND) -> Any:
+        q = await self.queue(source)
+        key = cache_key(source, url, params)
+        entry: CacheEntry | None = None
+        if use_cache:
+            entry = await asyncio.to_thread(self.store.cache_get, key)
+            if entry is not None and entry.expires_at > self.clock.now():
+                q.cache_hits += 1
+                return self._decode(source, entry.status, entry.body)
+            q.cache_misses += 1
+        shared = self._inflight.get(key)
+        if shared is not None:
+            status, body = await asyncio.shield(shared)
+            return self._decode(source, status, body)
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        fut.add_done_callback(lambda f: f.cancelled() or f.exception())
+        self._inflight[key] = fut
+        try:
+            status, body = await self._fetch(q, key, url, params, headers, ttl, lane,
+                                             wait_if_paused, entry, not_found_ttl)
+            fut.set_result((status, body))
+        except BaseException as exc:
+            fut.set_exception(exc)
+            raise
+        finally:
+            self._inflight.pop(key, None)
+        return self._decode(source, status, body)
+
+    def _decode(self, source: str, status: int, body: str | None) -> Any:
+        if status == 404:
+            raise NotFound(source, f"{self.sources[source].name} has no entry for this.")
+        return json.loads(body) if body else None
+
+    async def _fetch(self, q: SourceQueue, key: str, url: str, params: dict | None,
+                     headers: dict | None, ttl: TTL, lane: int, wait_if_paused: bool,
+                     entry: CacheEntry | None, not_found_ttl: float) -> tuple[int, str | None]:
+        sid, name = q.sdef.id, q.sdef.name
+        hdrs = dict(headers or {})
+        if entry is not None and entry.status == 200:
+            if entry.etag:
+                hdrs["If-None-Match"] = entry.etag
+            if entry.last_modified:
+                hdrs["If-Modified-Since"] = entry.last_modified
+        await q.acquire(lane, wait_if_paused)
+        try:
+            resp = await self._http().get(url, params=params, headers=hdrs)
+        except httpx.HTTPError as exc:
+            q.failure()
+            log.info("%s request failed: %s", sid, redact(f"{type(exc).__name__} {url}"))
+            raise NotReachable(sid, f"{name} is not reachable from this server right now.") \
+                from None
+        finally:
+            q.release()
+        now = self.clock.now()
+        q.observe_headers(resp.headers)
+        safe_url = redact(str(resp.request.url))
+        code = resp.status_code
+        if code == 429:
+            until = _retry_after(resp.headers.get("retry-after"), now)
+            q.pause(until, "the source answered 429 Too Many Requests", halve=True)
+            raise SourcePaused(sid, f"{name} asked mediamaster to slow down; paused until "
+                                    f"{_hhmm(until)}.", until)
+        if code in (401, 403):
+            q.success()
+            raise BadKey(sid, f"{name} did not accept the key.")
+        if code == 304 and entry is not None:
+            q.success()
+            await asyncio.to_thread(self.store.cache_touch, key, now,
+                                    self._ttl(ttl, entry.body))
+            return entry.status, entry.body
+        if code == 404:
+            q.success()
+            await asyncio.to_thread(self.store.cache_put, key, sid, safe_url, 404, None,
+                                    None, None, now, not_found_ttl)
+            return 404, None
+        if code >= 500:
+            q.failure()
+            raise NotReachable(sid, f"{name} is having trouble (it answered {code}).")
+        if code != 200:
+            q.failure()
+            raise NotReachable(sid, f"{name} gave an unexpected answer ({code}).")
+        q.success()
+        body = resp.text
+        try:
+            json.loads(body)
+        except ValueError:
+            raise NotReachable(sid, f"{name} sent something that is not valid data.") from None
+        await asyncio.to_thread(
+            self.store.cache_put, key, sid, safe_url, 200, body,
+            resp.headers.get("etag"), resp.headers.get("last-modified"), now,
+            self._ttl(ttl, body))
+        return 200, body
+
+    @staticmethod
+    def _ttl(ttl: TTL, body: str | None) -> float:
+        if callable(ttl):
+            try:
+                return float(ttl(json.loads(body) if body else None))
+            except Exception:  # noqa: BLE001 - fall back to the shortest TTL
+                return TTL_AIRING
+        return float(ttl)
+
+    # --- hard caps for strict sources (rule 6) -----------------------------------------
+
+    async def claim_titles_dump(self, source: str = "anidb") -> None:
+        """Record one AniDB anime-titles download; refuse a second within 24 hours."""
+        q = await self.queue(source)
+        now = self.clock.now()
+        if q.titles_dump_at is not None and now - q.titles_dump_at < DAY:
+            raise DailyCapReached(source, "The AniDB title list was already downloaded in "
+                                          "the last 24 hours; mediamaster uses that copy.")
+        q.titles_dump_at = now
+        await asyncio.to_thread(self.store.save_state, source, {"titles_dump_at": now})
+
+    async def budget(self) -> list[dict]:
+        now = self.clock.now()
+        out = []
+        for sid, sdef in self.sources.items():
+            q = await self.queue(sid)
+            out.append({"id": sid, "name": sdef.name, **q.stats(now)})
+        return out

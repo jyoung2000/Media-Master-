@@ -1,0 +1,38 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://developer.themoviedb.org/reference/search-tv (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/search/tv",
+    "params": {
+      "query": "Breaking Bad",
+      "include_adult": "false"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "page": 1,
+    "total_pages": 1,
+    "total_results": 1,
+    "results": [
+      {
+        "id": 1396,
+        "name": "Breaking Bad",
+        "original_name": "Breaking Bad",
+        "first_air_date": "2008-01-20",
+        "origin_country": [
+          "US"
+        ],
+        "original_language": "en",
+        "popularity": 300.5,
+        "vote_average": 8.9,
+        "genre_ids": [
+          18,
+          80
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://developer.themoviedb.org/docs/errors (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/tv/999999999",
+    "params": {
+      "append_to_response": "external_ids,alternative_titles"
+    }
+  },
+  "status": 404,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "success": false,
+    "status_code": 34,
+    "status_message": "The resource you requested could not be found."
+  }
+}

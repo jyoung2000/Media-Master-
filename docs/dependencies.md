@@ -13,6 +13,8 @@ One line of justification per runtime dependency (SPEC §3.1). Dev-only tools ar
 | alembic | Schema migrations (SPEC §3). |
 | argon2-cffi | argon2id password hashing for the admin account (SPEC §3). |
 | guessit | Release-name parser chosen in SPEC §3 / §4.2; pulls in rebulk, babelfish and python-dateutil (pure Python). Imported lazily so idle RAM does not pay for it. |
+| httpx | Async HTTP client for metadata sources (SPEC §3 "httpx async, one shared wrapper"); used only inside the source scheduler. |
+| cryptography | Fernet (AES-128-CBC + HMAC) to encrypt source credentials at rest with a key file in `/config` (SPEC §5.6); the stdlib has no authenticated cipher. |
 
 ## Frontend (shipped JavaScript)
 
@@ -30,4 +32,4 @@ One line of justification per runtime dependency (SPEC §3.1). Dev-only tools ar
 
 ## Dev only (not in the image)
 
-pytest, httpx (test client), pyyaml (golden test tables), vite, @vitejs/plugin-react, typescript, @types/react, @types/react-dom, hatchling (build backend).
+pytest, respx (replays recorded source responses), pyyaml (golden test tables), vite, @vitejs/plugin-react, typescript, @types/react, @types/react-dom, hatchling (build backend).

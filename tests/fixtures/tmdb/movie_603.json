@@ -1,0 +1,43 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://developer.themoviedb.org/reference/movie-details (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/movie/603",
+    "params": {
+      "append_to_response": "external_ids,alternative_titles"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": 603,
+    "imdb_id": "tt0133093",
+    "title": "The Matrix",
+    "original_title": "The Matrix",
+    "release_date": "1999-03-31",
+    "runtime": 136,
+    "status": "Released",
+    "original_language": "en",
+    "external_ids": {
+      "imdb_id": "tt0133093",
+      "wikidata_id": "Q83495",
+      "facebook_id": null
+    },
+    "alternative_titles": {
+      "titles": [
+        {
+          "iso_3166_1": "FR",
+          "title": "Matrix",
+          "type": ""
+        },
+        {
+          "iso_3166_1": "DE",
+          "title": "Matrix",
+          "type": ""
+        }
+      ]
+    }
+  }
+}

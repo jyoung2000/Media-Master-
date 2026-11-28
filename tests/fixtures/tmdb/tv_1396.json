@@ -1,0 +1,73 @@
+{
+  "_provenance": "synthetic, not live-verified: written by hand on 2026-11-28 from the documented response shape at https://developer.themoviedb.org/reference/tv-series-details (read through search results; the host is not reachable from the build workspace). Lists are trimmed.",
+  "request": {
+    "method": "GET",
+    "path": "/tv/1396",
+    "params": {
+      "append_to_response": "external_ids,alternative_titles"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": 1396,
+    "name": "Breaking Bad",
+    "original_name": "Breaking Bad",
+    "first_air_date": "2008-01-20",
+    "last_air_date": "2013-09-29",
+    "status": "Ended",
+    "number_of_seasons": 5,
+    "number_of_episodes": 62,
+    "episode_run_time": [
+      47
+    ],
+    "seasons": [
+      {
+        "season_number": 0,
+        "episode_count": 1,
+        "name": "Specials"
+      },
+      {
+        "season_number": 1,
+        "episode_count": 2,
+        "name": "Season 1"
+      },
+      {
+        "season_number": 2,
+        "episode_count": 2,
+        "name": "Season 2"
+      },
+      {
+        "season_number": 3,
+        "episode_count": 2,
+        "name": "Season 3"
+      },
+      {
+        "season_number": 4,
+        "episode_count": 2,
+        "name": "Season 4"
+      },
+      {
+        "season_number": 5,
+        "episode_count": 2,
+        "name": "Season 5"
+      }
+    ],
+    "external_ids": {
+      "imdb_id": "tt0903747",
+      "tvdb_id": 81189,
+      "wikidata_id": "Q1079"
+    },
+    "alternative_titles": {
+      "results": [
+        {
+          "iso_3166_1": "MX",
+          "title": "Breaking Bad: Reacciones químicas",
+          "type": ""
+        }
+      ]
+    }
+  }
+}
