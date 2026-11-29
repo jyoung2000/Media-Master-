@@ -24,7 +24,7 @@ from typing import Any
 from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session, attributes
 
-from mediamaster.models import JournalOp, LibraryRoot, MediaFile, SizeTotal, WatchRule
+from mediamaster.models import JournalOp, LibraryRoot, MediaFile, SizeTotal, WatchRule, iso_utc
 
 FOLDER, LIBRARY, QUARANTINE, ALL = "folder", "library", "quarantine", "all"
 _INFO = "_size_changes"
@@ -210,12 +210,9 @@ def snapshot(db: Session) -> list[dict[str, Any]]:
 
 
 def row_dict(row: SizeTotal) -> dict[str, Any]:
-    checked = row.checked_at
-    if checked is not None and checked.tzinfo is None:
-        checked = checked.replace(tzinfo=UTC)
     return {"scope": row.scope, "key": row.key, "files": row.files, "bytes": row.bytes,
             "other_files": row.other_files, "other_bytes": row.other_bytes,
-            "checked_at": checked.isoformat(timespec="seconds") if checked else None}
+            "checked_at": iso_utc(row.checked_at)}
 
 
 # --- the hook: journal rows that become done --------------------------------------------------

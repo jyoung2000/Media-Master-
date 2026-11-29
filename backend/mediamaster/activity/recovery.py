@@ -3,8 +3,9 @@ in this order, and nothing else runs before the fourth ends:
 
 1. end_orphan_encoders(): an ffmpeg recorded in a job's params that still runs is killed and waited
    for, so that no encoder outlives the app and recover() never runs beside it;
-2. history.recover_interrupted();
-3. compress.service.recover();
+2. compress.service.recover();
+3. history.recover_interrupted() (the plan had these two the other way round; see session-notes
+   Deviations: Phase 9's test of an unclear swap at start-up needs the compress recovery first);
 4. recover_on_boot(): sets the states of unfinished jobs and rebuilds the path claims.
 """
 
@@ -123,7 +124,7 @@ def startup(steps: dict[str, Callable[[], Any]] | None = None) -> list[str]:
             "compress.service.recover": lambda: compress_service_recover(compress_service),
             "activity.recover_on_boot": recover_on_boot,
         }
-    order = ["end_orphan_encoders", "history.recover_interrupted", "compress.service.recover",
+    order = ["end_orphan_encoders", "compress.service.recover", "history.recover_interrupted",
              "activity.recover_on_boot"]
     ran: list[str] = []
     for name in order:

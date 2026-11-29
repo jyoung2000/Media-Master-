@@ -28,7 +28,7 @@ from sqlalchemy import delete, select, update
 from mediamaster.activity import kinds as K
 from mediamaster.db import new_session
 from mediamaster.events import bus
-from mediamaster.models import Job, JobItem
+from mediamaster.models import Job, JobItem, iso_utc
 
 log = logging.getLogger(__name__)
 
@@ -219,8 +219,8 @@ class JobRunner:
             "stop_asks": bool(spec and spec.stop_asks and ctl is not None and ctl.discarding),
             "reason": job.reason, "queue_pos": job.queue_pos, "change_batch": job.change_batch,
             "result": json.loads(job.result) if job.result else None, "seq": job.seq or 0,
-            "created_at": _iso(job.created_at), "started_at": _iso(job.started_at),
-            "finished_at": _iso(job.finished_at),
+            "created_at": iso_utc(job.created_at), "started_at": iso_utc(job.started_at),
+            "finished_at": iso_utc(job.finished_at),
         }
 
     @staticmethod
@@ -717,7 +717,7 @@ class JobRunner:
             cutoff = _now() - timedelta(days=FINISHED_KEEP_DAYS)
             jobs = db.scalars(select(Job).order_by(Job.id)).all()
             rows = [self._job_dict(db, j) for j in jobs if j.status in UNFINISHED or
-                    (j.status in TERMINAL and (j.finished_at is None or _aware(j.finished_at) >= cutoff))]
+                    (j.status in TERMINAL and (j.finished_at is None or _as_utc(j.finished_at) >= cutoff))]
             sizes_rows = sizes.snapshot(db)
         current = next((j for j in rows if j["status"] in ACTIVE), None) or \
             next((j for j in rows if j["status"] == "paused"), None)
@@ -728,13 +728,7 @@ class JobRunner:
                 "running": running, "finished_recent": finished, "sizes": {"rows": sizes_rows}}
 
 
-def _iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return _aware(value).isoformat(timespec="seconds")
-
-
-def _aware(value: datetime) -> datetime:
+def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 

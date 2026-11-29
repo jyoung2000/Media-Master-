@@ -150,7 +150,9 @@ def test_event_stream_heartbeat_and_publish():
         assert (await anext(gen)).startswith("event: heartbeat\n")
         assert bus.subscriber_count == 1
         bus.publish("summary", {"total": 1})
-        assert await anext(gen) == 'event: summary\ndata: {"total":1}\n\n'
+        # Phase 10: every event also carries seq and epoch (plan §3.7)
+        frame = await anext(gen)
+        assert frame.startswith('event: summary\ndata: {"total":1,"seq":') and frame.endswith("}\n\n"), frame
         assert (await anext(gen)).startswith("event: heartbeat\n")  # after the timeout
         await gen.aclose()
         assert bus.subscriber_count == 0

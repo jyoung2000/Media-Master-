@@ -101,10 +101,11 @@ def test_start_up_order():
     stubs = {name: (lambda n=name: order.append(n)) for name in (
         "end_orphan_encoders", "history.recover_interrupted", "compress.service.recover",
         "activity.recover_on_boot")}
-    assert recovery.startup(stubs) == ["end_orphan_encoders", "history.recover_interrupted",
-                                       "compress.service.recover", "activity.recover_on_boot"]
-    assert order == ["end_orphan_encoders", "history.recover_interrupted", "compress.service.recover",
-                     "activity.recover_on_boot"]
+    # Phase 9's order for the two recovery steps (see recovery.py and session-notes Deviations)
+    expected = ["end_orphan_encoders", "compress.service.recover", "history.recover_interrupted",
+                "activity.recover_on_boot"]
+    assert recovery.startup(stubs) == expected
+    assert order == expected
 
 
 def test_unfinished_jobs_are_kept(activity_db):
