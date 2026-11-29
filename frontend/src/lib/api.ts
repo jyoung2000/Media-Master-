@@ -654,7 +654,7 @@ export interface CandidatePage {
 
 export interface CompressQueue {
   state: "idle" | "running" | "pausing" | "paused" | "waiting";
-  paused_reason: "user" | "disk_full" | "window" | "restart" | null;
+  paused_reason: "user" | "disk_full" | "window" | "restart" | "preview" | null;
   words: string | null;
   queued: number;
   current: CompressJob | null;

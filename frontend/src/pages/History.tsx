@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
@@ -52,9 +52,14 @@ export function originalsCleared(c: Change): boolean {
   return c.kind === "compress" && !!c.why_not && c.why_not.startsWith("The originals were cleared from quarantine");
 }
 
-export function countsText(n: Record<string, number>): string {
+/** Phase 9: images are optimized, not compressed. A run holds one kind of file and the list
+ * carries no per-file data, so the change's own title says which ("Optimized 1 image"). */
+export const isImageRun = (c: { kind: string; title: string }) => c.kind === "compress" && /^Optimi[sz]/i.test(c.title);
+const isImageName = (name: string) => /\.(png|jpe?g)$/i.test(name);
+
+export function countsText(n: Record<string, number>, images = false): string {
   const parts: [string, string][] = [
-    ["compressed", "compressed"], ["moved", "moved"], ["copied", "copied"], ["linked", "linked"], ["quarantined", "to quarantine"],
+    ["compressed", images ? "optimized" : "compressed"], ["moved", "moved"], ["copied", "copied"], ["linked", "linked"], ["quarantined", "to quarantine"],
     ["deleted", "deleted"], ["restored", "restored"], ["put_back", "put back"],
     ["folders_made", "folders made"], ["folders_removed", "folders removed"], ["failed", "failed"],
     ["refused", "refused"],
@@ -76,6 +81,7 @@ function files(c: Change): number {
 const OP_WORD: Record<string, string> = {
   move: "Moved", copy: "Copied", hardlink: "Linked", symlink: "Linked", quarantine: "To quarantine",
   delete: "Deleted permanently", restore: "Restored", mkdir: "Folder made", rmdir: "Folder removed",
+  rollback: "Original put back",
   nfo: "NFO file written", unnfo: "NFO file removed", uncopy: "Sorted copy removed",
   unhardlink: "Sorted link removed", unsymlink: "Sorted link removed",
   swap_in: "Compressed", swap_out: "Compressed file removed",
@@ -83,7 +89,8 @@ const OP_WORD: Record<string, string> = {
 
 const RESULT_WORD: Record<string, string> = {
   done: "Done", undone: "Reverted", failed: "Failed", refused: "Refused", purged: "Cleared from quarantine",
-  kept: "Kept", pending: "Not finished", undoing: "In progress",
+  kept: "Kept", pending: "Not finished", undoing: "In progress", rolled_back: "Original put back",
+  held: "Original in quarantine",
 };
 
 export default function History() {
@@ -161,9 +168,16 @@ export default function History() {
             </p>
             {qz && (
               <p className="small">
-                In quarantine: {qz.files} {qz.files === 1 ? "file" : "files"}, {formatSize(qz.bytes)}
+                Removed duplicates in quarantine: {qz.files} {qz.files === 1 ? "file" : "files"}, {formatSize(qz.bytes)}
                 {qz.folders.length > 0 && <> in <span title={qz.folders.join("\n")}>{qz.folders.map((f) => midTrim(f, 48)).join(", ")}</span></>}.
-                {" "}Files leave quarantine once their change is too old to revert and older than {qz.days} days.
+                {" "}They leave quarantine once their change is too old to revert and older than {qz.days} days.
+              </p>
+            )}
+            {qz?.compress && (
+              <p className="small history-compress">
+                Originals of compressed videos and optimized images are not in that count: they are counted on
+                the <Link to="/compress">Compress screen</Link>
+                {qz.compress.files > 0 ? ` (${qz.compress.files} ${qz.compress.files === 1 ? "original" : "originals"}, ${formatSize(qz.compress.bytes)} now)` : ""}.
               </p>
             )}
             <Cleanup />
@@ -215,7 +229,7 @@ function ChangeRow({ c, selected, onSelect }: { c: Change; selected: boolean; on
         <span className="sub">
           <span title={exactTime(c.created_at)}>{relativeTime(c.created_at)}</span>
           {" · "}<span className="trigger">{TRIGGER[c.trigger]}</span>
-          {" · "}{countsText(c.counts)}
+          {" · "}{countsText(c.counts, isImageRun(c))}
           {c.backfilled ? " · Recorded before history existed" : ""}
         </span>
       </button>
@@ -310,7 +324,7 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
   const restore = c.revert_label === "Restore";
   const compress = c.kind === "compress";
   const what = compress
-    ? `Restore the ${n === 1 ? "original of 1 file" : `originals of ${n} files`}? The compressed ${n === 1 ? "file is" : "files are"} removed and the ${n === 1 ? "original comes" : "originals come"} back from quarantine. A file that changed since, or whose original was cleared from quarantine, is left as it is.`
+    ? `Restore the ${n === 1 ? "original of 1 file" : `originals of ${n} files`}? The ${isImageRun(c) ? "optimized" : "compressed"} ${n === 1 ? "file is" : "files are"} removed and the ${n === 1 ? "original comes" : "originals come"} back from quarantine. A file that changed since, or whose original was cleared from quarantine, is left as it is.`
     : restore
     ? `Restore ${n} ${n === 1 ? "file" : "files"} from quarantine to where ${n === 1 ? "it was" : "they were"}? Its sidecars come back too. Nothing is overwritten: a file whose place is taken, or that changed in quarantine, is left where it is.`
     : c.kind === "undo"
@@ -327,7 +341,7 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
         <span className={`chip chip-${st.cls}`}>{st.word}</span>
       </div>
       <p className="muted small">
-        <span title={exactTime(c.created_at)}>{relativeTime(c.created_at)}</span> · {TRIGGER[c.trigger]} · {countsText(c.counts)}
+        <span title={exactTime(c.created_at)}>{relativeTime(c.created_at)}</span> · {TRIGGER[c.trigger]} · {countsText(c.counts, isImageRun(c))}
       </p>
       {originalsCleared(c) && !c.reverted_at && <p className="note">Originals cleared: the originals were deleted from quarantine, so this can't be restored.</p>}
       {c.why_not && !c.reverted_at && !originalsCleared(c) && c.why_not !== "Too old to revert" && c.why_not !== "Deleted permanently, can't be restored" && (
@@ -404,7 +418,12 @@ export function compressRows(ops: ChangeOp[]): ChangeOp[] {
   for (const o of ops) {
     const prev = out[out.length - 1];
     if (o.op === "swap_in") {
-      if (prev && prev.op === "compressed" && !prev.dst) {
+      if (prev && prev.op === "compressed" && !prev.dst && prev.status === "done" && o.status !== "done" && o.status !== "pending") {
+        // The original went to quarantine and the new file is not (or no longer) in its place:
+        // a swap or a Restore that stopped halfway. The original is whole in quarantine, and
+        // its own row is the one Restore takes.
+        out[out.length - 1] = { ...prev, status: "held", error: o.error ?? prev.error } as ChangeOp;
+      } else if (prev && prev.op === "compressed" && !prev.dst) {
         out[out.length - 1] = {
           ...prev, dst: o.dst === prev.src ? "" : o.dst, error: prev.error ?? o.error,
           // "Compressed 2.0 MB → 400 KB" needs both sizes; the new one goes in the result word.
@@ -417,6 +436,9 @@ export function compressRows(ops: ChangeOp[]): ChangeOp[] {
       }
     } else if (o.op === "quarantine") {
       out.push({ ...o, op: "compressed", dst: "" });
+    } else if (o.op === "rollback" && prev && prev.op === "compressed" && prev.src === o.dst) {
+      // The attempt to put the original back belongs to its file's row, not to a row of its own.
+      if (o.status !== "done") out[out.length - 1] = { ...prev, error: o.error ?? prev.error };
     } else {
       out.push(o);
     }
@@ -429,11 +451,13 @@ function OpRow({ o, onRun, busy, ask }: { o: ChangeOp & { newSize?: number | nul
   const to = o.dst;
   const [asking, setAsking] = useState(false);
   if (o.op === "compressed") {
+    const image = isImageName(o.name);
+    const held = o.status === "held";
     return (
-      <li className="change-op">
+      <li className={held ? "change-op held" : "change-op"}>
         <div className="op-top">
           <span className="op-name" title={from}>{o.name}</span>
-          <span className="op-kind">Compressed</span>
+          <span className="op-kind">{held ? "Not finished" : image ? "Optimized" : "Compressed"}</span>
           <span className="op-result">{RESULT_WORD[o.status] ?? o.status}</span>
         </div>
         <div className="op-path small">
@@ -441,15 +465,25 @@ function OpRow({ o, onRun, busy, ask }: { o: ChangeOp & { newSize?: number | nul
           {to && <> <span aria-hidden="true">→</span><span className="sr-only">to</span> <span title={to}>{to.split("/").pop()}</span></>}
           {o.size != null && <span className="op-size"> · {formatSize(o.size)}{o.newSize != null ? <> <span aria-hidden="true">→</span><span className="sr-only">to</span> {formatSize(o.newSize)}</> : null}</span>}
         </div>
-        {o.error && <div className="op-reason small">{o.error}</div>}
+        {held && (
+          <div className="op-held small">
+            This file was not finished, and its original is not lost: it is whole in quarantine.
+            {o.can_revert ? " Restore this file moves it back to where it was." : ""}
+          </div>
+        )}
+        {o.error && <div className="op-reason small">{held ? "What happened: " : ""}{o.error}</div>}
         {o.can_revert && o.action && !asking && (
-          <button type="button" className="btn" disabled={busy} onClick={() => (ask ? setAsking(true) : onRun(`/history/ops/${o.id}/revert`))}>
+          <button type="button" className={held ? "btn-primary" : "btn"} disabled={busy} onClick={() => (ask ? setAsking(true) : onRun(`/history/ops/${o.id}/revert`))}>
             {o.action}
           </button>
         )}
         {asking && (
           <div className="confirm" role="alertdialog" aria-label={`Restore the original of ${o.name}`}>
-            <span>Restore the original of {o.name}? The compressed file is removed and the original comes back from quarantine.</span>
+            <span>
+              Restore the original of {o.name}?{" "}
+              {held ? "It moves back from quarantine to where it was. Nothing is overwritten."
+                : `The ${image ? "optimized" : "compressed"} file is removed and the original comes back from quarantine.`}
+            </span>
             <button type="button" className="btn-primary" disabled={busy} onClick={() => { setAsking(false); onRun(`/history/ops/${o.id}/revert`); }}>
               Restore this file
             </button>

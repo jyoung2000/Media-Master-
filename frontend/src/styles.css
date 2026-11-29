@@ -339,7 +339,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .ops-head { margin: 8px 0 0; font-size: 14px; }
 .change-ops { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .change-op { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--row-line); }
-.change-op .btn { align-self: flex-start; }
+.change-op .btn, .change-op .btn-primary { align-self: flex-start; }
+.op-held { padding: 8px 10px; border-radius: 8px; background: var(--needs-bg); color: var(--needs-fg); }
+.history-compress a { font-weight: 600; }
 .op-top { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .op-kind, .op-result { font-size: 12.5px; color: var(--muted); }
 .op-result { margin-left: auto; font-weight: 600; }
@@ -368,7 +370,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .cmp-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .cmp-filter { min-height: 44px; padding: 0 14px; border: 1px solid var(--control); border-radius: 999px; background: var(--surface); color: var(--text); font-weight: 600; }
 .cmp-filter[aria-pressed="true"] { background: var(--selected); border-color: var(--ring); color: var(--ready-fg); }
-.cmp-search { flex: 1 1 130px; min-width: 0; }
+.cmp-search { flex: 1 1 190px; min-width: 0; }
 .cmp-select { min-height: 44px; padding: 0 10px; border: 1px solid var(--control); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; max-width: 100%; }
 .cmp-quality { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
 .cmp-presets { flex: 999 1 480px; min-width: 0; margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -412,8 +414,13 @@ button:disabled { opacity: 0.5; cursor: default; }
 .cmp-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .cmp-path { display: flex; }
 .cmp-becomes { flex: none; color: var(--text); }
-.cmp-path-head { flex: 0 1 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cmp-path-tail { flex: 0 0 auto; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* "becomes .mkv" is never cut. The path gives way instead: first its start, then (right to
+   left, so the closing characters stay) the start of its last folder. The head shrinks so
+   much faster that the last folder loses not even a part of a pixel while the head has any. */
+.cmp-path-head { flex: 0 100000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-path-tail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.cmp-line { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-held { color: var(--needs-fg); }
 .cmp-state .chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
 .cmp-restore { flex: none; padding: 0 12px; }
 .cmp-row.narrow { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 6px; }

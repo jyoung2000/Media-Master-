@@ -68,7 +68,10 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
       setPending(null);
       refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // A 409 can carry the per-file reasons ("Already in the queue."): show the server's words.
+      const reasons = e instanceof ApiError && Array.isArray(e.body.refused)
+        ? [...new Set((e.body.refused as { reason?: string }[]).map((r) => r.reason).filter(Boolean))] : [];
+      setError((e instanceof Error ? e.message : String(e)) + (reasons.length ? ` ${reasons[0]}` : ""));
     } finally {
       setBusy(false);
     }
@@ -160,6 +163,8 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: 
   const refused = prev.ops.filter((o) => o.will === "refused");
   const n = prev.count;
   const stale = !!error && /preview again/i.test(error);
+  // Phase 9 (Purge now): an original the server refuses to clear is not deleted; say where it stays.
+  const refusedLabel = refused.length > 0 && refused.every((o) => o.op === "delete") ? "Not deleted, stays in quarantine" : "Will not be done";
   return (
     <div className="dialog-backdrop">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
@@ -181,8 +186,8 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: 
             );
           })}
           {refused.length > 0 && (
-            <section aria-label="Will not be done">
-              <h3>Will not be done ({prev.refused_count})</h3>
+            <section aria-label={refusedLabel} className="op-refused">
+              <h3>{refusedLabel} ({prev.refused_count})</h3>
               <ul className="op-list">{refused.slice(0, SHOW).map((o, i) => <OpLine key={i} o={o} />)}</ul>
             </section>
           )}

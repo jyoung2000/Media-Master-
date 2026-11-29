@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ApiError,
   api,
   keys,
   post,
@@ -70,6 +71,34 @@ function useNarrow(): boolean {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+
+/** The server's own words for files it refused (plan §5.6: "Already in the queue." and the
+ * others), with the file's name when there is one file and one reason. */
+function refusalWords(refused: { name?: string; reason: string | null }[]): string {
+  const reasons = [...new Set(refused.map((r) => r.reason).filter((r): r is string => !!r))];
+  if (reasons.length === 0) return "";
+  if (refused.length === 1) return refused[0].name ? `${refused[0].name}: ${reasons[0]}` : reasons[0];
+  if (reasons.length === 1) return `${refused.length} files: ${reasons[0]}`;
+  return `${refused.length} files, for example: ${reasons[0]}`;
+}
+
+/** A 409 from POST /compress/jobs carries the per-file reasons beside `detail`. */
+function errorWords(e: unknown): string {
+  if (e instanceof ApiError && Array.isArray(e.body.refused)) {
+    const why = refusalWords(e.body.refused as { reason: string | null }[]);
+    if (why && why !== e.message) return `${e.message} ${why}`;
+  }
+  return message(e);
+}
+
+/** The original waits in quarantine although the job did not end as done (a swap or a Restore
+ * that stopped halfway, plan §5.7): the file is not lost, and Restore brings it back. */
+const heldOriginal = (r: CompressCandidate) =>
+  r.state !== "done" && r.job?.status === "failed" && r.job.original === "quarantined" && r.job.op_id != null;
+
+const newFileWord = (kind: CompressKind) => (kind === "video" ? "compressed" : "optimized");
 
 export default function Compress() {
   const qc = useQueryClient();
@@ -209,7 +238,8 @@ function EncoderStrip({ caps, loading, error, onCaps }: {
 // Candidates (left column)
 
 type Ask =
-  | { type: "run"; n: number; bytes: number; changes: number; refused: number; keep: number; body: unknown }
+  | { type: "run"; n: number; bytes: number; changes: number; refused: number; keep: number; body: unknown;
+      preset: CompressPreset; codec: string }
   | { type: "restore"; row: CompressCandidate };
 
 function estText(r: CompressCandidate): { text: string; title?: string } {
@@ -237,7 +267,7 @@ function stateChip(r: CompressCandidate): { cls: string; word: string } {
     case "running": return { cls: "waiting", word: WORDS[r.kind].doing };
     // Videos show the saving in its own column; images have no such column.
     case "done": return { cls: "sorted", word: r.kind === "image" && r.job?.saved_pct != null ? `Done · ${r.job.saved_pct} % smaller` : "Done" };
-    case "failed": return { cls: "problem", word: "Failed" };
+    case "failed": return heldOriginal(r) ? { cls: "needs_you", word: "Not done" } : { cls: "problem", word: "Failed" };
     case "restored": return { cls: "waiting", word: "Restored" };
     default: return { cls: "waiting", word: "Skipped" };
   }
@@ -269,7 +299,9 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
   const [busy, setBusy] = useState<"" | "scan" | "test" | "run" | "restore">("");
   const [error, setError] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  // A notice about work in progress goes away with the work it describes (`jobs`: the queue
+  // of this kind is empty again; `tests`: none of these files is being tested any more).
+  const [note, setNote] = useState<{ text: string; until?: "jobs"; tests?: number[] } | null>(null);
   const [active, setActive] = useState(-1);
   const anchor = useRef(-1);
 
@@ -394,9 +426,13 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
       const r = await post<{ queued: number; refused: { id: number; reason: string }[] }>("/compress/test", {
         candidate_ids: chosen.map((x) => x.id), preset, codec,
       });
-      setNote(`Testing ${plural(r.queued, "file", "files")} on short samples. Nothing is written; the results show up in the table.`);
       if (r.refused.length) setError(`${plural(r.refused.length, "file was", "files were")} not tested: ${r.refused[0].reason}`);
-      qc.invalidateQueries({ queryKey: keys.compressList });
+      const ids = chosen.map((x) => x.id);
+      // Read the table again first, so the notice is only shown while a test is really waiting.
+      await qc.refetchQueries({ queryKey: keys.compressList });
+      if (r.queued > 0 && stillTesting(ids)) {
+        setNote({ text: `Testing ${plural(r.queued, "file", "files")} on short samples. Nothing is written; the results show up in the table.`, tests: ids });
+      }
     } catch (e) {
       setError(message(e));
     } finally {
@@ -415,12 +451,21 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
       : { kind, candidate_ids: chosen.map((x) => x.id), ...(video ? { preset, codec } : {}) };
     try {
       const p = await post<CompressPreview>("/compress/jobs?preview=true", body);
+      if (p.count === 0) {
+        // Nothing can be queued (for example "Already in the queue." from another window):
+        // the server's reason goes beside the button, and the table is read again.
+        const why = refusalWords(p.ops.filter((o) => o.will === "refused").map((o) => ({ name: baseName(o.src), reason: o.reason })));
+        setError(why || `None of these files can be ${video ? "compressed" : "optimized"}.`);
+        clearPicked();
+        qc.invalidateQueries({ queryKey: keys.compress });
+        return;
+      }
       setAsk({
         type: "run", n: p.count, bytes: p.bytes, changes: p.container_changes ?? 0, refused: p.refused_count,
-        keep: p.keep_originals_days ?? status?.keep_originals_days ?? 7, body,
+        keep: p.keep_originals_days ?? status?.keep_originals_days ?? 7, body, preset, codec,
       });
     } catch (e) {
-      setError(message(e));
+      setError(errorWords(e));
     } finally {
       setBusy("");
     }
@@ -430,14 +475,21 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
     setAsk(null);
     setBusy("run");
     try {
+      // `a.body` is the request the confirmation was made from: the preview dialog and its
+      // Apply send exactly this (the same files, preset and codec), whatever was picked since.
       const r = await run<{ queued: number; refused: { id: number; reason: string }[] }>("/compress/jobs", a.body);
       if (r) {
-        setNote(`${plural(r.queued, w.one + " is", w.many + " are")} in the queue.` +
-          (r.refused.length ? ` ${plural(r.refused.length, "file was", "files were")} left out: ${r.refused[0].reason}` : ""));
         clearPicked();
+        if (r.refused.length) setError(`${plural(r.refused.length, "file was", "files were")} left out: ${refusalWords(r.refused)}`);
+        // Read the queue first: files that are already finished are not "in the queue".
+        await qc.refetchQueries({ queryKey: keys.compressStatus });
+        const now = qc.getQueryData<CompressStatus>(keys.compressStatus)?.queues[kind];
+        if (!now || now.queued > 0 || now.current) {
+          setNote({ text: `${plural(r.queued, w.one + " is", w.many + " are")} in the queue.`, until: "jobs" });
+        }
       }
     } catch (e) {
-      setError(message(e));
+      setError(errorWords(e));
     } finally {
       setBusy("");
       qc.invalidateQueries({ queryKey: keys.compress });
@@ -454,7 +506,7 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
       const r = await run<RevertResult>(`/history/ops/${row.job?.op_id}/revert`);
       if (r) {
         if (r.refused.length) setError(`${original} was not restored: ${r.refused[0].reason}`);
-        else setNote(`Restored the original of ${original}.`);
+        else setNote({ text: `Restored the original of ${original}.` });
       }
     } catch (e) {
       setError(message(e));
@@ -470,6 +522,17 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
   const neverScanned = !!sc && !sc.finished_at && !sc.scanning && scannedCount === 0;
   const qu = status?.queues[kind];
   const queueBusy = !!qu && (qu.queued > 0 || !!qu.current);
+  const stillTesting = (ids: number[]) => {
+    const pages = qc.getQueriesData<{ pages: CandidatePage[] }>({ queryKey: keys.compressList });
+    return pages.some(([, d]) => d?.pages.some((p) => p.items.some((r) =>
+      ids.includes(r.id) && (r.test?.status === "queued" || r.test?.status === "running"))));
+  };
+  const testing = useMemo(() => new Set(rows.filter((r) => r.test?.status === "queued" || r.test?.status === "running").map((r) => r.id)), [rows]);
+  useEffect(() => {
+    if (!note) return;
+    if (note.until === "jobs" && qu && !queueBusy) setNote(null);
+    if (note.tests && !list.isFetching && !note.tests.some((id) => testing.has(id))) setNote(null);
+  }, [note, qu, queueBusy, list.isFetching, testing]);
   const imagesOff = !video && settings?.compress_images === false;
   const noImageTools = !video && !!caps && caps.state === "ready" && !caps.images.png && !caps.images.jpeg;
   let empty: ReactNode = null;
@@ -534,7 +597,7 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
         </div>
         <label className="search cmp-search">
           <span className="sr-only">Search by file name or path</span>
-          <input type="search" placeholder="Search by file name or path" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input type="search" placeholder="Search name or path" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
         <select className="cmp-select" aria-label="Order" value={sort} onChange={(e) => setSort(e.target.value)}>
           {SORTS.filter((s) => video || (s.id !== "saving:desc" && s.id !== "bitrate:desc")).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
@@ -589,7 +652,7 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
         </div>
       )}
       {error && <p className="error" role="alert">{error}</p>}
-      {note && <p className="note" role="status">{note}</p>}
+      {note && <p className="note" role="status">{note.text}</p>}
 
       {empty ?? (
         <>
@@ -641,22 +704,34 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
       )}
 
       {ask?.type === "run" && (
-        <RunConfirm a={ask} kind={kind} codec={codec} previewOn={previewOn} onCancel={() => setAsk(null)} onConfirm={() => doRun(ask)} />
+        <RunConfirm a={ask} kind={kind} previewOn={previewOn} onCancel={() => setAsk(null)} onConfirm={() => doRun(ask)} />
       )}
       {ask?.type === "restore" && (
         <ConfirmDialog title={`Restore the original of ${originalName(ask.row)}?`} confirm="Restore the original" cancel="Cancel"
           onCancel={() => setAsk(null)} onConfirm={() => doRestore(ask.row)}>
-          <p>The compressed file is removed and the original comes back from quarantine.</p>
+          {heldOriginal(ask.row) ? (
+            <>
+              <p>
+                This file was not finished, and its original is not lost: it is whole in quarantine. Restore moves it back
+                to where it was. Nothing is overwritten.
+              </p>
+              {ask.row.job?.error && <p className="muted">What happened: {ask.row.job.error}</p>}
+            </>
+          ) : (
+            <p>The {newFileWord(kind)} file is removed and the original comes back from quarantine.</p>
+          )}
         </ConfirmDialog>
       )}
     </section>
   );
 }
 
-function RunConfirm({ a, kind, codec, previewOn, onCancel, onConfirm }: {
-  a: Extract<Ask, { type: "run" }>; kind: CompressKind; codec: string; previewOn: boolean;
+function RunConfirm({ a, kind, previewOn, onCancel, onConfirm }: {
+  a: Extract<Ask, { type: "run" }>; kind: CompressKind; previewOn: boolean;
   onCancel: () => void; onConfirm: () => void;
 }) {
+  // What the server previewed, not what is picked on the screen now.
+  const quality = PRESETS.find((p) => p.id === a.preset)?.label ?? a.preset;
   const w = WORDS[kind];
   const one = a.n === 1;
   const what = plural(a.n, w.one, w.many);
@@ -689,7 +764,7 @@ function RunConfirm({ a, kind, codec, previewOn, onCancel, onConfirm }: {
       danger={deletes} onCancel={onCancel} onConfirm={onConfirm}>
       <p>
         {kind === "video"
-          ? `${one ? "It is" : "Each one is"} re-encoded to ${codec === "av1" ? "AV1" : "HEVC"} and checked. `
+          ? `${one ? "It is" : "Each one is"} re-encoded to ${a.codec === "av1" ? "AV1" : "HEVC"} (quality: ${quality}) and checked. `
           : `${one ? "It is" : "Each one is"} rewritten smaller with identical pixels and checked. `}
         {middle}
         {a.changes > 0 && (one ? " It becomes a .mkv file." : ` ${a.changes} of them ${a.changes === 1 ? "becomes a .mkv file" : "become .mkv files"}.`)}
@@ -708,7 +783,11 @@ function Row({ r, index, narrow, vmaf, picked, busy, onToggle, onRestore }: {
   const video = r.kind === "video";
   const chip = stateChip(r);
   const est = estText(r);
-  const canRestore = r.state === "done" && r.job?.original === "quarantined" && r.job.op_id != null;
+  const held = heldOriginal(r);
+  const canRestore = held || (r.state === "done" && r.job?.original === "quarantined" && r.job.op_id != null);
+  // The line a worried user reads first, short enough to show whole in the name column; what
+  // went wrong is in the tooltip and in the question Restore asks.
+  const heldLine = "Original is safe in quarantine";
   const folder = r.path.slice(0, Math.max(0, r.path.length - r.name.length - 1));
   const becomes = r.container_changes && r.state !== "done" ? `becomes ${r.out_name.slice(r.out_name.lastIndexOf("."))}` : "";
   // The path is cut in the middle to the width there is: the last folder always shows.
@@ -731,13 +810,16 @@ function Row({ r, index, narrow, vmaf, picked, busy, onToggle, onRestore }: {
     "aria-rowindex": index + 2,
   } as const;
   if (narrow) {
-    const line2 = hasReason(r) ? r.reason! : [...facts, r.state === "done" ? (video ? saved : "") : est.text, becomes].filter(Boolean).join(" · ");
+    const line2 = held ? heldLine : hasReason(r) ? r.reason! : [...facts, r.state === "done" ? (video ? saved : "") : est.text].filter(Boolean).join(" · ");
     return (
       <div {...common} className={picked ? "cmp-row narrow picked" : "cmp-row narrow"}>
         {check}
         <span role="cell" className="row-name">
           <span className="name" title={r.path}>{r.name}</span>
-          <span className="sub" title={hasReason(r) ? r.reason! : undefined}>{line2}</span>
+          <span className="sub cmp-path" title={hasReason(r) ? r.reason! : undefined}>
+            {becomes && !held && !hasReason(r) && <span className="cmp-becomes">{becomes} ·&nbsp;</span>}
+            <span className="cmp-line">{line2}</span>
+          </span>
         </span>
         <span role="cell" className="cmp-state">
           <span className={`chip chip-${chip.cls}`}>{chip.word}</span>
@@ -751,11 +833,12 @@ function Row({ r, index, narrow, vmaf, picked, busy, onToggle, onRestore }: {
       {check}
       <span role="cell" className="row-name">
         <span className="name" title={r.path}>{r.name}</span>
-        {hasReason(r) ? <span className="sub" title={r.reason!}>{r.reason}</span> : (
+        {held ? <span className="sub cmp-held" title={r.reason ?? undefined}>{heldLine}</span> :
+          hasReason(r) ? <span className="sub" title={r.reason!}>{r.reason}</span> : (
           <span className="sub cmp-path" title={r.path}>
             {becomes && <span className="cmp-becomes">{becomes} ·&nbsp;</span>}
             <span className="cmp-path-head">{folder.slice(0, cut)}</span>
-            <span className="cmp-path-tail">{folder.slice(cut)}</span>
+            <span className="cmp-path-tail"><bdi dir="ltr">{folder.slice(cut)}</bdi></span>
           </span>
         )}
       </span>
@@ -825,11 +908,14 @@ function QueueCard({ kind, queue }: { kind: CompressKind; queue: CompressQueue |
   };
 
   const state = queue?.state ?? "idle";
+  // Preview mode was switched on while files were queued: nothing starts until the user says so.
+  const held = queue?.paused_reason === "preview";
   const at = (queue?.run_done ?? 0) + (queue?.run_failed ?? 0) + 1;
   const pct = Math.max(0, Math.min(100, Math.round((cur?.progress ?? 0) * 100)));
   const working = !!cur;
   let line: string;
   if (state === "pausing") line = "Pausing after this file";
+  else if (state === "paused" && held) line = `Waiting for your say-so · ${plural(queued, "file", "files")}`;
   else if (state === "paused") line = queued > 0 || working ? `Paused · ${plural(queued, "file", "files")} waiting` : "Paused";
   else if (state === "waiting") line = queue?.words || "Waiting for the time window";
   else if (working) line = `${w.doing} ${at} of ${at + queued}`;
@@ -839,7 +925,9 @@ function QueueCard({ kind, queue }: { kind: CompressKind; queue: CompressQueue |
   const speed = cur ? [step, cur.fps ? `${Math.round(cur.fps)} fps` : "", cur.eta_seconds ? `about ${formatEta(cur.eta_seconds)} left` : ""].filter(Boolean).join(" · ") : "";
   const live = useSlowText(cur ? `${line}. ${cur.name}: ${pct} %${speed ? `, ${speed}` : ""}` : line, 10000);
   const done = (queue?.run_done ?? 0) + (queue?.run_failed ?? 0);
-  const needsYou = queue?.words && (queue.paused_reason === "disk_full" || queue.paused_reason === "restart");
+  const why = held
+    ? queue?.words || `Preview mode is on, so ${plural(queued, "queued file waits", "queued files wait")} for your say-so. Press Resume to let them run, or Cancel.`
+    : queue?.words && (queue.paused_reason === "disk_full" || queue.paused_reason === "restart") ? queue.words : "";
   const canPause = state === "running" || state === "waiting" || (state === "idle" && queued > 0);
   const canResume = state === "paused" || state === "pausing";
   const canCancel = working || queued > 0;
@@ -849,7 +937,7 @@ function QueueCard({ kind, queue }: { kind: CompressKind; queue: CompressQueue |
       <h2 id="h-queue">Queue</h2>
       <p className="cmp-queue-line">{line}</p>
       <p className="sr-only" aria-live="polite">{live}</p>
-      {needsYou && <p className="cmp-warn">{queue?.words}</p>}
+      {why && <p className="cmp-warn">{why}</p>}
       {cur && (
         <div className="cmp-current">
           <span className="name" title={cur.path}>{cur.name}</span>
@@ -905,7 +993,9 @@ function QueueCard({ kind, queue }: { kind: CompressKind; queue: CompressQueue |
 function TotalsCard({ kind, status, previewOn }: { kind: CompressKind; status: CompressStatus | undefined; previewOn: boolean }) {
   const qc = useQueryClient();
   const run = useSaySo();
-  const [asking, setAsking] = useState(false);
+  // What the server would really clear now (plan §5.10): the confirmation states these numbers,
+  // not the count of everything in quarantine. `held` originals are refused and stay.
+  const [asking, setAsking] = useState<{ n: number; bytes: number; held: number; why: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -913,8 +1003,32 @@ function TotalsCard({ kind, status, previewOn }: { kind: CompressKind; status: C
   const keep = status?.keep_originals_days ?? 7;
   const w = WORDS[kind];
 
+  // The button stays enabled while the server is asked, so the question that follows can give
+  // the focus back to it.
+  const looking = useRef(false);
+  const askPurge = async () => {
+    if (looking.current) return;
+    looking.current = true;
+    setError(null);
+    setNote(null);
+    try {
+      const p = await post<CompressPreview>("/compress/purge?preview=true", { kind });
+      const refused = p.ops.filter((o) => o.will === "refused");
+      const why = refused.find((o) => o.reason)?.reason ?? "";
+      if (p.count === 0) {
+        setError(`No original can be cleared now.${why ? ` ${why}` : ""}`);
+      } else {
+        setAsking({ n: p.count, bytes: p.bytes, held: p.refused_count, why });
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      looking.current = false;
+    }
+  };
+
   const purge = async () => {
-    setAsking(false);
+    setAsking(null);
     setBusy(true);
     setError(null);
     setNote(null);
@@ -967,7 +1081,7 @@ function TotalsCard({ kind, status, previewOn }: { kind: CompressKind; status: C
             <p className="muted small">Originals are deleted as soon as each new file is checked.</p>
           ) : null}
           {t.reclaimable_files > 0 && (
-            <button type="button" className="btn" disabled={busy} onClick={() => setAsking(true)}>
+            <button type="button" className="btn" disabled={busy} onClick={askPurge}>
               {busy ? "Working…" : "Purge now"}
             </button>
           )}
@@ -975,10 +1089,15 @@ function TotalsCard({ kind, status, previewOn }: { kind: CompressKind; status: C
           {note && <p className="note" role="status">{note}</p>}
           <Link to="/history?kind=compress" className="cmp-link">See these changes in History</Link>
           {asking && (
-            <ConfirmDialog danger title={`Delete ${plural(t.reclaimable_files, "original", "originals")} from quarantine (${formatSize(t.reclaimable_bytes)})?`}
-              confirm={`Delete ${plural(t.reclaimable_files, "original", "originals")}`} cancel="Keep them"
-              onCancel={() => setAsking(false)} onConfirm={purge}>
-              <p>After this the {kind === "video" ? "compressed" : "optimized"} {t.reclaimable_files === 1 ? "file" : "files"} can't be turned back into the {t.reclaimable_files === 1 ? "original" : "originals"}.</p>
+            <ConfirmDialog danger title={`Delete ${plural(asking.n, "original", "originals")} from quarantine (${formatSize(asking.bytes)})?`}
+              confirm={`Delete ${plural(asking.n, "original", "originals")}`} cancel={asking.n === 1 ? "Keep it" : "Keep them"}
+              onCancel={() => setAsking(null)} onConfirm={purge}>
+              <p>After this the {newFileWord(kind)} {asking.n === 1 ? "file" : "files"} can't be turned back into the {asking.n === 1 ? "original" : "originals"}.</p>
+              {asking.held > 0 && (
+                <p className="muted">
+                  {plural(asking.held, "other original is", "other originals are")} not deleted. {asking.why}
+                </p>
+              )}
             </ConfirmDialog>
           )}
         </>
