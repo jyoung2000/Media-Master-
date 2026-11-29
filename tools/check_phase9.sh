@@ -148,6 +148,29 @@ t "$R" "test_unclear_swap_at_startup_keeps"
 check "S4. the startup recovery's unclear branch keeps the original restorable and never purged" $?
 t "$R" "test_fixtures_are_whole"
 check "B. every video fixture has the packets and length it was meant to have (explicit -t, no -shortest, checked after each build)" $?
+# ---- second review (same file) ----------------------------------------------------------------
+t "$R" "test_a_purge_that_checked_first_cannot_delete_during_a_restore|test_a_restore_that_started_first_keeps_the_purge_out|test_restore_keeps_the_compressed_file_until_the_original_is_back"
+check "2.A1. one quarantine lock: a purge that checked first (Purge now, nightly) waits for a Restore of the same file and re-checks under the lock; a Restore that started first keeps Purge now out; Restore sets the compressed file aside and removes it last; after either order the original is at its path or restorable" $?
+t "$R" "test_resume_with_preview_mode_off_is_no_say_so_for_later"
+check "2.A2. preview mode holds files resumed earlier: Resume with preview mode off approves nothing, switching preview mode on ends every earlier say-so" $?
+t "$R" "test_a_finished_rollback_is_put_back_after_a_retried_error|test_a_finished_rollback_is_put_back_after_two_restarts"
+check "2.A3. a rollback that ran but was not recorded (a retried database error, a second restart) is 'put back', not unclear" $?
+t "$R" "test_an_unclear_swap_frees_its_candidate"
+check "2.A4. after an unclear swap in process the candidate is no longer 'running'" $?
+t "$R" "test_a_restore_killed_after_the_originals_rename_is_finished_at_startup"
+check "2.A5. a Restore killed right after the original's rename is finished at startup: job restored, saving out of the totals, compressed file set aside removed" $?
+t "$R" "test_two_restores_of_one_file_at_once_leave_true_rows"
+check "2.S1. two Restores of one file at once: the second waits, finds the rows changed and does nothing; the rows stay true" $?
+t "$R" "test_the_scan_reads_job_states_as_it_reaches_each_folder"
+check "2.S2. the scan reads job states per folder: a job that ends or starts during a scan leaves no stale candidate state" $?
+t "$R" "test_api_timestamps_are_utc_with_an_offset"
+check "2.B1. every timestamp the API sends is UTC with Z (History, journal, jobs, scan; no naive isoformat left in the backend)" $?
+t "$R" "test_a_running_change_counts_what_is_done"
+check "2.B2. a compress run in progress counts in History what is done so far" $?
+t "$R" "test_jobs_list_in_queue_order"
+check "2.B3. GET /compress/jobs?order=oldest lists the queue in run order; newest stays the default; another order is 422" $?
+t "$R" "test_totals_count_held_originals_apart|test_refused_files_are_named"
+check "2.U. totals: reclaimable only what a purge clears now, held originals counted apart (they add up to the quarantine summary); a refused file is named in the 409" $?
 r_f="$(grep -cE '^(FAILED|ERROR) tests/' "$R")"
 [ "$r_f" -gt 0 ] && grep -E '^(FAILED|ERROR) tests/' "$R" | head -n 10
 T1=$((SECONDS - P1))
