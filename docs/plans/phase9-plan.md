@@ -1139,8 +1139,12 @@ same thresholds, so the user sees the quality before compressing. `vmaf` (the av
   only when its end is found with certainty and is the last byte of the file. A JPEG is walked
   segment by segment (a byte that is not FF between segments, a segment past the end of the file
   or no end-of-image marker = the end cannot be found); a PNG by its chunk headers up to IEND.
-  Only headers are read (seeks, or an mmap for the scan): the scan of a 200 MB PNG holds a few
-  bytes, not the file. Three cases are refused with their words, never with "could not tell, so
+  Only headers are read, with seeks and reads, never a memory map (a file cut short while mapped
+  kills the server with SIGBUS; a short read is "end not found"): the scan of a 200 MB PNG holds a
+  few bytes, not the file. The walks give up after 4096 segments or chunks (`too_many`, "This
+  picture has too many parts to check, so it is left as it is."), so their memory stays small for
+  any input. A picture changed in the last 15 minutes is not read at scan (it is skipped as
+  `recent`, as videos are). Three cases are refused with their words, never with "could not tell, so
   fine":
   - a picture whose end cannot be found (a stray byte, a cut file): reason `no_end`, "The end of
     this picture could not be found, so it is left as it is.";
@@ -1151,9 +1155,30 @@ same thresholds, so the user sees the quality before compressing. `vmaf` (the av
   A JPEG with a JFIF thumbnail (in its APP0, or a JFXX extension) is skipped with reason
   `thumbnail` ("This JPEG has a JFIF thumbnail, which the optimizer would drop, so it is left as it
   is."), because the optimizer writes its own JFIF without it.
+  Four more, all decided at scan unless the note says otherwise:
+  - a non-empty IEND chunk is "end not found" (`no_end`);
+  - a JPEG Adobe APP14 segment with bytes beyond its 16 (the optimizer drops them): `adobe`, "This
+    JPEG's Adobe colour segment has extra bytes, which the optimizer would drop, so it is left as it
+    is.";
+  - a PNG with a `bKGD` or `sBIT` chunk: `png_meta`, "This PNG has a background colour or
+    significant-bits note, which the optimizer may rewrite, so it is left as it is." (oxipng
+    rewrites both when it reduces the colour type; they are skipped, not compared);
+  - two cases only the job can tell, at job start and in verification: a PNG whose zlib stream ends
+    before its last IDAT byte (`idat_extra`, "This PNG has bytes after the end of its compressed
+    picture data, so it is left as it is."), and a JPEG with a byte the decoder does not read
+    (`unaccounted`, "The decoder does not read some bytes of this JPEG, and the optimizer would drop
+    them, so it is left as it is."). The JPEG test removes each byte before a marker that follows
+    entropy-coded data, and also replaces it with an all-ones byte (`FF 00`); a byte is unread only
+    when the decode is the same both times. It costs one or two more decodes per scan of the
+    JPEG, so it is not run at scan.
   All of these are decided at scan (the result is kept in the candidate's facts as `picture`, and
   an old scan without it is read again) and again at job start (`images.inspect`); verification
   refuses any source that is not whole, as a second guard.
+
+  **Governing rule.** A picture is optimized only when every byte of the source is accounted for:
+  picture data that the pixel comparison covers, or metadata compared byte for byte (or by its
+  inflated profile, for an iCCP). Anything the checks cannot account for means the file is left
+  as it is.
 - Segments and chunks: every APPn and COM segment of a JPEG source (XMP, ICC, EXIF, comments),
   including those after the first scan, must be in the output, byte for byte (in any order: libjpeg
   writes JFIF first); every ancillary PNG chunk other than IDAT must be in the output, in order.

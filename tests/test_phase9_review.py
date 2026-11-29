@@ -1704,3 +1704,211 @@ def test_photoshop_cmyk_with_its_own_adobe_flags_is_optimized_not_failed(client,
     j = _optimize_one(client, p)
     # 'done', or 'not_worth_it' when a 64 x 48 picture saves too little: never 'failed'
     assert j["status"] in ("done", "not_worth_it"), j
+
+
+# --- open item A, third fix (review4: bfbe658; /tmp/p9-review4/REPORT.md) -------------------
+# Each test below fails on the code of bfbe658 for the reason its docstring names.
+
+import mmap  # noqa: E402
+import re  # noqa: E402
+import tracemalloc  # noqa: E402
+
+
+def _progressive_jpeg(p: Path) -> Path:
+    from PIL import Image
+
+    p.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (96, 64))
+    img.putdata([((x * 7) % 256, (y * 9) % 256, (x * y) % 256) for y in range(64) for x in range(96)])
+    img.save(p, "JPEG", quality=85, progressive=True)
+    cu.age(p)
+    return p
+
+
+def _second_scan_marker(data: bytes) -> int:
+    """Offset of the marker that follows the first scan's entropy-coded data (a later scan's
+    marker in a progressive file)."""
+    sos = data.index(b"\xff\xda")
+    n = struct.unpack(">H", data[sos + 2:sos + 4])[0]
+    m = re.compile(rb"\xff(?=[^\x00\xd0-\xd7\xff])").search(data, sos + 2 + n)
+    return m.start()
+
+
+def test_jpeg_bytes_without_ff_before_the_end_are_refused_by_the_job(client, lib):
+    """Defect 1: bytes with no FF between the last scan and EOI are not read by the decoder;
+    the job used to end done and drop them. The job now skips the picture, the file stays."""
+    p = cu.jpeg_with_exif(lib["movie"] / "Photos" / "junk_eoi.jpg")
+    data = p.read_bytes()
+    p.write_bytes(data[:-2] + MARK_BYTES + data[-2:])
+    cu.age(p)
+    digest = sha(p)
+    j = _optimize_one(client, p)
+    assert j["status"] == "skipped" and "left as it is" in (j["error"] or ""), j
+    assert sha(p) == digest and MARK_BYTES in p.read_bytes()
+
+
+def test_verification_refuses_bytes_between_scans_of_a_progressive_jpeg(lib):
+    """Defect 1, every scan: a byte that the decoder does not read between two scans is dropped
+    too, so verification refuses it (the decode without that byte is the same picture)."""
+    from mediamaster.compress import images
+
+    clean = _progressive_jpeg(lib["movie"] / "Photos" / "prog.jpg").read_bytes()
+    k = _second_scan_marker(clean)
+    src = clean[:k] + MARK_BYTES + clean[k:]
+    out = images.optimize(src, ".jpg")
+    why = images.verify(src, out, ".jpg")
+    assert why and "left as it is" in why, why
+    assert images.verify(clean, images.optimize(clean, ".jpg"), ".jpg") is None
+
+
+def test_png_with_data_in_iend_is_skipped_and_verify_refuses(client, lib):
+    """Defect 2: a non-empty IEND counts as end not found; the data is not dropped."""
+    from mediamaster.compress import images
+
+    p = cu.png_with_text(lib["movie"] / "Art" / "iend.png", size=96)
+    data = p.read_bytes()
+    ie = data.rfind(b"IEND") - 4
+    src = data[:ie] + cu._chunk(b"IEND", MARK_BYTES)
+    p.write_bytes(src)
+    cu.age(p)
+    digest = sha(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "no_end", item
+    assert sha(p) == digest
+    why = images.verify(src, images.optimize(data, ".png"), ".png")
+    assert why and "could not be found" in why, why
+
+
+def test_png_bytes_after_the_zlib_end_inside_idat_are_refused(client, lib):
+    """Defect 2, inside IDAT: the zlib stream ends before the last IDAT byte (and a further IDAT
+    after the end). Verification refuses; the job skips the picture and the file stays."""
+    from mediamaster.compress import images
+
+    data = cu.png_with_text(lib["movie"] / "Art" / "idat.png", size=96).read_bytes()
+    kind_at = {k: (s, e) for k, s, e in _png_chunks(data)}
+    s, e = kind_at[b"IDAT"]
+    n = struct.unpack(">I", data[s:s + 4])[0]
+    body = data[s + 8:s + 8 + n]
+    src = data[:s] + cu._chunk(b"IDAT", body + MARK_BYTES) + data[e:]
+    why = images.verify(src, images.optimize(data, ".png"), ".png")
+    assert why and "compressed picture data" in why, why
+    extra = data[:e] + cu._chunk(b"IDAT", MARK_BYTES) + data[e:]
+    why = images.verify(extra, images.optimize(data, ".png"), ".png")
+    assert why and "compressed picture data" in why, why
+    p = lib["movie"] / "Art" / "idat_job.png"
+    p.write_bytes(src)
+    cu.age(p)
+    digest = sha(p)
+    j = _optimize_one(client, p)
+    assert j["status"] == "skipped" and "left as it is" in (j["error"] or ""), j
+    assert sha(p) == digest
+
+
+def test_scan_never_maps_a_picture(lib, monkeypatch):
+    """Defect 3: a picture cut short while it is mapped kills the server with SIGBUS. The scan
+    reads its headers with seeks and reads; no memory map is made."""
+    from mediamaster.compress import scan as scan_mod
+
+    p = cu.png_with_text(lib["movie"] / "Art" / "nomap.png", size=96)
+    cu.age(p)
+
+    def no_map(*a, **k):
+        raise AssertionError("the scan made a memory map")
+
+    monkeypatch.setattr(mmap, "mmap", no_map)
+    assert scan_mod._picture_problem(str(p), ".png") is None
+
+
+def test_recent_picture_is_not_read_at_scan(client, lib, monkeypatch):
+    """Defect 3: a picture changed in the last 15 minutes is skipped as 'recent' without being read
+    (as videos are), since it may still be written."""
+    from mediamaster.compress import images
+
+    p = cu.png_with_text(lib["movie"] / "Art" / "fresh.png", size=96)
+    os.utime(p, None)  # changed just now (the helper ages its fixtures)
+
+    def no_read(*a, **k):
+        raise AssertionError("a recent picture was read at scan")
+
+    monkeypatch.setattr(images, "problem", no_read)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "recent", item
+
+
+@pytest.mark.parametrize("kind", ["png", "jpeg"])
+def test_header_walk_gives_up_after_a_few_thousand_parts(lib, tmp_path, kind):
+    """Defect 4: a picture with more parts than a few thousand is skipped as 'too many parts to
+    check', and the walk holds a few MB at most (tracemalloc)."""
+    from mediamaster.compress import scan as scan_mod
+
+    if kind == "png":
+        data = PNG_SIG_BYTES + cu._chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 0, 0, 0, 0))
+        data += b"".join(struct.pack(">I", 0) + b"prVt" + struct.pack(">I", 0) for _ in range(6000))
+        data += cu._chunk(b"IEND", b"")
+        ext, p = ".png", lib["movie"] / "Art" / "many.png"
+    else:
+        data = b"\xff\xd8" + b"\xff\xfe\x00\x02" * 6000 + b"\xff\xd9"
+        ext, p = ".jpg", lib["movie"] / "Photos" / "many.jpg"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    cu.age(p)
+    tracemalloc.start()
+    try:
+        found = scan_mod._picture_problem(str(p), ext)
+        _cur, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert found == "too_many", found
+    assert peak < 4 * 1024 * 1024, peak
+
+
+def test_adobe_app14_with_extra_bytes_is_skipped_not_optimized(client, lib):
+    """Defect 5 (minor): bytes inside an Adobe APP14 segment would be dropped by the optimizer;
+    the picture is skipped with its own words (the file stays)."""
+    from PIL import Image
+
+    p = lib["movie"] / "Photos" / "cmyk_extra.jpg"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("CMYK", (64, 48), (10, 200, 30, 0)).save(p, "JPEG", quality=90)
+    data = p.read_bytes()
+    i = data.index(b"\xff\xee")
+    n = struct.unpack(">H", data[i + 2:i + 4])[0]
+    seg = data[i:i + 2 + n] + MARK_BYTES
+    seg = seg[:2] + struct.pack(">H", n + len(MARK_BYTES)) + seg[4:]
+    p.write_bytes(data[:i] + seg + data[i + 2 + n:])
+    cu.age(p)
+    digest = sha(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "adobe", item
+    assert sha(p) == digest
+
+
+def test_rgb_png_with_bkgd_that_oxipng_reduces_is_skipped_not_failed(client, lib):
+    """Defect 5 (minor): oxipng reduces an RGB picture of greys to grey and rewrites bKGD, so the
+    byte comparison failed the job. A PNG with bKGD or sBIT is skipped with its own reason."""
+    from PIL import Image
+
+    p = lib["movie"] / "Art" / "grey_bkgd.png"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (96, 96))
+    img.putdata([((x * 3) % 256,) * 3 for y in range(96) for x in range(96)])
+    img.save(p)
+    data = p.read_bytes()
+    at = next(s for k, s, _e in _png_chunks(data) if k == b"IDAT")
+    p.write_bytes(data[:at] + cu._chunk(b"bKGD", b"\x00\x00\x00\x00\x00\x00") + data[at:])
+    cu.age(p)
+    digest = sha(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "png_meta", item
+    assert sha(p) == digest
+
+
+MARK_BYTES = b"PAYLOAD-KEEP-ME"

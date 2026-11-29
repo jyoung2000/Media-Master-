@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import mmap
 import os
 import subprocess
 import time
@@ -60,7 +59,8 @@ WORDS = {
     "restored": "Restored by you; left alone until the file changes.",
 }
 # Pictures the optimizer cannot leave as they are: the reason code and its words (images.problem).
-PICTURE_WORDS = {code: images.WORDS[code] for code in ("trailing", "no_end", "thumbnail", "unreadable")}
+PICTURE_WORDS = {code: images.WORDS[code] for code in ("trailing", "no_end", "thumbnail", "unreadable",
+                                                       "too_many", "adobe", "png_meta")}
 ALREADY = {"hevc": "HEVC", "av1": "AV1", "vp9": "VP9"}
 HDR_TRC = ("smpte2084", "arib-std-b67")
 DOVI_TAGS = ("dvh1", "dvhe", "dva1", "dvav")
@@ -347,17 +347,18 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
 
 
 def _picture_problem(path: str, ext: str) -> str | None:
-    """The reason code of a picture that is not whole (images.problem), None when it is. The
-    headers are read through an mmap, never the whole file; a file that cannot be read is
-    'unreadable'. Kept in the candidate's facts, so an unchanged picture is not read again."""
+    """The reason code of a picture that is not whole (images.problem), None when it is. Only
+    headers are read, with seeks and reads (no memory map: a file cut short while mapped kills the
+    server with SIGBUS); a file that cannot be read is 'unreadable'. Kept in the candidate's facts,
+    so an unchanged picture is not read again."""
     if ext not in IMAGE_EXTS:
         return None
     try:
         with open(path, "rb") as fh:
-            if os.fstat(fh.fileno()).st_size == 0:
+            size = os.fstat(fh.fileno()).st_size
+            if size == 0:
                 return "unreadable"
-            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                found = images.problem(mm, ext)
+            found = images.problem(images.FileSource(fh, size), ext)
     except (OSError, ValueError):
         return "unreadable"
     return found[0] if found else None
@@ -396,7 +397,9 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
                 and not (unchanged and c.last_status) and now - c.mtime >= RECENT_SECONDS:
             need.append(c)
     for c, ext, is_link, nlink, unchanged in work:
-        if c.kind == "image" and (c.facts is None or '"picture"' not in c.facts) and not is_link and nlink == 1:
+        # A picture changed in the last 15 minutes is not read (it may still be written), as videos.
+        if c.kind == "image" and (c.facts is None or '"picture"' not in c.facts) and not is_link and nlink == 1 \
+                and now - c.mtime >= RECENT_SECONDS:
             c.facts = json.dumps({"picture": _picture_problem(c.path, ext) or "ok"})
     probed = {}
     if need and pool is not None:
