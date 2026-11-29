@@ -40,7 +40,7 @@ Create `restore/follow.py` (keep the names; the plan names them `chain`, `prove`
   - `move`, `rollback` and `restore` set the expected place to `dst`.
   - `movedir` rewrites the expected place: `dst + expected[len(src):]`.
   - `swap_in` sets the expected place to `dst` and the expected size, mtime and fingerprint.
-  - `aside` and `swap_out` end the chain with `ended = "removed"`: Phase 9 set the file aside and removed it.
+  - `aside` ends the chain with `ended = "set_aside"`: Phase 9 has set the file aside into quarantine. `swap_out` removes that copy; it is not a place step and never ends or breaks a chain. A `restore` whose `src` is an `orig-<uid>` quarantine copy (the original brought back, below) starts the chain again at its `dst`, with its own size, mtime and fingerprint, because the chain ended at `aside`.
   - `copy`, `hardlink`, `symlink` are never steps of the source's chain. They carry the new file's uid, and the chain never reads them.
   - Rows of the `orig-<uid>` identity are never steps of the file's chain.
   - `quarantine` of the file's own uid (a delete or a duplicate removal) sets the expected place to its `dst`, the quarantine path. From there the file is in quarantine and is proved by `quarantine_copy_problem` (below).
@@ -80,7 +80,7 @@ Create `restore/follow.py` (keep the names; the plan names them `chain`, `prove`
 
 ### D. Compress restore after a rename or move (plan §5.6)
 
-- "Restore original" finds the compressed file by the file's uid (the chain gives its place and proof), not by the swap's path. The compressed file is set aside into quarantine (`aside`) and removed by Phase 9's steps (`swap_out`) at its current place. The original comes back first, from its `orig-<uid>` quarantine row, to where it was, and then a `swap_in` row with the file's uid carries the original's values, so the chain continues. The quarantine lock, the "compressed file was changed" refusal and the verification gate are unchanged. Order: original back first, then the compressed file removed. There is never a moment with neither.
+- "Restore original" finds the compressed file by the file's uid (the chain gives its place and proof), not by the swap's path. Order, as Phase 9 does it (N-I7): (1) the compressed file is set aside into quarantine (`aside`); (2) the original comes back from its `orig-<uid>` quarantine copy to where it was: a `restore` row with the file's uid, whose `src` is that copy and whose size, mtime and fingerprint are the original's (no `swap_in` is written, so a revert never runs `_swap_out` on it); (3) the set-aside copy is removed last (`swap_out`). If (2) fails, (1) is rolled back. The quarantine lock, the "compressed file was changed" refusal and the verification gate are unchanged. There is never a moment with neither file.
 - **Replace** `swap._current_path` (`compress/swap.py:659-672`) and `_in_place` (`:675-691`) with the chain of §B. They follow only `move` rows that are `done`, by path text, and do not see `movedir`, `restore` or `superseded` rows. Say so in `session-notes.md`.
 - **Purge** (Phase 9's `compress/swap.py` purge path, `:765`): an original is purged only when the compressed file is proven in place (§B's `prove`); otherwise it stays, with the words "the compressed file is gone" or "the compressed file was changed". The re-check at run time for each file (`recheck=`) is kept.
 
@@ -104,7 +104,7 @@ Create `restore/follow.py` (keep the names; the plan names them `chain`, `prove`
 - `backup/export.py` as a job (kind `backup_export`). Its total is the file count from the database, fixed before it starts. Missing fingerprints are computed during the export (at most 2 MiB each).
 - Records per file (videos and their sidecars; never quarantine): `uid`, `parent_uid`, `name`, `category` (`movie`, `tv`, `anime` or `new`), `root` (the root's path), `rel` (NFC), `status`, the match (`source`, `external_ids`, `title`, `year`, `season`, `episode`, `absolute`), `size`, `mtime`, `fingerprint`, `dev` and `inode` (trusted only on the same `install_id`), `locked` and `locked_by`.
 - Rules (C8, C9): the naming pattern and preset (the `naming` setting); the routing rules (the `routing_rules` setting, whole value); the library flags per root (`organize_in_place`, `deletions_allowed`, `new_titles`), by root path; the Files filters and column order (`files_prefs`); the locks on files and folders (as `locked`). An allow-list of setting keys is read; no other key is read. Never: media bytes, thumbnails, stills, passwords, API keys, source credentials, session data, the History list, the journal, the install's private settings.
-- Writes `<data>/.mediamaster-tmp/export-<job id>.mmbackup`, then `GET /backup/export/{job_id}/download` (the same auth). The temporary file is removed through `discard_partial` after download or after a day. Changes no file and no setting; not a History change; preview mode does not apply. The confirmation text says when each library was last checked (that is the web's job, Part 5; the API returns `checked_at` per root in the header).
+- Writes `<data>/.mediamaster-tmp/export-<job id>.mmbackup`, then `GET /backup/export/{job_id}/download` (the same auth). The temporary file is removed through `executor.discard_app_file` after download or after a day. Changes no file and no setting; not a History change; preview mode does not apply. The confirmation text says when each library was last checked (that is the web's job, Part 5; the API returns `checked_at` per root in the header).
 
 ### I. Import plan (plan §6.4 to §6.7)
 
@@ -119,13 +119,13 @@ Create `restore/follow.py` (keep the names; the plan names them `chain`, `prove`
 - **Folder mapping** (plan §6.6): a backup root equal to one of this install's roots of the same category maps to it. Any other root is asked about: "The backup's TV folder /mnt/media/TV is not one of your folders. Use which folder?", with the configured folders of that category or "Leave these files out". The answer goes on apply as `folder_map`. The import never adds, removes or changes a library folder's path.
 - **Rules** (C8): each rule in the backup that differs from the one in force is a section, "Now → In the backup", ticked by default. The naming pattern when unticked shows "The next tidy may rename the files again".
 - **Routing rules** are written only through a function that refuses any destination that is not a configured root (so an import never adds a library folder, I9).
-- **Token** (I5): the plan's `preview_token` is the hash of the plan (`token_of`), with the rules, the folder map and the choices as inputs. The uploaded backup is kept at `<data>/.mediamaster-tmp/import-<job>.mmbackup` until Apply or for one day. A choice made in the preview (a folder, a candidate, a rule ticked or unticked) builds a new plan and a new token.
+- **Token** (N-B1): the plan's `preview_token` has two parts (plan §6.8). `inputs_token` is the hash of the backup file's SHA-256 with the `rules`, the `folder_map` and the `choices`; a choice made in the preview (a folder, a candidate, a rule ticked or unticked) builds a new plan and a new `inputs_token`. Each planned file step stores its `step_token` in its `job_item`. The uploaded backup is kept at `<data>/.mediamaster-tmp/import-<job>.mmbackup` until Apply or for one day.
 - `POST /backup/import` (multipart upload) → 202 `{job}` (kind `backup_plan`, `?async=true`, or the compatibility rule of Part 2). Its result holds `preview_token`, the counts and the first page of each outcome.
 
 ### J. Apply (plan §6.8)
 
 - `POST /backup/import/apply {preview_token, rules, folder_map, choices}` → 202 `{job}` (kind `backup_import`).
-- **Staleness:** the job rebuilds the plan with the given inputs and refuses the whole apply with 409 "Something changed since the preview. Preview again." when the token differs. Per item it re-checks identity at its place, its free target and its lock at run time, and refuses that item only if one of those no longer holds. (This is the code's whole-token rule; prompt §9.2 said "stale for that file"; §12 of the plan records the deviation.)
+- **Staleness (N-B1):** the job checks `inputs_token` first and refuses the whole apply with 409 "Something changed since the preview. Preview again." when it differs. Then, per file, it rebuilds the step and compares its `step_token`; a step whose token differs, or whose file is now locked, claimed or moved, is refused for that file only, with outcome `stale` and the words "This file changed since the preview. Preview again to include it."; the other files go ahead (prompt §9.2).
 - **Order:** the ticked rules are written first, each as a journaled `setting` row: a setting or the Files prefs with the previous value in `src` (the key, a tab, the previous value as JSON) and the new in `dst`; `routing_rules` as one `setting` row with key `routing_rules`; each library flag as a `setting` row with key `root:<id>:<flag>`. Then the file moves, each by §B's restore step with its identity. Then the `match` rows (previous and new match as JSON). Then the `lock` rows.
 - One change of kind `import`, title "Imported a backup from <date>: <n> files renamed or moved", listing every step and every rule it changed. Revert (window, §C) puts every file, match and rule back by reversing the rows in reverse order. A `setting` row is put back only while the current value equals its `dst`; otherwise that row is refused with "This setting was changed after the import, so it is left as it is".
 - Stop between files: the files already placed stay (in History), the rest stay untouched, the change is `partial`. A second import finishes the rest; its outcomes are recomputed, and placed files show "Already as in the backup".
@@ -173,6 +173,7 @@ One pytest call per file. Each test name is required; the check script finds it 
 - `test_compressed_since_backup_recognised_through_journal`
 - `test_quarantine_reported_and_stays`
 - `test_locked_refused_and_stale_when_locked_or_moved`
+- `test_stale_step_refused_alone`: one file of an import changes between preview and Apply: that file is `stale` with its words, and the other files are placed.
 - `test_rules_ticked_equal_backup_unticked_changes_nothing`
 - `test_tv_folder_not_configured_asks_then_places_or_leaves_out`
 - `test_import_is_one_change_and_revert_restores_all`
@@ -211,7 +212,7 @@ The script runs one pytest call for `tests/test_p10_follow.py` and one for `test
 ## Record in `session-notes.md`
 
 - Decisions: the commit list; each place you chose differently from the plan, with why.
-- Deviations from SPEC §17: the old refusal and its replacement; the whole-token staleness (prompt §9.2's "stale for that file"); each rewritten Phase 8 or 9 test with its old and new wording.
+- Deviations from SPEC §17: the old refusal and its replacement; the whole-apply 409 for a change of the backup, rules, folder map or choices (a narrowing of prompt §9.2, which asks for "stale for that file" per file; per-file `stale` is built too, N-B1); each rewritten Phase 8 or 9 test with its old and new wording.
 - Open questions: each choice C2 to C9 that the code makes; say "built by default, waiting for Jalon".
 - Do not edit the Phase log rows.
 
