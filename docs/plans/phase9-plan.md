@@ -1046,6 +1046,13 @@ New test files: `tests/compress_util.py` (fixture builders, helpers),
 | 21 | Docs: SPEC 0.7 has §15 row 9; `docs/dependencies.md` has the three packages; Dockerfile / Unraid notes mention `/dev/dri` | — | 2 | runs |
 | 22 | Browser checklist `tools/ui_compress.cjs` (§7.9) | — | 2 | SKIP (no browser); runs in the cloud. Step 2 leaves the slot printing SKIP "tools/ui_compress.cjs not written yet" |
 
+Fix pass (after the independent review): `tests/test_phase9_review.py` runs in part 1 as its
+own pytest call, with one line per review defect (R1 to R7), the suspicions found real (S2 a
+same-size rewrite during the job, S3 preview mode switched on with files queued, S4 the
+recovery's unclear branch) and the fixture check (B: every video fixture asserts its packet
+count and length after it is built; no `-shortest`, an explicit output `-t`). It joins the
+`--ignore` lists of the earlier checks like the other Phase 9 test files.
+
 ---
 
 ## 9. Unverified list (for session-notes.md)
