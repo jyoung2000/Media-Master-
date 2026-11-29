@@ -6,7 +6,7 @@ This prompt is standalone. It builds the screens of `UI_SPEC.md` v4 (the design;
 
 ## Goal and done means
 
-The app has three tabs: Files, History and Settings. Files is the whole working screen: a sub-header with live sizes, an activity bar with progress and Pause, Resume and Stop, the sidebar with the views and folders and Quarantine, the list with its order and selection, the pane, and the right-click menu where every action lives. The History tab shows changes that follow files, with Export backup and Import backup. Settings holds every setting in its cards. Done means: `npm run typecheck` and `npm run build` are clean; the first-load JavaScript is within 300 KB gzipped (measured by `tools/bundle_size.cjs`, written in this part); the static test `tests/test_p10_ui_static.py` passes; the old routes redirect as UI_SPEC v4 §1 says; the polish rule holds in the shared styles; and nothing polls.
+The app has three tabs: Files, History and Settings. Files is the whole working screen: a sub-header with live sizes, an activity bar with progress and Pause, Resume and Stop, the sidebar with the views and folders and Quarantine, the list with its order and selection, the pane, and the right-click menu where every action lives. The History tab shows changes that follow files, with Export backup and Import backup. Settings holds every setting in its cards. Done means: `npm run typecheck` and `npm run build` are clean; the first-load JavaScript is within 300 KB gzipped (measured the way Phase 9 measures it, `check_phase9.sh` item 20, about 104 KB today; no new bundle script is written); the static test `tests/test_p10_ui_static.py` passes; the old routes redirect as UI_SPEC v4 §1 says; the polish rule holds in the shared styles; and nothing polls.
 
 ## Read first
 
@@ -14,21 +14,21 @@ The app has three tabs: Files, History and Settings. Files is the whole working 
 2. `UI_SPEC.md` v4, in full. It is the design. Where a v3 section it kept conflicts with a v4 section, v4 wins.
 3. `docs/plans/phase10-plan.md` §0, §2, §3.7 (events), §3.6 (`GET /activity`), §4 (`GET /sizes`), §8 (the API you call), §9.
 4. The frontend as it is: `frontend/src/App.tsx` (routes, lazy pages); `frontend/src/components/PreviewSwitch.tsx` (`HeaderLinks`); `frontend/src/pages/Browse.tsx`, `History.tsx`, `Compress.tsx` (the Compress screen goes away: its parts move as the plan's §8.7 says), `Settings.tsx`; `frontend/src/components/PreviewPane.tsx`, `VirtualList.tsx`, `DuplicatesBar.tsx`, `DuplicateCompare.tsx`, `CompressCard.tsx`, `FoldersCard.tsx`, `SettingsCards.tsx`, `ConfirmDialog.tsx`; `frontend/src/lib/events.ts` (the one `EventSource`) and the query code; `frontend/src/styles.css` (the shared rules; Phase 9's polish pass put its rules here).
-5. The backend contracts you call (read each in its module): `GET /activity`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/items`, `POST /jobs/{id}/pause|resume|stop` (Part 2); `GET /sizes` (Part 2); `GET /libraries`, `PUT /libraries` (Part 3); `GET /browse/files` with `order`, `dir` and the filters (Part 3); `GET /files/{id}` with `links` (Part 3); `GET /files/{id}/download` (Part 3); `POST /items/*` (Part 3, plan §8.5); `GET /quarantine`, `POST /quarantine/restore` (Part 3); `GET /prefs/files` (Part 3); `GET /history`, `GET /history/{id}`, `POST /history/{id}/revert` (Part 4); `POST /backup/export`, `GET /backup/export/{job_id}/download`, `POST /backup/import`, `POST /backup/import/apply` (Part 4); the Compress endpoints (`/compress/*`, Phase 9) that the menu's Compress items use.
+5. The backend contracts you call (read each in its module; the part that builds each is in plan §11.1): `GET /activity`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/items?state=&outcome=`, `POST /jobs/{id}/pause|resume|stop` (Part 2); `GET /sizes` (Part 2); `GET /libraries`, `PUT /libraries` (Part 3); `GET /browse/files` with `order`, `dir` and the filters, `GET /browse/folder`, `GET /browse/groups` (Part 3); `POST /selection/summary` (Part 3); `GET /files/{id}` with `links` (Part 3); `GET /files/{id}/download` (Part 3); `POST /items/*` (scan, sort, rename, rename_pattern, delete, duplicates, compress, optimize, test, check_compress, lock, Part 3; restore, Part 4); `GET /quarantine` (Part 3); `POST /quarantine/restore` (Part 4); `GET /prefs/files` and `PUT /prefs/files` (Part 3); `GET /history` with `file`, `folder`, `now_at` and `superseded` (Part 4), `GET /history/{id}`, `POST /history/{id}/revert`, `POST /history/{id}/restore`, `POST /history/ops/{op}/restore` (Part 4); `POST /backup/export`, `GET /backup/export/{job_id}/download`, `POST /backup/import`, `POST /backup/import/apply` (Part 4); the Compress endpoints (`/compress/*`, Phase 9) that the menu's Compress items use where Part 3 has no `/items/*` for them. Part 5 changes the callers to `?async=true` (or the 202 default) as Part 2 §C describes; that is the frontend's change in this part.
 
 ## What to build
 
 ### A. Routes and the header (UI_SPEC v4 §1)
 
 - Header links exactly Files · History · Settings. The current one marked. No link to Compress or Quarantine.
-- Routes: `/` Files (query: `view`, `folder`, `q`, `order`, `dir`, `status`, `kind`, `library`, `locked`, `compress`, `file`); `/history` (query `kind`, `file`, `folder`, `q`); `/settings`. Redirects: `/compress` → `/?compress=…` (keeping its `?tab=` as `compress=images` or `compress=videos`); `/quarantine` → `/?view=quarantine`; `/activity` → `/history`; `/sorted`, `/duplicates` as now.
+- Routes: `/` Files (query: `view` (`compress`, `quarantine`, or a status view), `folder`, `q`, `order`, `dir`, `status`, `kind` (`video` or `image`, the kind of file in the compress view), `library`, `locked`, `compress` (the state filter only: `can_shrink`, `queued`, `compressed`, `skipped`), `file`); `/history` (query `kind`, `file`, `folder`, `q`); `/settings`. Redirects: `/compress` → `/?view=compress&kind=video` (the old `?tab=images` becomes `kind=image`); `/quarantine` → `/?view=quarantine`; `/activity` → `/history`; `/sorted`, `/duplicates` as now. Nothing else uses `compress=` (I11).
 - Lazy chunks: History, the Quarantine list, the player dialog and the menu are lazy. First-load JavaScript (the entry chunk, gzipped) at or under 300 KB.
 
 ### B. Sub-header and activity bar on every tab (UI_SPEC v4 §2.1, §2.2)
 
 - `components/SubHeader.tsx`: one line under the header, figures from `GET /sizes` and the `sizes` event. Each figure a real button that opens the library or the Quarantine view in Files (on the other tabs it navigates to Files). Tooltip and screen-reader text per §2.1. "Not checked yet" until a library is checked.
 - `components/ActivityBar.tsx`: under the sub-header, the same on every tab. Reads `GET /activity` on mount, on reconnect and on `resync`, and the `job` event after that. Shows: quiet "Nothing is running"; the active job's title, the current file (middle-cut), the progress bar (`role="progressbar"`, `aria-valuenow` only when the total is known), the sentence of numbers, and Pause or Resume and Stop. "Counting…" with no percentage until `total_known`. Paused shows the server's `reason` and what Resume does. The Jobs control opens the list (waiting, other running, recently finished with result and link). Stop asks when the server says `needs_confirm` (show its question in a dialog, default focus on the safe answer, Escape cancels). Live region announces state changes at once and progress at most every 10 s.
-- The bar has **no** button that starts work. Keyboard shortcuts `Alt+J`, `Alt+P`, `Alt+S` as UI_SPEC v4 §2.2 says, listed in the Jobs list's footer.
+- The bar has **no** button that starts work. The one keyboard shortcut is **F8**, which moves focus to the bar (plan §9.3; Alt+letter keys are not used), listed in the Jobs list's footer. Tab then reaches the bar's controls.
 - Progress numbers come from the job object only: `done_items`, `total_items`, `done_bytes`, `total_bytes`, `pos_bytes`, `eta_seconds` (only when present, worded "about").
 
 ### C. Live data, no polling (plan §3.7)
@@ -50,7 +50,7 @@ The app has three tabs: Files, History and Settings. Files is the whole working 
 
 - `components/ContextMenu.tsx`: `role="menu"`, `menuitem`s, real submenus (Filter, Compress), arrow keys (Right opens, Left closes), Home, End, Enter, first-letter jump, Escape closes and returns focus, flips near edges, closes on outside click, scroll, resize, view change, not on live updates. Items 44 px tall on touch; on touch a bottom sheet.
 - Opens from: right-click (Explorer rule: a row outside the selection is selected alone first), Shift+F10 and the Menu key, **Actions**, **More actions**, a long press, **More** on the selection bar. The browser menu is suppressed only where this one opens.
-- Items per kind of selection exactly as plan §9.4 lists (folder, several items, one file, sidebar folder or library heading, quarantine row, History row). Items that apply but cannot run now are disabled with the reason, read from the server or the client rule, on hover and for screen readers.
+- Items per kind of selection, in the order of plan §9.4 (its "The order and the items" list, which includes Rename, Delete, Remove the approved duplicates and Restore original, I12): a folder (including a library folder, whose Rename and Delete are disabled with "This is one of your library folders; change it in Settings"), several items (Rename disabled, Watch and Download disabled for several), one file, a sidebar folder or library heading, a quarantine row (Restore, Restore to…, Watch, Download, Show history; no Rename, Lock or Delete), a History row (Revert or Restore, Show history). Items that apply but cannot run now are disabled with the reason, read from the server or the client rule, on hover and for screen readers.
 - Each item calls the backend contract of Part 3 or 4 (`POST /items/*`, `POST /history/...`, `POST /quarantine/restore`). Every action that changes files: its confirmation; then, while preview mode is on, the preview dialog (`PreviewPane`'s shared dialog, `ConfirmDialog`), with the server's preview request and token, Apply sending `preview=false` and the token; then it runs as a job (its id appears in the bar). A result line says what happened.
 - Rename (F2) is inline in the row (Explorer): Enter saves, Escape cancels, clicking away saves. The lock checkbox "Lock it, so mediaMaster keeps this name" is on by default; unchecked, it says "The next tidy may rename it back to the naming pattern." Extension change asks first. Rename to the naming pattern is a menu item on several files or a folder, with its preview.
 
@@ -67,7 +67,7 @@ The app has three tabs: Files, History and Settings. Files is the whole working 
 
 - The header buttons **Export backup** (a confirmation, then a job, then the download link from the job's result) and **Import backup** (a file picker, `POST /backup/import`, then the import preview as the preview dialog with the sections of UI_SPEC v4 §8: moves and their words, rules ticked, folder questions, counts; Apply sends `POST /backup/import/apply` with the token, the ticked rules, the folder map and the choices).
 - The list: rows with their titles, status chips (including Superseded), filters (kind, can be reverted, file, folder, search), "Show history" sets the file or folder filter. The pane lists each file's steps with "Now at …" and "From (where it is now) → To (where it was)" in the preview; cannot-be-found and cannot-be-told-apart shown with their words; superseded steps marked.
-- Revert and Restore as UI_SPEC v4 §8 says.
+- Revert and Restore as UI_SPEC v4 §8 says; "Revert both" is now "Revert the newer changes first", a link to the newer change only (plan §5.5).
 
 ### I. Settings cards (UI_SPEC v4 §4)
 
@@ -90,8 +90,7 @@ The app has three tabs: Files, History and Settings. Files is the whole working 
   - the activity bar component and the list header and pane contain no button whose label starts a job (a whitelist of allowed buttons: Pause, Resume, Stop, Jobs, Alt shortcuts, and the list header's Actions; the pane's Actions);
   - no `setInterval` polling in `frontend/src`;
   - the redirects are present in the router;
-  - the built bundle's entry chunk, gzipped, is at most 300 KB (uses the bundle script).
-- `tools/bundle_size.cjs` (new, Node 22, no dependency): reads `frontend/dist`, prints the gzipped size of the entry chunk and of the largest lazy chunks, and exits non-zero above 300 KB for the entry chunk.
+  - the built bundle's entry chunk, gzipped, is at most 300 KB: the test calls the same measurement that `check_phase9.sh` item 20 makes (copy its command, do not write another measurement).
 
 ## Check lines (`tools/check_phase10.sh`)
 
@@ -99,7 +98,7 @@ Replace the `part 5` SKIP line with a function `part5`:
 
 1. `cd frontend && npm run typecheck` clean (log in `/tmp`, tail it)
 2. `cd frontend && npm run build` clean
-3. `node tools/bundle_size.cjs` (entry chunk gzipped ≤ 300 KB)
+3. the Phase 9 bundle measurement (`check_phase9.sh` item 20's command; entry chunk gzipped ≤ 300 KB)
 4. `uv run pytest tests/test_p10_ui_static.py -q`
 5. the earlier browser checks (`tools/ui_acceptance.cjs`, `ui_history.cjs`, `ui_compress.cjs`) are Part 6's job; do not run them here unless they are quick and their items still apply; say which you ran.
 
@@ -113,7 +112,7 @@ Each item prints `PASS`, `FAIL` (with the first lines of its log) or `SKIP` (wit
 - The activity bar starts no work. The menu is the one place work is started in Files (C5).
 - The polish rule (§J above) on every control this part builds or rebuilds.
 - No new frontend dependency unless unavoidable (one line in `docs/dependencies.md`).
-- Do not push. Commit locally in logical steps: routes and header; activity and sub-header; events; sidebar and list; selection; menu; pane; History; Settings cards; static tests and bundle script; check lines and notes.
+- Do not push. Commit locally in logical steps: routes and header; activity and sub-header; events; sidebar and list; selection; menu; pane; History; Settings cards; static tests; the `async` default and the callers changed to it; check lines and notes.
 
 ## Record in `session-notes.md`
 

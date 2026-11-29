@@ -13,7 +13,7 @@ The browser checklist `tools/ui_files.cjs` exists and runs (headless Chromium an
 1. `session-notes.md`: "## State" (first three bullets), "## Build environment", Decisions from 2026-11-29T17:35Z on.
 2. `docs/plans/phase10-plan.md` §10, §11, §12, §13.
 3. `UI_SPEC.md` v4 (the design the checklist measures).
-4. `FILE_MANAGER_PROMPT.md` §10 (the checklist's items) and §14 (the conflicts table: items about what this phase removes must be rewritten, and each rewrite listed).
+4. `FILE_MANAGER_PROMPT.md` §10 (the checklist's items), §13 (done when: the "Done" section below repeats it) and §14 (the conflicts table: items about what this phase removes must be rewritten, and each rewrite listed).
 5. The existing browser checklists: `tools/ui_acceptance.cjs`, `tools/ui_history.cjs`, `tools/ui_compress.cjs`, `tools/ui_polish.cjs`, `tools/ui_compress_prep.py`, and `tools/check_phase6.sh`, `check_phase8.sh`, `check_phase9.sh`: how they start a server, find Chromium and Playwright (`require('playwright')` works from any directory on this machine; never run `playwright install`), skip when missing, and print PASS / FAIL / SKIP.
 6. The fixtures: `tools/make_fixtures.py`, `tools/measure.sh` (the scale fixture; `--50k` is not run here), `tests/p10_fixtures.py` (Part 2).
 
@@ -23,13 +23,13 @@ The browser checklist `tools/ui_files.cjs` exists and runs (headless Chromium an
 
 Same shape as the earlier checklists: start the server on a free port with a generated fixture library (the scale fixture, or a smaller one if the scale one is too slow for two CPUs; say which in the output), sign in, run each item, print one line per item. At 1280 px and at 390 px as the items say. Items (the prompt's §10, made concrete):
 
-1. **Navigation:** the header has exactly three links, Files, History, Settings. `/compress` lands in Files with the compress view; `/quarantine` lands in Files with the Quarantine view; `/history` is the History tab.
+1. **Navigation:** the header has exactly three links, Files, History, Settings. `/compress` lands in Files at `/?view=compress&kind=video`; `/quarantine` lands in Files at `/?view=quarantine`; `/history` is the History tab.
 2. **Sub-header:** present on all three tabs; shows a figure for TV, Movies, Anime, Quarantine (and New files when set). Each figure equals the size of its fixture folders on disk (sum the sizes in Node). It changes without a reload when a file is deleted, restored and compressed (through the UI or the API, then read the figure with no reload). Each figure is reachable with Tab and opens its view.
 3. **Menu:** right-clicking a folder, a selection of several files and a single file each shows the items that apply, including Scan, Sort, Rename or Rename to the naming pattern, Look for duplicates, Filter and Compress. The same menu opens with Shift+F10, from the row's "More actions" button and from "Actions". At 390 px it opens from a long press and from "More". Escape returns focus to where it was opened.
 4. **No action button outside the menu:** count the buttons in the activity bar (only Pause or Resume, Stop, and the Jobs control); in the list header (Actions and search and sort controls); in the pane (Actions). Assert the names.
 5. **Actions from the menu, staying in Files:** scan a folder; filter to "can be made smaller"; compress one video (the Phase 9 confirmation, then the job in the bar); look for duplicates and remove an approved one; rename a file (inline); rename a folder's files to the pattern (preview, then apply); delete a file and restore it from the Quarantine view.
 6. **History tab:** the rename, the sort and the delete just made are listed. After a file is sorted, renamed and re-sorted through the UI, restoring its first change shows a preview "From where it is now, to where it was" and puts it back. "Show history" on a file opens the tab filtered to it. Export backup downloads a file; Import backup of that file at once reports everything as already there. After a file is renamed and another is re-sorted into a different folder through the UI, Import backup of the same file shows a preview with exactly those two files "from where it is now, to where the backup has it", changes nothing until Apply, then puts both back as a job in the activity bar and appears as one change in the History list, whose Revert undoes it.
-7. **Activity bar during a real job on fixtures:** "Counting…" with no percentage first; then the percentage never decreases across samples (sample the bar's `aria-valuenow` every 200 ms) and ends at 100 % with state done; files left and bytes left reach 0; Pause changes the state within the stated time (2 s for a reader, 5 s for a writer) and the numbers stop; Resume continues; Stop asks where it should, then leaves the stated result and a fixture tree with no partial file (a `.mm-part` or temporary name left behind fails the item). After a page reload mid-job the bar shows the same job and numbers. It is in the same place on all three tabs (compare bounding boxes).
+7. **Activity bar during a real job on fixtures:** "Counting…" with no percentage first; then the percentage never decreases across samples (sample the bar's `aria-valuenow` every 200 ms) and ends at 100 % with state done; files left and bytes left reach 0; Pause changes the state within the stated time (2 s for a reader, 5 s for a writer) and the numbers stop; Resume continues; Stop asks where it should, then leaves the stated result and a fixture tree with no partial file (a `.<name>.mm-partial` or other temporary name left behind fails the item). After a page reload mid-job the bar shows the same job and numbers. It is in the same place on all three tabs (compare bounding boxes).
 8. **Folder size:** a folder's size in the sidebar equals its share of the sub-header and the size of the fixture folder on disk.
 9. **Live without reload:** counts, row states and the History list change without a reload when another client makes a change through the API (open a second browser context), and an open menu stays open.
 10. **Settings:** the Compress, History and Quarantine cards with every control of plan §9.6; Files and History have none of them.
@@ -47,9 +47,12 @@ Each item prints `PASS`, `FAIL` (with the value it saw) or `SKIP` (with the reas
 - The number of items per checklist does not go down without a line in `session-notes.md` saying why. Keep each item's proof.
 - Check 8 and check 9 took about 175 s and 195 s on a cloud machine with a browser. If one passes 180 s on this machine, give it a part argument (its own script split) rather than dropping items.
 
-### C. `tools/check_phase10.sh` part 6
+### C. `tools/check_phase10.sh` parts 6a and 6b
 
-Replace the `part 6` SKIP line with a function `part6`: run `node tools/ui_files.cjs` (SKIP with a reason if Chromium or Playwright is missing; its own PASS / FAIL lines otherwise, reported in the summary); run the three updated checklists; run `tools/check_phase0.sh` … `check_phase9.sh` (or report that you ran them natively and their SUMMARY lines).
+Replace the `part 6` SKIP line with two functions:
+
+- `part6a`: run `node tools/ui_files.cjs` (its own PASS / FAIL / SKIP lines, one per item, reported in the summary; SKIP as a whole with a reason if Chromium or Playwright is missing). Run in a log under `/tmp`, with a timeout under 180 s, and the scale fixture or a smaller one as §A says.
+- `part6b`: run the three updated checklists (`ui_acceptance.cjs`, `ui_history.cjs`, `ui_compress.cjs`), each from its own script with its own timeout under 180 s, and report each one's item lines; then run `tools/check_phase0.sh` … `check_phase9.sh` (or report that you ran them natively, and their SUMMARY lines). If one of them passes 180 s, run it as its own argument rather than dropping items (§B).
 
 ### D. SPEC.md (version 0.8)
 
@@ -75,7 +78,7 @@ Already v4 as a draft (Part 1). Review it once against what Parts 5 and 6 built:
 
 ## Check lines (`tools/check_phase10.sh`)
 
-`part6` as §C. Items: `ui_files.cjs` (its SKIP or its PASS and FAIL lines); the three updated checklists; checks 0 to 9 with their SUMMARY lines; `tools/bundle_size.cjs`; no line reads "not built yet" in the whole script.
+`part6a` and `part6b` as §C. Items: `ui_files.cjs` (its SKIP or its PASS and FAIL lines); the three updated checklists; checks 0 to 9 with their SUMMARY lines; the Phase 9 bundle measurement (`check_phase9.sh` item 20; no `tools/bundle_size.cjs` is written); no line reads "not built yet" in the whole script.
 
 ## Done (the phase's done-when, prompt §13)
 

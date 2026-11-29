@@ -10,7 +10,7 @@ Build contract: `docs/plans/phase10-plan.md` decides the behaviour behind every 
 
 Three tabs: **Files** (`/`), **History** (`/history`) and **Settings** (`/settings`). The header links are exactly Files · History · Settings, the current one marked, and nothing else. Login and the first-run wizard stay; the wizard uses the Folders card of §4.
 
-Redirects: `/compress` → Files with the compress views (`/?compress=…`); `/quarantine` → Files with the Quarantine view (`/?view=quarantine`); `/activity` → `/history`; `/sorted` and `/duplicates` as before. The view, folder, filters, column order and search are in the URL, so a reload or a shared link shows the same thing.
+Redirects: `/compress` → Files with the compress view (`/?view=compress&kind=video`; `kind=image` for pictures); `/quarantine` → Files with the Quarantine view (`/?view=quarantine`); `/activity` → `/history`; `/sorted` and `/duplicates` as before. The view, folder, filters, column order and search are in the URL, so a reload or a shared link shows the same thing.
 
 Every tab has, from the top: the header (§9 of the plan has its layout), the **sub-header** (§2.1), the **activity bar** (§2.2). Below them: the tab's content.
 
@@ -37,7 +37,7 @@ Files is the one working screen. Three columns at 1280 px: sidebar (240 px), lis
 - **Stopping / pausing:** the words "Stopping after this file…" / "Pausing after this file…" with the controls disabled until the state settles.
 - **Opened** (a "Jobs" control at the right of the bar; C6): the waiting jobs in order, the other running jobs, and the recently finished ones with their result ("Stopped. 40 of 120 files sorted; the other 80 were not touched.") and a link to their History change. Each waiting or running job has its own Pause, Resume and Stop and nothing more. A waiting job's Stop removes it from the queue.
 - The bar has **no button that starts work**, no filters and no selection actions. Work is started from the menu (§2.6), from Settings, or by the app itself.
-- The bar's three controls are real buttons, at least 44 px high on touch, labelled on one line with their icon. Keyboard: `Alt+J` opens or closes the jobs list, `Alt+P` pauses or resumes the current job, `Alt+S` asks to stop it. The shortcuts are listed in the Jobs list's footer.
+- The bar's three controls are real buttons, at least 44 px high on touch, labelled on one line with their icon. Keyboard: **F8** moves focus to the bar; from there Tab reaches Pause or Resume, Stop, and the Jobs control (Alt+letter shortcuts are not used: they open browser menus). The shortcut is listed in the Jobs list's footer.
 - A live region (`aria-live="polite"`) repeats progress at most every 10 seconds, and announces state changes at once.
 
 ### 2.3 Sidebar
@@ -74,8 +74,9 @@ Files is the one working screen. Three columns at 1280 px: sidebar (240 px), lis
 - **Opens:** on a folder row, a file row, a selection of several items, a sidebar folder, a library heading, a quarantine row, a History row. Right-click; Shift+F10 or the Menu key; **Actions** (list header or pane); **More actions** on each row; a long press or **More** on touch. On touch the menu is a bottom sheet with the same items. The browser's own menu is suppressed only where this menu opens.
 - **Explorer rule:** right-clicking a row outside the selection selects that row alone first; right-clicking inside the selection keeps it, and the menu acts on every selected item.
 - **Groups and items** (shortcut shown at the right; only items that apply to this kind of selection are shown; applies-but-not-now items are shown disabled with the reason):
-  - **What mediaMaster does:** Scan; Sort (Sort this file, Sort the N ready files, Change match, Undo); Rename (F2) and Rename to the naming pattern; Look for duplicates, Remove the approved duplicates; Filter ▸; Compress ▸ (Check what can be made smaller, Test compression, Compress video (audio and subtitles untouched), Optimize images (lossless), Restore original).
+  - **What mediaMaster does** (this order, as plan §9.4 lists it): Scan; Sort (Sort this file, Sort the N ready files, Change match, Undo); Rename (F2, one item) and Rename to the naming pattern (several files or a folder); Look for duplicates, Remove the approved duplicates; Filter ▸; Compress ▸ (Check what can be made smaller, Test compression, Compress video (audio and subtitles untouched), Optimize images (lossless), Restore original).
   - **Files:** Watch (one file); Lock or Unlock (Lock when any selected item is unlocked, otherwise Unlock); Download (one file); Show history; Delete (Del).
+  - **Folders** (a folder row, a sidebar folder): Rename (F2) renames the folder, and Delete moves its files to quarantine after the question. Both are disabled for a library folder with "This is one of your library folders; change it in Settings". Quarantine rows have no Rename, Lock or Delete.
 - Disabled items and their words: "Rename one item at a time, or use Rename to the naming pattern", "Download one file at a time", "Folders can't be downloaded; open the folder and pick a file", "Locked: unlock it first", "This is one of your library folders; change it in Settings", and the server's words for Compress.
 - **Behaviour:** `role="menu"`, `menuitem`s, real submenus (Right opens, Left closes), Home and End, Enter, first-letter jump. Escape closes and returns focus to where it was opened from. The menu stays inside the window (flips up or left near the edges). It closes on an outside click, a scroll, a resize or a change of view, but not on a live update. Items are 44 px tall on touch.
 
