@@ -11,6 +11,7 @@
  */
 "use strict";
 
+const polish = require("./ui_polish.cjs");
 let chromium;
 try {
   ({ chromium } = require("playwright"));
@@ -307,6 +308,47 @@ async function main() {
     await shot("browse-phone", phone);
     await phone.close();
     return [w <= 390, `${w} px wide`];
+  });
+
+  // ---- polish: buttons inline, borders complete (UI_SPEC §5; tools/ui_polish.cjs) ----
+  const WIDTHS = [1280, 800, 390];
+  const selectChange = async () => {
+    await page.goto(`${BASE}/history`);
+    await page.waitForSelector(".change-row");
+    await page.locator(".change-main").first().click();
+    await page.waitForSelector(".change-pane h2");
+    await page.waitForSelector(".change-op");
+  };
+  const states = [
+    { name: "History, a change selected", go: selectChange, after: async (pg, add) => {
+      add(await polish.separator(pg, ".history-list", ".change-pane"));
+      const miss = await polish.selectedRing(pg, ".change-row.selected");
+      if (miss.length) add(`ring: the selected change's ring does not show on the ${miss.join(", ")}`);
+    } },
+    { name: "History, Compress filter (empty)", go: async () => { await page.goto(`${BASE}/history?kind=compress`); await page.waitForSelector(".history .empty"); } },
+    { name: "History, clearing quarantine", go: async () => {
+      await page.goto(`${BASE}/history`);
+      await page.waitForSelector(".change-row");
+      await page.getByRole("button", { name: "Clear old files from quarantine" }).click();
+      await page.waitForTimeout(400);
+    } },
+  ];
+  let swept = { found: ["error: the sweep did not run"], seen: 0 };
+  try { swept = await polish.sweep(page, WIDTHS, states); } catch (e) { swept.found.push(`error: ${String(e.message || e).split("\n")[0]}`); }
+  const screens = `${swept.seen} screens and states at ${WIDTHS.join(", ")} px`;
+  await check("8.17", "History: every button's label is one line, centred and not clipped, and controls on one row share top and height (1280, 800 and 390 px)", async () => {
+    const d = polish.pick(swept.found, polish.INLINE.concat(polish.ROWS));
+    return [d.length === 0 && swept.seen === states.length * WIDTHS.length, polish.say(d, screens)];
+  });
+  await check("8.18", "History: borders are complete: boxed controls have four sides, nothing is cut or doubled, the line between list and pane is where they meet, and the selected change's ring shows on all four sides (pixels read back)", async () => {
+    const d = polish.pick(swept.found, polish.BORDERS);
+    return [d.length === 0, polish.say(d, screens)];
+  });
+  await check("8.19", "History: focus rings show on all four sides (pixels read back; one control of each kind, the rows included)", async () => {
+    await selectChange();
+    const counted = [];
+    const bad = await polish.focusRings(page, { max: 30, counted });
+    return [bad.length === 0 && counted[0] >= 8, polish.say(bad, `${counted[0]} controls focused`)];
   });
 
   await browser.close();

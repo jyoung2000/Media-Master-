@@ -12,6 +12,7 @@
  */
 "use strict";
 
+const polish = require("./ui_polish.cjs");
 let chromium;
 try {
   ({ chromium } = require("playwright"));
@@ -577,6 +578,90 @@ async function main() {
     const detail = [un.length && `unlabelled: ${un.slice(0, 2).join(" ")}`, sm.length && `small: ${sm.slice(0, 3).join("; ")}`,
       lo.length && `low contrast: ${lo.slice(0, 3).join("; ")}`].filter(Boolean).join(" | ");
     return [!un.length && !sm.length && !lo.length, detail || "all controls labelled, ≥ 44 px, contrast ≥ 4.5:1"];
+  });
+
+  // ---------------- §5 polish: buttons inline, borders complete (tools/ui_polish.cjs) ----------------
+  // One sweep measures every state below at 1280, 800 and 390 px; the next four items read it.
+  const WIDTHS = [1280, 800, 390];
+  const openFile = async (view, nth = 0) => {
+    await gotoBrowse(`?view=${view}`);
+    await page.waitForSelector(".group-row, .file-row");
+    if (!(await page.locator(".file-row").count())) await page.locator(".group-row").first().click();
+    await page.locator(".file-row").nth(nth).click();
+    await page.waitForSelector(".preview h2");
+    await page.waitForSelector(".preview .actions, .preview .chooser");
+  };
+  const panes = async (pg, add) => {
+    add(await polish.separator(pg, ".sidebar", ".main"));
+    add(await polish.separator(pg, ".files", ".preview"));
+    const miss = await polish.selectedRing(pg, '.file-row[aria-pressed="true"]');
+    if (miss.length) add(`ring: the selected row's ring does not show on the ${miss.join(", ")}`);
+  };
+  const anon = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  const states = [
+    { name: "Browse, a Ready file selected", go: () => openFile("left", 1), after: panes },
+    { name: "Browse, a Sorted file selected", go: () => openFile("sorted") },
+    { name: "Browse, Needs you picker", go: () => openFile("needs_you") },
+    { name: "Browse, Duplicates view", go: async () => { await openFile("duplicates"); await page.locator(".preview").getByRole("button", { name: "Compare the copies" }).first().click(); await page.waitForTimeout(300); } },
+    { name: "Browse, Sort all question", go: async () => { await gotoBrowse(); await page.getByRole("button", { name: /Sort all \d+ ready files/ }).click(); await page.waitForSelector(".confirm"); } },
+    { name: "Browse, preview dialog", go: async () => { await openFile("left", 1); await page.getByRole("button", { name: "Sort this file" }).click(); await page.waitForSelector(".dialog h2"); } },
+    { name: "Browse, turning preview mode off", go: async () => { await gotoBrowse(); await page.getByRole("switch", { name: "Preview mode" }).click(); await page.waitForSelector(".switch-confirm"); } },
+    { name: "Browse, folder view", go: async () => { await gotoBrowse(); await page.locator(".sidebar .side-item", { hasText: "Movies" }).first().click(); await page.waitForSelector(".folder-row"); } },
+    { name: "Browse, no match", go: async () => { await gotoBrowse("?view=all"); await page.getByPlaceholder("Search files").fill("zzzz-no-such-file"); await page.waitForSelector(".empty"); } },
+    { name: "Settings, everything open", go: async () => {
+      await page.goto(`${BASE}/settings`);
+      await page.waitForSelector("#h-routing");
+      await page.waitForSelector("text=Used first");
+      await page.evaluate(() => document.querySelectorAll(".mm-card details").forEach((d) => { d.open = true; }));
+      await page.locator(".mm-card", { has: page.locator("h2", { hasText: "Folders" }) }).first().getByRole("button", { name: "Browse" }).first().click();
+      await page.getByRole("button", { name: "Add a rule" }).click();
+      await page.waitForSelector(".mm-rule");
+      await page.waitForSelector(".picker-item, .picker-list");
+    } },
+    { name: "wizard, Folders", go: async () => { await page.goto(`${BASE}/setup?step=2`); await page.waitForSelector(".mm-card"); await page.getByRole("button", { name: "Browse" }).first().click(); await page.waitForSelector(".picker"); } },
+    { name: "wizard, Sources and API keys", go: async () => { await page.goto(`${BASE}/setup?step=3`); await page.waitForSelector("text=Used first"); } },
+    { name: "wizard, last step", go: async () => { await page.goto(`${BASE}/setup?step=4`); await page.waitForSelector(".card h1"); } },
+  ];
+  let swept = { found: ["error: the sweep did not run"], seen: 0 };
+  try {
+    swept = await polish.sweep(page, WIDTHS, states);
+    const login = await polish.sweep(anon, WIDTHS, [
+      { name: "login, wrong password", go: async () => {
+        await anon.goto(`${BASE}/login`);
+        await anon.getByLabel("Username").fill(USER);
+        await anon.getByLabel("Password").fill("not the password");
+        await anon.getByRole("button", { name: "Sign in" }).click();
+        await anon.waitForSelector(".error");
+      } },
+    ]);
+    swept = { found: swept.found.concat(login.found), seen: swept.seen + login.seen };
+  } catch (e) {
+    swept.found.push(`error: ${String(e.message || e).split("\n")[0]}`);
+  }
+  const screens = `${swept.seen} screens and states at ${WIDTHS.join(", ")} px`;
+  await check("5.7", "buttons and their text are inline: every label is one line, centred, with its icon on that line, and nothing is clipped or scrolls (login, wizard, Browse states, dialogs, Settings; 1280, 800 and 390 px)", async () => {
+    const d = polish.pick(swept.found, polish.INLINE);
+    return [d.length === 0 && swept.seen >= states.length * WIDTHS.length, polish.say(d, screens)];
+  });
+  await check("5.8", "controls that share a row share its top and height (buttons, inputs, selects, the search box)", async () => {
+    const d = polish.pick(swept.found, polish.ROWS);
+    return [d.length === 0, polish.say(d, screens)];
+  });
+  await check("5.9", "borders are complete: every boxed control and card has its four sides, none is cut by a box that hides overflow, no square corner covers a rounded one, no doubled line; the line between the panes is on the side where they meet; the selected row's ring shows on four sides", async () => {
+    const d = polish.pick(swept.found, polish.BORDERS);
+    return [d.length === 0, polish.say(d, screens)];
+  });
+  await check("5.10", "focus rings show on all four sides (pixels read back from the screen; one control of each kind on Browse, Settings and the wizard)", async () => {
+    const counted = [];
+    const bad = [];
+    await states[0].go();
+    bad.push(...await polish.focusRings(page, { max: 30, counted }));
+    await states[9].go();
+    bad.push(...await polish.focusRings(page, { max: 45, counted }));
+    await states[10].go();
+    bad.push(...await polish.focusRings(page, { max: 20, counted, scope: ".card" }));
+    const n = counted.reduce((a, b) => a + b, 0);
+    return [bad.length === 0 && n >= 30, polish.say(bad, `${n} controls focused`)];
   });
 
   await browser.close();

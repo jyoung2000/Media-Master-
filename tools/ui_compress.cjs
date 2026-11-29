@@ -16,6 +16,7 @@
  */
 "use strict";
 
+const polish = require("./ui_polish.cjs");
 let chromium;
 try {
   ({ chromium } = require("playwright"));
@@ -202,6 +203,8 @@ async function main() {
     await page.getByRole("tab", { name: "Videos" }).focus();
     await page.keyboard.press("ArrowRight");
     await page.waitForURL(/tab=images/);
+    // The address changes a moment before the focus follows: wait for the focus, not the address.
+    await page.waitForFunction(() => document.activeElement?.id === "tab-images", null, { timeout: 5000 }).catch(() => {});
     const onImages = await page.evaluate(() => document.activeElement?.id);
     await page.keyboard.press("Home");
     await page.waitForFunction(() => !/tab=images/.test(location.search));
@@ -769,6 +772,61 @@ async function main() {
       && q.includes(`What happened: ${PARTLY}`);
     const ok = okRow && okAsk && /Restore \(1\)/.test(p) && back && fs.statSync(file).size === w2Job.src_bytes && job.status === "restored" && errors.length === 0;
     return [ok, `${seen.join(" | ").slice(0, 230)}; asks ${okAsk}; on disk again ${back}; job ${job.status}; script errors: ${errors.join("; ") || "none"}`];
+  });
+
+  // ---- polish: buttons inline, borders complete (UI_SPEC §5; tools/ui_polish.cjs) ----
+  const WIDTHS = [1280, 800, 390];
+  const openTab = async (q, f) => {
+    await page.goto(`${BASE}/compress${q}`);
+    await page.waitForSelector(".cmp-strip");
+    await page.locator(".cmp-filters").getByRole("button", { name: f, exact: true }).click();
+    await page.waitForSelector(".cmp-row");
+  };
+  const states = [
+    { name: "Compress, Videos, All", go: () => openTab("", "All") },
+    { name: "Compress, Videos, Skipped", go: () => openTab("", "Skipped") },
+    { name: "Compress, Images, All", go: () => openTab("?tab=images", "All") },
+    { name: "Compress, a question (Restore, or Compress)", go: async () => {
+      // Whichever the data left by the items above offers: a Done row's Restore, or a Ready row.
+      await openTab("", "All");
+      const restore = page.locator(".cmp-row .cmp-restore");
+      const box = page.locator(".cmp-row .cmp-check input:not(:disabled)");
+      if (await restore.count()) await restore.first().click();
+      else if (await box.count()) { await box.first().click(); await page.locator(".cmp-bar").getByRole("button", { name: "Compress", exact: true }).click(); }
+      else return;
+      await confirm().waitFor();
+    } },
+    { name: "Compress, Purge now or the totals", go: async () => {
+      await page.goto(`${BASE}/compress`);
+      await page.waitForSelector(".cmp-totals");
+      const purge = page.getByRole("button", { name: "Purge now" });
+      if (await purge.count() && await purge.isEnabled()) { await purge.click(); await page.waitForTimeout(500); }
+    } },
+    { name: "History, a compress change selected", go: async () => {
+      await page.goto(`${BASE}/history?kind=compress`);
+      await page.waitForSelector(".change-row");
+      await page.locator(".change-main").first().click();
+      await page.waitForSelector(".change-op");
+    } },
+    { name: "Settings, Compress card", go: async () => { await page.goto(`${BASE}/settings#compress`); await page.waitForSelector("#h-compress, .mm-card"); await page.waitForSelector("text=Used first"); } },
+  ];
+  let swept = { found: ["error: the sweep did not run"], seen: 0 };
+  try { swept = await polish.sweep(page, WIDTHS, states); } catch (e) { swept.found.push(`error: ${String(e.message || e).split("\n")[0]}`); }
+  const screens = `${swept.seen} screens and states at ${WIDTHS.join(", ")} px`;
+  await check("9.27", "Compress: every button's label (tabs, filter chips, Scan, Test, Compress, Restore, dialog buttons) is one line, centred and not clipped, and controls on one row share top and height (1280, 800 and 390 px)", async () => {
+    const d = polish.pick(swept.found, polish.INLINE.concat(polish.ROWS));
+    return [d.length === 0 && swept.seen === states.length * WIDTHS.length, polish.say(d, screens)];
+  });
+  await check("9.28", "Compress: borders are complete (boxed controls and cards have four sides, nothing cut by a clipping box, no square corner over a rounded one, no doubled line) and focus rings show on all four sides, at 1280 and 390 px (pixels read back; rows and Restore included)", async () => {
+    const d = polish.pick(swept.found, polish.BORDERS);
+    const counted = [];
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await openTab("", "All");
+      d.push(...(await polish.focusRings(page, { max: 30, counted, scope: ".compress" })).map((x) => `${x} @ ${width}`));
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    return [d.length === 0 && counted[0] >= 10, polish.say(d, `${screens}; ${counted.join(" + ")} controls focused`)];
   });
 
   await browser.close();
