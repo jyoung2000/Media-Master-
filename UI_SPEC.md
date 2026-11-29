@@ -208,6 +208,7 @@ The changes that UI_SPEC v4 makes are listed in `docs/plans/phase10-plan.md` §9
   - the rules that differ, each its own section with a tick (C8): "Now → In the backup"; the naming pattern unticked shows "The next tidy may rename the files again.";
   - each backup folder that is not one of this install's folders: "The backup's TV folder /mnt/media/TV is not one of your folders. Use which folder?" with the folders of that library to choose from, or "Leave these files out";
   - the buttons **Apply these N changes** (its count is the moves and the rules ticked) and **Close**; Escape closes.
+  - A choice made here (a backup folder's target, a candidate for an ambiguous file, a rule ticked or unticked) builds a new plan with `POST /backup/import/{plan_job_id}/plan`, and the preview shows that plan with its new token. Nothing changes until Apply, which sends `POST /backup/import/apply` with `plan_job_id`, the token, the ticked rules, the folder map and the choices (plan §6.8). A file whose step changed since the preview is shown and refused with "This file changed since the preview. Preview again to include it."; the others go ahead.
   - Nothing changes until Apply. Apply runs as a job in the activity bar. The result links to the change in this list.
 - The import is one row of the list: "Imported a backup from 12 Nov: 1,204 files renamed or moved", with **Revert**.
 
