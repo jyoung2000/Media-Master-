@@ -98,6 +98,16 @@ def test_encode_keeps_frames_timing_rotation_and_colour():
     assert b[b.index("-vf") + 1] == "scale=in_range=pc:out_range=pc,format=yuv420p10le"
     assert b[b.index("-color_primaries") + 1] == "bt709" and b[b.index("-color_trc") + 1] == "bt709"
     assert b[b.index("-color_range") + 1] == "pc" and "-colorspace" not in b  # unknown values are not passed
+    # A constant-rate source: MP4 / MOV at that rate, in 1/rate; Matroska keeps passthrough.
+    for out_ext, fmt in ((".mov", "mov"), (".mp4", "mp4")):
+        for timing, opt in (("vsync", "-vsync"), ("fps_mode", "-fps_mode")):
+            c = cm.encode_argv("ffmpeg", "/m/A.mov", f"/m/A{out_ext}.part", src_ext=".mov", out_ext=out_ext,
+                               video_args=va, codec="hevc", audio=[], subs=[], timing=timing, rate="24/1")
+            assert c[c.index(opt):c.index(opt) + 4] == [opt, "cfr", "-r", "24/1"], c
+            assert "-enc_time_base:v" not in c and "passthrough" not in c and c[c.index("-f") + 1] == fmt
+    d = cm.encode_argv("ffmpeg", "/m/A.mkv", "/m/A.mkv.part", src_ext=".mkv", out_ext=".mkv", video_args=va,
+                       codec="hevc", audio=[], subs=[], rate="24/1")
+    assert d[d.index("-vsync") + 1] == "passthrough" and "-r" not in d and "cfr" not in d
     # libx265 is told the real average frame rate (a VFR clip's r_frame_rate is the rate every
     # timestamp fits: 120 for 24 + 30 fps, which starved its rate control); never a timestamp change.
     from mediamaster.compress import picture
@@ -274,6 +284,7 @@ class Batch:
     lib_before: dict = field(default_factory=dict)
     lib_after_test: dict = field(default_factory=dict)
     skipped_std: dict = field(default_factory=dict)
+    argv: dict = field(default_factory=dict)  # library file name → the encode argv it got
 
 
 def _static_store_copy(compress_media, name, folder):
@@ -322,6 +333,7 @@ def batch(tmp_path_factory, compress_media, store):
 
             def patched(*a, **k):
                 argv = real(*a, **k)
+                out.argv[Path(a[1]).name] = argv
                 ch = changes.get(Path(a[1]).name)
                 return ch(argv) if ch else argv
 
@@ -457,6 +469,49 @@ def test_rule3_transparent_passes_on_every_fixture(batch):
         for k in ("ssim", "ssim_min", "psnr", "psnr_min"):
             assert q[k] >= q["needed"][k], (case, q)
         assert q["frames"] == len(batch.before[case][3])
+
+
+def test_rule1_constant_rate_into_mp4_mov_passthrough_otherwise(batch):
+    """MP4 / MOV output of a constant-rate source: `cfr -r <its rate>` (ffmpeg 4.4's MOV muxer
+    wrote a bogus last duration under passthrough); a variable-rate source and every Matroska
+    output: passthrough in the input's time base. Rule 3's run proves both kept every frame."""
+    seen = set()
+    for case, p in batch.files.items():
+        a = batch.argv.get(p.name)
+        if a is None:
+            continue
+        opt = "-fps_mode" if "-fps_mode" in a else "-vsync"
+        out = a[a.index("-f") + 1] if "-f" in a else None
+        if out in ("mp4", "mov") and case != "vfr":
+            assert a[a.index(opt) + 1:a.index(opt) + 4] == ["cfr", "-r", "24/1"], (case, a)
+            assert "-enc_time_base:v" not in a and "passthrough" not in a[a.index(opt):a.index("-progress")]
+            seen.add(out)
+        else:
+            assert a[a.index(opt) + 1] == "passthrough" and a[a.index("-enc_time_base:v") + 1] == "-1", (case, a)
+            assert "-r" not in a, (case, a)
+            seen.add("vfr" if case == "vfr" else out)
+    assert {"mov", "mp4", "matroska", "vfr"} <= seen, seen
+
+
+def test_constant_rate_and_steady_timestamps():
+    from mediamaster.compress import commands as cm
+    from mediamaster.compress import picture
+
+    assert picture.constant_rate({"r_frame_rate": "24/1", "avg_frame_rate": "48/2"}) == "24/1"
+    assert picture.constant_rate({"r_frame_rate": "24000/1001", "avg_frame_rate": "24000/1001"}) == "24000/1001"
+    assert picture.constant_rate({"r_frame_rate": "30/1", "avg_frame_rate": "1440/53"}) is None  # the VFR clip
+    assert picture.constant_rate({"r_frame_rate": "24/1", "avg_frame_rate": "0/0"}) is None
+    assert picture.constant_rate({"r_frame_rate": "24/1"}) is None and picture.constant_rate(None) is None
+    # B-frames come in decode order; presentation order is what counts.
+    assert picture.steady("0\n1024\n512\n1536\n", "1/12288", "24/1")
+    assert not picture.steady("0\n512\n1536\n", "1/12288", "24/1")  # a frame missing
+    assert not picture.steady("0\n512\n768\n", "1/12288", "24/1")  # one at 48 fps
+    assert not picture.steady("0\nN/A\n1024\n", "1/12288", "24/1")
+    assert not picture.steady("0\n", "1/12288", "24/1") and not picture.steady("0\n512\n", None, "24/1")
+    assert cm.packet_pts_argv("ffprobe", "/m/A.mov") == [
+        "ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries", "packet=pts", "-of", "csv=p=0",
+        "/m/A.mov"]
+    assert [cm.constant_rate_output(e) for e in (".mp4", ".M4V", ".mov", ".mkv")] == [True, True, True, False]
 
 
 def test_rule4_every_preset_meets_the_same_check(batch):

@@ -844,11 +844,14 @@ ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -noautorotate -i SRC
   -map 0:V:0 -map 0:a? -map 0:s? [-map 0:t?] -map_metadata 0 -map_chapters 0
   [-vf scale=in_range=pc:out_range=pc,format=PIX] [-color_primaries P] [-color_trc T]
   [-colorspace M] [-color_range R]
-  <video args> (-vsync | -fps_mode) passthrough -enc_time_base:v -1 [-tag:v hvc1]
+  <video args> <timing> [-tag:v hvc1]
   -c:a copy -c:s copy [-c:t copy]
   -disposition:a:0 F … -disposition:s:0 F …
   [-default_mode passthrough] [-movflags +faststart]
   -progress pipe:1 -f <matroska|mp4|mov> PART
+
+<timing> = (-vsync | -fps_mode) cfr -r <r_frame_rate>      MP4 / MOV output, constant-rate source
+         = (-vsync | -fps_mode) passthrough -enc_time_base:v -1    every other case
 ```
 
 | Source | Output | Form |
@@ -867,6 +870,23 @@ ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -noautorotate -i SRC
   timestamp of variable-rate video to it, even with passthrough. Both options exist in 4.4 and
   6.1; with `-v error` 6.1's deprecation warning for `-vsync` is never printed, and stderr is
   never parsed anyway.
+- **Constant-rate source into MP4 / MOV** (fix after the PC run of check 9): ffmpeg 4.4's MOV
+  muxer gets no duration for the last packet under passthrough and writes a bogus one (the
+  48-frame 24 fps MOV fixture, time base 1/12288, came out 25.958 s long, avg 1152/623 =
+  1.849 fps; `-enc_time_base -1`, `-video_track_timescale 24000` and `-vsync vfr` changed
+  nothing; with ffmpeg's default constant rate: 48 frames, 24/1, 2.000 s). So when the output
+  is MP4 or MOV and the source's rate is constant, the encode is `(-vsync | -fps_mode) cfr -r
+  <r_frame_rate>` with the encoder's default time base 1/rate (the input's time base would make
+  cfr duplicate frames). Constant means: `r_frame_rate` equals `avg_frame_rate` as numbers
+  (`picture.constant_rate`), and every video packet timestamp (`ffprobe -select_streams V:0
+  -show_entries packet=pts -of csv=p=0`, demux only), sorted, is one frame interval after the
+  one before, less than half an interval off (`picture.steady`). Anything else (variable rate, a
+  missing timestamp, an unknown time base, ffprobe failing) keeps passthrough. Matroska output
+  always keeps passthrough (it passes on 4.4, VFR included), and the Test samples (Matroska)
+  too. Verification is unchanged: same decoded frame count, every frame at its own time, both
+  rate fields; a frame the constant rate dropped or duplicated fails the job and nothing is
+  swapped. On 4.4 a variable-rate source into MOV may still get the bogus last duration and
+  then fails the average-rate check (safe; the MP4 VFR fixture passes there).
 - `-noautorotate`: by default ffmpeg turns a phone video's pixels and drops its rotation tag
   (measured: 320x240 with rotation 90 came out 240x320 without it); with it the stored picture
   and the display matrix are kept (MP4 and, in 6.1, MKV).
@@ -882,7 +902,7 @@ ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -noautorotate -i SRC
   encoder `r_frame_rate`, which for variable-rate video is the rate every timestamp fits (120
   for a 24 + 30 fps clip); libx265 then gave each frame too few bits (SSIM 0.911 / PSNR 35.7 dB
   instead of 0.930 / 37.6 dB). It changes no timestamp and no frame-rate field of the output.
-  `-r` can't be used (6.1 refuses it beside passthrough); Quick Sync, NVIDIA and SVT-AV1 get
+  `-r` can't be used beside passthrough (6.1 refuses it); Quick Sync, NVIDIA and SVT-AV1 get
   ffmpeg's value (not verified whether it matters for them; the gate decides).
 - `-y` is safe here only because the app created `PART` itself with `O_EXCL` (§1.7).
 - **Dispositions are set explicitly** for every mapped audio and subtitle stream from the

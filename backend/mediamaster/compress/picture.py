@@ -146,6 +146,36 @@ def encoder_fps(stream: dict | None) -> str | None:
     return None
 
 
+def constant_rate(stream: dict | None) -> str | None:
+    """r_frame_rate as "num/den" when it is a sane rate equal to avg_frame_rate (as numbers:
+    "48/2" equals "24/1"), else None (variable rate, or a field missing)."""
+    r, avg = (str((stream or {}).get(k) or "") for k in ("r_frame_rate", "avg_frame_rate"))
+    if not (re.fullmatch(r"\d{1,9}/\d{1,9}", r) and re.fullmatch(r"\d{1,9}/\d{1,9}", avg)):
+        return None
+    rn, rd = (int(x) for x in r.split("/"))
+    an, ad = (int(x) for x in avg.split("/"))
+    if not rd or not ad or rn * ad != an * rd or not 1 <= rn / rd <= 1000:
+        return None
+    return r
+
+
+def steady(pts_text: str, time_base: str | None, rate: str) -> bool:
+    """The packets' timestamps (packet_pts_argv output) in presentation order are one frame
+    interval of `rate` apart, each less than half an interval off; False for a missing timestamp,
+    fewer than two packets or an unknown time base."""
+    tb, fps = rate_of(time_base), rate_of(rate)
+    if not tb or not fps:
+        return False
+    try:
+        pts = sorted(int(x.strip().rstrip(",")) for x in pts_text.split() if x.strip())
+    except ValueError:  # N/A: a packet without a timestamp
+        return False
+    if len(pts) < 2:
+        return False
+    step = 1 / fps
+    return all(abs((b - a) * tb - step) < step / 2 for a, b in zip(pts, pts[1:]))
+
+
 def fps_words(v: float) -> str:
     return f"{v:.3f}".rstrip("0").rstrip(".")
 
