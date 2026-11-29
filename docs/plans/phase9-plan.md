@@ -1,0 +1,1072 @@
+# Phase 9 plan: Compress
+
+Source: `COMPRESS_PROMPT.md`. Written by Fable 5.2 (step 1). Step 2 (Opus 5.5, backend) and
+step 3 (Fable 5.2, UI) both build from this file. If either step has to change a contract in
+§5, it updates this file in the same commit.
+
+Precedence: `session-notes.md` > SPEC §13 > Phase 8 (SPEC §17) > `COMPRESS_PROMPT.md`. Where
+the prompt conflicts with SPEC §13 or Phase 8, §13 and Phase 8 win; each case is listed in §11.
+
+Never call video compression "lossless". Fixed labels: "Compress video (audio and subtitles
+untouched)" and "Optimize images (lossless)".
+
+---
+
+## 1. Architecture
+
+### 1.1 Modules
+
+New package `backend/mediamaster/compress/`:
+
+| Module | Job |
+| --- | --- |
+| `__init__.py` | Constants (`PART_SUFFIX = ".mm-compress.part"`, extension tables, presets), settings accessors. Imports nothing heavy. |
+| `probe.py` | ffmpeg feature detection and the encoder ladder (§6.1). Result cached in the process and saved in setting `compress_capabilities`. |
+| `commands.py` | Pure functions that build argv lists (encode, test sample, ffprobe, streamhash, VMAF) and parse `-progress`. No I/O, so they are unit-tested as text. |
+| `scan.py` | Walks the library roots, ffprobes videos, reads image headers, writes `compress_candidates` with a verdict and reason (§6.5). |
+| `verify.py` | Video verification (§6.6) and image verification (§6.8). Returns `None` or the reason in plain words. |
+| `images.py` | PNG / JPEG optimization. Imports `oxipng`, `mozjpeg_lossless_optimization` and `PIL` inside its functions only. |
+| `swap.py` | The journaled swap (§2.3), the queue's plan step (`plan_jobs` → `Step`s, used for preview and run), DB follow-up after a swap and after a restore, purge of compress originals. |
+| `service.py` | `CompressService`: one video worker thread, an image pool of 2 threads, the test queue, pause / resume / cancel, run window, free-space guard, startup recovery, SSE publishing. |
+| `api/compress_routes.py` | The API in §5. |
+
+Edited: `duplicates/executor.py` (three guarded removals, §2.1), `history.py` (kind, ops,
+window, purge scope, recovery, §3), `organize/apply.py` (revert engine learns `swap_in`, §3.4),
+`maintenance.py` (nightly purge of compress originals), `settings_store.py`, `api/routes.py`
+(settings), `api/history_routes.py` (unit grouping, restore kind), `models.py`, `config.py`,
+`app.py`, migration `0010_compress.py`.
+
+### 1.2 Reuse of Phase 8 (no second store)
+
+- **change_set**: new kind `compress`. One change per uninterrupted queue run (§3.1), made by
+  `history.Change`, lazily at the first journal row.
+- **journal_op**: the original going to quarantine is the existing `quarantine` op, with size,
+  mtime and fingerprint. The new file taking the name is the new op `swap_in`. Its reversal is
+  `swap_out`. Purges are the existing `delete` op in a `cleanup` change.
+- **Quarantine**: the same folder `<root parent>/.mediamaster-trash/<date>/…`, via
+  `executor._trash_target` and `rename_noreplace`.
+- **Preview tokens**: `history.Step`, `token_of`, `wants_preview`, `check_token`,
+  `preview_payload`. New preview ops `compress`, `optimize`, `swap_out`.
+- **Revert engine**: `plan_revert` / `revert_ops` / `_run_group` in `organize/apply.py`, reached
+  through the existing History endpoints. No compress-specific restore endpoint.
+- **Single deleter**: every removal ends in `executor._remove_file` (§2.1).
+- **Crash recovery**: `history.recover_interrupted`, preceded by `compress` recovery (§1.8).
+- **Settings**: flat keys in the `setting` table through `GET/PATCH /settings` (§4.3).
+
+### 1.3 Scope of files
+
+Candidates are files inside library roots (`libraries.roots(db)`, categories movie, tv, anime;
+not the "New files" folder: files there are about to move). Every path is checked with
+`libraries.is_allowed(path, allowed_roots(db))` after resolving, at scan, at job start and
+before each write. The scan never follows symlinks and skips `.mediamaster-trash`, folders
+starting with `.`, and names ending in `.mm-compress.part` or `.mm-partial`.
+
+### 1.4 Workers, inside the one process (SPEC §3.1)
+
+- **Video queue**: one dedicated thread, one job at a time, sleeping on a `threading.Event`
+  when idle (no polling). It starts one ffmpeg subprocess per job at low CPU and IO priority
+  (`media._low_priority`). Tests (sample encodes) run on the same thread, before the next job,
+  never beside a running encode.
+- **Image pool**: 2 threads, each takes one image job at a time. Separate from the video queue.
+  The image libraries are imported on first use; after the queue drains nothing keeps running.
+- **Scan**: one thread, at most 2 ffprobe subprocesses at a time (the §3.1 default). Manual
+  only (the Scan button); no scheduled compress scan, so library disks stay asleep.
+- Idle cost: three sleeping threads, no timers except the run-window wake-up (one
+  `Event.wait(timeout)`), no heavy imports. Target: idle RAM unchanged (about 95 MB, budget
+  150 MB). A test asserts `PIL`, `oxipng` and `mozjpeg_lossless_optimization` are not in
+  `sys.modules` after startup.
+- Progress SSE is throttled to one event per second per job.
+- SPEC §3.1 wording changes in 0.7: "Processes: one Python process; ffprobe as short-lived
+  subprocesses; one ffmpeg encode subprocess while the Compress video queue runs".
+
+### 1.5 Encoder probe
+
+At startup, in a background thread after the app is serving (never blocks startup), and on
+`POST /compress/capabilities/redetect`. Off in tests (`MEDIAMASTER_COMPRESS_PROBE_AT_START=false`
+in `tests/conftest.py`); when no result exists the first call that needs one runs the probe.
+The result is cached per process (keyed by ffmpeg path and version line) so the test suite
+probes once. Details in §6.1.
+
+### 1.6 Free-space guard
+
+Before each job: `shutil.disk_usage(source.parent).free >= source size` (video and image).
+If not, the job stays `queued` and that queue pauses with `paused_reason: "disk_full"` and the
+words "Not enough free space on this drive for the next file (needs X, Y free). Free some
+space or purge originals, then press Resume." Resume is manual. The swap itself needs no extra
+space: quarantine is a rename on the same drive.
+
+### 1.7 `.part` files
+
+- Name: `<final name>.mm-compress.part` in the source's own folder (for example
+  `Movie.mkv.mm-compress.part`; for an AVI source `Movie.mkv.mm-compress.part`). It still ends
+  in `.part` as the prompt asks, and the infix makes it the app's own (other tools use plain
+  `.part`, see the Phase 5 review).
+- Created by the app with `os.open(path, O_CREAT | O_EXCL | O_WRONLY)`: if anything already
+  has that name the job fails ("A file named … is already there") and nothing is touched.
+  `compress_jobs.part_path` is committed **before** the file is created (journal before write).
+  ffmpeg then writes into it with `-y` and an explicit `-f`. Images are written by the app into
+  the same kind of file and fsynced. The video `.part` is fsynced before the swap.
+- Nothing media-sized goes to `/config`, cache or `/tmp`. Exception: with libvmaf, the three
+  20-second test samples go to `<config>/compress-test/` and are removed through
+  `executor.discard_app_file` (§6.7).
+
+### 1.8 Restart safety
+
+Order at startup, in the existing `_recover` thread, before workers start:
+
+1. `compress.service.recover(db)`:
+   - A job left `swapping`: read the disk. Original in quarantine and nothing at the final
+     path: put the original back with `rename_noreplace`, journaled as a `rollback` row in the
+     same batch (the Phase 8 op), then treat it as the next case. New file at the final path
+     and `.part` gone: the swap ran; settle the rows as done and finish the job as `done`.
+   - A job left `running` or `verifying` (or rolled back above): remove its recorded `.part`
+     through `executor.discard_compress_part` (§2.1), set `queued`, clear progress.
+   - Candidates left with a running test: test cleared.
+   - Queues come back **paused** when there are queued jobs and preview mode is on; otherwise
+     they resume.
+2. `history.recover_interrupted(db)` (Phase 8) settles any row still `pending` (it learns
+   `swap_in` like `move`, `swap_out` like `uncopy`) and finishes the `running` change with
+   " (mediaMaster stopped partway)".
+
+Only `.part` paths recorded in `compress_jobs.part_path` are removed. The app never sweeps
+folders for `*.part`. A `.mm-compress.part` file that the scan meets and no job row records is
+reported in the scan counts as "leftover" and left alone.
+
+---
+
+## 2. Safety
+
+### 2.1 Every removal path
+
+| What is removed | When | Function (all in `duplicates/executor.py`, all end in `_remove_file`) |
+| --- | --- | --- |
+| The app's `.part` | encode failed, verify failed, not worth it, cancel, startup recovery | `discard_compress_part(path, recorded_path, allowed)` (new) |
+| The new (compressed) file | Restore from History | `remove_compressed_output(path, size, mtime, hash, quarantine, allowed)` (new) |
+| A quarantined original | Purge now, nightly purge, keep = 0 | `purge_quarantined(...)` (Phase 8, unchanged) |
+| VMAF test samples in `/config/compress-test` | after a test | `discard_app_file(...)` (existing) |
+
+- `discard_compress_part` removes only when **all** hold: the name ends with
+  `.mm-compress.part`; it is a regular file, not a link; `path == recorded_path` where
+  `recorded_path` is the `part_path` of a `compress_jobs` row the caller loaded; the resolved
+  parent is inside `allowed`. Missing file: returns False. Anything else: `RemovalRefused`.
+  That is the proof it is the app's own: the app made it with `O_EXCL` under a name it
+  recorded first.
+- `remove_compressed_output` removes the new file only while it is unchanged since the swap
+  (size, mtime, fingerprint as journaled in the `swap_in` row), inside `allowed`, not a link,
+  **and** the original's quarantine copy is still the app's copy
+  (`quarantine_copy_problem(...) is None`). So the removal can never leave the user with
+  neither file.
+- `tests/test_single_deleter.py` stays as it is and stays true: no `os.unlink`, `os.remove`,
+  `Path.unlink`, `rmtree` or `send2trash` anywhere under `compress/`, and still exactly one
+  `os.unlink` in the executor. ffmpeg is never asked to delete anything. New tests cover the
+  refusals of both new functions.
+
+### 2.2 Rules
+
+- **Never overwrite** (§13.1): `.part` is created with `O_EXCL`; both swap steps use
+  `rename_noreplace`; a container change whose target name exists (`Movie.mkv` beside
+  `Movie.avi`) is skipped at scan and guarded again at swap.
+- **Journal before write** (§13.5): `part_path` committed before the file exists; each swap
+  step writes its `pending` journal row first (`Change.journal`).
+- **Inside the roots** (§13.3): source, `.part`, final path and quarantine path are resolved
+  and checked before each write. Symlinked files are skipped at scan.
+- **Unchanged source**: at job start and again right before the swap, the source's size and
+  mtime must equal the candidate's. Otherwise the job is `skipped` ("The file changed while it
+  was being compressed; scan again") and the `.part` is discarded.
+- **Hard links**: a file with `st_nlink > 1` is skipped ("Another name shares this file's data
+  (a hard link), so compressing it would not free space and would split the two").
+
+### 2.3 Swap order (original recoverable at every instant)
+
+After verification passed, job status `swapping`:
+
+1. Journal `quarantine` (src = original path, dst = quarantine path, size, mtime, fingerprint)
+   → `rename_noreplace(original, quarantine path)` → row `done`.
+2. Journal `swap_in` (src = `.part`, dst = final path; size, mtime and fingerprint of the new
+   file, taken from the `.part` before the rename; the rename keeps them) →
+   `rename_noreplace(.part, final path)` → row `done`.
+3. DB follow-up (§3.5), job `done`.
+
+If step 1 fails: nothing moved; job `failed`, `.part` discarded. If step 2 fails (something
+appeared at the final path): the original is put back (`rename_noreplace`, journaled
+`rollback`), job `failed`, `.part` discarded. A crash between 1 and 2 is handled by §1.8.
+At no instant is the original gone: it is at its path or in quarantine, whole.
+
+---
+
+## 3. History and the revert window
+
+### 3.1 One change per run
+
+A run is the time one queue (video or image) works without stopping. The change is created at
+the run's first swap and finished when that queue goes idle for any reason (drained, paused,
+cancelled, window closed, disk full). Resuming starts a new change. Jobs added while a run is
+active join it. Titles: "Compressed 12 videos, saved 4.2 GB" / "Optimized 340 images, saved
+120 MB" (saved = source minus output). Counts gain `compressed` (done `swap_in` rows). Jobs
+that fail or are not worth it write no journal row (nothing changed on disk); they are visible
+in the job list only.
+
+### 3.2 The window ("a big run must not push other changes out")
+
+- `history.WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo")`: only these take one of
+  the `history_keep` positions (`window_ids`). **A compress change takes no position**, so no
+  number of compress runs can make a sort or a duplicate removal "Too old to revert".
+- `history.REVERTIBLE_KINDS` gains `compress`. For a compress change `why_not` skips the window
+  test. It is revertible while at least one of its `quarantine` rows is still `done` (the
+  original is still in quarantine); after that the reason is `ORIGINALS_GONE` = "The originals
+  were cleared from quarantine, so this can't be restored".
+- How long that is depends on `compress_keep_originals_days`, not on `history_keep`.
+- Overlap rule (Phase 8) applies both ways because `compress` is in `REVERTIBLE_KINDS`: an
+  older sort of the same file is blocked by the compress change (409 with its title, "Revert
+  both" works: the original comes back first, then the sort is reverted); a compress change is
+  blocked by a newer sort that moved the new file.
+
+### 3.3 Quarantine retention for compress originals
+
+- Phase 8's `_purge_candidates` excludes rows whose change is of kind `compress` (it would
+  otherwise purge them by `duplicate_trash_days` because they are never in the window).
+  `quarantine_summary` excludes them too and gains `compress: {files, bytes}`.
+- `swap.purge_originals(db, *, preview, token, job_ids=None, now=None, trigger)` is the compress
+  purge: candidates are compress `quarantine` rows still `done`; for the automatic paths only
+  those older than `compress_keep_originals_days`. Same shape as `history.purge_quarantine`
+  (share its loop; do not copy it): per file `quarantine_copy_problem`, journal `delete` in a
+  `cleanup` change (title "Cleared N compressed originals from quarantine"), then
+  `executor.purge_quarantined`. The quarantine row becomes `purged`; the job gets `purged_at`.
+- `compress_keep_originals_days`: N ≥ 1 = nightly maintenance purges originals older than N
+  days; `0` = purge each original right after its swap (one `cleanup` change per run); `-1` =
+  manual only ("Purge now").
+- While preview mode is on, **no automatic purge runs** (as in Phase 8): not nightly, not the
+  `0` setting. Originals then wait for "Purge now", which goes through the preview dialog.
+
+### 3.4 Restore
+
+Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
+`POST /history/ops/{op_id}/revert` (one file). The resulting change is of kind `restore`.
+
+- `journal_op.unit` (new column, the compress job id) groups a file's rows, because images and
+  some videos have no `media_file` row. `plan_revert` buckets by `(batch, "u", unit)` when
+  `unit` is set; `/history/ops/{op_id}/revert` gathers the rows with the same batch and unit.
+- Per file, newest row first, all or nothing (Phase 8 `_run_group` with rollback):
+  1. `swap_in` reversed as `swap_out`: `executor.remove_compressed_output` (§2.1). Refused when
+     the new file changed or is gone: "The compressed file was changed after mediaMaster made
+     it, so it was left alone. The original stays in quarantine."
+  2. `quarantine` reversed as `restore` (Phase 8, unchanged): the original goes back to its
+     original path, extension included, with `rename_noreplace`.
+- `plan_revert` change needed: inside one group the `quarantine` check must see that the
+  `swap_in` reversal frees the original's path (same-name case). Use a group-local overlay of
+  the `_View` that is merged into the view only when the group is not refused. Phase 8 results
+  for other kinds must not change (its tests are the proof).
+- Preview steps: `swap_out` (src = new file, dst = "") and `restore` (src = quarantine path,
+  dst = original path).
+
+### 3.5 DB follow-up
+
+- After a swap: the `media_file` row for the original path, when one exists, gets the final
+  path (and `unit_path` when it was the file itself), the new size, mtime, dev and inode;
+  `fingerprint`, `full_hash`, `fingerprint_key`, `media_info`, `probe_key` are cleared so they
+  are read again; `state` is untouched. The candidate becomes `done`.
+- After a restore (`g.kind == "compress"` in `_run_group` → `swap.after_restore`): the
+  `media_file` row gets the original path and stat back, same clears; the job becomes
+  `restored`; the candidate is blocked like a "not worth it" one ("Restored by you; left alone
+  until the file changes").
+
+---
+
+## 4. Data model
+
+### 4.1 Migration `0010_compress.py` (down_revision `0009_history`)
+
+`compress_jobs`:
+
+| Column | Type | Note |
+| --- | --- | --- |
+| id | Integer PK | also `journal_op.unit` |
+| kind | String(8) | `video` \| `image` |
+| candidate_id | Integer, index | → compress_candidates.id (no FK cascade) |
+| path | Text, index | source path |
+| out_path | Text | final path (differs for a container change) |
+| part_path | Text, nullable | set and committed before the file is created; cleared when gone |
+| status | String(14), index | `queued`, `running`, `verifying`, `swapping`, `done`, `failed`, `skipped`, `not_worth_it`, `cancelled`, `restored` |
+| encoder | String(16) | `hevc_qsv`, `hevc_nvenc`, `libx265`, `av1_qsv`, `libsvtav1`, `oxipng`, `mozjpeg` |
+| preset | String(12) | `transparent` \| `balanced` \| `smaller`; null for images |
+| src_codec | String(16) | |
+| src_bytes, out_bytes | Integer | |
+| src_mtime | Float | |
+| fps, progress, eta_seconds | Float, nullable | progress 0 to 1 |
+| created_at, started_at, finished_at, purged_at | DateTime(tz) | |
+| error | Text | plain words; also the reason for skipped / not worth it |
+| batch | String(32), index, nullable | the change's batch |
+| change_id | Integer, nullable | "history ref" |
+| op_id | Integer, nullable | the `quarantine` journal row (for per-file restore) |
+
+`compress_candidates` (one row per file the scan saw):
+
+| Column | Type | Note |
+| --- | --- | --- |
+| id | Integer PK | |
+| kind | String(8), index | `video` \| `image` |
+| path | Text, unique | |
+| root_id | Integer | library_root.id |
+| size, mtime | Integer, Float | do-work-once key: unchanged (size, mtime) is not probed again |
+| container, codec, pix_fmt | String | |
+| width, height | Integer | |
+| duration | Float | seconds; null for images |
+| bitrate | Integer | video bitrate, bits/s (estimated when the stream has none) |
+| verdict | String(12), index | `ready` \| `skipped` \| `unsupported` |
+| reason_code | String(20) | §6.5 |
+| reason | Text | plain words |
+| out_ext | String(8) | `.mkv` when the container changes, else the source's |
+| last_status | String(14), nullable | `done`, `not_worth_it`, `failed`, `restored` |
+| last_size, last_mtime | Integer, Float | the file's stat when `last_status` was set |
+| last_error | Text | |
+| test | Text (JSON), nullable | §5.6 |
+| scanned_at | DateTime(tz) | |
+| gone | Boolean | not seen by the latest scan of its root |
+
+`journal_op.unit` Integer, nullable, indexed. Downgrade drops both tables and the column.
+No backfill. ORM models `CompressJob`, `CompressCandidate` in `models.py`.
+
+### 4.2 Journal op names (`op` is `String(10)`)
+
+`swap_in` (7), `swap_out` (8). Existing ops reused: `quarantine`, `restore`, `delete`,
+`rollback`. `history.FILE_OPS` and `REVERSIBLE_OPS` gain `swap_in`; `counts_of` counts done
+`swap_in` rows as `compressed`.
+
+### 4.3 Settings (in `settings_store.DEFAULTS`, served by `GET/PATCH /settings`)
+
+| Key | Default | Allowed |
+| --- | --- | --- |
+| `compress_codec` | `"hevc"` | `hevc` \| `av1` (422 "AV1 is not available with this ffmpeg" when the probe has no AV1 encoder) |
+| `compress_preset` | `"transparent"` | `transparent` \| `balanced` \| `smaller` |
+| `compress_min_saving` | `10` | 1 to 90 (percent) |
+| `compress_window` | `{"always": true, "start": "01:00", "end": "06:00"}` | `HH:MM` times; a window may cross midnight |
+| `compress_verify_hashes` | `true` | bool |
+| `compress_keep_originals_days` | `7` | -1 to 365 |
+| `compress_images` | `true` | bool; off: image scan and image jobs are refused (409 in plain words) |
+| `compress_image_min_saving` | `3` | 1 to 90 |
+
+Internal (not in `/settings`): `compress_capabilities` (last probe result).
+Not built (§11): a "skip HDR" switch (HDR is always skipped) and "Remove audio tracks not in
+[languages]".
+
+Run window: when it is closed, queues wait (one timed wait until it opens). A file being
+encoded when the window closes is finished; no new one starts.
+
+---
+
+## 5. API contract
+
+All under `/api/v1/compress` (the prompt's `/api/compress`; every API in this app is under
+`/api/v1`). Auth as everywhere. Errors are `{"detail": "<plain words>"}` unless shown.
+Wrong body types: 422.
+
+Preview mode follows Phase 8 exactly: `preview` (bool, optional) and `preview_token` (string,
+optional) as query parameters. `preview` omitted = follow the setting. With preview mode on,
+`preview=false` without a token → 409 "Preview mode is on: preview these changes first, …";
+a token that no longer matches → 409 "Something changed since the preview; preview again".
+
+Allowed while preview mode is on, without a preview: capabilities, redetect, scan, candidates,
+test, jobs list, status, pause, resume, cancel (they change no media file; cancel only removes
+the app's own `.part`). Preview with token: `POST /jobs`, `POST /purge`, and the History
+restore endpoints.
+
+### 5.1 `GET /capabilities`
+
+```json
+{
+  "state": "ready",                      // ready | probing | unknown (never probed yet)
+  "probed_at": "2026-11-29T10:00:00Z",
+  "ffmpeg": {"found": true, "version": "6.1.1"},
+  "hevc": {"available": true, "encoder": "libx265", "rung": 5, "bit_depth": 10,
+           "hardware": false, "cpu_mode": true, "label": "Processor (libx265)"},
+  "av1": {"available": true, "encoder": "libsvtav1", "label": "Processor (SVT-AV1)"},
+  "vmaf": false,
+  "images": {"png": true, "jpeg": true},
+  "words": "CPU mode: slow. No supported graphics hardware was found, so video is encoded on the processor.",
+  "ladder": [{"rung": 1, "encoder": "hevc_qsv", "label": "Intel Quick Sync, 10-bit",
+              "ok": false, "reason": "Not available on this machine."}]
+}
+```
+
+`hevc.encoder` null and `available` false when no rung works; `words` then says "No working
+HEVC encoder was found in this ffmpeg, so video can't be compressed. Images still can."
+`words` for hardware: "Intel Quick Sync (hardware, fast)." / "NVIDIA (hardware, fast)."
+For rung 6 (8-bit libx265) `words` adds "This ffmpeg can only make 8-bit HEVC."
+`images.png` / `images.jpeg` are false when the Python package cannot be imported (checked
+with `importlib.util.find_spec`, no import).
+
+### 5.2 `POST /capabilities/redetect`
+
+Runs the probe now and answers like 5.1 (can take up to about 20 s). 409 "Wait until the
+current file is finished, then detect again." while a video job or test is running.
+
+### 5.3 `POST /scan`
+
+Body `{"kind": "video" | "image" | "all"}` (default `all`). 202 `{"scanning": true}`; the scan
+runs in the background. `?wait=true` runs to completion and answers 200 with 5.9's `scan`
+object (tests and the check use it; the UI does not). 409 "A scan is already running." 409
+"Add your folders in Settings first." when there is no library root. 409 "Image optimizing is
+switched off in Settings." for `kind: "image"` with `compress_images` off (`all` then scans
+videos only).
+
+### 5.4 `GET /candidates`
+
+Query: `kind` (`video` | `image`, required), `state` (`ready` | `queued` | `done` | `skipped`
+| `all`, default `ready`), `q` (file name or path contains), `sort` (`size` | `saving` | `name`
+| `path` | `bitrate`, default `size`), `dir` (`asc` | `desc`, default `desc`), `limit` (default
+100, max 500), `offset`.
+
+```json
+{
+  "total": 1234,
+  "totals": {"files": 1234, "bytes": 812345678901, "est_saving_bytes": 312345678901},
+  "items": [{
+    "id": 17, "kind": "video",
+    "path": "/data/Movies/Dune (2021)/Dune (2021).avi", "name": "Dune (2021).avi",
+    "out_name": "Dune (2021).mkv", "container_changes": true,
+    "size": 8123456789, "codec": "mpeg4", "width": 1920, "height": 1080,
+    "resolution": "1080p", "duration": 9321.5, "bitrate": 6900000,
+    "state": "ready",
+    "reason_code": null, "reason": null,
+    "est_saving_bytes": 3650000000, "est_saving_pct": 45,
+    "test": null,
+    "job": null
+  }]
+}
+```
+
+- `state`: `ready` | `queued` | `running` | `done` | `skipped` | `unsupported` | `not_worth_it`
+  | `failed` | `restored`. The filter `skipped` returns skipped, unsupported, not_worth_it,
+  failed and restored (everything with a reason); `queued` returns queued and running.
+- `reason_code` / `reason`: §6.5. Always set when `state` is not ready / queued / running / done.
+- `est_saving_*`: rough guess for the current preset (§6.5); null for images and non-ready rows.
+- `test`: null or `{"status": "queued"|"running"|"done"|"failed", "preset": "transparent",
+  "codec": "hevc", "fps": 41.2, "est_out_bytes": 4400000000, "est_saving_pct": 46,
+  "eta_seconds": 5400, "vmaf": null, "samples": 3, "sample_seconds": 20, "error": null,
+  "tested_at": "…"}`. `vmaf` is a number only when capabilities say `vmaf: true`.
+- `job`: null or the latest job for this file in 5.7's shape.
+- `totals` covers the whole filtered set, not the page.
+
+### 5.5 `POST /test`
+
+Body `{"candidate_ids": [17, 18], "preset": "balanced", "codec": "hevc"}` (`preset`, `codec`
+optional: default from settings). Videos only; at most 20 ids (422 above). 202
+`{"queued": 2, "refused": [{"id": 19, "reason": "…"}]}`. Results arrive on the candidates'
+`test` field and as SSE. `?wait=true` runs them in the request and answers
+`{"queued": 0, "results": [{"id": 17, "test": {…}}], "refused": []}`. Writes nothing in any
+media folder. 409 when no video encoder works (5.1's words).
+
+### 5.6 `POST /jobs` (the Compress button)
+
+Body, one of:
+
+```json
+{"kind": "video", "candidate_ids": [17, 18], "preset": "transparent", "codec": "hevc"}
+{"kind": "video", "all": true, "q": "dune", "preset": "transparent"}
+```
+
+`all: true` takes every `ready` candidate of that kind matching `q` ("Select all N ready").
+`preset` / `codec` optional (settings); ignored for images.
+
+Preview answer (Phase 8 shape):
+
+```json
+{"preview": true, "title": "Compress 2 videos",
+ "ops": [{"op": "compress", "src": "/data/Movies/…/Dune (2021).avi",
+          "dst": "/data/Movies/…/Dune (2021).mkv", "size": 8123456789,
+          "will": "ok", "reason": null}],
+ "count": 2, "total_ops": 2, "refused_count": 0, "preview_token": "…",
+ "bytes": 16000000000, "est_saving_bytes": 7100000000,
+ "container_changes": 1, "keep_originals_days": 7}
+```
+
+`op` is `compress` for videos and `optimize` for images. A file that can no longer be queued
+(changed since the scan, already queued, not ready) is listed with `will: "refused"` and the
+reason. Run answer: `{"preview": false, "queued": 2, "job_ids": [5, 6], "refused": []}`.
+409 `{"detail": "None of these files can be compressed.", "refused": [...]}` when every file
+is refused. 409 when no video encoder works. `?wait=true` (tests and the check only) runs the
+queued jobs to the end before answering and adds `"jobs": [<5.7 objects>]`.
+
+Queuing changes no media file by itself, but it is the user's say-so for everything the
+queue then does to these files, so it is the previewed action.
+
+### 5.7 `GET /jobs`
+
+Query: `kind` (optional), `status` (comma list, optional; `active` = queued, running,
+verifying, swapping), `limit` (default 100, max 500), `offset`. Newest first; active jobs
+first when no status is given.
+
+```json
+{"total": 12, "items": [{
+  "id": 5, "kind": "video", "candidate_id": 17,
+  "path": "/data/Movies/…/Dune (2021).avi", "name": "Dune (2021).avi",
+  "out_path": "/data/Movies/…/Dune (2021).mkv",
+  "status": "running", "encoder": "libx265", "preset": "transparent", "src_codec": "mpeg4",
+  "src_bytes": 8123456789, "out_bytes": null, "saved_bytes": null, "saved_pct": null,
+  "progress": 0.42, "fps": 38.5, "eta_seconds": 3100,
+  "created_at": "…", "started_at": "…", "finished_at": null,
+  "error": null,
+  "change_id": null, "op_id": null,
+  "original": null
+}]}
+```
+
+`original` (for `done` jobs): `"quarantined"` (restore possible; `op_id` is what
+`POST /history/ops/{op_id}/revert` takes), `"purged"` or `"restored"`. `error` holds the plain
+words for failed, skipped, not_worth_it and cancelled.
+
+### 5.8 `POST /pause`, `POST /resume`, `POST /cancel`
+
+Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `queues`.
+
+- Pause: no new job starts; the file in progress finishes ("Pausing after this file").
+- Resume: also clears a `disk_full` pause (the guard runs again).
+- Cancel: body may carry `"job_ids": [5]` to cancel those only; without it, the file in
+  progress is stopped (ffmpeg terminated, `.part` discarded, original untouched) and every
+  queued job of that kind becomes `cancelled`. Answer adds `"cancelled": N`.
+
+### 5.9 `GET /status`
+
+```json
+{
+  "scan": {"scanning": false, "kind": "all", "started_at": "…", "finished_at": "…",
+           "seen": 5321, "leftover_parts": 0,
+           "video": {"ready": 812, "skipped": 4321, "unsupported": 3},
+           "image": {"ready": 185, "skipped": 0, "unsupported": 0}},
+  "queues": {
+    "video": {"state": "running", "paused_reason": null, "words": null,
+              "queued": 11, "current": { /* 5.7 job */ }, "run_done": 3, "run_failed": 0},
+    "image": {"state": "idle", "paused_reason": null, "words": null,
+              "queued": 0, "current": null, "run_done": 0, "run_failed": 0}
+  },
+  "totals": {
+    "video": {"done": 40, "saved_bytes": 91000000000,
+              "reclaimable_files": 12, "reclaimable_bytes": 30100000000,
+              "reclaimed_files": 28, "reclaimed_bytes": 61000000000},
+    "image": {"done": 340, "saved_bytes": 120000000,
+              "reclaimable_files": 340, "reclaimable_bytes": 410000000,
+              "reclaimed_files": 0, "reclaimed_bytes": 0}
+  },
+  "keep_originals_days": 7,
+  "next_purge_at": "2026-12-06T03:30:00Z"
+}
+```
+
+- `queues.*.state`: `idle` | `running` | `pausing` | `paused` | `waiting` (run window closed).
+  `paused_reason`: `user` | `disk_full` | `window` | `restart` | null. `words`: plain sentence
+  for disk_full, window ("Waits until 01:00") and restart ("Paused after a restart; press
+  Resume").
+- `saved_bytes`: Σ (source − output) over done jobs not restored.
+- `reclaimable_*`: originals still in quarantine (their full size: what "Purge now" frees).
+- `reclaimed_*`: originals already purged (their full size).
+- `next_purge_at`: null when keep is -1, when nothing is waiting, or while preview mode is on.
+
+### 5.10 `POST /purge` ("Purge now")
+
+Body `{"kind": "video" | "image"}` (optional) or `{"job_ids": [5, 6]}`. Ignores the day limit.
+Preview answer: Phase 8 shape with `op: "delete"` per quarantined original (`src` = quarantine
+path, `dst` = "", refused ones with the reason), `title: "Delete 12 originals from
+quarantine"`, plus `"bytes": 30100000000`. Run answer: `{"preview": false, "deleted": 12,
+"failed": 0, "bytes": 30100000000, "change_id": 77}`. 409 "There are no originals in
+quarantine." when the list is empty.
+
+### 5.11 Restore (existing History endpoints, behavior added)
+
+- `POST /history/ops/{op_id}/revert?preview=&preview_token=` with a job's `op_id`: restores
+  that one file (§3.4). Preview ops: `swap_out`, `restore`.
+- `POST /history/{change_id}/revert?…`: the whole run.
+- `GET /history?kind=compress` works; `change_json` for a compress change has `can_revert`
+  true while any original is in quarantine, else `why_not: "The originals were cleared from
+  quarantine, so this can't be restored"`. `counts.compressed` is set.
+- `GET /quarantine/summary` gains `"compress": {"files": 12, "bytes": 30100000000}`; its
+  `files` / `bytes` no longer include compress originals.
+- `GET /settings` and `PATCH /settings` carry the keys in §4.3.
+
+### 5.12 SSE
+
+One event name, `compress`, on the existing `/events` stream. `data.type`:
+
+| type | data |
+| --- | --- |
+| `capabilities` | `{state}` |
+| `scan` | `{state: "started" | "progress" | "finished", seen, kind}` (progress at most 1/s) |
+| `job` | a 5.7 job object (status changes; progress at most 1/s) |
+| `queue` | `{kind, state, paused_reason, queued}` |
+| `test` | `{candidate_id, test}` |
+| `totals` | `{}` (after a swap, a restore or a purge: refetch status) |
+
+History changes still publish the Phase 8 `history` event.
+
+### 5.13 Error words (the UI shows `detail` as it is)
+
+- "No working HEVC encoder was found in this ffmpeg, so video can't be compressed. Check
+  ffmpeg, then press Re-detect."
+- "ffmpeg was not found, so video can't be compressed."
+- "Image optimizing is switched off in Settings."
+- "The image tools are not installed, so images can't be optimized."
+- "Add your folders in Settings first."
+- "A scan is already running."
+- "None of these files can be compressed."
+- "There are no originals in quarantine."
+- Job reasons: §6.5 (skip) and §6.6 (verify).
+
+---
+
+## 6. Encoders and ffmpeg
+
+Checked in this session with ffmpeg 6.1 on generated fixtures (320x240, 2 s, mandelbrot +
+noise): MP4 (AAC + AC3 + mov_text + chapters), MKV (AC3 + ASS + forced SRT + attachment +
+chapters), AVI (mpeg4 + MP2), WMV (wmv2 + wmav2), FLV (flv1 + AAC), WebM (VP8 + Vorbis +
+WebVTT), MOV (H.264 + PCM + timecode): all convert with the commands below; audio and
+subtitle stream hashes equal; frame counts equal (48 / 48); each encode about 0.75 s on 2 CPUs.
+Nothing here was run on ffmpeg 4.4; the 4.4 notes are from knowledge of that release.
+
+### 6.1 Probe
+
+1. `ffmpeg -version` (first line) and `ffmpeg -hide_banner -encoders`, `-filters`: which
+   encoders are compiled in; `libvmaf` filter present → `vmaf: true`. An encoder that is not
+   compiled in is not probed (reason "Not in this ffmpeg build.").
+2. For each remaining rung, in order, a real encode, 30 s timeout:
+   `ffmpeg -hide_banner -nostdin -v error -f lavfi -i testsrc2=s=1280x720:r=24:d=1 <video args> -f null -`.
+   First exit 0 wins. Failed rungs get "Not available on this machine." (the stderr tail goes
+   to the log, never to the UI).
+
+HEVC ladder (Q from §6.2):
+
+| Rung | Encoder | Video args |
+| --- | --- | --- |
+| 1 | hevc_qsv 10-bit | `-c:v hevc_qsv -preset slow -global_quality Q -pix_fmt p010le -profile:v main10` |
+| 2 | hevc_qsv 8-bit | `-c:v hevc_qsv -preset slow -global_quality Q -pix_fmt nv12` |
+| 3 | hevc_qsv constant QP | rung 1, then rung 2, with `-q:v Q` in place of `-global_quality Q` |
+| 4 | hevc_nvenc | `-c:v hevc_nvenc -preset p7 -tune hq -rc vbr -cq Q -b:v 0 -spatial-aq 1 -temporal-aq 1 -rc-lookahead 32 -pix_fmt p010le` |
+| 5 | libx265 10-bit | `-c:v libx265 -preset fast -crf Q -pix_fmt yuv420p10le -x265-params log-level=error` |
+| 6 | libx265 8-bit (added) | rung 5 with `-pix_fmt yuv420p`; for an x265 built without 10-bit |
+
+Rungs 5 and 6 are "CPU mode: slow". Measured here: rungs 1 to 4 fail in 0.05 to 0.3 s, rung 5
+passes in 1.4 s. AV1 ladder (only reported as available, used only when `compress_codec` is
+`av1`): `av1_qsv -preset slow -global_quality Q -pix_fmt p010le`, then libsvtav1 (§6.4).
+
+### 6.2 Presets (starting values, not tuned)
+
+| Preset | hevc_qsv | hevc_nvenc | libx265 | libsvtav1 / av1_qsv |
+| --- | --- | --- | --- | --- |
+| transparent (default) | 20 | 22 | 19 | 24 |
+| balanced | 23 | 24 | 21 | 27 |
+| smaller | 26 | 27 | 24 | 31 |
+
+Quality-based rate control only; never a bitrate target.
+
+### 6.3 Encode command
+
+```
+ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -i SRC
+  -map 0:V:0 -map 0:a? -map 0:s? [-map 0:t?] -map_metadata 0 -map_chapters 0
+  <video args> [-tag:v hvc1]
+  -c:a copy -c:s copy [-c:t copy]
+  -disposition:a:0 F … -disposition:s:0 F …
+  [-default_mode passthrough] [-movflags +faststart]
+  -progress pipe:1 -f <matroska|mp4|mov> PART
+```
+
+| Source | Output | Form |
+| --- | --- | --- |
+| `.mkv` | `.mkv` | `-map 0:t?`, `-c:t copy`, `-default_mode passthrough`, `-f matroska` |
+| `.mp4`, `.m4v` | same | `-tag:v hvc1` (HEVC only), `-movflags +faststart`, `-f mp4` |
+| `.mov` | `.mov` | as MP4 with `-f mov`; always HEVC, also when AV1 is chosen |
+| `.avi`, `.wmv`, `.flv`, `.webm` (VP8) | `.mkv` | MKV form plus `-fflags +genpts` before `-i` |
+
+- `0:V:0` skips cover art. Never `-map 0`.
+- `-y` is safe here only because the app created `PART` itself with `O_EXCL` (§1.7).
+- **Dispositions are set explicitly** for every mapped audio and subtitle stream from the
+  source's ffprobe dispositions (`default`, `forced`, `hearing_impaired`, `visual_impaired`,
+  `comment`, `original`, `dub`, joined with `+`; `0` when none). Reason, found here: ffmpeg
+  6.1 marked the first of two subtitle tracks `default` when the source had none, which would
+  fail the layout check and change what players pick.
+- Progress: read `key=value` lines from stdout: `frame`, `fps`, `out_time_us` (use
+  `out_time_ms` when absent; in both versions it is microseconds), `speed`, `progress`.
+  `progress = out_time / duration`; ETA from elapsed time and progress. `fps` from ffmpeg is
+  0.00 on short runs: fall back to frames / elapsed.
+- stderr is kept (last 4 KB) for the log; never parsed for logic.
+
+### 6.4 ffmpeg 4.4 (the PC) versus 6.1 (cloud)
+
+| Item | 6.1 | 4.4-safe form (what the code does) |
+| --- | --- | --- |
+| Matroska default flags | muxer default is `passthrough` | 4.4's default is `infer` (marks a first track default). Always pass `-default_mode passthrough` for Matroska output; the option exists in both. |
+| First-of-type auto default | ffmpeg ≥ 5 sets it when no stream is default | Explicit `-disposition` per stream (works in both). |
+| libsvtav1 quality | `-preset 6 -crf Q -pix_fmt yuv420p10le` | `-crf` came in 5.1. Read `ffmpeg -h encoder=libsvtav1`: when it lists `-crf` use it, else `-preset 6 -rc cqp -qp Q -pix_fmt yuv420p10le`. The PC has no libsvtav1, so AV1 is "not offered" there either way. |
+| hevc_nvenc `-preset p7 -tune hq` | yes | needs 4.4 or newer; an older build fails the probe and falls to the next rung, which is the design. |
+| `-fps_mode` | exists | not used (4.4 only has `-vsync`); the default is kept. |
+| `0:V:0`, `-map 0:t?`, `-map_chapters`, `-progress pipe:1`, `-f streamhash -hash md5` (4.2+), `ffprobe -count_packets -select_streams V:0`, `-fflags +genpts`, `-tag:v hvc1`, `-movflags +faststart`, `-x265-params` | yes | same in 4.4 |
+| DOVI side data in ffprobe | `side_data_list[].side_data_type == "DOVI configuration record"` | present since 4.3 for MP4; unsure for Matroska in 4.4. Also treat `codec_tag_string` in `dvh1`, `dvhe`, `dva1`, `dvav` as Dolby Vision. |
+| Error text | differs | never matched |
+
+Fixture encoders the PC may lack: build fixtures only with encoders listed by
+`ffmpeg -encoders`; prefer built-in ones (`mpeg4` not `libxvid`, `mp2` / `aac` / `ac3` /
+`pcm_s16le` not `libmp3lame`, `wmv2`, `wmav2`, `flv`). VP8 / VP9 need `libvpx` /
+`libvpx-vp9`: when missing, those cases SKIP with the reason. FLV does not take MP2: use AAC.
+
+### 6.5 Scan: facts, verdicts, estimate
+
+Video facts: one `ffprobe -v error -show_format -show_streams -of json FILE` (low priority,
+30 s timeout). Images: extension and size only at scan (no decode); animated PNG and big or
+16-bit images are found when the job runs.
+
+Verdict, first match wins:
+
+| reason_code | verdict | Rule | Words |
+| --- | --- | --- | --- |
+| `unsupported` | unsupported | extension not in §2 of the prompt | "This kind of file is not handled." |
+| `heic` | skipped | `.heic`, `.heif` | "HEIC is already compressed with HEVC; nothing to gain without losing quality." |
+| `link` | skipped | symlink | "This is a link, not a file." |
+| `hardlink` | skipped | `st_nlink > 1` | §2.2 |
+| `recent` | skipped | mtime within 15 minutes | "Changed in the last 15 minutes; it may still be written." |
+| `unreadable` | skipped | ffprobe fails | "ffprobe could not read this file." |
+| `no_video` | skipped | no `V` stream, or duration 0 | "No real video track." |
+| `already` | skipped | codec `hevc`, `av1`, `vp9` | "Already HEVC" / "Already AV1" / "Already VP9: already efficient." |
+| `hdr` | skipped | `color_transfer` in `smpte2084`, `arib-std-b67`, or Dolby Vision (§6.4) | "HDR or Dolby Vision video is left alone in this version." |
+| `interlaced` | skipped | `field_order` not in (`progressive`, `unknown`, missing) | "Interlaced video is left alone." |
+| `name_taken` | skipped | container changes and `<stem>.mkv` exists | "A file named X.mkv is already there." |
+| `not_worth_it` | skipped | `last_status = not_worth_it` and size + mtime unchanged | "Tried before: the result was not at least N% smaller." |
+| `failed_before` | skipped | `last_status = failed`, unchanged | "Failed before: <last_error>. It is tried again when the file changes." |
+| `restored` | skipped | `last_status = restored`, unchanged | "Restored by you; left alone until the file changes." |
+| `done` | (state done) | `last_status = done`, unchanged | none |
+| none | ready | otherwise | none |
+
+A changed file (size or mtime) clears `last_*` and `test` and is judged again.
+
+Rough estimate (labelled "rough guess" in the UI; Test replaces it): output ≈ non-video bytes
++ video bytes × factor, factor by source codec and preset: h264 0.55 / 0.45 / 0.35; mpeg4,
+msmpeg4*, wmv*, vc1, mpeg2video, vp8, flv1 0.40 / 0.32 / 0.25; anything else 0.60 / 0.50 / 0.40.
+
+### 6.6 Verification (video), all must pass
+
+Commands: ffprobe JSON of source and `.part` (`-show_format -show_streams -show_chapters`);
+`ffprobe -v error -count_packets -select_streams V:0 -show_entries stream=nb_read_packets -of csv=p=0 F`;
+`ffmpeg -v error -nostdin -i F -map 0:a? -map 0:s? -c copy -f streamhash -hash md5 -`.
+
+1. ffmpeg exited 0 and the first video stream of the output is the codec asked for.
+2. Same layout: the ordered list of audio, subtitle and attachment streams, each as (type,
+   codec, channels, language, default, forced); attachments also by `filename` tag. A missing
+   language, "" and `und` are equal. Data streams (MP4 chapter and timecode tracks) are ignored.
+3. Same chapter count. Duration within max(2 s, 1 %). Video packet count within 1 %.
+4. Stream hashes equal (when `compress_verify_hashes` is on).
+5. Output at least `compress_min_saving` % smaller → else `not_worth_it`.
+
+Failure words name the check: "The audio or subtitle tracks came out different (track 2:
+language).", "The copied audio or subtitles are not bit-identical.", "The new file is only N%
+smaller (less than M%).", "ffmpeg stopped with an error." The `.part` is discarded, the
+original is untouched, `last_status` blocks a retry until the file changes.
+
+### 6.7 Test (samples)
+
+Sample length L = min(20, duration / 3); positions 10 %, 50 %, 85 % (one sample from 0 when
+duration < 6 s). Each sample is encoded to a pipe, so nothing is written:
+
+`ffmpeg -hide_banner -nostdin -v error -ss T -t L -i SRC -map 0:V:0 <video args> -an -sn -dn -progress pipe:2 -f matroska pipe:1`
+
+The app counts stdout bytes and discards them. fps = frames / wall time. Output video bitrate
+= bytes × 8 / L; source video bitrate from the stream's `bit_rate`, else (size × 8 / duration)
+minus audio bitrates. `est_out_bytes` = size − (source − output video bitrate) × duration / 8.
+`eta_seconds` = total frames / fps.
+
+VMAF, only when the probe found `libvmaf`: the sample is written to
+`<config>/compress-test/<id>-<n>.mkv`, compared with
+`ffmpeg -v info -nostdin -i SAMPLE -ss T -t L -i SRC -lavfi "[0:v][1:v]libvmaf" -f null -`
+(score parsed from "VMAF score:"), then removed through `executor.discard_app_file`. Without
+libvmaf the `vmaf` field is null and the UI hides the column. Unverified: no libvmaf on either
+machine.
+
+### 6.8 Images
+
+- PNG: `oxipng.optimize_from_memory(data, level=4)`; `optimize_alpha` and `scale_16` stay off;
+  default settings keep metadata chunks. JPEG:
+  `mozjpeg_lossless_optimization.optimize(data, copy=COPY_MARKERS.ALL)`.
+- Skipped at job time, with the reason: animated PNG (an `acTL` chunk before `IDAT`); PNG with
+  bit depth 16 and colour type 2, 4 or 6 ("16-bit colour PNG: it can't be checked exactly, so
+  it is left alone"; checked here: Pillow 13 opens it as 8-bit RGB); more than 50 megapixels;
+  a file Pillow cannot open.
+- Verify with Pillow: same size in pixels; PNG compared as RGBA bytes (8-bit modes) or in its
+  own mode for 16-bit grey (`I;16`); JPEG compared in its own mode; PNG text chunks equal
+  (`Image.text`); JPEG EXIF bytes equal (`info["exif"]`) when the source had one.
+- Keep only when at least `compress_image_min_saving` % smaller, else `not_worth_it`.
+- Then the same `.part`, swap, quarantine and History path as video. Same name, same format.
+
+Checked here (Pillow 13.0, pyoxipng, mozjpeg-lossless-optimization from PyPI, Python 3.12):
+PNG 37.6 KB → 12.9 KB in 0.5 s, pixels equal as RGBA, text chunk kept; JPEG 23.6 KB → 20.6 KB,
+pixels equal, EXIF bytes equal, orientation 6 kept; 16-bit grey PNG equal in `I;16`.
+
+---
+
+## 7. UI and UX design (step 3)
+
+### 7.1 Navigation
+
+Four screens: Browse `/`, **Compress** `/compress`, History `/history`, Settings `/settings`.
+`HeaderLinks` becomes Files · Compress · History · Settings (`here` gains `"compress"`).
+`/compress` is its own lazy chunk; the tab is in the URL (`?tab=videos` | `images`). Browse's
+sidebar gets a "Compress" button under History. First-load JS budget (300 KB gz) must hold.
+
+### 7.2 Compress screen layout (1280 px)
+
+Header: brand, preview switch and pill, header links (as the other screens).
+
+1. **Encoder strip** (full width, one line): `capabilities.words` and "Re-detect". CPU mode is
+   a Needs-you chip "CPU mode: slow" followed by the sentence. While probing: "Checking what
+   this machine can encode with…". No encoder: Problem chip and the sentence; the Videos tab's
+   Test and Compress are disabled with that sentence as their description.
+2. **Tabs** (`role="tablist"`): "Videos" and "Images". Under the tab, the heading and one line:
+   - Videos: "Compress video (audio and subtitles untouched)". "Re-encodes the picture to HEVC
+     at near-transparent quality. Audio, subtitles, attachments and chapters are copied bit for
+     bit and checked. Originals wait in quarantine, so you can restore them."
+   - Images: "Optimize images (lossless)". "Makes PNG and JPEG files smaller without changing
+     a single pixel. Every file is checked before the swap; originals wait in quarantine."
+3. **Two columns.** Left (fluid): candidates. Right (360 px): Queue card, then Totals card.
+
+**Candidates (left)**
+
+- Toolbar row 1: "Scan" (shows "Scanning… N files seen" while it runs), filter chips Ready ·
+  In queue · Done · Skipped · All, search box.
+- Toolbar row 2 (Videos): preset picker (Transparent, Balanced, Smaller, each with one line:
+  "Looks the same as the original", "Hard to tell apart", "Smaller, small losses in fine
+  detail"); codec picker only when `av1.available`; "N selected · X GB · about Y GB smaller
+  (rough guess)"; **Test**; **Compress**. Images: no preset; **Optimize**.
+- Table, virtualized (`VirtualList`), server-paginated (pages of 100), rows 56 px. Columns:
+  checkbox; Name (path below, middle-trimmed, full path in a tooltip); Video (codec ·
+  resolution); Size; Bitrate; Estimated saving ("about 45 %", or the test result "46 % ·
+  41 fps · 1 h 30 min"); VMAF (only when `vmaf`); State (chip: Ready = Ready colors, In queue
+  / Compressing = Waiting, Done = Sorted colors with "38 % smaller", Skipped = Waiting with the
+  reason as text, Failed = Problem with the reason). A container change shows "becomes .mkv"
+  under the name. Images drop Video, Bitrate, VMAF.
+- Selection: checkbox per row; header checkbox selects the loaded rows; when everything loaded
+  is selected a line offers "Select all N ready files" (switches to `all: true` with the
+  current search). Only `ready` rows can be selected.
+- Done rows show "Restore" while `job.original == "quarantined"`.
+
+**Queue card (right)**: state line ("Compressing 1 of 12", "Paused", "Waits until 01:00",
+"Nothing is queued. Select files and press Compress."); current file name, progress bar
+(`role="progressbar"`), "38 fps · about 52 min left"; buttons Pause / Resume and Cancel; a
+`disk_full` or `restart` pause shows `words` in a Needs-you box. Below: next 5 queued names and
+"and N more". Progress text is in an `aria-live="polite"` region updated at most every 10 s.
+
+**Totals card (right)**: "Saved so far: X" (`saved_bytes`); "Reclaimable: Y in quarantine
+(N originals). Freed on <date>, or now." with **Purge now**; "Reclaimed: Z". With keep = -1:
+"Originals stay until you purge them." With preview mode on: "Originals are not cleared
+automatically while preview mode is on." A link "See these changes in History" →
+`/history?kind=compress`.
+
+### 7.3 Confirm texts (UI_SPEC §5: what happens, to how many files)
+
+- Compress: "Compress 12 videos (38.2 GB)? Each one is re-encoded to HEVC and checked. The
+  new file takes the original's name; the original moves to quarantine for 7 days, so you can
+  restore it. 3 of them become .mkv files." Buttons "Compress 12 videos" / "Cancel".
+  keep = 0 and preview off: the middle sentence becomes "The original is **deleted** as soon
+  as the new file is checked. This can't be undone." and the button is the danger style.
+  keep = -1: "…moves to quarantine until you purge it."
+- Optimize: "Optimize 340 images (410 MB)? Each one is rewritten smaller with identical pixels
+  and checked. Originals move to quarantine for 7 days."
+- Purge now: "Delete 12 originals from quarantine (30.1 GB)? After this the compressed files
+  can't be turned back into the originals." Buttons "Delete 12 originals" (danger) / "Keep them".
+- Cancel: "Stop compressing? The file in progress is left as it was, and 11 waiting files
+  leave the queue." Buttons "Stop" / "Keep going".
+- Restore (row and History): "Restore the original of Dune (2021).avi? The compressed file is
+  removed and the original comes back from quarantine."
+
+Order as in History: the confirmation first, then (preview mode on) the preview dialog, then
+the result. All file-changing calls go through `useSaySo`.
+
+### 7.4 Preview mode
+
+Scan and Test work as usual. Compress, Optimize, Purge now and Restore open the shared preview
+dialog; "Apply these N changes" queues or runs them. The dialog gains groups "Compress video"
+(`compress`), "Optimize image" (`optimize`), "Remove the compressed file" (`swap_out`); for
+`compress` rows it shows From → To only when the name changes. Under the Compress button while
+preview mode is on: "Preview mode is on: you see the list first." After a restart with preview
+mode on and files queued, the queue is paused with its `words`.
+
+### 7.5 Empty and error states
+
+- Never scanned: "Nothing scanned yet. Scan looks through your Movies, TV and Anime folders
+  and lists what can be made smaller. It changes nothing." Button "Scan".
+- No folders: "Add your folders in Settings first." (link).
+- Scanned, nothing ready: "Nothing to compress here. Everything is already efficient or was
+  skipped; see Skipped for the reasons."
+- Filter or search without a match: "No file matches."
+- Images switched off: "Image optimizing is switched off in Settings." (link).
+- Image tools missing: the capability sentence.
+- API errors: the server's `detail`, in a `role="alert"` line beside the control that failed.
+
+### 7.6 Settings › Compress card
+
+Joins the page's Save (`saveRegistry`). Fields: Video format (HEVC; "AV1" only when
+available, with "Smaller files, slower, fewer devices play it"); Quality (the three presets);
+"Keep a result only if it is at least [10] % smaller"; "When to compress": Any time | Between
+[01:00] and [06:00]; "Check that audio and subtitles are bit-identical" (switch, on; help:
+"Slower, and the proof that nothing but the picture changed"); "Originals": Keep for [7] days
+| Delete right after checking | Keep until I purge them (choosing "Delete right after
+checking" asks: "Originals will be deleted as soon as each new file is checked. You will not
+be able to restore them."); "Optimize images" (switch); "Keep an image only if it is at least
+[3] % smaller"; a read-only line "HDR and Dolby Vision videos are always left alone in this
+version."; the detected encoder with "Re-detect".
+
+### 7.7 History screen additions
+
+Kind filter gains "Compress". Rows: title from the server, counts "12 compressed", button
+"Restore" while `can_revert`; status chip "Originals cleared" when `why_not` is the
+originals-gone reason. The file list shows per file "Compressed" (From = original, To = new
+name when it changed) with "Restore this file". Banner text is unchanged.
+
+### 7.8 Phone (390 px), keyboard, tokens
+
+- Columns stack: encoder strip, tabs, Queue card, Totals card, candidates. Table rows become
+  two lines (name + state chip; codec · size · saving), 72 px. A sticky bottom bar holds
+  "N selected", Test and Compress (44 px high). No sideways scroll.
+- Keyboard: tabs follow the ARIA tabs pattern (arrows move, Home / End); every row is
+  reachable by Tab, arrows move the row focus, Space toggles the checkbox, Shift + arrows
+  extend, Ctrl/Cmd + A selects the loaded rows; Escape closes confirms; focus returns to the
+  button that opened a dialog; visible focus ring (accent, 2 px).
+- Every control is a real button, link or input with a label; targets ≥ 44 px; contrast
+  ≥ 4.5:1. Tokens only from UI_SPEC §6 (no new colors; chips reuse the six status pairs).
+
+### 7.9 Browser checklist `tools/ui_compress.cjs` (step 3)
+
+Against a server the check prepares (fixture library, CPU mode): nav link and route; encoder
+strip says "CPU mode: slow"; never-scanned empty state; Scan fills the table and Skipped shows
+reasons; select + Test shows fps and saving; with preview mode on Compress → confirm → preview
+dialog → Apply → queue runs → row Done; Totals show reclaimable; Restore puts the original
+back; Purge now confirm names count and size; Images tab optimizes a PNG; Settings card saves;
+tabs and rows by keyboard; 390 px: no sideways scroll, targets ≥ 44 px; labels: the two fixed
+labels are present and the word "lossless" appears nowhere on the Videos tab.
+
+---
+
+## 8. Checks
+
+`tools/check_phase9.sh`, same style as `check_phase8.sh` (PASS / FAIL / SKIP per item,
+SUMMARY line, per-step time limits, offline env, temp dirs removed).
+
+**Runtime budget:** the whole script under 150 s on the PC (2 CPUs, libx265). Fixtures are
+320x240, 24 fps, 2 s, H.264 at `-qp 12` (about 2 MB; x265 CRF 19 gives about 0.4 MB, so the
+10 % rule passes), built once per pytest session and copied per test. One 8-second 640x480
+fixture for the kill test (encode takes about 10 s; it is killed after the first progress
+line). Expected: about 15 encodes of about 1 s. `CHECK9_PART=1` runs part 1, `CHECK9_PART=2`
+part 2, unset runs both. Step 2 measures both parts in the cloud and records the times; if
+the total is over 100 s in the cloud, the notes tell the orchestrator to run the parts in two
+PC calls.
+
+New test files: `tests/compress_util.py` (fixture builders, helpers),
+`tests/test_compress_video.py`, `tests/test_compress_images.py`,
+`tests/test_compress_safety.py`, `tests/test_compress_history.py`,
+`tests/test_compress_api.py`, `tests/test_migration_0010.py`. All six test files join the
+`--ignore` lists of the "rest of suite" steps in `check_phase0.sh`, `check_phase1.sh`,
+`check_phase2.sh` and `check_phase4.sh` (as the Phase 8 files did), so those stay under the cap.
+
+| # | Item | Prompt §8 | Part | PC |
+| --- | --- | --- | --- | --- |
+| 1 | MP4 and MKV: after a job every verify item holds, file at its path, original in quarantine, one History change | 1 | 1 | runs |
+| 2 | Restore returns the byte-identical original (sha256), new file removed; per file and whole run | 2 | 1 | runs |
+| 3 | Already-HEVC and `smpte2084` fixtures skipped with reasons; interlaced, hard link, recent, name taken | 3 | 1 | runs |
+| 4 | `min_saving=99`: output discarded, original untouched, `not_worth_it`, not retried on rescan | 4 | 1 | runs |
+| 5 | ffmpeg killed mid-job: `.part` removed, original untouched; restart: job `queued`, recorded `.part` removed, a foreign `.part` left alone; crash mid-swap recovers the original | 5 | 1 | runs |
+| 6 | Probe: no GPU → libx265, `cpu_mode` true, words say "CPU mode"; ladder order with a fake runner | 6 | 1 | runs |
+| 7 | Preview on: disk tree (names, sizes, mtimes, sha256) and DB journal / change tables identical before and after Scan and Test; Compress and Purge answer previews; token applies; stale token 409 | 7 | 1 | runs |
+| 8 | AVI, WMV, FLV → `.mkv`; MOV stays `.mov`; restore brings back file and extension | 8 | 1 | runs |
+| 8b | VP8 WebM → `.mkv`; VP9 WebM skipped | 8 | 1 | SKIP if no libvpx |
+| 9 | PNG (text chunk) and JPEG (EXIF orientation): smaller, pixels identical, metadata kept, restore byte-identical; animated PNG, 16-bit colour PNG, `.heic` skipped with reasons | 9 | 1 | runs |
+| 10 | AV1 opt-in encode | 3 | 1 | SKIP (no libsvtav1); runs in the cloud |
+| 11 | VMAF column | 5.2 | 1 | SKIP on both (no libvmaf); test asserts `vmaf: false` and `test.vmaf` null |
+| 12 | Single deleter (`test_single_deleter.py`) and the new executor refusals | — | 1 | runs |
+| 13 | Revert window: 12 compress runs leave an older sort revertible; compress change revertible until purged; overlap both ways | 5.4 | 1 | runs |
+| 14 | Retention: keep 7 / 0 / -1; no automatic purge in preview mode; Phase 8 cleanup never takes compress originals | 5.5 | 1 | runs |
+| 15 | Free-space guard pauses the queue; never overwrite (`.part` name taken, final name taken) | 5.3.1 | 1 | runs |
+| 16 | Migration 0010 up and down | — | 1 | runs |
+| 17 | Command builders: exact argv per container, 4.4-safe forms (`-default_mode`, dispositions, svtav1 fallback) | — | 1 | runs |
+| 18 | Live server over HTTP: scan → test → compress with token → status totals → restore → purge preview | 1, 2, 7 | 2 | runs |
+| 19 | Footprint: RSS after the live flow ≤ 150 MB; image libraries not imported at idle | — | 2 | runs |
+| 20 | Frontend build; first-load JS ≤ 300 KB gz | — | 2 | runs |
+| 21 | Docs: SPEC 0.7 has §15 row 9; `docs/dependencies.md` has the three packages; Dockerfile / Unraid notes mention `/dev/dri` | — | 2 | runs |
+| 22 | Browser checklist `tools/ui_compress.cjs` (§7.9) | — | 2 | SKIP (no browser); runs in the cloud. Step 2 leaves the slot printing SKIP "tools/ui_compress.cjs not written yet" |
+
+---
+
+## 9. Unverified list (for session-notes.md)
+
+From the prompt:
+
+- Quick Sync rungs 1 to 3 and the NVIDIA rung have never run on real hardware. First check on
+  Unraid: `GET /api/v1/compress/capabilities` reports `hevc_qsv`.
+- Quality preset numbers are starting values, not tuned.
+- `.heic` is recognize-and-skip only; no HEIC file was tested.
+- Legacy-container and image results come from generated fixtures, not real library files.
+
+Added by this design:
+
+- ffmpeg 4.4 behavior (`-default_mode passthrough`, explicit dispositions, WebVTT copy into
+  MKV, DOVI detection) is reasoned, not run, until the PC check.
+- The libsvtav1 4.4 form (`-rc cqp -qp`) and `av1_qsv` never ran (no such build here).
+- VMAF path (no libvmaf on either machine).
+- Dolby Vision and HLG detection: no such fixture; only the `smpte2084` tag was tested.
+- The Docker image with jellyfin-ffmpeg was written, not built: image size against the 400 MB
+  budget and the Intel driver are unknown.
+- Encode speed and RAM of ffmpeg on real 1080p / 4K files; the app's own RAM while the image
+  pool works on large posters.
+- Restore and purge were proven on a Linux tmp filesystem, not on Unraid shares (where the
+  library root's parent may be another filesystem: the swap then fails safely with "quarantine
+  is on another drive").
+- Rough saving estimates are guesses by codec, not measured.
+- The browser checklist ran only in the cloud (Chromium), at 1280 px and 390 px.
+
+---
+
+## 10. Split of work
+
+**Step 2 (Opus 5.5) owns:** everything under `backend/`, `tests/`, `pyproject.toml`,
+`uv.lock`, `tools/check_phase9.sh` (items 1 to 21 and the SKIP slot for 22), the `--ignore`
+edits in `tools/check_phase0/1/2/4.sh`, `tools/make_fixtures.py` if needed,
+`tools/docker/smoke.py`, `Dockerfile`, `docker-compose.yml`, `unraid/mediamaster.xml`,
+`README.md`, `docs/dependencies.md`, `SPEC.md` 0.7 (§3.1 process line, §9 data model, §10 API,
+§13 wording for compress, §15 row 9, new §18 Compress, §17 edits for the window and compress
+restore), and the Phase 9 sections of `session-notes.md`.
+
+**Step 3 (Fable 5.2) owns:** everything under `frontend/` (including `lib/api.ts`,
+`lib/events.ts`, `render-check/`), `tools/ui_compress.cjs`, item 22's wiring in
+`tools/check_phase9.sh` (only that block), updates to `tools/ui_history.cjs` and
+`tools/ui_acceptance.cjs` if the header change breaks them, `UI_SPEC.md` v3 (§1 four screens,
+new §10 Compress, §4 Compress card, §8 and §9 additions), and its own lines in
+`session-notes.md`.
+
+Step 2 does not edit `frontend/`. Step 3 does not edit `backend/` or `tests/`; if it finds a
+backend defect it records it in session-notes.md for a fix pass, unless the fix is a one-line
+contract mismatch, which it may fix with a test.
+
+---
+
+## 11. Ambiguities and conflicts, with the safer choice taken
+
+1. **"Preview on: nothing is queued" vs Phase 8.** SPEC §13.4 / §17.1 win: Compress and Purge
+   answer a preview; the user's "Apply" from the preview dialog is the say-so and does queue.
+   Nothing is queued, swapped or purged without that. No automatic purge in preview mode.
+2. **"Delete the `.part`" / "stray `.part` files are removed" vs §13.2.** Removal goes through
+   the executor; only `.part` paths recorded in `compress_jobs` are removed; no folder sweep.
+3. **`.part` name.** `<final name>.mm-compress.part`, not `<name>.<ext>.part`, so the app can
+   prove a file is its own.
+4. **`/api/compress` → `/api/v1/compress`.**
+5. **"Skip HDR (on)" setting.** Not built as a switch: HDR and Dolby Vision are always skipped.
+   Re-encoding HDR without carrying its metadata would damage it, and nothing here can test it.
+6. **"Remove audio tracks not in [languages]"** (optional in the prompt): not built in Phase 9.
+7. **`keep_originals_days = 0`.** Purges right after each swap, but only while preview mode is
+   off; the Compress confirm says plainly that originals are deleted.
+8. **Hard-linked and symlinked files** are skipped (not in the prompt).
+9. **16-bit colour PNGs** are skipped: Pillow cannot compare them without down-converting.
+10. **Pause** lets the file in progress finish; **Cancel** stops it at once.
+11. **Scope** is the library folders, not the "New files" folder.
+12. **Restore when the new file was changed by something else**: refused for that file; the
+    original stays in quarantine (never two half-states, never an overwrite).
+13. **Window.** Compress changes take no revert-window position and are restorable until their
+    originals are purged.
+14. **Statuses added** to the prompt's list: `swapping`, `cancelled`, `restored`.
+15. **Docker.** The default image moves to jellyfin-ffmpeg (QSV); written, not built. If it
+    does not fit 400 MB that is a question for Jalon (budget or a build flag), not silently
+    resolved.
+16. **AV1 in `.mov`**: MOV output is always HEVC.
+17. **Rung 6** (8-bit libx265) added so an ffmpeg without 10-bit x265 still works.
