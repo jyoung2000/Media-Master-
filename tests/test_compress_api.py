@@ -160,7 +160,7 @@ def test_status_and_candidates_shapes(client, lib, compress_media):
     assert set(st["queues"]["video"]) == {"state", "paused_reason", "words", "queued", "current", "run_done",
                                          "run_failed"}
     assert set(st["totals"]["video"]) == {"done", "saved_bytes", "reclaimable_files", "reclaimable_bytes",
-                                         "reclaimed_files", "reclaimed_bytes"}
+                                         "held_files", "held_bytes", "reclaimed_files", "reclaimed_bytes"}
     assert st["queues"]["video"]["state"] == "idle" and st["scan"]["scanning"] is False
     compress_media.copy("mkv2", lib["movie"] / "A", "Alpha.mkv")
     compress_media.copy("avi", lib["movie"] / "B", "Beta.avi")

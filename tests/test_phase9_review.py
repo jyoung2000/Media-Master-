@@ -228,20 +228,23 @@ def test_failed_swap_whose_rollback_fails_keeps_the_original(client, lib, monkey
 
 
 def test_failed_restore_keeps_the_original_and_says_so(client, lib, monkeypatch):
-    """A Restore whose second step fails after the compressed file was removed. Before: the
-    job still said done (original "quarantined") and the nightly purge deleted the original."""
-    from mediamaster.duplicates import executor
+    """A Restore whose second step fails after the compressed file left its place (and cannot
+    go back: something took the name). Before: the job still said done (original
+    "quarantined") and the nightly purge deleted the original. (Second review: the compressed
+    file is now set aside by `apply._swap_out` and removed last, so the fault is injected
+    there instead of in `executor.remove_compressed_output`.)"""
+    from mediamaster.organize import apply
 
     src, digest, j = _done_image(client, lib)
-    real = executor.remove_compressed_output
+    real = apply._swap_out
 
     def then_something_appears(*a, **k):
         real(*a, **k)
         src.write_bytes(b"another program wrote here")
 
-    monkeypatch.setattr(executor, "remove_compressed_output", then_something_appears)
+    monkeypatch.setattr(apply, "_swap_out", then_something_appears)
     r = client.post(f"/api/v1/history/{j['change_id']}/revert")
-    monkeypatch.setattr(executor, "remove_compressed_output", real)
+    monkeypatch.setattr(apply, "_swap_out", real)
     assert r.status_code == 200 and r.json()["refused"], r.text
     q = _qpath(j["id"])
     _nightly()
@@ -702,6 +705,535 @@ def test_preview_mode_switched_on_during_a_job_stops_its_swap(client, lib, monke
     assert q["paused_reason"] == "preview"
     client.post("/api/v1/compress/resume", json={"kind": "image"})
     cu.wait_for(lambda: cu.job(client, j["id"])["status"] == "done", 30)
+
+
+# === second review (A1 to A5, two suspicions, B1 to B3) ==========================================
+#
+# The invariant behind A1, checked after every interleaving below: a user's original leaves
+# quarantine for good only when the compressed file that replaces it is provably in place and
+# its job is done, and at every instant the original is at its path or restorable.
+
+
+def _original_safe(client, src: Path, digest: str, j: dict) -> str:
+    """After both actions ended: the original is at its path, or whole in quarantine and
+    History restores it. Returns where it was."""
+    if src.exists() and sha(src) == digest:
+        return "at its path"
+    q = _qpath(j["id"])
+    assert q.exists() and sha(q) == digest, "the original is neither at its path nor in quarantine"
+    r = _restore_file(client, j)
+    assert r.status_code == 200 and r.json()["restored"] == 1, r.text
+    assert sha(src) == digest
+    return "restored from quarantine"
+
+
+def _files_with(base: Path, digest: str) -> list[Path]:
+    return [p for p in base.rglob("*") if p.is_file() and not p.is_symlink() and sha(p) == digest]
+
+
+@pytest.mark.parametrize("purge", ["now", "nightly"])
+def test_a_purge_that_checked_first_cannot_delete_during_a_restore(client, lib, monkeypatch, purge):
+    """A1, order 1. The purge checks that the compressed file is in place, then the Restore takes
+    the compressed file out of its place, then the purge would delete the original. Before: both
+    files were lost (nothing made the two wait for each other)."""
+    from mediamaster.compress import swap
+    from mediamaster.duplicates import executor
+    from mediamaster.organize import apply
+
+    src, digest, j = _done_image(client, lib)
+    new = sha(src)
+    checked, restore_mid, deleted = threading.Event(), threading.Event(), threading.Event()
+    real_rp, real_so, real_pq = swap.replacement_problem, apply._swap_out, executor.purge_quarantined
+    first: list = []
+
+    def rp(db, q):  # the purge's first look, then the thread is descheduled
+        why = real_rp(db, q)
+        if not first:
+            first.append(why)
+            checked.set()
+            restore_mid.wait(10)
+        return why
+
+    def so(*a, **k):  # the Restore, right after the compressed file left its place
+        real_so(*a, **k)
+        restore_mid.set()
+        deleted.wait(1.5)  # the purge deletes now, unless something makes it wait
+
+    def pq(*a, **k):
+        try:
+            return real_pq(*a, **k)
+        finally:
+            deleted.set()
+
+    monkeypatch.setattr(swap, "replacement_problem", rp)
+    monkeypatch.setattr(apply, "_swap_out", so)
+    monkeypatch.setattr(executor, "purge_quarantined", pq)
+    out: dict = {}
+    if purge == "now":
+        tp = threading.Thread(target=lambda: out.__setitem__("purge", client.post(
+            "/api/v1/compress/purge", json={"job_ids": [j["id"]]}, params={"preview": False})))
+    else:
+        tp = threading.Thread(target=lambda: out.__setitem__("purge", _nightly()))
+    tr = threading.Thread(target=lambda: out.__setitem__("restore", _restore_file(client, j)))
+    tp.start()
+    assert checked.wait(20) and first == [None]
+    tr.start()
+    tp.join(60)
+    tr.join(60)
+    assert not tp.is_alive() and not tr.is_alive()
+    assert _original_safe(client, src, digest, j) == "at its path"
+    assert out["restore"].status_code == 200 and out["restore"].json()["restored"] == 1, out["restore"].text
+    assert cu.job(client, j["id"])["status"] == "restored"
+    assert not _files_with(lib["lib"], new), "the compressed file was left behind"
+
+
+def test_a_restore_that_started_first_keeps_the_purge_out(client, lib, monkeypatch):
+    """A1, order 2: the Restore goes first and is paused right after the compressed file left
+    its place; Purge now runs to its end in that pause; then the Restore goes on."""
+    from mediamaster.organize import apply
+
+    src, digest, j = _done_image(client, lib)
+    new = sha(src)
+    mid, purged = threading.Event(), threading.Event()
+    real_so = apply._swap_out
+
+    def so(*a, **k):
+        real_so(*a, **k)
+        mid.set()
+        purged.wait(3)
+
+    monkeypatch.setattr(apply, "_swap_out", so)
+    out: dict = {}
+    tr = threading.Thread(target=lambda: out.__setitem__("restore", _restore_file(client, j)))
+    tr.start()
+    assert mid.wait(20)
+    out["purge"] = client.post("/api/v1/compress/purge", json={"job_ids": [j["id"]]}, params={"preview": False})
+    purged.set()
+    tr.join(60)
+    assert out["purge"].status_code in (200, 409) and (out["purge"].status_code == 409
+                                                        or out["purge"].json()["deleted"] == 0), out["purge"].text
+    assert _original_safe(client, src, digest, j) == "at its path"
+    assert cu.job(client, j["id"])["status"] == "restored"
+    assert not _files_with(lib["lib"], new), "the compressed file was left behind"
+
+
+def test_restore_keeps_the_compressed_file_until_the_original_is_back(client, lib, monkeypatch):
+    """A1: the Restore moves the compressed file aside and removes it last. Before: it was
+    deleted first, so a failure before the original's rename left one copy fewer."""
+    from mediamaster.organize import apply
+
+    src, digest, j = _done_image(client, lib)
+    new = sha(src)
+    real = apply.rename_noreplace
+    seen: list = []
+
+    def watch(a, b):
+        if str(b) == str(src) and str(a) == str(_qpath(j["id"])):  # the original's way back
+            seen.append(bool(_files_with(lib["lib"], new)))
+        return real(a, b)
+
+    monkeypatch.setattr(apply, "rename_noreplace", watch)
+    r = _restore_file(client, j)
+    assert r.status_code == 200 and r.json()["restored"] == 1, r.text
+    assert seen == [True], "the compressed file was gone before the original was back"
+    assert sha(src) == digest and not _files_with(lib["lib"], new)
+    ops = [o["op"] for o in client.get(f"/api/v1/history/{r.json()['change_id']}").json()["ops"]]
+    assert ops[:3] == ["aside", "restore", "swap_out"], ops
+
+
+def test_two_restores_of_one_file_at_once_leave_true_rows(client, lib, monkeypatch):
+    """Suspicion 1, reproduced: a second Restore of the same file while the first is in the
+    middle. Before: the first one's failure path set the quarantine row back to done although
+    the original was at its path (History then offered a Restore that could only fail)."""
+    from mediamaster.organize import apply
+
+    src, digest, j = _done_image(client, lib)
+    new = sha(src)
+    mid, second = threading.Event(), threading.Event()
+    real_so = apply._swap_out
+    calls: list = []
+
+    def so(*a, **k):
+        calls.append(1)
+        real_so(*a, **k)
+        if len(calls) == 1:
+            mid.set()
+            second.wait(1.5)
+
+    monkeypatch.setattr(apply, "_swap_out", so)
+    out: dict = {}
+
+    def run(key):
+        out[key] = _restore_file(client, j)
+        if key == "b":
+            second.set()
+
+    t1 = threading.Thread(target=run, args=("a",))
+    t1.start()
+    assert mid.wait(20)
+    t2 = threading.Thread(target=run, args=("b",))
+    t2.start()
+    t1.join(60)
+    t2.join(60)
+    assert sha(src) == digest
+    rows = _rows(j["id"])
+    assert ("quarantine", "undone") in rows and ("quarantine", "done") not in rows, rows
+    assert ("swap_in", "done") not in rows, rows
+    assert cu.job(client, j["id"])["status"] == "restored"
+    restored = sorted(r.json().get("restored", 0) for r in out.values())
+    assert restored == [0, 1], [(r.status_code, r.json()) for r in out.values()]
+    assert not _files_with(lib["lib"], new)
+    ch = client.get(f"/api/v1/history/{j['change_id']}").json()
+    assert ch["revertible"] is False
+
+
+def test_resume_with_preview_mode_off_is_no_say_so_for_later(client, lib, monkeypatch):
+    """A2. Files queued with preview mode off, Pause and Resume, then preview mode on. Before:
+    Resume had approved them, approvals never expired, and they were swapped in preview mode.
+    Also an approval given in preview mode ends when preview mode is switched off and on."""
+    from datetime import datetime
+
+    from mediamaster.compress.service import get_service
+
+    srcs = [cu.png_with_text(lib["movie"] / f"I{i}" / "poster.png", size=96, seed=i) for i in range(3)]
+    digests = [sha(p) for p in srcs]
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    by_path = {i["path"]: i["id"] for i in cu.candidates(client, "image")}
+    svc = get_service()
+    client.patch("/api/v1/settings", json={"compress_window": {"always": False, "start": "00:00", "end": "00:01"}})
+    monkeypatch.setattr(svc, "clock", lambda: datetime(2026, 1, 1, 12, 0))  # the window is closed: they wait
+    held = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": [
+        by_path[str(p)] for p in srcs[:2]]}).json()["job_ids"]
+    client.post("/api/v1/compress/pause", json={"kind": "image"})
+    client.post("/api/v1/compress/resume", json={"kind": "image"})  # preview mode still off
+    assert client.patch("/api/v1/settings", json={"dry_run": True}).status_code == 200
+    # Applied from the preview with preview mode on (a say-so), then preview mode off and on.
+    p = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": [by_path[str(srcs[2])]]}).json()
+    held += client.post(f"/api/v1/compress/jobs?preview=false&preview_token={p['preview_token']}",
+                        json={"kind": "image", "candidate_ids": [by_path[str(srcs[2])]]}).json()["job_ids"]
+    client.patch("/api/v1/settings", json={"dry_run": False})
+    client.patch("/api/v1/settings", json={"dry_run": True})
+    client.patch("/api/v1/settings", json={"compress_window": {"always": True, "start": "01:00", "end": "06:00"}})
+    svc.kick("image")
+
+    def settled():
+        q = client.get("/api/v1/compress/status").json()["queues"]["image"]
+        if q["paused_reason"] == "preview":
+            return q
+        return all(cu.job(client, i)["status"] not in ("queued", "running", "verifying", "swapping") for i in held)
+
+    q = cu.wait_for(settled, 20)
+    assert [cu.job(client, i)["status"] for i in held] == ["queued"] * 3
+    assert [sha(p) for p in srcs] == digests
+    assert isinstance(q, dict) and q["queued"] == 3 and "Preview mode is on" in q["words"]
+
+
+def test_a_finished_rollback_is_put_back_after_a_retried_error(client, lib, monkeypatch):
+    """A3, in process: an unexpected error between the swap's renames; settling puts the
+    original back, but the database fails before the rows are written, and the retry runs.
+    Before: the retry called it unclear and left the quarantine row done (Restore refused)."""
+    from mediamaster.compress import swap
+
+    src = cu.png_with_text(lib["movie"] / "S" / "poster.png", size=96)
+    digest = sha(src)
+    real = swap.rename_noreplace
+    calls: list = []
+
+    def flaky(a, b):
+        calls.append(1)
+        if len(calls) == 2:  # step 2 of the swap
+            raise RuntimeError("I/O stall")
+        if len(calls) == 3:  # settle's rollback: the rename runs, then the database fails
+            real(a, b)
+            raise RuntimeError("database is locked")
+        return real(a, b)
+
+    monkeypatch.setattr(swap, "rename_noreplace", flaky)
+    j = _optimize_one(client, src)
+    monkeypatch.setattr(swap, "rename_noreplace", real)
+    assert j["status"] == "failed" and "put back" in (j["error"] or ""), j
+    assert sha(src) == digest and not _qpath(j["id"]).exists()
+    rows = _rows(j["id"])
+    assert ("quarantine", "rolled_back") in rows and ("rollback", "done") in rows, rows
+    assert cu.job(client, j["id"])["original"] is None
+    assert cu.cand(client, src.name, "image")["state"] == "ready"
+
+
+def test_a_finished_rollback_is_put_back_after_two_restarts(client, lib, monkeypatch):
+    """A3, at startup: killed between the swap's renames; the first restart is killed again in
+    settle's rollback, right after the original went back. Before: the second restart called it
+    unclear, the job said 'Check the file and its original in quarantine' and Restore answered
+    409, although the original was at its path."""
+    from mediamaster.compress import swap
+    from mediamaster.compress.service import get_service
+    from mediamaster.db import new_session
+    from mediamaster.models import ChangeSet, CompressJob, JournalOp
+
+    src, digest, j = _done_image(client, lib)
+    get_service().pause("image")  # a requeued job waits
+    with new_session() as db:  # a kill between step 1 and step 2: the new file still its .part
+        job = db.get(CompressJob, j["id"])
+        q, s = list(db.scalars(select(JournalOp).where(JournalOp.unit == job.id).order_by(JournalOp.id)))
+        os.rename(s.dst, s.src)
+        s.status = "pending"
+        job.status, job.part_path = "swapping", s.src
+        cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == job.batch))
+        cs.status, cs.finished_at = "running", None
+        db.commit()
+        part = s.src
+    real = swap.rename_noreplace
+
+    def killed_after(a, b):
+        real(a, b)
+        raise Crash()
+
+    monkeypatch.setattr(swap, "rename_noreplace", killed_after)
+    with pytest.raises(Crash):
+        _startup()
+    monkeypatch.setattr(swap, "rename_noreplace", real)
+    assert sha(src) == digest  # the rename ran, its rows did not
+    _startup()
+    now = cu.job(client, j["id"])
+    assert now["status"] == "queued" and now["original"] is None, now
+    rows = _rows(j["id"])
+    assert ("quarantine", "rolled_back") in rows and ("rollback", "done") in rows, rows
+    assert sha(src) == digest and not Path(part).exists()
+
+
+def _startup() -> None:
+    """The app's startup order (app.py): compress recover, Phase 8 recovery, compress reconcile."""
+    from mediamaster.compress.service import reconcile, recover
+    from mediamaster.db import new_session
+    from mediamaster.history import recover_interrupted
+
+    with new_session() as db:
+        recover(db)
+        recover_interrupted(db)
+        reconcile(db)
+
+
+def test_an_unclear_swap_frees_its_candidate(client, lib, monkeypatch):
+    """A4: an in-process unclear swap (an error between the renames and another file at the
+    path). Before: the candidate stayed 'running' and could not be queued until a scan."""
+    from mediamaster.compress import swap
+
+    src = cu.png_with_text(lib["movie"] / "S" / "poster.png", size=96)
+    real = swap.rename_noreplace
+    calls: list = []
+
+    def second(a, b):
+        calls.append(1)
+        if len(calls) == 2:
+            src.write_bytes(b"a sync tool wrote here")
+            raise RuntimeError("I/O stall")
+        return real(a, b)
+
+    monkeypatch.setattr(swap, "rename_noreplace", second)
+    j = _optimize_one(client, src)
+    monkeypatch.setattr(swap, "rename_noreplace", real)
+    assert j["status"] == "failed" and cu.job(client, j["id"])["original"] == "quarantined", j
+    c = cu.cand(client, src.name, "image")
+    assert c["state"] not in ("running", "queued"), c
+    r = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": [c["id"]]}, params={"preview": True})
+    assert "not ready" not in json_dumps(r.json()), r.text
+
+
+def json_dumps(x) -> str:
+    import json
+
+    return json.dumps(x)
+
+
+def test_a_restore_killed_after_the_originals_rename_is_finished_at_startup(client, lib, monkeypatch):
+    """A5: mediaMaster killed in a Restore right after the original went back, before the rows
+    followed. Before: the job stayed done (the totals kept the saving, the file could not be
+    compressed again)."""
+    from mediamaster.db import new_session
+    from mediamaster.models import JournalOp
+    from mediamaster.organize import apply
+
+    src, digest, j = _done_image(client, lib)
+    new = sha(src)
+    real = apply.rename_noreplace
+
+    def killed(a, b):
+        real(a, b)
+        if str(b) == str(src):
+            raise Crash()
+
+    monkeypatch.setattr(apply, "rename_noreplace", killed)
+    with new_session() as db:
+        ops = list(db.scalars(select(JournalOp).where(JournalOp.unit == j["id"], JournalOp.status == "done")))
+        with pytest.raises(Crash):
+            apply.revert_ops(db, ops, kind="restore", title="Restore")
+    monkeypatch.setattr(apply, "rename_noreplace", real)
+    _startup()
+    now = cu.job(client, j["id"])
+    assert now["status"] == "restored" and now["original"] == "restored" and now["saved_bytes"] is not None, now
+    assert sha(src) == digest
+    assert cu.cand(client, src.name, "image")["state"] == "restored"
+    totals = client.get("/api/v1/compress/status").json()["totals"]["image"]
+    assert totals["done"] == 0 and totals["saved_bytes"] == 0, totals
+    assert not _files_with(lib["lib"], new), "the compressed file set aside was left behind"
+
+
+def test_the_scan_reads_job_states_as_it_reaches_each_folder(client, lib, monkeypatch):
+    """Suspicion 2, reproduced: the scan read the active jobs once at its start. A job that ended
+    during the scan left its file 'queued' (it could not be queued again until the next scan);
+    a job queued during the scan was shown 'ready'."""
+    from mediamaster.compress import scan as scanmod
+    from mediamaster.compress.service import get_service
+
+    a = cu.png_with_text(lib["movie"] / "A" / "poster.png", size=96, seed=1)
+    b = cu.png_with_text(lib["movie"] / "B" / "poster.png", size=96, seed=2)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    ids = {i["path"]: i["id"] for i in cu.candidates(client, "image")}
+    svc = get_service()
+    svc.pause("image")
+    ja = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": [ids[str(a)]]}).json()["job_ids"][0]
+    real = scanmod._scan_dir
+    calls: list = []
+
+    def meanwhile(*args, **kw):
+        if not calls:
+            calls.append(1)
+            svc.cancel("image", [ja])  # ends after the scan began
+            r = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": [ids[str(b)]]})
+            assert r.status_code == 200, r.text
+        return real(*args, **kw)
+
+    monkeypatch.setattr(scanmod, "_scan_dir", meanwhile)
+    cu.scan(client, "image")
+    states = {i["path"]: i["state"] for i in cu.candidates(client, "image")}
+    assert states[str(a)] == "ready" and states[str(b)] == "queued", states
+
+
+def test_api_timestamps_are_utc_with_an_offset(client, lib):
+    """B1: every timestamp the API sends is UTC with an explicit offset. Before: History, the
+    journal and the job objects sent naive times, read by a browser as local time."""
+    import re
+    from datetime import UTC, datetime
+
+    src, digest, j = _done_image(client, lib)
+
+    def utc(s):
+        assert s and (s.endswith("Z") or s.endswith("+00:00")), s
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        assert abs((t - datetime.now(UTC)).total_seconds()) < 600, s
+
+    for c in client.get("/api/v1/history").json()["items"]:
+        utc(c["created_at"])
+        utc(c["finished_at"])
+    for o in client.get(f"/api/v1/history/{j['change_id']}").json()["ops"]:
+        utc(o["at"])
+    now = cu.job(client, j["id"])
+    for k in ("created_at", "started_at", "finished_at"):
+        utc(now[k])
+    sc = client.get("/api/v1/compress/status").json()["scan"]
+    utc(sc["started_at"])
+    utc(sc["finished_at"])
+    # No naive time is serialized anywhere else in the API (a source check: every one goes
+    # through models.iso_utc).
+    root = Path(__file__).resolve().parents[1] / "backend" / "mediamaster"
+    naive = [f"{p.relative_to(root)}:{n}" for p in root.rglob("*.py") if p.name != "models.py"
+             for n, line in enumerate(p.read_text().splitlines(), 1)
+             if re.search(r"\.isoformat\(", line) and "now(UTC)" not in line]
+    assert not naive, naive
+
+
+def test_a_running_change_counts_what_is_done(client, lib, monkeypatch):
+    """B2: while a run is in progress its History change counts the files already done.
+    Before: counts.compressed stayed 0 until the run ended."""
+    from mediamaster.compress import images
+
+    srcs = [cu.png_with_text(lib["movie"] / f"I{i}" / "poster.png", size=96, seed=i) for i in range(2)]
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    gate = threading.Event()
+    real = images.verify
+    calls: list = []
+    lock = threading.Lock()
+
+    def second_waits(data, out, ext):
+        with lock:
+            calls.append(1)
+            n = len(calls)
+        if n == 2:
+            gate.wait(20)
+        return real(data, out, ext)
+
+    monkeypatch.setattr(images, "verify", second_waits)
+    ids = [i["id"] for i in cu.candidates(client, "image")]
+    jids = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": ids}).json()["job_ids"]
+    try:
+        def running():
+            items = client.get("/api/v1/history?kind=compress").json()["items"]
+            return next((c for c in items if c["status"] == "running" and c["counts"].get("compressed") == 1), None)
+
+        ch = cu.wait_for(running, 15)
+        assert ch["revertible"] is True and ch["counts"]["quarantined"] == 1, ch
+    finally:
+        gate.set()
+    cu.wait_for(lambda: all(cu.job(client, i)["status"] == "done" for i in jids), 30)
+    ch = cu.wait_for(lambda: next((c for c in client.get("/api/v1/history?kind=compress").json()["items"]
+                                   if c["status"] != "running"), None), 15)
+    assert ch["counts"]["compressed"] == 2, ch
+
+
+def test_jobs_list_in_queue_order(client, lib):
+    """B3: GET /compress/jobs?order=oldest lists what runs next first; newest stays the default."""
+    from mediamaster.compress.service import get_service
+
+    srcs = [cu.png_with_text(lib["movie"] / f"I{i}" / "poster.png", size=96, seed=i) for i in range(3)]
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    get_service().pause("image")
+    ids = [i["id"] for i in cu.candidates(client, "image")]
+    jids = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": ids}).json()["job_ids"]
+    assert len(jids) == 3 and len(srcs) == 3
+
+    def listed(**p):
+        r = client.get("/api/v1/compress/jobs", params={"kind": "image", "status": "queued", **p})
+        assert r.status_code == 200, r.text
+        return [i["id"] for i in r.json()["items"]]
+
+    assert listed() == sorted(jids, reverse=True)
+    assert listed(order="newest") == sorted(jids, reverse=True)
+    assert listed(order="oldest") == sorted(jids)
+    assert listed(order="oldest", limit=2, offset=1) == sorted(jids)[1:3]
+    assert client.get("/api/v1/compress/jobs", params={"order": "random"}).status_code == 422
+
+
+def test_totals_count_held_originals_apart(client, lib):
+    """UI follow-up observations 1 and 2: an original a purge would refuse is not reclaimable,
+    and originals held in quarantine (a compressed file gone, a Restore that stopped partway)
+    are counted apart, so the totals add up to what is in quarantine."""
+    srcs = [cu.png_with_text(lib["movie"] / f"I{i}" / "poster.png", size=96, seed=i) for i in range(2)]
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    by_path = {i["path"]: i["id"] for i in cu.candidates(client, "image")}
+    jobs = cu.compress(client, [by_path[str(p)] for p in srcs], kind="image").json()["jobs"]
+    assert [j["status"] for j in jobs] == ["done", "done"]
+    srcs[0].unlink()  # the user deleted one compressed file
+    t = client.get("/api/v1/compress/status").json()["totals"]["image"]
+    assert t["reclaimable_files"] == 1 and t["held_files"] == 1, t
+    assert t["reclaimable_bytes"] == jobs[1]["src_bytes"] and t["held_bytes"] == jobs[0]["src_bytes"], t
+    p = client.post("/api/v1/compress/purge", json={}, params={"preview": True}).json()
+    assert p["count"] == t["reclaimable_files"], p
+    qs = client.get("/api/v1/quarantine/summary").json()["compress"]
+    assert qs["files"] == t["reclaimable_files"] + t["held_files"], qs
+
+
+def test_refused_files_are_named(client, lib):
+    """UI follow-up observation 4: a refusal names the file, not only its candidate id."""
+    src, digest, j = _done_image(client, lib)
+    c = cu.cand(client, src.name, "image")
+    r = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": [c["id"]]}, params={"preview": False})
+    assert r.status_code == 409, r.text
+    ref = r.json()["refused"][0]
+    assert ref["id"] == c["id"] and ref["name"] == src.name and ref["path"] == str(src), ref
 
 
 # --- part B: fixtures are whole on every ffmpeg ---------------------------------------------------
