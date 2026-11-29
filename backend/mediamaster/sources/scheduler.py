@@ -743,7 +743,11 @@ class Scheduler:
                                     f"{_hhmm(until)}.", until)
         if code in (401, 403):
             q.success()
-            raise BadKey(sid, f"{name} did not accept the key.")
+            err = BadKey(sid, f"{name} did not accept the key.")
+            # The body (never cached) lets a client tell a refused key from another refusal
+            # sent with the same status (OMDb: "Request limit reached!" with 401).
+            err.body = resp.text[:2000]
+            raise err
         if code == 304 and entry is not None and opts.store:
             q.success()
             await self._write(self.store.cache_touch, key, now,

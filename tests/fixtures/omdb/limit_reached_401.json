@@ -1,0 +1,19 @@
+{
+  "_provenance": "synthetic, not live-verified: hand-written 2026-11-29 from memory of OMDb answering this error with HTTP 401 (from memory, not live-verified; omdbapi.com was not reachable)",
+  "request": {
+    "method": "GET",
+    "path": "/",
+    "params": {
+      "i": "tt1285016",
+      "plot": "short"
+    }
+  },
+  "status": 401,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "Response": "False",
+    "Error": "Request limit reached!"
+  }
+}

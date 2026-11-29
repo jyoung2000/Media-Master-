@@ -114,7 +114,9 @@ def _view(db) -> SourcesView:
 
 
 def _known(source_id: str) -> None:
-    if source_id not in SOURCES:
+    """Only metadata sources (those with a category) exist for these endpoints; internal
+    downloads that share the scheduler (`speechmodel`) answer like an unknown name."""
+    if source_id not in SOURCES or not SOURCES[source_id].categories:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown source")
 
 

@@ -293,10 +293,18 @@ What the client uses (`backend/mediamaster/sources/omdb.py`):
 `Rated`, `Released`, `Ratings` as `[{Source, Value}]`, `imdbRating`, `Search`,
 `Response`), "N/A" for missing values, the year-range form "2010–2013", and the error
 strings ("Movie not found!", "Incorrect IMDb ID.", "Invalid API key!", "Request limit
-reached!") with `{"Response": "False", "Error": …}` at HTTP 200. Some reports say key and
-limit errors come with HTTP 401; the scheduler reports any 401 as "did not accept the key",
-so a limit error sent as 401 would be shown as a bad key. The fixtures under
-`tests/fixtures/omdb/` are hand-written from the same memory. Run
+reached!") with `{"Response": "False", "Error": …}` at HTTP 200.
+
+**HTTP 401 shapes (from memory, not live-verified):** OMDb is remembered to answer an
+exhausted daily quota with HTTP 401 and `{"Response":"False","Error":"Request limit
+reached!"}`, and a bad key with HTTP 401 and `"Invalid API key!"`. The client gives the same
+outcome for HTTP 200 and 401 carrying these bodies: "Request limit reached!" marks the
+scheduler's daily cap as used for the day (UTC, persisted), so no further request goes out
+until midnight UTC, it is never reported as a bad key and never retried; "Invalid API key!"
+is reported as "OMDb did not accept the key." (Test answers `bad_key`). The scheduler hands
+the 401 body (never cached) to the client for this. Fixtures `limit_reached_401.json` and
+`invalid_key_401.json` are synthetic. The fixtures under `tests/fixtures/omdb/` are
+hand-written from the same memory. Run
 `MEDIAMASTER_LIVE=1 OMDB_API_KEY=… uv run pytest tests/test_live_sources.py -k omdb -v`
 to check.
 

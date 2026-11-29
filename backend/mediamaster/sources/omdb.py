@@ -4,14 +4,17 @@ ext_id is "imdb/<tt id>", e.g. "imdb/tt1285016": OMDb's own key is the IMDb id, 
 prefix keeps it apart from the bare numeric ids other sources use. The key is sent as the
 `apikey` query parameter (the scheduler leaves it out of cache keys and redacts it in logs).
 
-OMDb answers most errors with HTTP 200 and `{"Response": "False", "Error": "..."}`. Such a
-body is never cached, except "not found" (cached like any not-found answer, 24 hours).
+OMDb answers most errors with HTTP 200 and `{"Response": "False", "Error": "..."}`, and is
+remembered to send some of them with HTTP 401 ("Invalid API key!", "Request limit reached!");
+both shapes give the same outcome. Such a body is never cached, except "not found" (cached
+like any not-found answer, 24 hours).
 The field names and error strings are from memory, not from the documentation pages; see
 docs/providers.md ("OMDb").
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -173,8 +176,19 @@ class OmdbProvider:
         key = self._key()
         if not key:
             raise NoKey(self.id, "OMDb needs a key. Add it under API keys.")
-        body = await self.s.get_json(self.id, self.url, params={**params, "apikey": key},
-                                     lane=kw.pop("lane", self.lane), **kw)
+        try:
+            body = await self.s.get_json(self.id, self.url, params={**params, "apikey": key},
+                                         lane=kw.pop("lane", self.lane), **kw)
+        except BadKey as exc:
+            # OMDb is remembered to send its in-body errors with HTTP 401 too (from memory,
+            # not live-verified): "Request limit reached!" is the daily limit, not a bad key.
+            try:
+                refused = json.loads(exc.body or "")
+            except ValueError:
+                refused = None
+            if is_error(refused):
+                self._fail(refused)
+            raise
         if not isinstance(body, dict):
             raise SourceError(self.id, "OMDb sent something that is not valid data.")
         return body
@@ -185,8 +199,6 @@ class OmdbProvider:
         low = msg.lower()
         if _is_not_found(msg):
             raise NotFound(self.id, "OMDb has no entry for this.")
-        if "api key" in low or "apikey" in low:
-            raise BadKey(self.id, "OMDb did not accept the key.")
         if "limit" in low:
             # OMDb's own daily limit is used up. Mark the scheduler's daily cap as used for
             # today (UTC), so later calls stop at once and hit no network until midnight UTC.
@@ -199,6 +211,8 @@ class OmdbProvider:
             raise DailyCapReached(self.id, "OMDb says the daily request limit for this key is "
                                            "used up; mediamaster stops asking it until "
                                            "midnight UTC.")
+        if "api key" in low or "apikey" in low or "unauthori" in low:
+            raise BadKey(self.id, "OMDb did not accept the key.")
         raise SourceError(self.id, f"OMDb answered with an error ({msg or 'unknown'}).")
 
     @staticmethod

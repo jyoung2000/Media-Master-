@@ -15,7 +15,7 @@ available, so `tvdb/` has never been compared with a real answer.
 | `anidb/` | AniDB HTTP API | XML answer in `body_text`; errors (`<error>Banned</error>`) arrive with status 200 |
 | `jikan/` | Jikan v4 (MyAnimeList) | |
 | `tvdb/` | TVDB v4 | `login.json` answers `POST /login`; the token is fake |
-| `omdb/` | OMDb | Hand-written 2026-11-28 from the commonly used response shape (the docs pages show no example answers; www.omdbapi.com not reachable). Errors arrive with status 200 and `{"Response": "False", "Error": …}`; error strings unverified. `path` is `/` (the API root) |
+| `omdb/` | OMDb | Hand-written 2026-11-28 from the commonly used response shape (the docs pages show no example answers; www.omdbapi.com not reachable). Errors arrive with status 200 and `{"Response": "False", "Error": …}`; `*_401.json` carry the same bodies with status 401 (from memory, not live-verified); error strings unverified. `path` is `/` (the API root) |
 
 Each file is an envelope: `request` (method, path relative to the source's base URL,
 query params without credentials), `status`, `headers` and `body` (or `body_text` for a

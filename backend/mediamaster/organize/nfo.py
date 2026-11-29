@@ -21,7 +21,7 @@ import json
 import os
 import re
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape as _escape
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -34,6 +34,19 @@ SETTING = "nfo_write"
 MARKER = "<!-- Written by mediaMaster. Undo of the sorted file removes it while it is unchanged. -->"
 DECLARATION = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>'
 EXISTS = "An NFO file is already there; it was left alone."
+
+# Characters XML 1.0 forbids (C0 controls other than tab / LF / CR, lone surrogates, U+FFFE,
+# U+FFFF): dropped, so every NFO parses and a lone surrogate cannot break the UTF-8 write.
+_NOT_XML = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_SPACES = re.compile(r"[\t\r\n]+")
+
+
+def escape(value: str) -> str:
+    """Text safe inside an element or a double-quoted attribute of an XML 1.0 file. Every
+    value is one line: tab / CR / LF runs become one space."""
+    text = _SPACES.sub(" ", _NOT_XML.sub("", str(value))).strip()
+    return _escape(text, {'"': "&quot;"})
+
 
 # external_ids key -> uniqueid type
 _ID_TYPES = {"tmdb": "tmdb", "tmdb_tv": "tmdb", "tmdb_movie": "tmdb", "imdb": "imdb",
@@ -71,15 +84,18 @@ def unique_ids(ident: Identity) -> list[tuple[str, str, bool]]:
 def _ids_xml(ident: Identity, indent: str = "    ") -> list[str]:
     out = []
     for t, v, d in unique_ids(ident):
+        if not escape(v):
+            continue
         attr = f' type="{escape(t)}"' + (' default="true"' if d else "")
         out.append(f"{indent}<uniqueid{attr}>{escape(v)}</uniqueid>")
     return out
 
 
 def _tag(name: str, value, indent: str = "    ") -> list[str]:
-    if value in (None, ""):
+    text = escape(value) if value is not None else ""
+    if not text:
         return []
-    return [f"{indent}<{name}>{escape(str(value))}</{name}>"]
+    return [f"{indent}<{name}>{text}</{name}>"]
 
 
 def movie_xml(ident: Identity) -> str:
@@ -91,7 +107,7 @@ def movie_xml(ident: Identity) -> str:
     lines += _tag("year", ident.year)
     lines += _tag("runtime", ident.runtime_minutes)
     lines += _tag("mpaa", ident.certification)
-    if ident.collection:
+    if ident.collection and escape(ident.collection):
         lines += ["    <set>", f"        <name>{escape(ident.collection)}</name>", "    </set>"]
     lines += _ids_xml(ident)
     lines.append("</movie>")
@@ -188,7 +204,7 @@ def write_one(db: Session, path: Path, content: str, fid: int, batch: str,
     from mediamaster.duplicates.executor import discard_partial
 
     try:
-        with open(tmp, "x", encoding="utf-8") as fh:
+        with open(tmp, "x", encoding="utf-8", errors="replace") as fh:
             fh.write(content)
         os.link(tmp, path)  # cannot replace a file that appeared meanwhile (SPEC §13.1)
     except OSError as exc:

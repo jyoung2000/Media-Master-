@@ -111,6 +111,7 @@ class NoKey(SourceError):
 
 class BadKey(SourceError):
     code = "bad_key"
+    body: str | None = None  # the refusing answer's body, when the scheduler had one
 
 
 class NotReachable(SourceError):

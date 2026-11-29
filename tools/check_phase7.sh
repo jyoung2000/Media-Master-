@@ -99,6 +99,16 @@ r2=$?
 [ $r2 -eq 0 ] && t "$WORK/omdb.log" "test_only_the_scheduler_touches_the_network"
 check "OMDb goes through the scheduler (budget tests green), off by default, needs a key, daily cap 500 = half of the documented free 1,000 a day" $?
 [ $rc -ne 0 ] && grep -E '^(FAILED|ERROR)' "$WORK/omdb.log" | head -n 8
+# ---- 2b. review fixes of 24431d4 (tests/test_phase7_review.py; each failed on that commit) ----
+offline_pytest "$PY" 90 tests/test_phase7_review.py -rA >"$WORK/rev.log" 2>&1
+rc=$?
+t "$WORK/rev.log" "test_nfo_builders_drop_characters_xml_forbids|test_nfo_files_written_by_the_app_parse_as_xml"
+check "NFO files always parse as XML: characters XML 1.0 forbids are dropped, tab / CR / LF become one space, a lone surrogate cannot break the UTF-8 write (files written by the app parsed back)" $?
+t "$WORK/rev.log" "test_speechmodel_is_unknown_to_the_sources_endpoints"
+check "the internal source 'speechmodel' answers like an unknown source on the test, key and order endpoints (404 / 422, never listed, never switched on)" $?
+t "$WORK/rev.log" "test_omdb_limit_reached_as_401|test_omdb_invalid_key_as_401|test_omdb_401_fixtures_are_marked_synthetic"
+check "OMDb with HTTP 401 (from memory, not live-verified; synthetic fixtures): 'Request limit reached!' stops the source for the day through the daily cap, never a bad key or a retry; 'Invalid API key!' is a refused key" $?
+[ $rc -ne 0 ] && grep -E '^(FAILED|ERROR|E  )' "$WORK/rev.log" | head -n 8
 if [ -n "${MEDIAMASTER_LIVE:-}" ] && [ -n "${OMDB_API_KEY:-}" ]; then
   timeout -k 5 60 "$PY" -m pytest -p no:cacheprovider -q tests/test_live_sources.py -k omdb >"$WORK/live.log" 2>&1
   check "OMDb live smoke test (opt-in)" $?
