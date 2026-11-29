@@ -32,6 +32,7 @@ from mediamaster.compress import (
     VIDEO_EXTS,
     codec_of,
     commands,
+    images,
     min_saving,
     picture,
     probe as probemod,
@@ -56,6 +57,7 @@ WORDS = {
     "extra_video": ("This file has cover art or a second video track, which compressing would drop, so it is "
                     "left alone."),
     "restored": "Restored by you; left alone until the file changes.",
+    "trailing": images.WORDS["trailing"],
 }
 ALREADY = {"hevc": "HEVC", "av1": "AV1", "vp9": "VP9"}
 HDR_TRC = ("smpte2084", "arib-std-b67")
@@ -214,6 +216,8 @@ def judge(db: Session, c: CompressCandidate, *, ext: str, is_link: bool, nlink: 
     if now - c.mtime < RECENT_SECONDS:
         return "skipped", "recent", WORDS["recent"]
     if c.kind == "image":
+        if (facts or {}).get("trailing"):  # bytes after the picture's end: the job would drop them
+            return "skipped", "trailing", WORDS["trailing"]
         return "ready", None, None
     f = facts or {}
     if f.get("error"):
@@ -339,6 +343,18 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
     return {"seen": seen, "leftover_parts": leftover}
 
 
+def _trailing_of(path: str, ext: str) -> int | None:
+    """Bytes after a picture's end (images.trailing_bytes), None when the file cannot be read.
+    Read once per file and kept in its facts, so an unchanged picture is not read again."""
+    if ext not in IMAGE_EXTS:
+        return 0
+    try:
+        with open(path, "rb") as fh:
+            return images.trailing_bytes(fh.read())
+    except OSError:
+        return None
+
+
 def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], now: float,
               pool, probe, started: datetime, depth: int | None = None) -> int:
     paths = [e[0] for e in entries]
@@ -371,6 +387,11 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
         if c.kind == "video" and ext in VIDEO_EXTS and not is_link and nlink == 1 and stale \
                 and not (unchanged and c.last_status) and now - c.mtime >= RECENT_SECONDS:
             need.append(c)
+    for c, ext, is_link, nlink, unchanged in work:
+        if c.kind == "image" and c.facts is None and not is_link and nlink == 1:
+            trailing = _trailing_of(c.path, ext)
+            if trailing is not None:
+                c.facts = json.dumps({"trailing": trailing})
     probed = {}
     if need and pool is not None:
         for c, f in zip(need, pool.map(lambda c: probe(c.path, c.size), need)):
