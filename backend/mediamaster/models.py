@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -352,14 +352,75 @@ class ChangeSet(Base):
 
 
 class Job(Base):
+    """One unit of work in the activity model (Phase 10, plan §3.1). Whoever started it."""
+
     __tablename__ = "job"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    kind: Mapped[str] = mapped_column(String(16), nullable=False)
-    status: Mapped[str] = mapped_column(String(10), default="running", nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="queued", nullable=False)
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    who: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    phase: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    params: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    current_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    total_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    done_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    done_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pos_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_known: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    seen_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rate_bps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    eta_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    change_batch: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    queue_pos: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    can_pause: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_stop: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class JobItem(Base):
+    """One unit of a plan a job runs (plan §3.1)."""
+
+    __tablename__ = "job_item"
+    __table_args__ = (UniqueConstraint("job_id", "seq", name="uq_job_item_seq"),
+                      Index("ix_job_item_job_state", "job_id", "state"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("job.id", ondelete="CASCADE"), nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    media_file_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    state: Mapped[str] = mapped_column(String(12), default="pending", nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    step_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bytes_done: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class SizeTotal(Base):
+    """Running totals of the folders, libraries, quarantine and everything (plan §4). Written
+    only by mediamaster/sizes.py."""
+
+    __tablename__ = "size_total"
+
+    scope: Mapped[str] = mapped_column(String(12), primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    other_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    other_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # --- Phase 5: duplicates (SPEC §8) ------------------------------------------------------
