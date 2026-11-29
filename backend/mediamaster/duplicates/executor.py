@@ -395,9 +395,45 @@ def _dispose(p: Path, root: LibraryRoot, trash: bool, today: str, target: Path |
     return "trashed"
 
 
-def purge_quarantined(path: str | Path) -> None:
+NOT_OURS = ("The file at this quarantine path is not the copy mediaMaster put there (it "
+            "changed or was replaced), so it was left in place.")
+
+
+def quarantine_copy_problem(path: str | Path, size: int | None, mtime: float | None,
+                            hash: str | None, *, full_hash_ok: bool = False) -> str | None:
+    """None while the file at `path` is still the copy the journal recorded (size and
+    modification time, and the fingerprint when one was recorded); otherwise why not.
+    `full_hash_ok`: rows backfilled from the deletion audit may carry a whole-file hash."""
+    p = Path(path)
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return "The quarantine copy is already gone."
+    if os.path.islink(p):  # a quarantined link: only the link's own time can be compared
+        return NOT_OURS if mtime is not None and abs(st.st_mtime - mtime) >= 1e-3 else None
+    if (size is not None and st.st_size != size) or (
+            mtime is not None and abs(st.st_mtime - mtime) >= 1e-3):
+        return NOT_OURS
+    if hash:
+        try:
+            if fingerprint(p) == hash:
+                return None
+            if full_hash_ok:
+                from mediamaster.duplicates.hashing import full_hash
+
+                if full_hash(p) == hash:
+                    return None
+        except OSError:
+            return NOT_OURS
+        return NOT_OURS
+    return None
+
+
+def purge_quarantined(path: str | Path, size: int | None = None, mtime: float | None = None,
+                      hash: str | None = None, *, full_hash_ok: bool = False) -> None:
     """History's quarantine cleanup: remove one quarantined file. Only a file or link inside
-    a `.mediamaster-trash` folder within the folders mediaMaster may use."""
+    a `.mediamaster-trash` folder within the folders mediaMaster may use, and only while it is
+    still the copy the journal recorded (`quarantine_copy_problem`)."""
     from mediamaster.organize.libraries import inside_roots
 
     p = Path(path)
@@ -406,6 +442,9 @@ def purge_quarantined(path: str | Path) -> None:
         raise RemovalRefused(f"refusing to remove {p}: not in quarantine")
     if not (p.is_symlink() or p.is_file()):
         raise RemovalRefused(f"refusing to remove {p}: not a file")
+    why = quarantine_copy_problem(rp, size, mtime, hash, full_hash_ok=full_hash_ok)
+    if why is not None:
+        raise RemovalRefused(why)
     _remove_file(rp)
 
 
@@ -827,4 +866,4 @@ def audit_json(row: DeletionAudit) -> dict:
 
 __all__ = ["GroupPlan", "GroupResult", "RemovalRefused", "Refused", "after_restore", "audit_json",
            "discard_app_file", "discard_partial", "execute_approved", "execute_group",
-           "plan_group", "purge_quarantined", "remove_own_copy"]
+           "plan_group", "purge_quarantined", "quarantine_copy_problem", "remove_own_copy"]

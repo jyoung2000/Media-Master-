@@ -394,8 +394,8 @@ def test_maintenance_prunes_old_rows(app_client):
     now = utcnow()
     with new_session() as db:
         old, new = now - timedelta(days=181), now - timedelta(days=10)
-        for at in (old, new):
-            db.add(JournalOp(batch="b", op="move", src="/a", dst="/b", status="done", created_at=at))
+        for at, batch in ((old, "old"), (new, "new")):  # Phase 8: whole changes only
+            db.add(JournalOp(batch=batch, op="move", src="/a", dst="/b", status="done", created_at=at))
             db.add(DeletionAudit(at=at, path="/x", size=1, hash="h", keeper_path="/k", mode="deleted"))
         db.add(Job(kind="scan", status="done", created_at=now - timedelta(days=15)))
         db.add(Job(kind="scan", status="done", created_at=now - timedelta(days=2)))

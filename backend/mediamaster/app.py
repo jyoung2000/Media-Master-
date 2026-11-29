@@ -88,6 +88,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         setup_logging(settings)
         init_db(settings.db_path)
         bus.bind_loop(asyncio.get_running_loop())
+
+        def _recover() -> None:  # a run the app stopped in the middle of (Phase 8)
+            from mediamaster.history import recover_interrupted
+
+            with new_session() as db:
+                recover_interrupted(db)
+
+        await asyncio.to_thread(_recover)
         watch = WatchService(
             new_session, timers=settings.watch_enabled, threshold=settings.anime_threshold
         )

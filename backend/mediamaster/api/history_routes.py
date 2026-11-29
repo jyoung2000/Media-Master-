@@ -68,14 +68,6 @@ def _check(db, cs: ChangeSet, window: set[int]) -> None:
         raise history.HistoryRefused(history.refusal_words(db, wn), why_not=wn)
 
 
-def _blocked(db, cs: ChangeSet, newer: list[ChangeSet]) -> history.HistoryRefused:
-    b = newer[0]
-    return history.HistoryRefused(
-        f"A newer change also touched these files: “{b.title}”. Revert it first, or "
-        "revert both, newest first.",
-        blocked_by={"id": b.id, "title": b.title}, blocked=[{"id": n.id, "title": n.title} for n in newer])
-
-
 def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: str):
     try:
         out = revert_ops(db, ops, kind=kind, preview=history.wants_preview(db, preview), token=token,
@@ -103,7 +95,7 @@ def revert_change(change_id: int, _: AuthDep, db: DbDep, preview: bool | None = 
         chain = [cs]
         if newer:
             if not with_newer:
-                raise _blocked(db, cs, newer)
+                raise history.blocked_refusal(newer)
             chain = history.chain_of(db, cs, paths)
             for c in chain:
                 _check(db, c, window)
@@ -139,7 +131,7 @@ def revert_op(op_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
         _check(db, cs, history.window_ids(db))
         newer = history.blockers(db, cs, history.touched(db, cs.batch, ops))
         if newer:
-            raise _blocked(db, cs, newer)
+            raise history.blocked_refusal(newer)
     except history.HistoryRefused as exc:
         return refused_response(exc)
     from pathlib import Path

@@ -1,9 +1,10 @@
 """Nightly maintenance (SPEC §3.1 retention): one sleeping task, no polling.
 
-Prunes journal and deletion-audit rows older than 180 days (journal rows of files still in
-quarantine are kept, so the quarantine can always be cleared or restored), History rows whose
-journal is gone, finished jobs older than 14 days and expired sessions, then runs an
-incremental vacuum. Phase 8: while preview mode is off it also clears quarantined files that
+Prunes whole History changes older than 180 days, with all their journal rows, never part
+of one: a change that can still be reverted, that is still running, or whose quarantined
+files still exist is kept whole (so the quarantine can always be cleared or restored). Also
+deletion-audit rows older than 180 days, finished jobs older than 14 days and expired
+sessions, then runs an incremental vacuum. Phase 8: while preview mode is off it also clears quarantined files that
 are outside the revert window and past `duplicate_trash_days`, as a `cleanup` change. Runs at about 03:30 local time;
 the last run is kept in the setting table so a restart does not run it twice.
 """
@@ -12,10 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from mediamaster.models import ChangeSet, DeletionAudit, Job, JournalOp, UserSession, utcnow
@@ -31,13 +33,15 @@ RUN_AT = (3, 30)
 
 def prune(db: Session, now: datetime | None = None) -> dict:
     now = now or utcnow()
+    batches = prunable_batches(db, now - timedelta(days=JOURNAL_DAYS))
+    n_journal = n_changes = 0
+    for i in range(0, len(batches), 500):
+        chunk = batches[i:i + 500]
+        n_journal += db.execute(delete(JournalOp).where(JournalOp.batch.in_(chunk))).rowcount
+        n_changes += db.execute(delete(ChangeSet).where(ChangeSet.batch.in_(chunk))).rowcount
     out = {
-        "journal": db.execute(delete(JournalOp).where(
-            JournalOp.created_at < now - timedelta(days=JOURNAL_DAYS),
-            or_(JournalOp.op != "quarantine", JournalOp.status != "done"))).rowcount,
-        "changes": db.execute(delete(ChangeSet).where(
-            ChangeSet.created_at < now - timedelta(days=JOURNAL_DAYS),
-            ChangeSet.batch.not_in(select(JournalOp.batch).distinct()))).rowcount,
+        "journal": n_journal,
+        "changes": n_changes,
         "audit": db.execute(delete(DeletionAudit).where(
             DeletionAudit.at < now - timedelta(days=AUDIT_DAYS))).rowcount,
         "jobs": db.execute(delete(Job).where(Job.status != "running",
@@ -51,6 +55,49 @@ def prune(db: Session, now: datetime | None = None) -> dict:
         db.commit()
     except Exception:  # noqa: BLE001 - vacuum is best effort
         db.rollback()
+    return out
+
+
+def _quarantine_left(db: Session, batch: str) -> bool:
+    """A file of this batch still sits in quarantine (it can be restored or cleared)."""
+    for dst in db.scalars(select(JournalOp.dst).where(
+            JournalOp.batch == batch, JournalOp.op == "quarantine",
+            JournalOp.status.in_(("done", "pending", "undoing")))):
+        if dst and os.path.lexists(dst):
+            return True
+    return False
+
+
+def prunable_batches(db: Session, cutoff: datetime) -> list[str]:
+    """Batches whose whole change may go: every row older than the cutoff, the change not
+    running, not revertible now, and none of its files still in quarantine."""
+    from mediamaster.history import why_not, window_ids
+
+    window = window_ids(db)
+    newest = dict(db.execute(select(JournalOp.batch, func.max(JournalOp.created_at))
+                             .group_by(JournalOp.batch)).all())
+
+    def old(when) -> bool:
+        if when is None:
+            return True
+        if when.tzinfo is None and cutoff.tzinfo is not None:
+            when = when.replace(tzinfo=cutoff.tzinfo)
+        return when < cutoff
+
+    out: list[str] = []
+    known: set[str] = set()
+    for cs in db.scalars(select(ChangeSet)):
+        known.add(cs.batch)
+        if cs.created_at is None or not old(cs.created_at) or not old(newest.get(cs.batch)):
+            continue
+        if cs.status == "running" or why_not(cs, window) is None:
+            continue  # still running or still revertible: kept whole
+        if _quarantine_left(db, cs.batch):
+            continue
+        out.append(cs.batch)
+    for batch, when in newest.items():  # journal rows with no change (older installs)
+        if batch not in known and old(when) and not _quarantine_left(db, batch):
+            out.append(batch)
     return out
 
 

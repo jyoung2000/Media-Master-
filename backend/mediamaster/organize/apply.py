@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mediamaster import post
@@ -633,7 +633,10 @@ def _restore_prior(db: Session, j: JournalOp) -> None:
             _REVIVED.setdefault(id(db), set()).add(orig.batch)
 
 
-def _make_parents(ch: Change, g: _Group, p: Path, allowed: list[Path]) -> None:
+def _make_parents(ch: Change, g: _Group, p: Path, allowed: list[Path],
+                  made: list[tuple[JournalOp, JournalOp | None]]) -> None:
+    """Make the missing folders above p (journaled). Each one made is appended to `made`
+    with the rmdir row it reverses, so a failed group can take them away again."""
     db = ch.db
     missing = []
     d = p.parent
@@ -646,12 +649,17 @@ def _make_parents(ch: Change, g: _Group, p: Path, allowed: list[Path]) -> None:
         gone = db.scalar(select(JournalOp).where(JournalOp.batch == g.batch, JournalOp.op == "rmdir",
                                                  JournalOp.src == str(m), JournalOp.status == "done"))
         row = ch.journal(g.fid, "mkdir", "", str(m), undoes=gone.id if gone else None)
-        os.mkdir(m)
+        try:
+            os.mkdir(m)
+        except OSError as exc:
+            row.status, row.error = "failed", _plain(exc)
+            db.commit()
+            raise
         row.status = "done"
         if gone is not None:
             gone.status, gone.undone_at = "undone", utcnow()
-            _restore_prior(db, gone)
         db.commit()
+        made.append((row, gone))
 
 
 def _remove_left_folders(ch: Change, g: _Group, left: list[str], allowed: list[Path]) -> None:
@@ -712,34 +720,135 @@ def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
         raise ApplyError(NOT_BACK)
 
 
+ROLLED_BACK = "Put back as it was, because another step for this file failed."
+
+
+class _GroupFailed(ApplyError):
+    """A step of one file's group failed; `got` counts what is still put back after the
+    rollback (only when the rollback itself could not run)."""
+
+    def __init__(self, message: str, got: dict) -> None:
+        super().__init__(message)
+        self.got = got
+
+
+def _counts_of_steps(invs: list[_Inverse]) -> dict:
+    ops = [i.op for i in invs]
+    return {"put_back": sum(o in ("move", "uncopy", "unhardlink", "unsymlink") for o in ops),
+            "restored": sum(o == "restore" for o in ops),
+            "redone": sum(o in REDO_OF.values() for o in ops)}
+
+
+def _roll_back(ch: Change, g: _Group, done: list[tuple], made: list[tuple],
+               allowed: list[Path]) -> list[_Inverse]:
+    """A step of this file failed: reverse the steps already done for it, newest first,
+    each journaled before it runs, so the file ends as it was. Returns the steps that could
+    not be reversed (the file is then partly put back, and the rows say so)."""
+    db = ch.db
+    stuck: list[_Inverse] = []
+    for inv, j, row, made_st in reversed(done):
+        rb_src, rb_dst = (j.dst, "") if inv.op in REDO_OF.values() else (j.src, j.dst)
+        rb = ch.journal(g.fid, "rollback", rb_src, rb_dst, j.size, j.mtime, undoes=row.id)
+        try:
+            back = Path(j.dst)
+            if inv.op == "restore":
+                ok = TRASH_DIR in back.parts and libraries.inside_roots(back.parent)
+            else:
+                ok = libraries.is_allowed(back, allowed)
+            if not ok:
+                raise ApplyError("The place it came from is outside your folders.")
+            if inv.op in ("move", "restore"):
+                rename_noreplace(j.src, j.dst)  # back to where it was; never over another file
+            elif inv.op in REMOVE_OF.values():
+                _do(j.op, Path(j.src), Path(j.dst), "fail")  # make the app's copy again
+            elif inv.op in REDO_OF.values():
+                executor.remove_own_copy(inv.op, j.src, j.dst, made_st[0] if made_st else None,
+                                         made_st[1] if made_st else None, allowed)
+            else:
+                raise ApplyError(NOT_BACK)
+        except (OSError, ApplyError, executor.RemovalRefused) as exc:
+            rb.status = "failed"
+            rb.error = (OCCUPIED if isinstance(exc, FileExistsError) else _plain(exc)) + \
+                " This file is only partly put back."
+            db.commit()
+            stuck.append(inv)
+            continue
+        if inv.leave and inv.arrive:
+            r = db.scalar(select(MediaFile).where(MediaFile.path == inv.arrive))
+            if r is not None:
+                r.path = inv.leave
+                if r.unit_path == inv.arrive:
+                    r.unit_path = inv.leave
+        rb.status = "done"
+        row.status, row.error = "rolled_back", ROLLED_BACK
+        j.status, j.undone_at = "done", None
+        db.commit()
+    for mk, gone in reversed(made):
+        d = Path(mk.dst)
+        try:
+            if not d.is_dir() or d.is_symlink() or any(d.iterdir()):
+                continue
+        except OSError:
+            continue
+        rr = ch.journal(g.fid, "rmdir", str(d), "", undoes=mk.id)
+        try:
+            os.rmdir(d)
+        except OSError as exc:
+            rr.status, rr.error = "failed", _plain(exc)
+            db.commit()
+            continue
+        rr.status = "done"
+        mk.status = "rolled_back"
+        if gone is not None:
+            gone.status, gone.undone_at = "done", None
+        db.commit()
+    return stuck
+
+
 def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
+    """Reverse one file's rows, newest first. All or nothing per file: when a step fails,
+    the steps already done for this file are rolled back (journaled)."""
     db = ch.db
     m = db.get(MediaFile, g.fid) if g.fid is not None else None
     main_inv = min(g.inv, key=lambda i: i.j.id)
     main = main_inv.j
     left: list[str] = []
     arrived: list[str] = []
+    done: list[tuple] = []  # (inv, original row, reversal row, (size, mtime) of what it made)
+    made: list[tuple] = []  # folders made for this file
     for inv in g.inv:  # newest first
         j = db.get(JournalOp, inv.j.id)
-        if inv.arrive:
-            _make_parents(ch, g, Path(inv.arrive), allowed)
         prev = j.status
-        # Journaled before it runs (SPEC §13 rule 5): the original row says "undoing" while
-        # the step is in flight, and the new row in this change says what is being done.
-        j.status = "undoing"
-        db.commit()
-        row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore") else j.src,
-                         inv.dst if inv.op in ("move", "restore") else j.dst,
-                         j.size, j.mtime, hash=j.hash, undoes=j.id)
+        row = None
         try:
+            if inv.arrive:
+                _make_parents(ch, g, Path(inv.arrive), allowed, made)
+            # Journaled before it runs (SPEC §13 rule 5): the original row says "undoing"
+            # while the step is in flight, and the new row in this change says what is done.
+            j.status = "undoing"
+            db.commit()
+            row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore") else j.src,
+                             inv.dst if inv.op in ("move", "restore") else j.dst,
+                             j.size, j.mtime, hash=j.hash, undoes=j.id)
             _undo_step(j, Path(j.src), Path(j.dst), allowed)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
             j.status = prev  # nothing was changed by the failed step
-            row.status = "failed"
-            row.error = OCCUPIED if isinstance(exc, FileExistsError) else (
+            msg = OCCUPIED if isinstance(exc, FileExistsError) else (
                 str(exc) if isinstance(exc, (ApplyError, executor.RemovalRefused)) else _plain(exc))
+            if row is not None:
+                row.status, row.error = "failed", msg
+            else:
+                ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, j.size, status="failed", error=msg)
             db.commit()
-            raise ApplyError(row.error) from None
+            stuck = _roll_back(ch, g, done, made, allowed)
+            raise _GroupFailed(msg, _counts_of_steps(stuck)) from None
+        made_st = None
+        if inv.op in REDO_OF.values():
+            try:
+                st = os.lstat(j.dst)
+                made_st = (st.st_size, st.st_mtime)
+            except OSError:
+                pass
         if inv.leave and inv.arrive:
             r = db.scalar(select(MediaFile).where(MediaFile.path == inv.leave))
             if r is not None:
@@ -748,12 +857,19 @@ def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
                     r.unit_path = inv.arrive
         j.status, j.undone_at = "undone", utcnow()
         row.status = "done"
-        _restore_prior(db, j)
         db.commit()
+        done.append((inv, j, row, made_st))
         if inv.leave:
             left.append(inv.leave)
         if inv.arrive:
             arrived.append(inv.arrive)
+    # Every step of this file ran: rows they reversed come back into effect.
+    for _mk, gone in made:
+        if gone is not None:
+            _restore_prior(db, gone)
+    for _inv, j, _row, _st in done:
+        _restore_prior(db, j)
+    db.commit()
     for nj in g.nfo:  # Phase 7: NFO files this app wrote; never fatal to the undo
         if g.kind in ("sort", "sort_auto"):
             _undo_nfo(db, nj, main.dst, allowed, ch)
@@ -782,10 +898,7 @@ def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
         restored = [i.arrive for i in g.inv if i.op == "restore" and i.arrive]
         executor.after_restore(db, g.batch, restored + [i.arrive for i in g.inv
                                                         if i.op == "move" and i.arrive])
-    ops = [i.op for i in g.inv]
-    return {"put_back": sum(o in ("move", "uncopy", "unhardlink", "unsymlink") for o in ops),
-            "restored": sum(o == "restore" for o in ops),
-            "redone": sum(o in REDO_OF.values() for o in ops)}
+    return _counts_of_steps(g.inv)
 
 
 def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = False,
@@ -817,22 +930,14 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
         except ApplyError as exc:
             db.rollback()
             refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
-            continue
+            got = getattr(exc, "got", None) or {}
         for k, v in got.items():
             out[k] += v
     row = ch.finish(title)
     # A change none of whose files is still in effect is reverted (by this change).
-    from mediamaster.history import REVERSIBLE_OPS
+    from mediamaster.history import mark_reverted
 
-    now = utcnow()
-    for b in batches:
-        cs = change_of(db, b)
-        if cs is None:
-            continue
-        live = db.scalar(select(func.count()).select_from(JournalOp).where(
-            JournalOp.batch == b, JournalOp.status == "done", JournalOp.op.in_(REVERSIBLE_OPS)))
-        if not live and cs.reverted_at is None:
-            cs.reverted_at, cs.reverted_by = now, row.id if row else None
+    mark_reverted(db, batches, row.id if row else None)
     # Changes whose rows came back into effect (an Undo was reverted) are live again.
     back = _REVIVED.pop(id(db), set())
     for b in back - batches:
@@ -857,17 +962,22 @@ def undo_file(db: Session, file_id: int, *, preview: bool = False, token: str | 
               trigger: str = "user") -> dict:
     """Undo the latest applied batch of operations for one file (SPEC §4.6). Recorded as an
     `undo` change; folders the sort made are removed once empty."""
+    from mediamaster import history
+
     last = _latest_sort_op(db, file_id)
     if last is None:
         raise ApplyError("There is nothing to undo for this file.")
     ops = list(db.scalars(select(JournalOp).where(JournalOp.media_file_id == file_id,
                                                   JournalOp.batch == last.batch,
                                                   JournalOp.status == "done")))
+    # History's rules (window, kind, backfilled, overlap): raises HistoryRefused.
+    history.guard(db, history.change_of(db, last.batch), ops)
     res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
     if not res["preview"]:
-        if res["refused"]:
-            raise ApplyError(res["refused"][0]["reason"])
-        res["undone"] = len(ops)
+        moved = res["put_back"] + res["restored"] + res["redone"]
+        if res["refused"] and not moved:
+            raise ApplyError(res["refused"][0]["reason"])  # nothing moved: 409
+        res["undone"] = len(ops) if not res["refused"] else moved
     res["batch"] = last.batch
     return res
 
@@ -912,8 +1022,12 @@ def _owning_rule(db: Session, path: str) -> WatchRule | None:
 
 def undo_batch(db: Session, batch: str, *, preview: bool = False, token: str | None = None,
                trigger: str = "user") -> dict:
-    """Undo every file of one batch, as one `undo` change."""
+    """Undo every file of one batch, as one `undo` change, under History's rules (window,
+    kind, backfilled, overlap: raises HistoryRefused)."""
+    from mediamaster import history
+
     ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == batch, JournalOp.status == "done")))
+    history.guard(db, history.change_of(db, batch))
     try:
         res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
     except RevertRefused as exc:

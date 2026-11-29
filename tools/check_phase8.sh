@@ -51,8 +51,8 @@ if [ $rc -ne 0 ]; then tail -n 20 "$WORK/uv.log"; summary; fi
 
 if [ -z "${CHECK8_UI_ONLY:-}" ]; then  # debug: CHECK8_UI_ONLY=1 runs only steps 5 and 6
 # ---- 1. Phase 8 tests ------------------------------------------------------------------------
-offline_pytest 240 tests/test_preview_mode.py tests/test_history.py tests/test_migration_0009.py \
-  tests/test_single_deleter.py -rA >"$WORK/p8.log" 2>&1
+offline_pytest 300 tests/test_preview_mode.py tests/test_history.py tests/test_migration_0009.py \
+  tests/test_single_deleter.py tests/test_phase8_review.py -rA >"$WORK/p8.log" 2>&1
 rc=$?
 if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "Phase 8 tests (TIMED OUT)"; fi
 L="$WORK/p8.log"
@@ -80,8 +80,20 @@ t "$L" "test_history_api_filters_search_detail"
 check "API: GET /history filters and search, GET /history/{id} with paginated ops, GET /quarantine/summary" $?
 t "$L" "test_no_file_removal_outside_the_executor|test_executor_has_exactly_one_removal_call"
 check "single deleter: no file removal outside the executor, one os.unlink (tests/test_single_deleter.py)" $?
+t "$L" "test_crash_after_quarantine_rename_is_recovered|test_recovered_quarantine_file_follows|test_crash_with_ambiguous_disk_state|test_crash_mid_revert_step_is_recovered"
+check "crash recovery: at startup rows left pending / undoing are set to what the disk shows, the change is finished with recounted counts; a recovered quarantined file can be restored and is purged normally; an unclear disk state marks the row failed and touches nothing" $?
+t "$L" "test_prune_keeps_a_change_inside|test_prune_keeps_a_change_whose_quarantine|test_prune_removes_old_finished_changes_whole"
+check "nightly prune: never a revertible change or one whose quarantine files exist; whole changes only" $?
+t "$L" "test_journal_undo_of_a_revert_change_is_refused|test_old_undo_endpoints_refuse|test_old_undo_endpoint_previews"
+check "old Undo endpoints (/journal/{id}/undo, /files/{id}/undo) follow History's rules: kind, window, backfilled, overlap, preview and token" $?
+t "$L" "test_failed_step_rolls_back|test_undo_file_reports_partial"
+check "a file whose put-back fails partway is rolled back (journaled); counts and status match the disk; Undo reports partial instead of 409 when something moved" $?
+t "$L" "test_backfill_maps_collision_suffixes"
+check "migration 0009: trashed files with the old .1 / .1.2 collision names each get their own quarantine row; unmatched ones are recorded as delete" $?
+t "$L" "test_cleanup_skips_a_different_file|test_purge_quarantined_refuses_a_changed_file"
+check "quarantine cleanup removes a file only while it is still the app's copy (size, mtime, hash); a different file is skipped, reported and survives" $?
 n_p="$(grep -cE '^PASSED ' "$L")"; n_f="$(grep -cE '^(FAILED|ERROR) ' "$L")"
-[ "$n_f" -eq 0 ] && [ "$n_p" -ge 30 ]
+[ "$n_f" -eq 0 ] && [ "$n_p" -ge 45 ]
 check "Phase 8 test files: $n_p passed, $n_f failed" $?
 [ "$n_f" -gt 0 ] && grep -E '^(FAILED|ERROR) ' "$L" | head -n 10
 

@@ -546,7 +546,7 @@ def undo_one(file_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
     """Undo: put the file back. In preview mode it lists what it would do (Phase 8)."""
     try:
         result = undo_file(db, file_id, preview=history.wants_preview(db, preview), token=preview_token)
-    except (ApplyError, history.StaleToken) as exc:
+    except (ApplyError, history.StaleToken, history.HistoryRefused) as exc:
         return refused_response(exc)
     if not result["preview"]:
         bus.publish("files", {"status": "undone"})
@@ -638,7 +638,7 @@ def journal_undo(op_id: int, _: AuthDep, db: DbDep, whole_batch: bool = False,
             if j.media_file_id is None:
                 raise _bad("This entry has no file to put back.", status.HTTP_409_CONFLICT)
             result = undo_file(db, j.media_file_id, preview=pv, token=preview_token)
-    except (ApplyError, history.StaleToken) as exc:
+    except (ApplyError, history.StaleToken, history.HistoryRefused) as exc:
         return refused_response(exc)
     if not result.get("preview"):
         bus.publish("files", {"status": "undone"})

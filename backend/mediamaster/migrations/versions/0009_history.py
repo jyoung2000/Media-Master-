@@ -9,8 +9,10 @@ Backfill (never revertible, labelled "Recorded before history existed"):
   else a sort;
 - one more change_set (batch `dup-<group>-backfill`) per deletion_audit group with no
   journal rows;
-- one journal row per past deletion: `quarantine` when the trashed file is still at its
-  computed trash path, otherwise `delete`.
+- one journal row per past deletion: `quarantine` when the trashed file is still in the
+  trash at the path the old trash mode used (X, or X.1, X.1.2 … when a name was taken that
+  day, as the pre-Phase-8 `_trash_target` named them), each file claimed by one row only;
+  otherwise `delete`.
 Quarantine (setting duplicate_trash) is switched on for existing installs.
 """
 
@@ -69,6 +71,37 @@ def _trash_path(path: str, roots: list[str], day: str) -> str | None:
     return os.path.join(parent, TRASH_DIR, day, os.path.relpath(path, parent))
 
 
+def _trash_candidates(base: str, limit: int = 64):
+    """The names the pre-Phase-8 executor tried in turn (`_trash_target`): X, then
+    stem.1.suffix, then (from that name) stem.1.2.suffix, and so on."""
+    t = base
+    yield t
+    for n in range(1, limit):
+        d, name = os.path.split(t)
+        stem, suffix = os.path.splitext(name)
+        t = os.path.join(d, f"{stem}.{n}{suffix}")
+        yield t
+
+
+def _claim(base: str, size, claimed: set[str]) -> str | None:
+    """The trash file for this deletion: the first unclaimed one of the same size, else the
+    first unclaimed one (in the order the old executor named them); None when none is left."""
+    free = [t for t in _trash_candidates(base) if t not in claimed and os.path.lexists(t)]
+    if not free:
+        return None
+    pick = free[0]
+    if size is not None:
+        for t in free:
+            try:
+                if os.path.islink(t) or os.path.getsize(t) == size:
+                    pick = t
+                    break
+            except OSError:
+                continue
+    claimed.add(pick)
+    return pick
+
+
 def upgrade() -> None:
     with op.batch_alter_table("journal_op") as b:
         b.add_column(sa.Column("hash", sa.String(64), nullable=True))
@@ -99,6 +132,7 @@ def _backfill(conn) -> None:
     # Past deletions become journal rows: in the group's existing dup- batch, else in a new one.
     audits = conn.execute(sa.text(
         "SELECT id, at, path, size, hash, group_id, mode FROM deletion_audit ORDER BY id")).mappings().all()
+    claimed: set[str] = set()
     for a in audits:
         gid = a["group_id"]
         batch = conn.execute(sa.text(
@@ -111,8 +145,9 @@ def _backfill(conn) -> None:
         dst = ""
         kind = "delete"
         if a["mode"] == "trashed" and day:
-            t = _trash_path(a["path"], roots, day)
-            if t is not None and os.path.lexists(t):
+            base = _trash_path(a["path"], roots, day)
+            t = _claim(base, a["size"], claimed) if base is not None else None
+            if t is not None:
                 kind, dst = "quarantine", t
         fid = conn.execute(sa.text("SELECT id FROM media_file WHERE path = :p"), {"p": a["path"]}).scalar()
         conn.execute(sa.text(

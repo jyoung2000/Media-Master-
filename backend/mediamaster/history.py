@@ -363,6 +363,41 @@ def chain_of(db: Session, cs: ChangeSet, paths: set[str]) -> list[ChangeSet]:
     return sorted(found.values(), key=lambda c: c.id, reverse=True)
 
 
+def blocked_refusal(newer: list[ChangeSet]) -> HistoryRefused:
+    b = newer[0]
+    return HistoryRefused(
+        f"A newer change also touched these files: “{b.title}”. Revert it first, or "
+        "revert both, newest first.",
+        blocked_by={"id": b.id, "title": b.title}, blocked=[{"id": n.id, "title": n.title} for n in newer])
+
+
+def guard(db: Session, cs: ChangeSet | None, ops: list[JournalOp] | None = None) -> None:
+    """History's rules for reverting (part of) a change: the kind, backfilled, already
+    reverted, the revert window and overlap with newer changes. Raises HistoryRefused.
+    Used by History and by the older Undo endpoints alike."""
+    if cs is None:
+        raise HistoryRefused(refusal_words(db, BACKFILLED), why_not=BACKFILLED)
+    wn = why_not(cs, window_ids(db))
+    if wn is not None:
+        raise HistoryRefused(refusal_words(db, wn), why_not=wn)
+    newer = blockers(db, cs, touched(db, cs.batch, ops))
+    if newer:
+        raise blocked_refusal(newer)
+
+
+def mark_reverted(db: Session, batches, by: int | None) -> None:
+    """A change none of whose files is still in effect is reverted (by change `by`)."""
+    now = utcnow()
+    for b in batches:
+        cs = change_of(db, b)
+        if cs is None:
+            continue
+        live = db.scalar(select(func.count()).select_from(JournalOp).where(
+            JournalOp.batch == b, JournalOp.status == "done", JournalOp.op.in_(REVERSIBLE_OPS)))
+        if not live and cs.reverted_at is None:
+            cs.reverted_at, cs.reverted_by = now, by
+
+
 # --- serialization for the API --------------------------------------------------------------
 
 
@@ -476,10 +511,16 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
     now = now or utcnow()
     cands = _purge_candidates(db, now)
     steps = []
+    gone_words = "The quarantine copy is already gone."
+    backfilled = {cs.batch for cs in db.scalars(select(ChangeSet).where(
+        ChangeSet.batch.in_({j.batch for j in cands}), ChangeSet.backfilled.is_(True)))} if cands else set()
     for j in cands:
-        gone = not os.path.lexists(j.dst)
-        steps.append(Step("delete", j.dst, "", j.size, "refused" if gone else "ok",
-                          "The quarantine copy is already gone." if gone else None))
+        if not os.path.lexists(j.dst):
+            why = gone_words
+        else:  # only while the file there is still the app's copy (size, mtime, hash)
+            why = executor.quarantine_copy_problem(j.dst, j.size, j.mtime, j.hash,
+                                                   full_hash_ok=j.batch in backfilled)
+        steps.append(Step("delete", j.dst, "", j.size, "refused" if why else "ok", why))
     preview = wants_preview(db, preview)
     if preview:
         return preview_payload(steps, title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine")
@@ -488,12 +529,18 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
     done = failed = 0
     for j, s in zip(cands, steps):
         if s.will != "ok":
-            j.status, j.error = "purged", s.reason
+            if s.reason == gone_words:
+                j.status, j.error = "purged", s.reason
+            else:  # something else sits at the quarantine path: reported, left alone, not retried
+                ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash,
+                           status="refused", error=s.reason)
+                j.status, j.error = "kept", s.reason
             db.commit()
             continue
         d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash)
         try:
-            executor.purge_quarantined(j.dst)
+            executor.purge_quarantined(j.dst, j.size, j.mtime, j.hash,
+                                       full_hash_ok=j.batch in backfilled)
         except (OSError, executor.RemovalRefused) as exc:
             d.status, d.error = "failed", str(exc)
             db.commit()
@@ -503,7 +550,7 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
         j.status = "purged"
         db.commit()
         done += 1
-    if ch.id is not None:
+    if done:
         for base in trash_bases(db):
             _remove_empty_quarantine(ch, base)
     row = ch.finish()
@@ -530,3 +577,188 @@ def _remove_empty_quarantine(ch: Change, base: Path) -> None:
         except OSError as exc:
             j.status, j.error = "failed", str(exc)
         ch.db.commit()
+
+
+# --- crash recovery ---------------------------------------------------------------------------
+#
+# Every step is journaled `pending` before it runs and set to `done` after (SPEC §13 rule 5);
+# a reversal sets the row it reverses to `undoing` first. If the app stops between the two,
+# the rows stay `pending` / `undoing` and the change stays `running`. At startup the disk
+# says what really happened; each row is set to that, and the change is finished with
+# recomputed counts. When the disk does not say it clearly, the row is marked failed with
+# the reason and no file is touched.
+
+NOT_RUN = "mediaMaster stopped before this step ran; nothing was changed."
+BOTH = ("mediaMaster stopped during this step and a file is now at both the old and the new "
+        "place, so both were left alone.")
+NEITHER = ("mediaMaster stopped during this step and the file is at neither the old nor the "
+           "new place, so nothing was touched.")
+UNCLEAR = ("mediaMaster stopped during this step and it is not clear whether it ran, so "
+           "nothing was touched.")
+INTERRUPTED_TITLE = " (mediaMaster stopped partway)"
+
+
+def _on(p: str | None) -> bool:
+    return bool(p) and os.path.lexists(p)
+
+
+def _same_size(a: str, b: str) -> bool:
+    try:
+        return os.stat(a).st_size == os.stat(b).st_size
+    except OSError:
+        return False
+
+
+def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
+    """(status, error) for a row left `pending`, read from the disk. Changes nothing."""
+    op, src, dst = j.op, j.src, j.dst
+    if op in ("move", "quarantine", "restore", "rollback"):
+        at_src, at_dst = _on(src), _on(dst)
+        if at_dst and not at_src:
+            return "done", None
+        if at_src and not at_dst:
+            return "failed", NOT_RUN
+        return "failed", BOTH if at_src else NEITHER
+    if op in ("copy", "hardlink", "symlink"):
+        if not _on(dst):
+            return "failed", NOT_RUN
+        if os.path.islink(dst):
+            return ("done", None) if os.readlink(dst) == src else ("failed", UNCLEAR)
+        if _on(src) and _same_size(src, dst):
+            return "done", None
+        return "failed", UNCLEAR
+    if op in ("delete", "unnfo"):
+        return ("failed", NOT_RUN) if _on(src) else ("done", None)
+    if op in ("uncopy", "unhardlink", "unsymlink"):
+        return ("failed", NOT_RUN) if _on(dst) else ("done", None)
+    if op == "mkdir":
+        return ("done", None) if os.path.isdir(dst) else ("failed", NOT_RUN)
+    if op == "rmdir":
+        return ("failed", NOT_RUN) if _on(src) else ("done", None)
+    if op == "nfo":
+        if not _on(dst):
+            return "failed", NOT_RUN
+        try:
+            from mediamaster.organize.nfo import MARKER
+
+            with open(dst, encoding="utf-8", errors="replace") as fh:
+                ours = MARKER in fh.read(1 << 20)
+        except OSError:
+            ours = False
+        return ("done", None) if ours else ("failed", UNCLEAR)
+    return "failed", UNCLEAR
+
+
+def _follow(db: Session, j: JournalOp, kind: str) -> None:
+    """Database rows follow a step that turned out to have run (best effort)."""
+    from mediamaster.models import DuplicateGroup, DuplicateMember, MediaFile
+
+    now = utcnow()
+    if j.op in ("quarantine", "delete") and kind == "duplicates":
+        m = db.scalar(select(MediaFile).where(MediaFile.path == j.src))
+        if m is not None:
+            m.gone_at, m.state_reason = now, "Deleted as a duplicate."
+        for mem in db.scalars(select(DuplicateMember).where(DuplicateMember.path == j.src)):
+            mem.result = "trashed" if j.op == "quarantine" else "deleted"
+            g = db.get(DuplicateGroup, mem.group_id)
+            if g is not None and g.status == "approved":
+                g.status, g.updated_at = "stale", now
+                g.reason = "mediaMaster stopped while removing these copies; check the group again."
+        return
+    if j.op == "delete" and kind == "cleanup":
+        for q in db.scalars(select(JournalOp).where(JournalOp.op == "quarantine", JournalOp.dst == j.src,
+                                                    JournalOp.status == "done")):
+            q.status = "purged"
+        return
+    if j.op == "restore":
+        m = db.scalar(select(MediaFile).where(MediaFile.path == j.dst))
+        if m is not None:
+            m.gone_at = None
+        return
+    if j.op in ("move", "rollback"):
+        for m in db.scalars(select(MediaFile).where(MediaFile.path == j.src)):
+            m.path = j.dst
+            if m.unit_path == j.src:
+                m.unit_path = j.dst
+    if j.media_file_id is None or j.op not in ("move", "copy", "hardlink", "symlink"):
+        return
+    m = db.get(MediaFile, j.media_file_id)
+    if m is None:
+        return
+    from mediamaster.models import PlanRow
+
+    plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == m.id))
+    main = plan is not None and j.undoes is None and j.src == plan.src
+    if kind in ("sort", "sort_auto") and main:
+        from mediamaster.organize.apply import _settle_sorted
+
+        plan.status, plan.reason = "applied", None
+        _settle_sorted(db, m, j.dst if j.op == "move" else None)
+    elif kind in ("undo", "revert") and j.undoes is not None and plan is not None and m.path == j.dst \
+            and j.dst == plan.src:
+        why = "Put back by Undo; it stays here until you sort it."
+        plan.status, plan.reason = "held", why
+        m.state, m.state_reason = "planned", why
+
+
+def recover_interrupted(db: Session) -> dict:
+    """At startup: reconcile rows left `pending` / `undoing` and changes left `running`."""
+    out = {"rows": 0, "undoing": 0, "changes": 0, "failed": 0}
+    kinds: dict[str, str] = {}
+
+    def kind(batch: str) -> str:
+        if batch not in kinds:
+            cs = change_of(db, batch)
+            kinds[batch] = cs.kind if cs else ("duplicates" if batch.startswith("dup-") else "sort")
+        return kinds[batch]
+
+    for j in list(db.scalars(select(JournalOp).where(JournalOp.status == "pending").order_by(JournalOp.id))):
+        st, err = _settle_pending(j)
+        j.status, j.error = st, err
+        if st == "done":
+            if j.op in ("copy", "hardlink", "symlink", "nfo") and j.undoes is None:
+                try:
+                    lst = os.lstat(j.dst)
+                    if j.op == "nfo" or j.size is None:
+                        j.size, j.mtime = lst.st_size, lst.st_mtime
+                    if j.op == "hardlink" and not os.path.samefile(j.src, j.dst):
+                        j.op = "copy"  # the fallback ran
+                except OSError:
+                    pass
+            _follow(db, j, kind(j.batch))
+        else:
+            out["failed"] += 1
+        out["rows"] += 1
+        db.commit()
+    for j in list(db.scalars(select(JournalOp).where(JournalOp.status == "undoing"))):
+        rev = db.scalar(select(JournalOp).where(JournalOp.undoes == j.id).order_by(JournalOp.id.desc()))
+        if rev is not None and rev.status in ("done", "kept"):
+            j.status, j.undone_at = ("undone" if rev.status == "done" else "kept"), utcnow()
+            if j.undoes is not None:  # it reversed a row: that row is in effect again
+                orig = db.get(JournalOp, j.undoes)
+                if orig is not None and orig.status == "undone":
+                    orig.status, orig.undone_at = "done", None
+                    oc = change_of(db, orig.batch)
+                    if oc is not None and oc.reverted_at is not None:
+                        oc.reverted_at, oc.reverted_by = None, None
+        else:
+            j.status = "done"  # the reversal did not run (or failed): the row is still in effect
+        out["undoing"] += 1
+        db.commit()
+    for cs in list(db.scalars(select(ChangeSet).where(ChangeSet.status == "running"))):
+        rows = db.execute(select(JournalOp.op, JournalOp.status).where(JournalOp.batch == cs.batch)).all()
+        n = counts_of(rows, cs.kind)
+        cs.counts = json.dumps(n)
+        cs.status = status_of(n) if rows else "failed"
+        cs.finished_at = utcnow()
+        cs.title = default_title(db, cs.batch, cs.kind, n) + INTERRUPTED_TITLE
+        if cs.kind in ("undo", "revert", "restore"):
+            targets = set(db.scalars(select(JournalOp.batch).where(JournalOp.id.in_(
+                select(JournalOp.undoes).where(JournalOp.batch == cs.batch, JournalOp.undoes.is_not(None))))))
+            mark_reverted(db, targets - {cs.batch}, cs.id)
+        db.commit()
+        out["changes"] += 1
+        _publish(cs)
+    if any(out.values()):
+        log.warning("recovered after an interrupted run: %s", out)
+    return out
