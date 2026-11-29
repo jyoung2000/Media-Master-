@@ -65,6 +65,7 @@ part1() {
   check "part $p: part 1 changed no code (backend, frontend, tests untouched)" \
     bash -c '[ -z "$(git log --format= --name-only --grep="^phase 10 part 1:" -- backend frontend tests)" ]'
   part1_fix_pass
+  part1_second_pass
 }
 
 # Items of the fix pass over the review (docs/audits/2026-11-29-phase10-plan-review.md).
@@ -90,6 +91,62 @@ part1_fix_pass() {
     bash -c "! grep -Ei '(write|create)[^.]*bundle_size' $P"
   check "part $p: Part 6 is split into 6a and 6b in its prompt and in this script (I13)" \
     bash -c 'grep -q "6a" docs/plans/phase10-part6.md && grep -q "part6a" tools/check_phase10.sh && grep -q "part6b" tools/check_phase10.sh'
+}
+
+# Items of the second fix pass over the second review (docs/audits/2026-11-29-phase10-plan-review-2.md).
+part1_second_pass() {
+  local p=1 id R=docs/plans/phase10-plan-review-response.md
+  local PL=docs/plans/phase10-plan.md P2=docs/plans/phase10-opus-part2.md P3=docs/plans/phase10-opus-part3.md
+  local P4=docs/plans/phase10-opus-part4.md P6=docs/plans/phase10-part6.md
+  check "part $p: second review section is in the response" grep -q '^## Second review' "$R"
+  for id in N-B1 N-B2 N-I1 N-I2 N-I3 N-I4 N-I5 N-I6 N-I7 N-M1 N-M2 N-M3 N-M4 N-M5 N-M6; do
+    check "part $p: second review response has a line for $id" grep -q "^- $id: " "$R"
+  done
+  check "part $p: start-up order is stated in the plan and word for word in Part 2 (N-I2)" \
+    bash -c "grep -q 'activity.end_orphan_encoders()' $PL && grep -q 'activity.end_orphan_encoders()' $P2 && grep -q 'history.recover_interrupted()' $P2"
+  check "part $p: claimed_by takes the asking job, in plan and Part 2 (N-I3)" \
+    bash -c "grep -q 'claimed_by(path, asking_job_id)' $PL && grep -q 'claimed_by(path, asking_job_id)' $P2"
+  check "part $p: lock order is stated in the plan and Part 2 (N-I5)" \
+    bash -c "grep -q 'Lock order' $PL && grep -q 'Lock order' $P2"
+  check "part $p: writer locks are keyed lr: and wr:, and Part 2 takes lock_keys (N-I4)" \
+    bash -c "grep -q 'lock_keys' $PL && grep -q 'lock_keys' $P2 && grep -q 'lr:<library_root id>' $P2"
+  check "part $p: each step carries a step_token in the plan, Part 2 and Part 4 (N-B1)" \
+    bash -c "grep -q 'step_token' $PL && grep -q 'step_token' $P2 && grep -q 'step_token' $P4"
+  check "part $p: inputs_token refuses the whole apply, per-file stale elsewhere (N-B1)" \
+    bash -c "grep -q 'inputs_token' $PL && grep -q 'inputs_token' $P4 && grep -q 'stale' $PL"
+  check "part $p: stale is an outcome word in the plan (N-B1)" grep -q '`unchecked`, `stale`' "$PL"
+  check "part $p: compress .part goes through swap.discard_part (N-B2)" \
+    bash -c "grep -q 'swap.discard_part' $PL && grep -q 'swap.discard_part' $P2"
+  check "part $p: app temporary files go through discard_app_file (N-B2)" \
+    bash -c "grep -q 'discard_app_file' $PL && grep -q 'discard_app_file' $P2 && grep -q 'discard_app_file' $P4"
+  check "part $p: no temporary file is still removed through discard_partial (N-B2)" \
+    bash -c "! grep -n 'removed through .discard_partial' $PL $P2 $P4"
+  check "part $p: no whole-token 409 row for imports is left in the plan §12 (N-B1)" \
+    bash -c "! grep -n 'Whole-token 409 for an import' $PL"
+  check "part $p: compatibility keeps at-once answers at once (N-I1)" \
+    grep -q 'answers 202 or `started` today' "$PL"
+  check "part $p: Part 2 names the at-once routes (N-I1)" grep -q 'answers 202 or `started` today' "$P2"
+  check "part $p: no 'original back first' order is left (N-I7)" \
+    bash -c "! grep -n 'original back first' $PL $P4"
+  check "part $p: no swap_in is written for the compress restore (N-I7)" \
+    bash -c "! grep -n 'then a .swap_in. with the file' $PL $P4"
+  check "part $p: no 'Readers: unlimited' is left (N-M4)" \
+    bash -c "! grep -n 'unlimited' $PL $P2"
+  check "part $p: no library_root_ids parameter is left in Part 2 (N-I4)" \
+    bash -c "! grep -n 'library_root_ids' $P2"
+  check "part $p: the pause-in-checking test is worded as the review asks (N-M2)" \
+    bash -c "grep -q 'a Pause requested in .checking. returns 409' $PL && grep -q 'a Pause requested in .checking. returns 409' $P2"
+  check "part $p: the kinds without a fixture have a registry test (N-M6)" \
+    bash -c "grep -q 'test_registry_has_every_kind' $P2 && grep -q 'test_registry_has_every_kind' $PL"
+  check "part $p: new Part 2 tests named for N-I2, N-I4 (test_start_up_order, test_paused_job_releases_locks)" \
+    bash -c "grep -q 'test_start_up_order' $P2 && grep -q 'test_paused_job_releases_locks' $P2"
+  check "part $p: Part 4 names the stale test (N-B1)" grep -q 'test_stale_step_refused_alone' "$P4"
+  check "part $p: the checking note is in UI_SPEC v4 (Pause not offered during the check)" \
+    grep -q 'Checking a compressed file' UI_SPEC.md
+  check "part $p: Part 6 states the Pause times and the check rule" \
+    bash -c "grep -q 'not offered during the check of a compressed file' $P6"
+  check "part $p: plan §3.6 and Part 2 both take outcome on job items (Part 4 and Part 5 rely on it)" \
+    bash -c "grep -q 'items?state=&outcome=' $PL && grep -q 'items?state=&outcome=' $P2"
 }
 
 part2() { not_built 2; }
