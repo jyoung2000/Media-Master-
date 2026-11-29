@@ -23,6 +23,15 @@ export function useLiveUpdates(enabled: boolean) {
     es.addEventListener("files", refresh);
     es.addEventListener("scan", refresh);
     es.addEventListener("duplicates", refresh);
+    // Phase 8: a change was recorded or finished (History list, quarantine banner).
+    let hTimer: number | undefined;
+    es.addEventListener("history", () => {
+      window.clearTimeout(hTimer);
+      hTimer = window.setTimeout(() => {
+        qc.invalidateQueries({ queryKey: keys.history });
+        qc.invalidateQueries({ queryKey: keys.quarantine });
+      }, 250);
+    });
     es.addEventListener("settings", (e) => {
       qc.setQueryData<PublicSettings>(keys.settings, JSON.parse((e as MessageEvent).data));
     });

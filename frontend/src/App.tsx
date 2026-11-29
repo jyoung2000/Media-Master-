@@ -5,9 +5,12 @@ import { ApiError, api, keys, type Me } from "./lib/api";
 import { useLiveUpdates } from "./lib/events";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
+import { SaySoProvider } from "./components/SaySo";
 
-// UI_SPEC §1: two screens, Browse (/) and Settings (/settings); routes are code-split.
+// UI_SPEC v2 §1: three screens, Browse (/), History (/history) and Settings (/settings);
+// routes are code-split.
 const Browse = lazy(() => import("./pages/Browse"));
+const History = lazy(() => import("./pages/History"));
 const Settings = lazy(() => import("./pages/Settings"));
 
 export default function App() {
@@ -41,19 +44,22 @@ export default function App() {
     );
   }
   return (
+    <SaySoProvider>
     <Suspense fallback={<p className="center muted">Loading…</p>}>
       <Routes>
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/setup" element={<Setup />} />
         <Route index element={<Browse />} />
+        <Route path="history" element={<History />} />
         <Route path="settings" element={<Settings />} />
         <Route path="settings/:section" element={<Settings />} />
         {/* The earlier destinations are status views now (UI_SPEC §1). */}
         <Route path="sorted" element={<Navigate to="/?view=sorted" replace />} />
         <Route path="duplicates" element={<Navigate to="/?view=duplicates" replace />} />
-        <Route path="activity" element={<Navigate to="/settings#activity" replace />} />
+        <Route path="activity" element={<Navigate to="/history" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>
+    </SaySoProvider>
   );
 }

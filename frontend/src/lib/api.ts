@@ -2,6 +2,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** The whole JSON body (Phase 8: a 409 can carry `refused` or `blocked_by`). */
+    public body: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -13,14 +15,16 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api/v1${path}`, { ...init, headers, credentials: "same-origin" });
   if (!res.ok) {
     let message = res.statusText;
+    let parsed: Record<string, unknown> = {};
     try {
       const body = await res.json();
+      parsed = body ?? {};
       if (typeof body.detail === "string") message = body.detail;
       else if (Array.isArray(body.detail)) message = body.detail.map((d: { msg: string }) => d.msg).join("; ");
     } catch {
       /* not JSON */
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, parsed);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -57,6 +61,95 @@ export interface PublicSettings {
   duplicate_trash_days?: number;
   /** Phase 7: write NFO files beside sorted media (off by default). */
   nfo_write?: boolean;
+  /** Phase 8: how many recent changes History can revert (1 – 50). */
+  history_keep?: number;
+}
+
+/** Phase 8: one operation an action would run (the preview dialog). */
+export interface PreviewOp {
+  op: "move" | "copy" | "hardlink" | "symlink" | "quarantine" | "delete" | "restore" | "putback" | string;
+  src: string;
+  dst: string;
+  size: number | null;
+  will: "ok" | "refused";
+  reason: string | null;
+}
+
+export interface PreviewResult {
+  preview: true;
+  ops: PreviewOp[];
+  total_ops: number;
+  count: number;
+  refused_count: number;
+  preview_token: string;
+  title?: string | null;
+}
+
+export interface Refusal { path: string; reason: string; op_id: number }
+
+/** The result of a revert / restore / undo that ran. */
+export interface RevertResult {
+  preview: false;
+  status: "done" | "partial" | "failed";
+  change_id: number | null;
+  put_back: number;
+  restored: number;
+  redone: number;
+  refused: Refusal[];
+}
+
+export type ChangeKind = "sort" | "sort_auto" | "duplicates" | "undo" | "revert" | "restore" | "cleanup";
+
+export interface Change {
+  id: number;
+  batch: string;
+  kind: ChangeKind;
+  trigger: "user" | "watcher" | "maintenance";
+  title: string;
+  counts: Record<string, number>;
+  status: "running" | "done" | "partial" | "failed";
+  created_at: string | null;
+  finished_at: string | null;
+  reverted_at: string | null;
+  reverted_by: number | null;
+  backfilled: boolean;
+  revertible: boolean;
+  why_not: string | null;
+  permanent: boolean;
+  revert_label: "Revert" | "Restore";
+}
+
+export interface ChangeOp {
+  id: number;
+  op: string;
+  src: string;
+  dst: string;
+  size: number | null;
+  status: string;
+  error: string | null;
+  file_id: number | null;
+  at: string | null;
+  name: string;
+  can_revert: boolean;
+  action: string | null;
+}
+
+export interface ChangeDetail extends Change {
+  ops: ChangeOp[];
+  ops_total: number;
+  ops_limit: number;
+  ops_offset: number;
+}
+
+export interface HistoryPage extends Page<Change> { keep: number }
+
+export interface QuarantineSummary {
+  files: number;
+  bytes: number;
+  folders: string[];
+  keep: number;
+  days: number;
+  on: boolean;
 }
 
 /** Phase 7: GET /speech (spoken-language detection, SPEC §7). */
@@ -118,6 +211,9 @@ export const keys = {
   webhook: ["webhook"] as const,
   speech: ["speech"] as const,
   nfo: ["nfo"] as const,
+  history: ["history"] as const,
+  change: (id: number) => ["history", "change", id] as const,
+  quarantine: ["quarantine"] as const,
 };
 
 // --- Phase 6: routing rules (SPEC §6.3), media servers and webhook (SPEC §4.7) ---

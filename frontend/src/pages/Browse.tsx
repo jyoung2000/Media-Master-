@@ -5,7 +5,6 @@ import {
   type About,
   api,
   keys,
-  post,
   type FileRow,
   type FolderView,
   type GroupRow,
@@ -19,6 +18,8 @@ import { StatusChip } from "../components/Status";
 import { Brand } from "../components/Brand";
 import { VirtualList } from "../components/VirtualList";
 import DuplicatesBar from "../components/DuplicatesBar";
+import { HeaderLinks, PreviewSwitch } from "../components/PreviewSwitch";
+import { useSaySo } from "../components/SaySo";
 
 const PreviewPane = lazy(() => import("../components/PreviewPane"));
 
@@ -193,8 +194,10 @@ export default function Browse() {
     setParams(p);
   };
 
+  const saySo = useSaySo();
   const sortAll = useMutation({
-    mutationFn: () => post<{ applied: number; failed: number }>("/plans/apply", {}),
+    // Preview mode on: the preview dialog lists every operation first (Phase 8).
+    mutationFn: () => saySo<{ applied: number; failed: number }>("/plans/apply", {}),
     onSuccess: () => {
       setConfirmAll(false);
       qc.invalidateQueries({ queryKey: keys.summary });
@@ -270,11 +273,8 @@ export default function Browse() {
           <span className="sr-only">Search files</span>
           <input ref={searchRef} type="search" placeholder="Search files" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        {settings.data?.dry_run !== false && (
-          <div className="preview-pill" title="Preview mode is on. Turn it off in Settings › Advanced.">
-            Preview mode: nothing moves until you say so
-          </div>
-        )}
+        <PreviewSwitch />
+        <HeaderLinks here="browse" />
       </header>
 
       <div className="app-body">
@@ -299,6 +299,12 @@ export default function Browse() {
             </button>
           ))}
           {s && s.folders.length === 0 && <p className="side-empty">No folders chosen yet.</p>}
+          <Link to="/history" className="side-history">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" />
+            </svg>
+            History: changes and undo
+          </Link>
           <Link to="/settings" className="side-settings">
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
               <path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0" /><circle cx="15" cy="6" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="18" r="2" />
@@ -324,7 +330,7 @@ export default function Browse() {
               <div className="confirm" role="alertdialog" aria-label="Sort all ready files">
                 <span>
                   Sort all {ready} ready files? They go into your folders as shown under each file.
-                  Nothing is overwritten, and Settings › Activity can put them back.
+                  Nothing is overwritten, and History can put them back.
                 </span>
                 <button type="button" className="btn-primary" disabled={sortAll.isPending} onClick={() => sortAll.mutate()}>
                   {sortAll.isPending ? "Sorting…" : `Sort ${ready} files`}
@@ -333,6 +339,7 @@ export default function Browse() {
               </div>
             )}
             {!folder && view === "duplicates" && <DuplicatesBar dryRun={settings.data?.dry_run !== false} />}
+            {sortAll.error && <p className="error" role="alert">{(sortAll.error as Error).message}</p>}
             {sortAll.data && sortAll.data.failed > 0 && (
               <p className="error">{sortAll.data.failed} files could not be sorted; they are listed under Problems.</p>
             )}

@@ -1,0 +1,197 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ApiError, keys, post, type PreviewOp, type PreviewResult } from "../lib/api";
+import { formatSize, midTrim } from "../lib/format";
+
+/** Phase 8 (UI_SPEC v2 §8): every action that changes files goes through `run`. While
+ * preview mode is on the server answers with the operations it would run; the one shared
+ * dialog lists them, and "Apply these N changes" is the explicit say-so: the same request
+ * again with preview=false and the preview's token. Resolves with the final result, or with
+ * null when the dialog is closed without applying. */
+export type SaySo = <T>(path: string, body?: unknown) => Promise<T | null>;
+
+const Ctx = createContext<SaySo | null>(null);
+
+/** Without the provider (the server-side render check never clicks) it is a plain POST. */
+export function useSaySo(): SaySo {
+  const run = useContext(Ctx);
+  return run ?? (<T,>(path: string, body?: unknown) => post<T>(path, body));
+}
+
+interface Pending {
+  path: string;
+  body: unknown;
+  prev: PreviewResult;
+  resolve: (v: unknown) => void;
+}
+
+function isPreview(r: unknown): r is PreviewResult {
+  return !!r && typeof r === "object" && (r as { preview?: unknown }).preview === true;
+}
+
+export function SaySoProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    for (const k of [keys.summary, keys.browse, ["file"], keys.duplicates, keys.history, keys.quarantine, keys.journal]) {
+      qc.invalidateQueries({ queryKey: k });
+    }
+  }, [qc]);
+
+  const run = useCallback<SaySo>(async <T,>(path: string, body?: unknown) => {
+    const first = await post<unknown>(path, body);
+    if (!isPreview(first)) {
+      refresh();
+      return first as T;
+    }
+    setError(null);
+    return new Promise<T | null>((resolve) => setPending({ path, body, prev: first, resolve: resolve as (v: unknown) => void }));
+  }, [refresh]);
+
+  const close = () => {
+    pending?.resolve(null);
+    setPending(null);
+    setError(null);
+  };
+
+  const apply = async () => {
+    if (!pending) return;
+    setBusy(true);
+    setError(null);
+    const sep = pending.path.includes("?") ? "&" : "?";
+    try {
+      const r = await post<unknown>(`${pending.path}${sep}preview=false&preview_token=${encodeURIComponent(pending.prev.preview_token)}`, pending.body);
+      pending.resolve(r);
+      setPending(null);
+      refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const again = async () => {
+    if (!pending) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await post<unknown>(pending.path, pending.body);
+      if (isPreview(r)) setPending({ ...pending, prev: r });
+      else close();
+    } catch (e) {
+      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Ctx.Provider value={run}>
+      {children}
+      {pending && <PreviewDialog prev={pending.prev} busy={busy} error={error} onApply={apply} onClose={close} onAgain={again} />}
+    </Ctx.Provider>
+  );
+}
+
+const GROUPS: { label: string; match: (op: string) => boolean }[] = [
+  { label: "Move", match: (o) => o === "move" },
+  { label: "Copy", match: (o) => o === "copy" },
+  { label: "Link", match: (o) => o === "hardlink" || o === "symlink" },
+  { label: "Quarantine", match: (o) => o === "quarantine" },
+  { label: "Delete permanently", match: (o) => o === "delete" },
+  { label: "Restore", match: (o) => o === "restore" },
+  { label: "Put back", match: (o) => o === "putback" },
+];
+
+const SHOW = 200;
+
+function name(p: string): string {
+  return p.split("/").filter(Boolean).pop() ?? p;
+}
+
+function OpLine({ o }: { o: PreviewOp }) {
+  const from = o.src || o.dst;
+  const to = o.src ? o.dst : "";
+  return (
+    <li className="op-line">
+      <span className="op-name">{name(from || to)}</span>
+      <span className="op-path">
+        {from && <span title={from}>{midTrim(from)}</span>}
+        {to && <> <span aria-hidden="true">→</span><span className="sr-only">to</span> <span title={to}>{midTrim(to)}</span></>}
+      </span>
+      {o.size != null && <span className="op-size">{formatSize(o.size)}</span>}
+      {o.will === "refused" && <span className="op-reason">{o.reason}</span>}
+    </li>
+  );
+}
+
+export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: {
+  prev: PreviewResult; busy: boolean; error: string | null;
+  onApply: () => void; onClose: () => void; onAgain: () => void;
+}) {
+  const applyRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    (prev.count > 0 ? applyRef.current : closeRef.current)?.focus();
+  }, [prev]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const ok = prev.ops.filter((o) => o.will === "ok");
+  const refused = prev.ops.filter((o) => o.will === "refused");
+  const n = prev.count;
+  const stale = !!error && /preview again/i.test(error);
+  return (
+    <div className="dialog-backdrop">
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+        <h2 id="preview-title">Preview: {n} {n === 1 ? "change" : "changes"}</h2>
+        <p className="muted small">
+          {prev.title ? `${prev.title}. ` : ""}Nothing has changed yet. These are the exact operations mediaMaster would run.
+          Folders are made or removed as needed and are not listed.
+        </p>
+        <div className="dialog-body">
+          {GROUPS.map((g) => {
+            const ops = ok.filter((o) => g.match(o.op));
+            if (!ops.length) return null;
+            return (
+              <section key={g.label} aria-label={g.label}>
+                <h3>{g.label} ({ops.length})</h3>
+                <ul className="op-list">{ops.slice(0, SHOW).map((o, i) => <OpLine key={i} o={o} />)}</ul>
+                {ops.length > SHOW && <p className="muted small">and {ops.length - SHOW} more</p>}
+              </section>
+            );
+          })}
+          {refused.length > 0 && (
+            <section aria-label="Will not be done">
+              <h3>Will not be done ({prev.refused_count})</h3>
+              <ul className="op-list">{refused.slice(0, SHOW).map((o, i) => <OpLine key={i} o={o} />)}</ul>
+            </section>
+          )}
+          {n === 0 && refused.length === 0 && <p className="muted">There is nothing to change.</p>}
+          {prev.total_ops > prev.ops.length && (
+            <p className="muted small">Showing the first {prev.ops.length} of {prev.total_ops} operations.</p>
+          )}
+        </div>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          {stale ? (
+            <button type="button" className="btn-primary" disabled={busy} onClick={onAgain}>Preview again</button>
+          ) : (
+            <button ref={applyRef} type="button" className="btn-primary" disabled={busy || n === 0} onClick={onApply}>
+              {busy ? "Working…" : `Apply these ${n} ${n === 1 ? "change" : "changes"}`}
+            </button>
+          )}
+          <button ref={closeRef} type="button" className="btn" disabled={busy} onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}

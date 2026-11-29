@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSaySo } from "./SaySo";
 import { api, keys, post, type Candidate, type DetectedTrack, type FileDetail } from "../lib/api";
 import { formatDuration, formatSize, langNames } from "../lib/format";
 import { StatusChip } from "./Status";
@@ -66,8 +67,11 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
     qc.invalidateQueries({ queryKey: keys.browse });
     qc.invalidateQueries({ queryKey: ["file"] });
   };
+  const saySo = useSaySo();
   const act = useMutation({
-    mutationFn: ({ path, body }: { path: string; body?: unknown }) => post<unknown>(path, body),
+    // Sort this file and Undo change files: in preview mode they open the preview dialog.
+    mutationFn: ({ path, body, sayso }: { path: string; body?: unknown; sayso?: boolean }) =>
+      sayso ? saySo<unknown>(path, body) : post<unknown>(path, body),
     onSuccess: refresh,
   });
 
@@ -173,7 +177,7 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
         {f.status === "ready" && (
           <>
             <button id="mm-primary-action" type="button" className="btn-primary" disabled={busy}
-              onClick={() => act.mutate({ path: "/plans/apply", body: { file_ids: [id] } })}>
+              onClick={() => act.mutate({ path: "/plans/apply", body: { file_ids: [id] }, sayso: true })}>
               Sort this file
             </button>
             <button type="button" className="btn" onClick={() => setChanging((v) => !v)}>Change match</button>
@@ -181,7 +185,7 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
         )}
         {f.status === "sorted" && f.can_undo && (
           <button id="mm-primary-action" type="button" className="btn" disabled={busy}
-            onClick={() => act.mutate({ path: `/files/${id}/undo` })}>
+            onClick={() => act.mutate({ path: `/files/${id}/undo`, sayso: true })}>
             Undo, put it back
           </button>
         )}
@@ -207,7 +211,7 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
         )}
       </div>
       {dryRun && f.status === "ready" && (
-        <p className="muted small">Preview mode is on: only the files you sort yourself move.</p>
+        <p className="muted small">Preview mode is on: Sort this file shows exactly what would change, and moves it only when you apply that.</p>
       )}
 
       {f.status === "needs_you" && f.group?.review_id && (
@@ -220,7 +224,10 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
           reason={f.status === "sorted"
             ? "Pick the right title. The file is put back first, then waits for you to sort it again under the new title. The choice applies to the whole group and is remembered."
             : "Pick the right title. The choice applies to the whole group and is remembered."}
-          beforeChoose={f.status === "sorted" ? () => post<unknown>(`/files/${id}/undo`) : undefined}
+          beforeChoose={f.status === "sorted" ? async () => {
+            const r = await saySo<unknown>(`/files/${id}/undo`);
+            if (r === null) throw new Error("The file was not put back, so the match was not changed.");
+          } : undefined}
           searchPath={`/files/${id}/search`} choosePath={`/files/${id}/choose`}
           initial={m?.title ?? f.group?.title ?? ""} onDone={() => { setChanging(false); refresh(); }} />
       )}

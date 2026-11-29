@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useSaveRegistry } from "../lib/saveRegistry";
 import { Brand } from "../components/Brand";
+import { HeaderLinks, PreviewSwitch } from "../components/PreviewSwitch";
 import FoldersCard from "../components/FoldersCard";
 import { AboutCard, ActivityCard, AdvancedCard, NamingCard, RulesCard } from "../components/SettingsCards";
 import { MediaServersCard, RoutingCard, WebhookCard } from "../components/RoutingCards";
@@ -45,6 +46,8 @@ export default function Settings() {
       <header className="app-header">
         <Brand />
         <span className="spacer" />
+        <PreviewSwitch />
+        <HeaderLinks here="settings" />
         <button type="button" className="btn" onClick={() => logout.mutate()}>Sign out</button>
         <Link to="/" className="btn">Back to files</Link>
       </header>

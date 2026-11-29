@@ -1,20 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
   keys,
   post,
   type About,
-  type AuditRow,
   type DatasetStatus,
-  type JournalEntry,
   type Libraries,
   type MatchRuleRow,
   type Naming,
   type Page,
   type PublicSettings,
 } from "../lib/api";
-import { formatSize } from "../lib/format";
 import { useCard, type CardReg } from "../lib/saveRegistry";
 
 /** UI_SPEC §4 "more cards in the same style": Naming, Rules, Advanced, Activity, About. */
@@ -163,9 +161,11 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
     const l = libs.data?.libraries.find((x) => x.id === Number(id));
     return l && (l.organize_in_place !== v.organize_in_place || l.deletions_allowed !== v.deletions_allowed);
   });
+  const [askQuarantineOff, setAskQuarantineOff] = useState(false);
   const dirty = !!form && !!settings.data && (form.dry_run !== settings.data.dry_run ||
     form.hardlink_fallback !== settings.data.hardlink_fallback || form.anime_layout !== settings.data.anime_layout ||
-    form.duplicate_trash !== settings.data.duplicate_trash || form.duplicate_trash_days !== settings.data.duplicate_trash_days) || libDirty;
+    form.duplicate_trash !== settings.data.duplicate_trash || form.duplicate_trash_days !== settings.data.duplicate_trash_days ||
+    form.history_keep !== settings.data.history_keep) || libDirty;
   useCard(reg, "advanced", dirty, async () => {
     const s = await api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify(form) });
     qc.setQueryData(keys.settings, s);
@@ -187,7 +187,7 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
       <div className="mm-toggle-row">
         <span className="mm-src-text">
           <span className="mm-src-name">Preview mode</span>
-          <span className="mm-note">While on, mediaMaster shows where each file would go and moves nothing on its own. You can still sort files yourself.</span>
+          <span className="mm-note">While on, nothing changes on disk until you say so: every sort, deletion, undo or restore first shows exactly what it would do, and runs only when you apply that preview. The same switch is in the header of every screen.</span>
         </span>
         <button type="button" className={form.dry_run ? "mm-switch on" : "mm-switch"} aria-pressed={form.dry_run}
           aria-label="Preview mode" onClick={() => setForm({ ...form, dry_run: !form.dry_run })}>
@@ -221,21 +221,41 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
       <DatasetsBlock />
       <div className="mm-toggle-row">
         <span className="mm-src-text">
-          <span className="mm-src-name">Trash for deleted duplicates</span>
-          <span className="mm-note">While on, deleted copies move to a .mediamaster-trash folder next to your library folders and are removed after {form.duplicate_trash_days ?? 30} days. Off deletes them at once.</span>
+          <span className="mm-src-name">Quarantine</span>
+          <span className="mm-note">Removed duplicates go to quarantine first, so you can restore them. They wait in a .mediamaster-trash folder next to your library folders until their change is too old to revert and older than {form.duplicate_trash_days ?? 30} days.</span>
         </span>
-        <button type="button" className={form.duplicate_trash ? "mm-switch on" : "mm-switch"} aria-pressed={!!form.duplicate_trash}
-          aria-label="Trash for deleted duplicates" onClick={() => setForm({ ...form, duplicate_trash: !form.duplicate_trash })}>
-          {form.duplicate_trash ? "On" : "Off"}
+        <button type="button" className={form.duplicate_trash !== false ? "mm-switch on" : "mm-switch"} aria-pressed={form.duplicate_trash !== false}
+          aria-label="Quarantine" onClick={() => {
+            if (form.duplicate_trash !== false) setAskQuarantineOff(true);
+            else setForm({ ...form, duplicate_trash: true });
+          }}>
+          {form.duplicate_trash !== false ? "On" : "Off"}
         </button>
       </div>
-      {form.duplicate_trash && (
+      {askQuarantineOff && (
+        <div className="mm-warn" role="alertdialog" aria-label="Switch quarantine off">
+          <p>Deletions will be permanent and can't be restored from History.</p>
+          <div className="mm-key-row">
+            <button type="button" className="mm-btn" onClick={() => { setForm({ ...form, duplicate_trash: false }); setAskQuarantineOff(false); }}>
+              Switch quarantine off
+            </button>
+            <button type="button" className="mm-btn" onClick={() => setAskQuarantineOff(false)}>Keep it on</button>
+          </div>
+        </div>
+      )}
+      {form.duplicate_trash !== false && (
         <div className="mm-key">
-          <label htmlFor="trash-days" className="mm-label">Keep trashed copies for (days)</label>
+          <label htmlFor="trash-days" className="mm-label">Keep quarantined copies for at least (days)</label>
           <input id="trash-days" className="mm-select" type="number" min={1} max={365} value={form.duplicate_trash_days ?? 30}
             onChange={(e) => setForm({ ...form, duplicate_trash_days: Math.max(1, Math.min(365, Number(e.target.value) || 30)) })} />
         </div>
       )}
+      <div className="mm-key">
+        <label htmlFor="history-keep" className="mm-label">How many recent changes you can undo</label>
+        <div className="mm-help">History can revert this many of the latest changes (1 to 50). Older ones stay listed, read-only.</div>
+        <input id="history-keep" className="mm-select" type="number" min={1} max={50} value={form.history_keep ?? 10}
+          onChange={(e) => setForm({ ...form, history_keep: Math.max(1, Math.min(50, Number(e.target.value) || 10)) })} />
+      </div>
       {libs.data?.libraries.map((l) => {
         const v = lib(l.id, l);
         return (
@@ -283,84 +303,15 @@ function DatasetsBlock() {
   );
 }
 
+/** Phase 8: the journal moved to the History page (UI_SPEC v2 §8). */
 export function ActivityCard() {
-  const qc = useQueryClient();
-  const journal = useInfiniteQuery({
-    queryKey: keys.journal,
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) => api<Page<JournalEntry>>(`/journal?limit=25&offset=${pageParam}`),
-    getNextPageParam: (p) => (p.offset + p.limit < p.total ? p.offset + p.limit : undefined),
-  });
-  const undo = useMutation({
-    mutationFn: (id: number) => post<unknown>(`/journal/${id}/undo`),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: keys.journal });
-      qc.invalidateQueries({ queryKey: keys.summary });
-      qc.invalidateQueries({ queryKey: keys.browse });
-    },
-  });
-  const items = journal.data?.pages.flatMap((p) => p.items) ?? [];
-  const verb: Record<string, string> = { move: "Moved", copy: "Copied", hardlink: "Linked", symlink: "Shortcut made", nfo: "Wrote" };
   return (
     <section className="mm-card" aria-labelledby="h-activity">
-      <div>
-        <h2 id="h-activity">Activity</h2>
-        <p className="mm-muted">Everything mediaMaster moved, newest first. Undo puts a file back while it is unchanged.</p>
-      </div>
-      {undo.error && <p className="mm-result" role="alert">{(undo.error as Error).message}</p>}
-      {items.length === 0 ? <p className="mm-muted">Nothing has been sorted yet.</p> : (
-        <ul className="mm-list">
-          {items.map((j) => (
-            <li key={j.id} className="mm-list-row">
-              <span className="mm-src-text">
-                <span className="mm-src-name">{verb[j.op] ?? j.op} {j.dst.split("/").pop()}</span>
-                <span className="mm-note">
-                  {j.op === "nfo" ? "NFO file beside the sorted file; Undo of that file removes it" : `from ${j.src}`} · {j.at ? new Date(j.at).toLocaleString() : ""}
-                  {j.status === "undone" ? (j.op === "nfo" ? " · removed" : " · put back") : j.status === "failed" ? ` · failed: ${j.error ?? ""}` : j.status === "kept" ? ` · kept: ${j.error ?? ""}` : ""}
-                </span>
-              </span>
-              {j.status === "done" && j.file_id && j.op !== "nfo" && (
-                <button type="button" className="mm-btn" disabled={undo.isPending} onClick={() => undo.mutate(j.id)}>Undo</button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {journal.hasNextPage && (
-        <button type="button" className="mm-btn" onClick={() => journal.fetchNextPage()}>Show older</button>
-      )}
-      <DeletedList />
+      <h2 id="h-activity">Activity</h2>
+      <p className="mm-muted">
+        All changes are on the <Link to="/history" className="history-link">History page</Link>.
+      </p>
     </section>
-  );
-}
-
-function DeletedList() {
-  const audit = useInfiniteQuery({
-    queryKey: [...keys.duplicates, "audit"],
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) => api<Page<AuditRow>>(`/duplicates/audit?limit=25&offset=${pageParam}`),
-    getNextPageParam: (p) => (p.offset + p.limit < p.total ? p.offset + p.limit : undefined),
-  });
-  const items = audit.data?.pages.flatMap((p) => p.items) ?? [];
-  if (items.length === 0) return null;
-  return (
-    <div>
-      <h3 className="mm-label">Deleted duplicates</h3>
-      <ul className="mm-list">
-        {items.map((a) => (
-          <li key={a.id} className="mm-list-row">
-            <span className="mm-src-text">
-              <span className="mm-src-name">{a.mode === "trashed" ? "Moved to trash" : "Deleted"} {a.path.split("/").pop()}</span>
-              <span className="mm-note">
-                {a.path} · {formatSize(a.size)}{a.kind === "link" ? " · a link (its target stays)" : ""}
-                {a.kind === "sidecar" ? " · file next to the copy" : ""} · kept {a.keeper_path.split("/").pop()} · {new Date(a.at).toLocaleString()}
-              </span>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {audit.hasNextPage && <button type="button" className="mm-btn" onClick={() => audit.fetchNextPage()}>Show older</button>}
-    </div>
   );
 }
 
