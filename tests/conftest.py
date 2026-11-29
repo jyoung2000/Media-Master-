@@ -13,6 +13,9 @@ def config_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MEDIAMASTER_WATCH_ENABLED", "false")
     monkeypatch.setenv("MEDIAMASTER_DATASETS_AUTO", "false")
     monkeypatch.setenv("MEDIAMASTER_BROWSE_ROOTS", str(tmp_path))
+    # Phase 9: no encoder probe at startup in tests; the first call that needs one probes
+    # (cached per process, so the suite probes once).
+    monkeypatch.setenv("MEDIAMASTER_COMPRESS_PROBE_AT_START", "false")
     get_settings.cache_clear()
     login_throttle._fails.clear()
     yield d
@@ -48,3 +51,12 @@ def fixture_tree(tmp_path_factory):
     out = tmp_path_factory.mktemp("fixtures") / "tree"
     manifest = mod.build(out, video=True, scale=False)
     return out, manifest, mod
+
+
+@pytest.fixture(scope="session")
+def compress_media(tmp_path_factory):
+    """Phase 9: generated video fixtures (ffmpeg lavfi), each built once per session and
+    copied into a test's library on demand (tests/compress_util.py)."""
+    from compress_util import Media
+
+    return Media(tmp_path_factory.mktemp("compress-media"))
