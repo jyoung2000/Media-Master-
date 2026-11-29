@@ -4,7 +4,8 @@
 Usage: ui_compress_prep.py BASE_URL DATA_DIR [--long] [--many N]
 Makes a small generated fixture library under DATA_DIR (ffmpeg lavfi videos, Pillow images;
 never real media), creates the admin account (admin / "correct horse") and sets the folders.
-It does not scan: the checklist starts from the never-scanned state. `--long` adds an
+It does not scan: the checklist starts from the never-scanned state. Two more videos wait in
+DATA_DIR/spare (outside the library) for the checklist's later items. `--long` adds an
 8-second video (a queue that runs long enough to look at); `--many N` adds N more copies
 (a table that scrolls). Prints `READY` when done."""
 
@@ -49,6 +50,11 @@ store.copy("hevc", movies / "Already Small (2019)")
 store.copy("mp4", tv / "Mövie Show" / "Season 01")
 cu.png_with_text(movies / "Twö Subs (2023)" / "poster.png", size=96)
 cu.jpeg_with_exif(movies / "Old Film (1999)" / "fanart.jpg")
+# Waiting outside the library: the checklist moves these in after its first items (which count
+# the rows of the first scan) and scans again. Same generated video, other names.
+spare = data / "spare" / "Movies"
+for title in ("Wait One (2001)", "Wait Two (2002)"):
+    store.copy("mkv2", spare / title, as_name=f"{title}.mkv")
 if "--long" in flags:
     store.copy("long", tv / "Long One" / "Season 01")
 if "--many" in flags:

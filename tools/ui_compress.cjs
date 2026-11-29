@@ -6,8 +6,11 @@
  *
  * The server must hold what tools/ui_compress_prep.py sets up: a generated fixture library
  * (three videos that can be compressed, one that is already HEVC, a PNG and a JPEG), preview
- * mode on, nothing scanned yet. DATA_DIR (optional) is the folder the fixtures are in; with
- * it the Restore item also looks at the disk. Prints one "PASS  ui …" / "FAIL  ui …" line per
+ * mode on, nothing scanned yet, two spare videos in DATA_DIR/spare. DATA_DIR is the folder the
+ * fixtures are in; without it the Restore item does not look at the disk and items 9.22 to
+ * 9.26 (which move the spare videos in and remove a generated file) fail.
+ * Items 9.25 and 9.26 change two answers on their way to the page (a route-level mock): the
+ * half-finished state they show cannot be made on a live server without changing the backend. Prints one "PASS  ui …" / "FAIL  ui …" line per
  * item. Exit 0 when all pass, 1 when any fails, 3 when Playwright or Chromium is missing (the
  * caller prints SKIP).
  */
@@ -33,6 +36,10 @@ const report = (id, title, ok, detail) => {
 const AVI = "Old Film (1999).avi";
 const MKV = "Twö Subs (2023).mkv";
 const HEVC = "Already Small (2019).mkv";
+const MP4 = "Mövie [1080p] (2020).mp4";
+const W1 = "Wait One (2001).mkv";
+const W2 = "Wait Two (2002).mkv";
+const PARTLY = "The restore stopped partway: the compressed file was removed, but the original could not be put back. It is whole in quarantine; restore it again from History.";
 const VIDEO_LABEL = "Compress video (audio and subtitles untouched)";
 const IMAGE_LABEL = "Optimize images (lossless)";
 
@@ -71,6 +78,24 @@ async function main() {
   const queueIdle = () => page.waitForFunction(
     () => /Nothing is queued/.test(document.querySelector(".cmp-card")?.textContent || ""), null, { timeout: 90000 });
   const bodyText = () => page.evaluate(() => document.body.innerText);
+  const flat = (t) => t.replace(/\s+/g, " ").trim();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (fn, ms = 60000) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      const v = await fn();
+      if (v) return v;
+      if (Date.now() > end) throw new Error("waited too long");
+      await sleep(200);
+    }
+  };
+  const candId = async (name) => {
+    const all = await api("/compress/candidates?kind=video&state=all&limit=500");
+    const c = all.items.find((x) => x.name === name || (x.job && x.job.name === name));
+    if (!c) throw new Error(`no candidate ${name}`);
+    return c.id;
+  };
+  let testNoteGone = null;
 
   await page.goto(`${BASE}/login`);
   await page.getByLabel("Username").fill(USER);
@@ -130,6 +155,39 @@ async function main() {
     return [ok, `${ready} ready; ${skipped.slice(0, 80)}`];
   });
 
+  await check("9.17", "a file that changes container: 'becomes .mkv' is whole and the trimmed folder keeps its closing characters, at 1280 px, 800 px and 390 px", async () => {
+    const seen = [];
+    let ok = true;
+    for (const width of [1280, 800, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await row(AVI).waitFor();
+      await page.waitForTimeout(250);
+      const m = await row(AVI).evaluate((el) => {
+        const sub = el.querySelector(".sub").getBoundingClientRect();
+        const b = el.querySelector(".cmp-becomes");
+        const br = b.getBoundingClientRect();
+        const tail = el.querySelector(".cmp-path-tail");
+        const inner = tail && tail.querySelector("bdi").getBoundingClientRect();
+        const box = tail && tail.getBoundingClientRect();
+        return {
+          becomes: b.textContent.replace(/\s+/g, " ").trim(),
+          whole: br.left >= sub.left - 0.5 && br.right <= sub.right + 0.5 && b.scrollWidth <= b.clientWidth + 1,
+          // the last character of the folder is inside what is shown
+          end: !tail || (inner.right <= box.right + 0.5 && box.right <= sub.right + 0.5),
+          room: tail ? Math.round(box.width) : -1,
+          tail: tail ? tail.textContent : "",
+          cut: tail ? inner.width > box.width + 0.02 : false,
+        };
+      });
+      seen.push(`${width}: "${m.becomes}" whole ${m.whole}, ${m.room < 0 ? "no folder on the phone row" : m.room === 0 ? "no room for the folder" : `folder end shown ${m.end}${m.cut ? " (cut at its start)" : " (whole)"}`}`);
+      if (!(m.becomes === "becomes .mkv ·" && m.whole && m.end && (width === 390 || m.tail === "/Old Film (1999)") && (width !== 1280 || !m.cut))) ok = false;
+      await shot(`becomes-${width}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await row(AVI).waitFor();
+    return [ok, seen.join("; ")];
+  });
+
   await check("9.5", "the two fixed labels are on their tabs, and the word 'lossless' is nowhere on the Videos tab", async () => {
     const h = await page.locator("#cmp-panel h1").innerText();
     const videoText = await bodyText();
@@ -181,6 +239,7 @@ async function main() {
     }, MKV, { timeout: 60000 });
     const t = (await row(MKV).innerText()).replace(/\s+/g, " ");
     const st = await api("/compress/status");
+    testNoteGone = await page.locator(".cmp-main .note", { hasText: /Testing 1 file/ }).waitFor({ state: "detached", timeout: 5000 }).then(() => true, () => false);
     await shot("tested-1280");
     return [st.queues.video.queued === 0 && !st.queues.video.current, t.slice(0, 110)];
   });
@@ -192,7 +251,7 @@ async function main() {
     await confirm().waitFor();
     const q = (await confirm().innerText()).replace(/\s+/g, " ");
     await shot("confirm-1280");
-    const okText = /^Compress 2 videos \([\d.]+ [KMG]B\)\?/.test(q) && /re-encoded to HEVC and checked/.test(q)
+    const okText = /^Compress 2 videos \([\d.]+ [KMG]B\)\?/.test(q) && /re-encoded to HEVC \(quality: Transparent\) and checked/.test(q)
       && /moves to quarantine for 7 days, so you can restore it/.test(q) && /1 of them becomes a \.mkv file/.test(q);
     await confirm().getByRole("button", { name: "Compress 2 videos" }).click();
     await preview().waitFor();
@@ -210,6 +269,16 @@ async function main() {
     const okDone = done.length === 2 && done.every((d) => /Done/.test(d) && /\d+ % smaller/.test(d) && /Restore/.test(d));
     return [/Preview mode is on: you see the list first\./.test(hint) && okText && okPrev && before.totals.video.done === 0 && okDone,
       `confirm ${okText}, preview ${okPrev}, rows: ${done.map((d) => d.slice(0, 60)).join(" | ")}`];
+  });
+
+  await check("9.18", "a notice does not outlive what it describes: 'Testing 1 file' went with the test result, and '2 videos are in the queue.' is gone once the Queue card says 'Nothing is queued'", async () => {
+    await queueIdle();
+    const gone = await page.locator(".cmp-main .note").waitFor({ state: "detached", timeout: 5000 }).then(() => true, () => false);
+    const left = gone ? "" : flat(await page.locator(".cmp-main .note").innerText());
+    const card = flat(await page.locator(".cmp-card", { has: page.locator("#h-queue") }).innerText());
+    await shot("idle-1280");
+    return [gone && testNoteGone === true && /Nothing is queued/.test(card) && /Last run: 2 done/.test(card),
+      `test notice gone ${testNoteGone}; queue notice ${gone ? "gone" : `still "${left}"`}; ${card.slice(0, 70)}`];
   });
 
   await check("9.9", "Totals show what was saved and what is reclaimable in quarantine, with Purge now and a link to History", async () => {
@@ -268,7 +337,7 @@ async function main() {
     return [h === IMAGE_LABEL && noPreset === 0 && okText && /Optimize image \(1\)/.test(p) && /Done · \d+ % smaller/.test(r), r.slice(0, 90)];
   });
 
-  await check("9.12", "History: kind filter 'Compress', rows say how many were compressed, each file has 'Restore this file' (which asks first)", async () => {
+  await check("9.12", "History: kind filter 'Compress'; a video run says 'N compressed', the image run says '1 optimized' and its file 'Optimized'; each file has 'Restore this file' (which asks first)", async () => {
     await page.locator(".cmp-card").getByRole("link", { name: "See these changes in History" }).click();
     await page.waitForURL(/\/history\?kind=compress/);
     await page.locator(".change-row").first().waitFor();
@@ -283,9 +352,27 @@ async function main() {
     const q = (await pane.locator(".change-op [role=alertdialog]").innerText()).replace(/\s+/g, " ");
     await pane.locator(".change-op [role=alertdialog]").getByRole("button", { name: "Cancel" }).click();
     await shot("history-1280");
-    const ok = kind === "compress" && rows.length >= 2 && rows.every((r) => /\d+ compressed/.test(r) || /Reverted|restored/i.test(r))
-      && nOps === 1 && /Compressed/.test(op) && !/mm-compress\.part/.test(op) && q.includes("Restore the original of poster.png?");
-    return [ok, `${rows.length} rows; ${rows[rows.length - 1].slice(0, 80)}; file: ${op.slice(0, 60)}`];
+    const imageRow = rows.find((r) => /Optimized 1 image/.test(r)) || "";
+    const videoRow = rows.find((r) => /Compressed 2 videos/.test(r)) || "";
+    const ok = kind === "compress" && rows.length >= 2 && rows.every((r) => /\d+ (compressed|optimized)/.test(r) || /Reverted|restored/i.test(r))
+      && /1 optimized/.test(imageRow) && !/compressed/.test(imageRow) && /2 compressed/.test(videoRow)
+      && nOps === 1 && /Optimized/.test(op) && !/Compressed/.test(op) && !/mm-compress\.part/.test(op)
+      && q.includes("Restore the original of poster.png?") && /The optimized file is removed/.test(q);
+    return [ok, `${rows.length} rows; ${imageRow.slice(0, 70)}; file: ${op.slice(0, 60)}`];
+  });
+
+  await check("9.19", "History banner: its count is named as removed duplicates, and one sentence says the originals of compressed files are counted on the Compress screen (a link), with their number", async () => {
+    const qs = await api("/quarantine/summary");
+    const banner = page.locator(".history-banner");
+    await banner.locator(".history-compress").waitFor();
+    const t = flat(await banner.innerText());
+    const href = await banner.getByRole("link", { name: "Compress screen" }).getAttribute("href");
+    const n = qs.compress.files;
+    const ok = /Removed duplicates in quarantine: 0 files, 0 B/.test(t)
+      && t.includes("Originals of compressed videos and optimized images are not in that count: they are counted on the Compress screen")
+      && n === 2 && new RegExp(`\\(${n} originals, [\\d.]+ [KMG]?B now\\)\\.`).test(t) && href === "/compress";
+    await shot("history-banner-1280");
+    return [ok, t.slice(t.indexOf("Removed duplicates"), t.indexOf("Removed duplicates") + 260)];
   });
 
   await check("9.13", "Purge now names the count and the size; Escape closes it and focus returns to the button; 'Delete 1 original' previews, then clears it; History then says 'Originals cleared'", async () => {
@@ -299,7 +386,7 @@ async function main() {
     await page.keyboard.press("Escape");
     await confirm().waitFor({ state: "detached" });
     const back = await page.evaluate(() => document.activeElement?.textContent);
-    const okText = /^Delete 1 original from quarantine \([\d.]+ [KMG]B\)\?/.test(q) && /can't be turned back into the original/.test(q) && /Keep them/.test(q);
+    const okText = /^Delete 1 original from quarantine \([\d.]+ [KMG]B\)\?/.test(q) && /can't be turned back into the original/.test(q) && /Keep it/.test(q);
     await btn.click();
     await confirm().getByRole("button", { name: "Delete 1 original" }).click();
     await preview().waitFor();
@@ -310,7 +397,7 @@ async function main() {
     await page.goto(`${BASE}/history?kind=compress`);
     await page.locator(".change-row").first().waitFor();
     const chips = await page.locator(".change-row .chip").allInnerTexts();
-    return [okText && focusIn === "Keep them" && back === "Purge now" && /Delete permanently \(1\)/.test(p) && st.totals.video.reclaimed_files === 1 && chips.includes("Originals cleared"),
+    return [okText && focusIn === "Keep it" && back === "Purge now" && /Delete permanently \(1\)/.test(p) && st.totals.video.reclaimed_files === 1 && chips.includes("Originals cleared"),
       `${q.slice(0, 60)}; focus ${focusIn} → ${back}; chips ${chips.join(", ")}`];
   });
 
@@ -382,6 +469,304 @@ async function main() {
     });
     return [m.small.length === 0 && m.rowH === 56 && m.wide <= 0 && errors.length === 0,
       `rows ${m.rowH} px; small: ${m.small.join("; ") || "none"}; errors: ${errors.join("; ") || "none"}`];
+  });
+
+  await check("9.20", "the search box shows its whole placeholder at 1280 px, 1100 px and 390 px", async () => {
+    const seen = [];
+    let ok = true;
+    for (const width of [1280, 1100, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForTimeout(250);
+      const m = await page.locator(".cmp-search input").evaluate((el) => {
+        const cs = getComputedStyle(el);
+        const c = document.createElement("canvas").getContext("2d");
+        c.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        return { text: el.placeholder, need: Math.ceil(c.measureText(el.placeholder).width), have: el.clientWidth };
+      });
+      seen.push(`${width}: "${m.text}" needs ${m.need} px, has ${m.have} px`);
+      if (m.need > m.have || m.text !== "Search name or path") ok = false;
+      await shot(`toolbar-${width}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const label = await page.locator(".cmp-search .sr-only").innerText();
+    return [ok && label === "Search by file name or path", seen.join("; ")];
+  });
+
+  await check("9.21", "a file another window queued meanwhile (the table kept from refreshing): Compress shows the server's words 'Already in the queue.' beside the button and opens no dialog", async () => {
+    await filter("Ready", MP4);
+    await row(MP4).locator("input[type=checkbox]").check();
+    const id = await candId(MP4);
+    const heldRoutes = [];
+    await page.route("**/api/v1/compress/candidates*", (route) => { heldRoutes.push(route); });
+    let text = "";
+    let dialogs = -1;
+    try {
+      await api("/compress/pause", { method: "POST", data: { kind: "video" } });
+      const body = { kind: "video", candidate_ids: [id] };
+      const prev = await api("/compress/jobs", { method: "POST", data: body });
+      const queued = await api(`/compress/jobs?preview=false&preview_token=${encodeURIComponent(prev.preview_token)}`, { method: "POST", data: body });
+      if (queued.queued !== 1) return [false, `the other request queued ${JSON.stringify(queued).slice(0, 120)}`];
+      await page.getByRole("button", { name: "Compress", exact: true }).click();
+      const err = page.locator(".cmp-main .error");
+      await err.waitFor();
+      text = flat(await err.innerText());
+      dialogs = (await confirm().count()) + (await preview().count());
+      await shot("already-1280");
+    } finally {
+      await page.unroute("**/api/v1/compress/candidates*");
+      for (const r of heldRoutes) await r.continue().catch(() => {});
+      await api("/compress/cancel", { method: "POST", data: { kind: "video" } });
+      await api("/compress/resume", { method: "POST", data: { kind: "video" } });
+    }
+    await page.reload();
+    await row(MP4).waitFor();
+    return [text === `${MP4}: Already in the queue.` && dialogs === 0, `"${text}", dialogs ${dialogs}`];
+  });
+
+  await check("9.22", "preview mode switched on while files are queued: the Queue card says why it waits (the server's words) and offers Resume and Cancel; Resume lets them run to Done", async () => {
+    if (!DATA) return [false, "needs DATA_DIR"];
+    for (const n of [W1, W2]) {
+      const d = n.replace(/\.mkv$/, "");
+      fs.renameSync(path.join(DATA, "spare", "Movies", d), path.join(DATA, "lib", "Movies", d));
+    }
+    await api("/compress/scan?wait=true", { method: "POST", data: { kind: "video" } });
+    const ids = [await candId(W1), await candId(W2)];
+    await api("/settings", { method: "PATCH", data: { dry_run: false } });
+    let st;
+    try {
+      const q = await api("/compress/jobs", { method: "POST", data: { kind: "video", candidate_ids: ids } });
+      if (q.queued !== 2) return [false, `queued ${JSON.stringify(q).slice(0, 120)}`];
+    } finally {
+      await api("/settings", { method: "PATCH", data: { dry_run: true } });
+    }
+    st = await until(async () => {
+      const s = await api("/compress/status");
+      return s.queues.video.paused_reason === "preview" && !s.queues.video.current ? s : null;
+    });
+    const words = st.queues.video.words;
+    const n = st.queues.video.queued;
+    const card = page.locator(".cmp-card", { has: page.locator("#h-queue") });
+    await card.locator(".cmp-warn").waitFor();
+    await page.waitForFunction((w) => document.querySelector(".cmp-card .cmp-warn")?.textContent === w, words);
+    const t = flat(await card.innerText());
+    const resume = card.getByRole("button", { name: "Resume" });
+    const buttons = (await resume.count()) + (await card.getByRole("button", { name: "Cancel" }).count());
+    await shot("hold-1280");
+    const phone = await ctx.newPage();
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.goto(`${BASE}/compress`);
+    await phone.locator(".cmp-warn").waitFor();
+    await shot("hold-390", phone);
+    await phone.close();
+    await resume.click();
+    await filter("Done", W1);
+    await row(W2).waitFor({ timeout: 90000 });
+    await queueIdle();
+    const after = await api("/compress/status");
+    const ok = /Preview mode is on, so \d queued files? waits? for your say-so\. Press Resume to let them run, or Cancel\./.test(words)
+      && t.includes(words) && t.includes(`Waiting for your say-so · ${n} ${n === 1 ? "file" : "files"}`) && buttons === 2
+      && after.queues.video.paused_reason === null && after.queues.video.queued === 0;
+    return [ok, t.slice(0, 190)];
+  });
+
+  await check("9.23", "the preset picked on the screen and the default in Settings both change between the preview and Apply: Apply still sends the preset and codec of its preview, and the file is queued with them", async () => {
+    await filter("Ready", MP4);
+    await page.locator(".cmp-preset", { hasText: "Balanced" }).click();
+    await row(MP4).locator("input[type=checkbox]").check();
+    const sent = [];
+    const onReq = (r) => { if (r.method() === "POST" && /\/compress\/jobs/.test(r.url())) sent.push({ url: r.url().split("/api/v1")[1], body: r.postDataJSON() }); };
+    page.on("request", onReq);
+    let q = "";
+    let job = null;
+    let picked = "";
+    try {
+      await page.getByRole("button", { name: "Compress", exact: true }).click();
+      await confirm().waitFor();
+      q = flat(await confirm().innerText());
+      await confirm().getByRole("button", { name: "Compress 1 video" }).click();
+      await preview().waitFor();
+      // Behind the open dialog: another quality is picked, and the default changes on the server.
+      await page.locator(".cmp-preset input[value=smaller]").evaluate((el) => el.click());
+      await page.waitForFunction(() => document.querySelector(".cmp-preset.on")?.textContent.includes("Smaller"));
+      picked = flat(await page.locator(".cmp-preset.on").innerText());
+      await api("/settings", { method: "PATCH", data: { compress_preset: "smaller" } });
+      await preview().getByRole("button", { name: "Apply these 1 change" }).click();
+      await preview().waitFor({ state: "detached" });
+      job = await until(async () => {
+        const j = (await api("/compress/jobs?kind=video&limit=1")).items[0];
+        return j && j.name === MP4 && j.status === "done" ? j : null;
+      }, 90000);
+      await queueIdle();
+    } finally {
+      page.off("request", onReq);
+      await api("/settings", { method: "PATCH", data: { compress_preset: "transparent" } });
+    }
+    const errs = await page.locator(".cmp-main .error, [role=dialog] .error").count();
+    const apply = sent[sent.length - 1];
+    const same = sent.length === 3 && sent.every((x) => x.body.preset === "balanced" && x.body.codec === "hevc") && /preview=false&preview_token=/.test(apply.url);
+    const ok = /\(quality: Balanced\)/.test(q) && /Smaller/.test(picked) && same && job && job.preset === "balanced" && errs === 0;
+    return [ok, `sent ${sent.map((x) => `${x.body.preset}/${x.body.codec}`).join(", ")}; picked meanwhile "${picked.slice(0, 7)}"; job preset ${job && job.preset}; errors shown ${errs}`];
+  });
+
+  await check("9.24", "Purge now with an original the server refuses to clear (its compressed file was removed from the disk): the confirm and the Apply button count 1, the dialog lists the other as 'Not deleted, stays in quarantine' with the reason; afterwards Purge now says none can be cleared", async () => {
+    if (!DATA) return [false, "needs DATA_DIR"];
+    fs.unlinkSync(path.join(DATA, "lib", "Movies", W2.replace(/\.mkv$/, ""), W2));
+    // The originals of 9.23's file and of Wait One can be cleared; Wait Two's can not.
+    const before = await api("/compress/status");
+    const total = before.totals.video.reclaimable_files;
+    const can = total - 1;
+    const originals = (n) => `${n} ${n === 1 ? "original" : "originals"}`;
+    const changes = (n) => `${n} ${n === 1 ? "change" : "changes"}`;
+    if (can < 1) return [false, `only ${total} in quarantine`];
+    const card = page.locator(".cmp-card", { has: page.locator("#h-totals") });
+    await card.getByRole("button", { name: "Purge now" }).click();
+    await confirm().waitFor();
+    const q = flat(await confirm().innerText());
+    await shot("purge-refused-confirm-1280");
+    await confirm().getByRole("button", { name: `Delete ${originals(can)}`, exact: true }).click();
+    await preview().waitFor();
+    const p = flat(await preview().innerText());
+    const kept = flat(await preview().locator(".op-refused").innerText());
+    const deleted = flat(await preview().locator("section[aria-label='Delete permanently']").innerText());
+    await shot("purge-refused-preview-1280");
+    await preview().getByRole("button", { name: `Apply these ${changes(can)}`, exact: true }).click();
+    await card.locator(".note", { hasText: new RegExp(`Deleted ${originals(can)} from quarantine`) }).waitFor();
+    await page.waitForFunction(() => /\(1 original\)/.test(document.getElementById("h-totals")?.parentElement?.textContent || ""));
+    await card.getByRole("button", { name: "Purge now" }).click();
+    const err = card.locator(".error");
+    await err.waitFor();
+    const none = flat(await err.innerText());
+    const dialogs = (await confirm().count()) + (await preview().count());
+    await shot("purge-none-1280");
+    const okConfirm = new RegExp(`^Delete ${originals(can)} from quarantine \\([\\d.]+ [KMG]B\\)\\?`).test(q)
+      && /1 other original is not deleted\. The compressed file that replaced it is gone, so the original stays in quarantine \(restore it from History\)\./.test(q);
+    const okPrev = new RegExp(`Preview: ${changes(can)}`).test(p) && new RegExp(`^Delete permanently \\(${can}\\)`).test(deleted) && !deleted.includes("Wait Two")
+      && /^Not deleted, stays in quarantine \(1\)/.test(kept) && kept.includes("Wait Two (2002).mkv") && /The compressed file that replaced it is gone/.test(kept);
+    const okNone = /^No original can be cleared now\. The compressed file that replaced it is gone, so the original stays in quarantine \(restore it from History\)\.$/.test(none) && dialogs === 0;
+    return [okConfirm && okPrev && okNone, `in quarantine ${total}; confirm ${okConfirm}: ${q.slice(0, 50)}; preview ${okPrev}: ${kept.slice(0, 60)}; then: ${none.slice(0, 60)}`];
+  });
+
+  // The next two items show a file whose swap or Restore stopped halfway (a failed job whose
+  // original waits in quarantine). On the disk Wait Two is in that state since 9.24 (no file
+  // at its place, the original in quarantine), but the server still has its job as done, and
+  // only a fault inside the backend makes it say failed. So the two answers that carry the
+  // state are changed on their way to the page; every request the page then makes is real.
+  let w2Job = null;
+  await check("9.25", "History (route-level mock of GET /history/{id}: the new file's row says it was undone): the half-finished file says 'Not finished · Original in quarantine', that the original is whole, and offers 'Restore this file', which asks in the same words", async () => {
+    const jobs = await api("/compress/jobs?kind=video&limit=50");
+    w2Job = jobs.items.find((j) => j.name === W2);
+    if (!w2Job || w2Job.original !== "quarantined") return [false, `job ${JSON.stringify(w2Job).slice(0, 160)}`];
+    const pattern = new RegExp(`/api/v1/history/${w2Job.change_id}\\?`);
+    await page.route(pattern, async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const o of body.ops) {
+        if (o.op === "swap_in" && o.dst.endsWith(W2)) { o.status = "undone"; o.can_revert = false; o.action = null; }
+      }
+      await route.fulfill({ response: res, json: body }).catch(() => {});
+    });
+    let li = "";
+    let q = "";
+    let others = 0;
+    try {
+      await page.goto(`${BASE}/history?kind=compress`);
+      await page.locator(`#change-${w2Job.change_id}`).click();
+      const op = page.locator("#change-pane .change-op.held");
+      await op.waitFor();
+      li = flat(await op.innerText());
+      others = await page.locator("#change-pane .change-op:not(.held)").count();
+      await shot("history-held-1280");
+      await op.getByRole("button", { name: "Restore this file" }).click();
+      q = flat(await op.locator("[role=alertdialog]").innerText());
+      await op.locator("[role=alertdialog]").getByRole("button", { name: "Cancel" }).click();
+      const phone = await ctx.newPage();
+      await phone.setViewportSize({ width: 390, height: 844 });
+      await phone.route(pattern, async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        for (const o of body.ops) if (o.op === "swap_in" && o.dst.endsWith(W2)) { o.status = "undone"; o.can_revert = false; o.action = null; }
+        await route.fulfill({ response: res, json: body }).catch(() => {});
+      });
+      await phone.goto(`${BASE}/history?kind=compress`);
+      await phone.locator(`#change-${w2Job.change_id}`).click();
+      await phone.locator("#change-pane .change-op.held").waitFor();
+      await phone.locator("#change-pane .change-op.held").scrollIntoViewIfNeeded();
+      await shot("history-held-390", phone);
+      await phone.close();
+    } finally {
+      await page.unroute(pattern);
+    }
+    const ok = li.includes(W2) && /Not finished/.test(li) && /Original in quarantine/.test(li)
+      && /This file was not finished, and its original is not lost: it is whole in quarantine\. Restore this file moves it back to where it was\./.test(li)
+      && q.includes(`Restore the original of ${W2}? It moves back from quarantine to where it was. Nothing is overwritten.`) && others >= 1;
+    return [ok, `${li.slice(0, 150)} | asks: ${q.slice(0, 80)}`];
+  });
+
+  await check("9.26", "Compress table (route-level mock of GET /compress/candidates: Wait Two's job says failed with the original in quarantine): the row says 'Not done' and 'Original is safe in quarantine' (both whole, not cut), Restore asks with the server's reason, and the real Restore brings the original back to the disk", async () => {
+    if (!DATA || !w2Job) return [false, "needs DATA_DIR and item 9.25"];
+    const file = path.join(DATA, "lib", "Movies", W2.replace(/\.mkv$/, ""), W2);
+    const pattern = "**/api/v1/compress/candidates*";
+    const answer = async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const it of body.items || []) {
+        if (it.job && it.job.id === w2Job.id && it.job.original === "quarantined") {
+          Object.assign(it, { state: "failed", reason_code: "failed_before", reason: PARTLY });
+          Object.assign(it.job, { status: "failed", error: PARTLY, saved_bytes: null, saved_pct: null });
+        }
+      }
+      await route.fulfill({ response: res, json: body });
+    };
+    const mock = (route) => answer(route).catch(() => {});  // a page that has left does not wait for its answer
+    const seen = [];
+    const whole = [];
+    // neither the line under the name nor the state word is cut off
+    const uncut = (el) => [...el.querySelectorAll(".sub, .cmp-line, .chip")].every((x) => x.scrollWidth <= x.clientWidth + 1);
+    let q = "";
+    let p = "";
+    try {
+      const phone = await ctx.newPage();
+      await phone.setViewportSize({ width: 390, height: 844 });
+      await phone.route(pattern, mock);
+      await phone.goto(`${BASE}/compress`);
+      await phone.locator(".cmp-filters").getByRole("button", { name: "All", exact: true }).click();
+      await phone.locator(".cmp-row", { hasText: W2 }).scrollIntoViewIfNeeded();
+      seen.push("390: " + flat(await phone.locator(".cmp-row", { hasText: W2 }).innerText()));
+      whole.push(await phone.locator(".cmp-row", { hasText: W2 }).evaluate(uncut));
+      const fits = await phone.locator(".cmp-row", { hasText: W2 }).evaluate((el) => {
+        const b = el.querySelector(".cmp-restore").getBoundingClientRect();
+        return b.height >= 43.5 && b.right <= window.innerWidth && document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+      });
+      seen.push(`button fits ${fits}`);
+      await shot("held-390", phone);
+      await phone.close();
+      await page.route(pattern, mock);
+      await page.goto(`${BASE}/compress`);
+      await filter("All", W2);
+      const r = flat(await row(W2).innerText());
+      seen.unshift("1280: " + r);
+      whole.push(await row(W2).evaluate(uncut));
+      await shot("held-1280");
+      await row(W2).getByRole("button", { name: `Restore the original of ${W2}` }).click();
+      await confirm().waitFor();
+      q = flat(await confirm().innerText());
+      await shot("held-confirm-1280");
+      await confirm().getByRole("button", { name: "Restore the original" }).click();
+      await preview().waitFor();
+      p = flat(await preview().innerText());
+      await preview().getByRole("button", { name: /^Apply these \d changes?$/ }).click();
+      await page.locator(".cmp-main .note", { hasText: `Restored the original of ${W2}.` }).waitFor();
+    } finally {
+      await page.unroute(pattern);
+    }
+    const back = fs.existsSync(file);
+    const job = (await api("/compress/jobs?kind=video&limit=50")).items.find((j) => j.id === w2Job.id);
+    const okRow = seen.slice(0, 2).every((t) => /Not done/.test(t) && /Original is safe in quarantine/.test(t) && /Restore/.test(t)) && whole.every(Boolean) && /fits true/.test(seen[2]);
+    const okAsk = q.includes(`Restore the original of ${W2}?`)
+      && /This file was not finished, and its original is not lost: it is whole in quarantine\. Restore moves it back to where it was\. Nothing is overwritten\./.test(q)
+      && q.includes(`What happened: ${PARTLY}`);
+    const ok = okRow && okAsk && /Restore \(1\)/.test(p) && back && fs.statSync(file).size === w2Job.src_bytes && job.status === "restored" && errors.length === 0;
+    return [ok, `${seen.join(" | ").slice(0, 230)}; asks ${okAsk}; on disk again ${back}; job ${job.status}; script errors: ${errors.join("; ") || "none"}`];
   });
 
   await browser.close();

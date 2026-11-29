@@ -233,7 +233,7 @@ else
     "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/ui-config" MEDIAMASTER_BROWSE_ROOTS="$UDATA" \
       MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_PORT="$UPORT" MEDIAMASTER_HOST=127.0.0.1 \
       MEDIAMASTER_COMPRESS_PROBE_AT_START=true MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
-      timeout -k 5 240 "$ROOT/.venv/bin/mediamaster" >"$WORK/ui-server.log" 2>&1 &
+      timeout -k 5 480 "$ROOT/.venv/bin/mediamaster" >"$WORK/ui-server.log" 2>&1 &
     SERVER_PID=$!
     up=1
     for _ in $(seq 1 80); do
@@ -249,7 +249,7 @@ else
       tail -n 10 "$WORK/ui-server.log" "$WORK/ui-prep.log" 2>/dev/null
     else
       (cd "$WORK" && NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
-        timeout -k 5 180 node "$ROOT/tools/ui_compress.cjs" "$UBASE" admin "correct horse" "$UDATA") >"$WORK/ui.log" 2>&1
+        timeout -k 5 360 node "$ROOT/tools/ui_compress.cjs" "$UBASE" admin "correct horse" "$UDATA") >"$WORK/ui.log" 2>&1
       rc=$?
       while IFS= read -r l; do
         case "$l" in
