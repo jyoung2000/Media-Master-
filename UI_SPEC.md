@@ -90,6 +90,8 @@ One scrolling page of cards. "Back to files" in the header. "Save changes" at th
 - Empty states say what to do next.
 - Columns stack at phone width.
 - Every control is a real button, link or input with a label. Text contrast at least 4.5:1. Touch targets at least 44 px.
+- Buttons and their text are inline: a label is one line, centred in its button with its icon on that line; controls that share a row share its top and height; nothing wraps, clips or overflows from 390 px up (where a label cannot fit, the row stacks or the label is the shorter one, never two lines).
+- Borders are complete: every bordered thing (button, input, card, table, row, tab, chip, dialog, selected and focused state) is closed on all four sides at every corner, with no side cut by a parent's overflow, no square corner over a rounded one, no doubled or missing line where two meet, and focus rings visible on all four sides.
 
 ## 6. Visual tokens
 
