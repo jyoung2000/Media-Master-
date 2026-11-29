@@ -149,7 +149,71 @@ part1_second_pass() {
     bash -c "grep -q 'items?state=&outcome=' $PL && grep -q 'items?state=&outcome=' $P2"
 }
 
-part2() { not_built 2; }
+# Part 2 (activity model, sizes, events, migration 0012): one pytest call, then one line per
+# required test id read from its junit file (plan §11; prompt "Check lines").
+PART2_TESTS="test_accuracy_sequence_per_kind test_registry_has_every_kind test_pause_stop_per_writer_kind
+test_pause_timing test_reload_and_restart test_queue_order_and_writer_exclusion test_stop_asks_preview_tokens
+test_path_claims_refuse_writers test_compress_swap_is_one_locked_section test_pause_during_check_not_offered
+test_pause_during_check_verdict_unchanged test_restart_pauses_compress_in_every_mode test_encoder_killed_before_recover
+test_earlier_endpoints_keep_their_answers test_unfinished_jobs_are_kept test_paused_job_releases_locks test_start_up_order
+test_seq_epoch_and_resync test_reconnect_repairs_picture test_scripted_series_equals_fresh_walk
+test_behind_the_back_wrong_until_scan test_reads_list_no_directory test_only_sizes_writes_size_total
+test_idle_threads_and_memory_return test_no_timer_while_idle test_0012_upgrade_and_downgrade"
+part2() {
+  local p=2 xml="$WORK/part2.junit.xml" log="$WORK/part2.pytest.log" out
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xml" \
+    tests/test_p10_activity.py tests/test_p10_events.py tests/test_p10_sizes.py \
+    tests/test_p10_migration.py tests/test_single_deleter.py >"$log" 2>&1
+  if [ ! -s "$xml" ]; then
+    fail "part $p: pytest wrote no junit file (log: $log)"; tail -n 5 "$log" | sed 's/^/        /'
+    return
+  fi
+  out="$(PART2_TESTS="$PART2_TESTS" uv run python - "$xml" "$p" <<'PYEOF'
+import os, sys, xml.etree.ElementTree as ET
+xml_path, part = sys.argv[1], sys.argv[2]
+required = os.environ["PART2_TESTS"].split()
+cases = {}
+for tc in ET.parse(xml_path).iter("testcase"):
+    base = tc.get("name", "").split("[")[0]
+    cls = tc.get("classname", "")
+    kind, msg = "pass", ""
+    for child in tc:
+        if child.tag in ("failure", "error"):
+            kind, msg = "fail", (child.get("message") or child.text or "")
+        elif child.tag == "skipped" and kind != "fail":
+            kind, msg = "skip", child.get("message") or ""
+    cases.setdefault((cls, base), []).append((kind, msg))
+def status_of(keys):
+    rows = [r for k, rs in cases.items() for r in rs if k[1] in keys]
+    if not rows:
+        return "missing", ""
+    if any(k == "fail" for k, _ in rows):
+        return "fail", next(m for k, m in rows if k == "fail")
+    if all(k == "skip" for k, _ in rows):
+        return "skip", next(m for k, m in rows if k == "skip")
+    return "pass", ""
+for name in required:
+    st, msg = status_of({name})
+    if st == "pass":
+        print(f"PASS  part {part}: {name}")
+    elif st == "skip":
+        print(f"SKIP  part {part}: {name}: {msg or 'skipped by the test'}")
+    elif st == "missing":
+        print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
+    else:
+        print(f"FAIL  part {part}: {name}: " + " ".join(msg.split())[:300])
+single = [(k, rs) for k, rs in cases.items() if k[0].startswith("tests.test_single_deleter")]
+if single and all(k == "pass" for _c, rs in single for k, _m in rs):
+    print(f"PASS  part {part}: tests/test_single_deleter.py ({sum(len(rs) for _c, rs in single)} tests)")
+else:
+    print(f"FAIL  part {part}: tests/test_single_deleter.py: " + ("not run" if not single else "a test failed"))
+PYEOF
+)"
+  printf '%s\n' "$out"
+  PASSES=$((PASSES + $(printf '%s\n' "$out" | grep -c '^PASS')))
+  FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
+  SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
+}
 part3() { not_built 3; }
 part4() { not_built 4; }
 part5() { not_built 5; }

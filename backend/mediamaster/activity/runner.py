@@ -195,7 +195,7 @@ class JobRunner:
         percent = None
         if job.status == "done":
             percent = 100
-        elif job.total_known:
+        elif job.total_known and job.status != "counting":
             if total_bytes > 0:
                 frac = (done_bytes + (job.pos_bytes or 0)) / total_bytes
             else:
@@ -356,10 +356,10 @@ class JobRunner:
         # Every job starts "counting"; it becomes "running" when its total is known (plan §3.3).
         self._persist(ctl.job_id, status="counting", started_at=_now(), queue_pos=None,
                       can_pause=spec.pausable, can_stop=spec.stoppable)
+        self._publish(ctl.job_id)  # "counting" is published before the thread can change it
         ctl.thread = threading.Thread(target=self._run, args=(ctl,), name=f"job-{ctl.job_id}", daemon=True)
         ctl.thread.start()
         self._notify()
-        self._publish(ctl.job_id)
 
     def _known(self, job_id: int) -> bool:  # the job's total is known (its items were listed)
         with new_session() as db:
@@ -419,6 +419,9 @@ class JobRunner:
                 pending_left = len(left)
                 if pending_left and status != "done":
                     db.execute(update(JobItem).where(JobItem.id.in_(left)).values(state="stopped"))
+                # an item that was running when the job ended did not finish: it is not done
+                db.execute(update(JobItem).where(JobItem.job_id == ctl.job_id, JobItem.state == "running")
+                           .values(state="failed" if status == "failed" else "stopped"))
                 if status == "done" and pending_left:
                     status = "stopped"
                 db.commit()
@@ -433,18 +436,16 @@ class JobRunner:
                           current_path=None, phase=None, pos_bytes=0, can_pause=False, can_stop=False,
                           queue_pos=None)
             ctl.result = result
+            self._publish(ctl.job_id)  # the final state is published before anyone waiting is woken
             ctl.done_ev.set()
             self._dispatch()
             self._positions()
             self._notify()
-        self._publish(ctl.job_id)
 
     # --- checkpoints, progress, items -----------------------------------------------------
 
     def checkpoint(self, ctl: Ctl, item: dict[str, Any] | None = None, bytes_done: int | None = None) -> None:
         """Safe point. Raises Stopped when Stop was asked; while paused, blocks until Resume."""
-        if item is not None:
-            self._mark_running(ctl, item)
         if ctl.stop_req:
             raise Stopped()
         if ctl.pause_req:
@@ -477,6 +478,8 @@ class JobRunner:
             self._publish(ctl.job_id)
             if ctl.stop_req:
                 raise Stopped()
+        if item is not None:
+            self._mark_running(ctl, item)  # the item starts now: after any pause, and not before a Stop
         if bytes_done is not None:
             self.progress(ctl, pos_bytes=int(bytes_done))
 
@@ -568,6 +571,7 @@ class JobRunner:
                 self._persist(job_id, status="running")
             elif row["status"] == "paused" and ctl is not None and ctl.paused:
                 ctl.resume.set()
+                self._persist(job_id, status="running", reason=None)  # the thread re-takes its locks
             elif row["status"] == "paused" and ctl is None:
                 # paused by a restart: it has no thread; queue it again for its locks
                 body = self.resumers.get(row["kind"])

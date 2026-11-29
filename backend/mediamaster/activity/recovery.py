@@ -37,6 +37,13 @@ def _cmdline(pid: int) -> str | None:
 
 
 def _alive(pid: int) -> bool:
+    """True while the process runs. A zombie (ended, not yet reaped) counts as ended."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            state = fh.read().rsplit(b")", 1)[1].split()[0]
+        return state not in (b"Z", b"X")
+    except (OSError, IndexError):
+        pass
     try:
         os.kill(pid, 0)
     except OSError:
