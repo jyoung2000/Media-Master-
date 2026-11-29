@@ -70,8 +70,9 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
       <div>
         <h2 id="h-compress">Compress</h2>
         <p className="mm-muted">
-          How the <Link to="/compress">Compress screen</Link> makes videos and images smaller. Nothing is compressed until you choose files there.
+          How the Compress screen makes videos and images smaller. Nothing is compressed until you choose files there.
         </p>
+        <Link to="/compress" className="history-link">Open the Compress screen</Link>
       </div>
 
       <div className="mm-key">
@@ -109,10 +110,12 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
           <input type="radio" name="cmp-window" checked={win.always} onChange={() => set({ compress_window: { ...win, always: true } })} />
           Any time
         </label>
-        <div className="mm-check">
-          <input type="radio" name="cmp-window" id="cmp-window-between" checked={!win.always}
-            onChange={() => set({ compress_window: { ...win, always: false } })} />
-          <label htmlFor="cmp-window-between">Between</label>
+        <div className="mm-inline">
+          <label className="mm-check">
+            <input type="radio" name="cmp-window" checked={!win.always}
+              onChange={() => set({ compress_window: { ...win, always: false } })} />
+            Between
+          </label>
           <input type="time" className="mm-time" aria-label="Start time" value={win.start} disabled={win.always}
             onChange={(e) => e.target.value && set({ compress_window: { ...win, start: e.target.value } })} />
           <span>and</span>
@@ -135,10 +138,12 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
 
       <fieldset className="mm-fieldset mm-radio">
         <legend>Originals</legend>
-        <div className="mm-check">
-          <input type="radio" name="cmp-keep" id="cmp-keep-days" checked={mode === "days"}
-            onChange={() => { setAskDelete(false); set({ compress_keep_originals_days: lastDays }); }} />
-          <label htmlFor="cmp-keep-days">Keep for</label>
+        <div className="mm-inline">
+          <label className="mm-check">
+            <input type="radio" name="cmp-keep" checked={mode === "days"}
+              onChange={() => { setAskDelete(false); set({ compress_keep_originals_days: lastDays }); }} />
+            Keep for
+          </label>
           <input type="number" className="mm-num" aria-label="Days to keep originals" min={1} max={365} disabled={mode !== "days"}
             value={mode === "days" ? keep : lastDays}
             onChange={(e) => { const d = clamp(e.target.value, 1, 365, 7); setLastDays(d); set({ compress_keep_originals_days: d }); }} />
