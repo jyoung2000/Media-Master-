@@ -44,7 +44,7 @@ def test_capabilities_real_probe_cpu_mode(client, admin, monkeypatch):
     assert h["available"] is True and h["encoder"] == "libx265" and h["cpu_mode"] is True
     assert h["hardware"] is False and h["rung"] in (5, 6) and h["label"] == "Processor (libx265)"
     assert "CPU mode" in caps["words"]
-    assert caps["vmaf"] is False
+    assert caps["vmaf"] is cu.has_libvmaf()  # false on both machines (no libvmaf)
     assert caps["av1"]["available"] == ("libsvtav1" in cu.encoders())
     assert caps["images"] == {"png": True, "jpeg": True}
     assert [x["rung"] for x in caps["ladder"]][:5] == [1, 2, 3, 4, 5]

@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Phase 9 check (docs/plans/phase9-plan.md §8, COMPRESS_PROMPT.md §8): Compress video
+# (audio and subtitles untouched) and Optimize images (lossless). Every job is verified
+# (layout, chapters, duration, packet count, stream hashes, saving) before the swap; the
+# original waits in quarantine and History restores it byte for byte; preview mode changes
+# nothing; a killed ffmpeg, a restart and a crash mid-swap lose nothing; the single deleter
+# holds; compress changes never push a sort out of the revert window; retention and Purge
+# now; migration 0010; the 4.4-safe command forms; the live flow over HTTP; the footprint.
+#
+# Self-contained, rerunnable on Linux, offline (HTTP(S)_PROXY points at a closed local port).
+# Generated fixtures only (ffmpeg lavfi, Pillow) in a mktemp folder. One PASS / FAIL / SKIP
+# line per item and a final SUMMARY line with the seconds per part. Items that cannot run here
+# (AV1 without an AV1 encoder, VMAF without libvmaf, WebM without libvpx, the browser
+# checklist without a browser) print SKIP with the reason, never PASS.
+# CHECK9_PART=1 runs the pytest part, CHECK9_PART=2 the live part; unset runs both.
+# Needs: uv, Node 22 + npm, ffmpeg + ffprobe (libx265, streamhash).
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/mediamaster-check9.XXXXXX")"
+PY="$ROOT/.venv/bin/python"
+PART="${CHECK9_PART:-all}"
+PASSES=0; FAILS=0; SKIPS=0; T0=$SECONDS; T1=0; T2=0
+SERVER_PID=""
+pass() { printf 'PASS  %s\n' "$1"; PASSES=$((PASSES + 1)); }
+fail() { printf 'FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
+skip() { printf 'SKIP  %s\n' "$1"; SKIPS=$((SKIPS + 1)); }
+check() { if [ "$2" = "0" ]; then pass "$1"; else fail "$1"; fi; }
+cleanup() {
+  [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
+  rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+summary() {
+  printf 'SUMMARY: %d passed, %d failed, %d skipped in %d s (part 1: %d s, part 2: %d s)\n' \
+    "$PASSES" "$FAILS" "$SKIPS" "$((SECONDS - T0))" "$T1" "$T2"
+  [ "$FAILS" -eq 0 ]; exit $?
+}
+OFFLINE_ENV=(env -u MEDIAMASTER_LIVE -u TMDB_API_KEY -u MEDIAMASTER_TMDB_API_KEY
+  HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+  http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost)
+offline_pytest() { local limit="$1"; shift; timeout -s INT -k 10 "$limit" "${OFFLINE_ENV[@]}" "$PY" -m pytest -p no:cacheprovider "$@"; }
+# t LOG NAME_REGEX: 0 when every matching test passed (and at least one ran).
+t() {
+  local p f
+  p=$(grep -cE "^PASSED .*::($2)" "$1"); f=$(grep -cE "^(FAILED|ERROR) .*::($2)" "$1")
+  [ "$p" -gt 0 ] && [ "$f" -eq 0 ]
+}
+# ts LOG NAME_REGEX TEXT REASON_REGEX: PASS / FAIL when the test ran; SKIP with pytest's own
+# reason when it skipped (pytest's skip lines name file:line, not the test, so match the reason).
+ts() {
+  if grep -qE "^(PASSED|FAILED|ERROR) .*::($2)" "$1"; then t "$1" "$2"; check "$3" $?; return; fi
+  local why
+  why="$(grep -E '^SKIPPED' "$1" | grep -iE "$4" | head -n 1 | sed -E 's/^SKIPPED \[[0-9]+\] [^ ]+ //')"
+  if [ -n "$why" ]; then skip "$3 ($why)"; else fail "$3 (did not run)"; fi
+}
+
+# ---- environment ------------------------------------------------------------------------
+timeout -k 5 90 uv sync --frozen >"$WORK/uv.log" 2>&1
+rc=$?; check "python env (uv sync --frozen)" $rc
+if [ $rc -ne 0 ]; then tail -n 20 "$WORK/uv.log"; summary; fi
+if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+  fail "ffmpeg and ffprobe on PATH (Compress needs them)"; summary
+fi
+
+# ================================ part 1: the tests ===========================================
+if [ "$PART" = "all" ] || [ "$PART" = "1" ]; then
+P1=$SECONDS
+offline_pytest 240 tests/test_compress_video.py tests/test_compress_images.py tests/test_compress_safety.py \
+  tests/test_compress_history.py tests/test_compress_api.py tests/test_migration_0010.py \
+  tests/test_single_deleter.py -rA -p no:warnings >"$WORK/p9.log" 2>&1
+rc=$?
+if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "Phase 9 tests (TIMED OUT)"; fi
+L="$WORK/p9.log"
+t "$L" "test_mp4_and_mkv_job_every_check_holds|test_two_subtitles_without_default"
+check "1. MP4 and MKV: after a job the layout, chapter count, duration, packet count and stream hashes match, the HEVC file is at its path and at least 10 % smaller, the original is in quarantine (same sha256), one History change; two subtitle tracks with no default stay without one (4.4 infer / 6.1 auto-default defeated)" $?
+t "$L" "test_restore_per_file_and_whole_run"
+check "2. Restore through History (one file and the whole run) returns the byte-identical original (sha256) and removes the new file; restored files are not offered again" $?
+t "$L" "test_skips_with_reasons"
+check "3. skipped with reasons: already HEVC, smpte2084 (HDR), interlaced, hard link, symlink, changed in the last 15 minutes, .mkv name already taken, unsupported extension" $?
+t "$L" "test_not_worth_it_discards_and_is_not_retried|test_min_saving_99_is_refused"
+check "4. min saving (90 %, the highest allowed; 99 is refused by Settings): .part discarded, original untouched (sha256, mtime), not_worth_it, not retried on rescan, ready again once the file changes" $?
+t "$L" "test_kill_ffmpeg_mid_job|test_restart_requeues_and_removes_only_the_recorded_part|test_crash_between_the_two_renames|test_crash_after_both_renames"
+check "5. ffmpeg killed mid-job: .part removed, original untouched, queue alive; restart: job queued, its recorded .part removed, a foreign .part and an unrecorded .mm-compress.part left alone; a crash between the two renames puts the original back, after both finishes the job" $?
+t "$L" "test_capabilities_real_probe_cpu_mode|test_ladder_first_rung_wins|test_ladder_nothing_works|test_ladder_8bit_only|test_encoder_not_compiled_in|test_svt_without_crf|test_no_ffmpeg|test_no_encoder_409"
+check "6. probe: no GPU here, so libx265 wins, cpu_mode true, the words say CPU mode; ladder order, 8-bit rung, no-encoder words and not-compiled-in encoders with a fake runner" $?
+t "$L" "test_preview_mode_changes_nothing"
+check "7. preview mode on: disk tree (names, sizes, mtimes, sha256) and journal / change / job rows unchanged by Scan and Test; Compress and Purge answer previews; 409 without or with a stale token; the token queues exactly the previewed file" $?
+t "$L" "test_legacy_containers_become_mkv_mov_stays_and_restore"
+check "8. AVI, WMV and FLV become .mkv, MOV stays .mov, all verified; Restore brings back each original with its extension" $?
+ts "$L" "test_webm_vp8_becomes_mkv_vp9_is_skipped" "8b. VP8 WebM becomes .mkv (WebVTT copied), VP9 WebM is skipped" "webm|libvpx"
+t "$L" "test_png_and_jpeg_smaller|test_animated_16bit_colour_and_heic|test_16bit_grey_png|test_image_min_saving|test_images_switched_off|test_images_run_on_their_pool"
+check "9. images: PNG (text chunk) and JPEG (EXIF orientation 6) smaller with identical pixels and metadata, restore byte-identical; animated PNG, 16-bit colour PNG and .heic skipped with reasons; 16-bit grey checked in its own mode; image pool runs while the video queue is paused" $?
+ts "$L" "test_av1_opt_in" "10. AV1 opt-in encode (libsvtav1 / av1_qsv), verified" "AV1"
+if "$PY" -c "import sys; sys.path.insert(0, 'tests'); import compress_util as c; sys.exit(0 if c.has_libvmaf() else 1)" 2>/dev/null; then
+  skip "11. VMAF column (libvmaf is present but there is no VMAF test yet)"
+else
+  t "$L" "test_capabilities_real_probe_cpu_mode|test_test_endpoint_reports_and_writes_nothing"
+  if [ $? -eq 0 ]; then skip "11. VMAF column (no libvmaf in this ffmpeg: capabilities say vmaf false and Test reports vmaf null, both asserted)"
+  else fail "11. VMAF: capabilities vmaf false and Test vmaf null"; fi
+fi
+t "$L" "test_no_file_removal_outside_the_executor|test_executor_has_exactly_one_removal_call|test_discard_compress_part_refusals|test_remove_compressed_output_refusals"
+check "12. single deleter: no removal outside the executor, one os.unlink; discard_compress_part and remove_compressed_output refuse a wrong name, a link, an unrecorded path, a changed file, a missing or changed quarantine copy, a path outside the roots" $?
+t "$L" "test_compress_runs_never_push_a_sort_out|test_revertible_until_the_originals|test_overlap_sort_then_compress|test_compress_change_is_blocked"
+check "13. revert window: 12 compress runs leave an older sort revertible (history_keep 2); a compress change is restorable until its originals are purged, then 409 'The originals were cleared…'; overlap both ways, 'Revert both' restores the original then reverts the sort" $?
+t "$L" "test_retention_keep_7|test_retention_keep_0|test_retention_keep_minus_1|test_phase8_cleanup_never_takes|test_purge_now_preview_apply|test_restore_refused_when_the_new_file"
+check "14. retention: keep 7 nightly (6-day kept, 8-day purged as a cleanup change), keep 0 right after the swap, keep -1 never, no automatic purge in preview mode; Phase 8 cleanup never takes compress originals; Purge now previews, applies, keeps a changed copy; Restore refused when the new file changed" $?
+t "$L" "test_free_space_guard|test_part_name_taken|test_final_name_taken_before|test_final_name_appears_between|test_source_changed_during|test_paths_outside_the_roots"
+check "15. free-space guard pauses the queue (disk_full words), Resume runs it; never overwrite: .part name taken, final name taken, a file racing in between the renames is rolled back; a changing source is skipped; nothing outside the roots" $?
+t "$L" "test_upgrade_creates_tables_and_column"
+check "16. migration 0010: compress_jobs, compress_candidates and journal_op.unit up; down drops them; other rows survive" $?
+t "$L" "test_video_args_per_encoder|test_svtav1_crf_or_cqp|test_encode_argv_matroska|test_encode_argv_mp4_mov_and_legacy|test_encode_argv_never_maps|test_container_rules|test_progress_parser"
+check "17. command builders: exact argv per container; Matroska always -default_mode passthrough; explicit dispositions; hvc1 only for HEVC in MP4 / MOV; +genpts for legacy; svtav1 -crf or -rc cqp -qp from the encoder help; never -map 0, never a bitrate target" $?
+t "$L" "test_verification_failure_discards_the_part|test_test_endpoint_reports_and_writes_nothing|test_one_change_per_run"
+check "verification failures (an audio track dropped, fewer frames) fail the job in plain words and discard the .part; Test reports fps and saving and writes nothing; one History change per run, a new one after a pause" $?
+t "$L" "test_status_and_candidates_shapes|test_jobs_shape_filters_and_totals|test_auth_required_and_no_folders|test_scan_already_running|test_settings_defaults_validation|test_pause_resume_and_cancel_by_id|test_cancel_stops_the_file_in_progress|test_sse_compress_job_event|test_run_window_waits_then_runs|test_no_heavy_imports_at_idle"
+check "API (plan §5): shapes, pagination, filters, 422 / 409 words, auth; settings; pause / resume / cancel; SSE compress events; run window; image libraries not imported at idle" $?
+n_p="$(grep -cE '^PASSED ' "$L")"; n_f="$(grep -cE '^(FAILED|ERROR) ' "$L")"; n_s="$(grep -cE '^SKIPPED ' "$L")"
+[ "$n_f" -eq 0 ] && [ "$n_p" -ge 60 ]
+check "Phase 9 test files: $n_p passed, $n_f failed, $n_s skipped" $?
+[ "$n_f" -gt 0 ] && grep -E '^(FAILED|ERROR) ' "$L" | head -n 10
+T1=$((SECONDS - P1))
+fi
+
+# ================================ part 2: live server ===========================================
+if [ "$PART" = "all" ] || [ "$PART" = "2" ]; then
+P2=$SECONDS
+PORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+BASE="http://127.0.0.1:$PORT"
+DATA="$WORK/data"; mkdir -p "$DATA"
+"${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
+  MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
+  MEDIAMASTER_COMPRESS_PROBE_AT_START=true MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
+  timeout -k 5 170 "$ROOT/.venv/bin/mediamaster" >"$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+up=1
+for _ in $(seq 1 80); do
+  if curl -fsS -o /dev/null "$BASE/api/v1/health" 2>/dev/null; then up=0; break; fi
+  sleep 0.25
+done
+check "18. live server starts (temp config, generated fixture library, encoder probe in the background)" $up
+if [ $up -eq 0 ]; then
+  app_pid="$(pgrep -P "$SERVER_PID" 2>/dev/null | head -n 1)"
+  timeout -k 5 150 "${OFFLINE_ENV[@]}" "$PY" tools/check_phase9_live.py "$BASE" "$DATA" "${app_pid:-$SERVER_PID}" \
+    >"$WORK/live.log" 2>&1
+  live_rc=$?
+  while IFS= read -r l; do
+    case "$l" in PASS*) pass "18. ${l#PASS  }" ;; FAIL*) fail "18. ${l#FAIL  }" ;; esac
+  done <"$WORK/live.log"
+  if [ $live_rc -ne 0 ] && ! grep -q '^FAIL' "$WORK/live.log"; then fail "18. live flow (error)"; tail -n 15 "$WORK/live.log"; fi
+  rss="$(sed -n 's/^RSS //p' "$WORK/live.log" | tail -n 1)"
+  [ -n "$rss" ] && [ "$rss" != "?" ] && [ "$rss" -le 150 ]
+  check "19. footprint: server RAM after the live flow ${rss:-?} MB (SPEC §3.1 idle ≤ 150 MB; image libraries were not mapped while idle, line above)" $?
+else
+  tail -n 20 "$WORK/server.log"
+fi
+kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
+
+(cd frontend && timeout -k 5 120 npm ci --no-audit --no-fund >"$WORK/npm.log" 2>&1 \
+  && timeout -k 5 120 npm run build >>"$WORK/npm.log" 2>&1)
+rc=$?; check "20. frontend: npm ci and build" $rc
+[ $rc -ne 0 ] && tail -n 20 "$WORK/npm.log"
+if [ $rc -eq 0 ]; then
+  js_kb="$("$PY" - "$ROOT/frontend/dist" <<'PY'
+import gzip, pathlib, re, sys
+dist = pathlib.Path(sys.argv[1])
+html = (dist / "index.html").read_text()
+srcs = set(re.findall(r'<script[^>]+type="module"[^>]+src="([^"]+\.js)"', html))
+srcs |= set(re.findall(r'<link[^>]+rel="modulepreload"[^>]+href="([^"]+\.js)"', html))
+print(round(sum(len(gzip.compress((dist / s.lstrip("/")).read_bytes(), 9)) for s in srcs) / 1024, 1))
+PY
+)"
+  "$PY" -c "import sys; sys.exit(0 if float('${js_kb:-9999}') <= 300 else 1)"
+  check "20. first-load JS ${js_kb} KB gzipped (≤ 300 KB)" $?
+fi
+
+grep -q 'Spec version 0.7' SPEC.md && grep -qE '^\| 9 \|' SPEC.md && grep -q '^## 18. Compress' SPEC.md \
+  && grep -q 'pyoxipng' docs/dependencies.md && grep -q 'mozjpeg-lossless-optimization' docs/dependencies.md \
+  && grep -qi 'pillow' docs/dependencies.md && grep -q '/dev/dri' Dockerfile && grep -q '/dev/dri' unraid/mediamaster.xml \
+  && grep -q 'GET /compress/capabilities' SPEC.md
+check "21. docs: SPEC 0.7 with §15 row 9 and §18 Compress; docs/dependencies.md names pyoxipng, mozjpeg-lossless-optimization and Pillow; Dockerfile and the Unraid template mention /dev/dri" $?
+
+# ---- 22. browser: Compress UI checklist (plan §7.9) ------------------------------------------------
+# STEP 3 (Fable 5.2) owns this block: it runs tools/ui_compress.cjs against a prepared server.
+if [ ! -f tools/ui_compress.cjs ]; then
+  skip "22. Compress UI checklist (tools/ui_compress.cjs not written yet)"
+else
+  have_pw=1
+  if ! command -v node >/dev/null; then have_pw=0; why="Node not installed"
+  elif ! (cd "$WORK" && timeout 20 node -e "require('playwright')" >/dev/null 2>&1); then have_pw=0; why="Playwright not installed"
+  elif ! (cd "$WORK" && timeout 30 node -e "require('playwright').chromium.launch().then(b=>b.close())" >/dev/null 2>&1); then have_pw=0; why="Chromium for Playwright cannot start"
+  fi
+  if [ $have_pw -eq 0 ]; then
+    skip "22. Compress UI checklist ($why; it runs where a browser is available)"
+  else
+    skip "22. Compress UI checklist (step 3 wires tools/ui_compress.cjs into this block)"
+  fi
+fi
+T2=$((SECONDS - P2))
+fi
+summary

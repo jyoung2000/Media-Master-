@@ -111,7 +111,7 @@ offline_pytest 110 tests --ignore=tests/test_anime.py --ignore=tests/test_anime_
   --ignore=tests/test_provider_anilist.py --ignore=tests/test_provider_anidb.py \
   --ignore=tests/test_provider_jikan.py --ignore=tests/test_provider_tvdb.py \
   --ignore=tests/test_audit_5b.py --ignore=tests/test_watch_on.py \
-  --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py --ignore=tests/test_phase6.py --ignore=tests/test_phase6_review.py --ignore=tests/test_phase7.py --ignore=tests/test_phase7_review.py --ignore=tests/test_history.py --ignore=tests/test_preview_mode.py --ignore=tests/test_migration_0009.py --ignore=tests/test_phase8_review.py --ignore=tests/test_speech_real.py \
+  --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py --ignore=tests/test_phase6.py --ignore=tests/test_phase6_review.py --ignore=tests/test_phase7.py --ignore=tests/test_phase7_review.py --ignore=tests/test_history.py --ignore=tests/test_preview_mode.py --ignore=tests/test_migration_0009.py --ignore=tests/test_phase8_review.py --ignore=tests/test_compress_video.py --ignore=tests/test_compress_images.py --ignore=tests/test_compress_safety.py --ignore=tests/test_compress_history.py --ignore=tests/test_compress_api.py --ignore=tests/test_migration_0010.py --ignore=tests/test_speech_real.py \
   --deselect tests/test_organize_e2e.py::test_messy_library_tidy_in_place -rs >"$WORK/rest.log" 2>&1
 rc=$?
 check "rest of the pytest suite, offline ($(count "$WORK/rest.log" $rc))" $rc

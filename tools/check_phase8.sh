@@ -114,9 +114,10 @@ grep -q '"history"' frontend/src/App.tsx 2>/dev/null || grep -q 'path="history"'
 check "frontend routes: /history, /activity redirects to /history" $?
 
 # ---- 4. docs --------------------------------------------------------------------------------
-grep -q 'Spec version 0.6' SPEC.md && grep -q '^## 17. History' SPEC.md && grep -q 'GET /history' SPEC.md \
-  && grep -q '^# mediaMaster UI spec v2' UI_SPEC.md && grep -q '^## 8. History' UI_SPEC.md
-check "docs: SPEC.md 0.6 with the History section and API, UI_SPEC.md v2 with the History screen" $?
+# 0.6 / v2 or later (Phase 9 moved SPEC to 0.7 and its UI step moves UI_SPEC to v3).
+grep -qE 'Spec version 0\.([6-9]|[1-9][0-9])' SPEC.md && grep -q '^## 17. History' SPEC.md && grep -q 'GET /history' SPEC.md \
+  && grep -qE '^# mediaMaster UI spec v([2-9]|[1-9][0-9])' UI_SPEC.md && grep -q '^## 8. History' UI_SPEC.md
+check "docs: SPEC.md 0.6 or later with the History section and API, UI_SPEC.md v2 or later with the History screen" $?
 
 fi  # CHECK8_UI_ONLY
 # ---- 5. live server: the same flows over HTTP ------------------------------------------------------

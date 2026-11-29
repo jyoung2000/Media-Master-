@@ -91,6 +91,13 @@ def encoders() -> set[str]:
     return out
 
 
+def has_libvmaf() -> bool:
+    if not FFMPEG:
+        return False
+    cp = subprocess.run([FFMPEG, "-hide_banner", "-filters"], capture_output=True, text=True, check=False)
+    return any(len(p) >= 2 and p[1] == "libvmaf" for p in (line.split() for line in cp.stdout.splitlines()))
+
+
 def _ff(args: list[str], cwd: Path) -> None:
     cp = subprocess.run([FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-y", *args],
                         cwd=cwd, capture_output=True, text=True, check=False)
