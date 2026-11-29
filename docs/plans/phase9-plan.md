@@ -22,9 +22,11 @@ New package `backend/mediamaster/compress/`:
 | --- | --- |
 | `__init__.py` | Constants (`PART_SUFFIX = ".mm-compress.part"`, extension tables, presets), settings accessors. Imports nothing heavy. |
 | `probe.py` | ffmpeg feature detection and the encoder ladder (§6.1). Result cached in the process and saved in setting `compress_capabilities`. |
-| `commands.py` | Pure functions that build argv lists (encode, test sample, ffprobe, streamhash, VMAF) and parse `-progress`. No I/O, so they are unit-tested as text. |
+| `commands.py` | Pure functions that build argv lists (encode, test sample, ffprobe, first frame, streamhash) and parse `-progress`. No I/O, so they are unit-tested as text. |
 | `scan.py` | Walks the library roots, ffprobes videos, reads image headers, writes `compress_candidates` with a verdict and reason (§6.5). |
 | `verify.py` | Video verification (§6.6) and image verification (§6.8). Returns `None` or the reason in plain words. |
+| `picture.py` | (Quality pass, Jalon's request of 2026-11-29T17:35Z.) The picture's format from ffprobe: chroma, bit depth, alpha, colour tags, full range, rotation, frame-rate fields; `format_skip` (what the encoder can't keep, §6.5). Pure functions. |
+| `quality.py` | (Quality pass.) The comparison run that decodes both files once (frame timestamps, per-frame SSIM / PSNR, VMAF with libvmaf) and the gate's thresholds and words (§6.6). |
 | `images.py` | PNG / JPEG optimization. Imports `oxipng`, `mozjpeg_lossless_optimization` and `PIL` inside its functions only. |
 | `swap.py` | The journaled swap (§2.3), the queue's plan step (`plan_jobs` → `Step`s, used for preview and run), DB follow-up after a swap and after a restore, purge of compress originals. |
 | `service.py` | `CompressService`: one video worker thread, an image pool of 2 threads, the test queue, pause / resume / cancel, run window, free-space guard, startup recovery, SSE publishing. |
@@ -34,7 +36,7 @@ Edited: `duplicates/executor.py` (three guarded removals, §2.1), `history.py` (
 window, purge scope, recovery, §3), `organize/apply.py` (revert engine learns `swap_in`, §3.4),
 `maintenance.py` (nightly purge of compress originals), `settings_store.py`, `api/routes.py`
 (settings), `api/history_routes.py` (unit grouping, restore kind), `models.py`, `config.py`,
-`app.py`, migration `0010_compress.py`.
+`app.py`, migration `0010_compress.py` (and `0011_compress_quality.py`, quality pass).
 
 ### 1.2 Reuse of Phase 8 (no second store)
 
@@ -392,6 +394,7 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
 | batch | String(32), index, nullable | the change's batch |
 | change_id | Integer, nullable | "history ref" |
 | op_id | Integer, nullable | the `quarantine` journal row (for per-file restore) |
+| quality | Text, nullable | migration `0011_compress_quality.py` (Jalon's request of 2026-11-29T17:35Z): the measured picture check as JSON (§5.7 `quality`); null until the comparison ran, and for images |
 
 `compress_candidates` (one row per file the scan saw):
 
@@ -540,8 +543,11 @@ Query: `kind` (`video` | `image`, required), `state` (`ready` | `queued` | `done
 - `est_saving_*`: rough guess for the current preset (§6.5); null for images and non-ready rows.
 - `test`: null or `{"status": "queued"|"running"|"done"|"failed", "preset": "transparent",
   "codec": "hevc", "fps": 41.2, "est_out_bytes": 4400000000, "est_saving_pct": 46,
-  "eta_seconds": 5400, "vmaf": null, "samples": 3, "sample_seconds": 20, "error": null,
-  "tested_at": "…"}`. `vmaf` is a number only when capabilities say `vmaf: true`.
+  "eta_seconds": 5400, "vmaf": null, "quality": {…}, "samples": 3, "sample_seconds": 20,
+  "error": null, "tested_at": "…"}`. `vmaf` is a number only when capabilities say `vmaf: true`.
+  `quality` (added for Jalon's request of 2026-11-29T17:35Z) has 5.7's `quality` shape,
+  measured over all samples together: what the job's check would see, before compressing
+  (null until the Test is done).
 - `job`: null or the latest job for this file in 5.7's shape.
 - `totals` covers the whole filtered set, not the page.
 
@@ -615,9 +621,25 @@ page of the newest-first list and reverses it; it can move to `order=oldest`.)
   "created_at": "…", "started_at": "…", "finished_at": null,
   "error": null,
   "change_id": null, "op_id": null,
-  "original": null
+  "original": null,
+  "quality": null
 }]}
 ```
+
+`quality` (Jalon's request of 2026-11-29T17:35Z; the only API addition, also on SSE job
+events and `status.queues.*.current`): null until the job's comparison ran (images, jobs that
+failed or were skipped before it, frames that no longer line up), else
+
+```json
+{"ssim": 0.9316, "ssim_min": 0.9172, "psnr": 37.99, "psnr_min": 36.73,
+ "vmaf": null, "vmaf_min": null, "frames": 48, "passed": true,
+ "needed": {"ssim": 0.91, "ssim_min": 0.89, "psnr": 35.0, "psnr_min": 33.0}}
+```
+
+`ssim` / `psnr` are the averages over every frame (PSNR of the mean error), `*_min` the worst
+single frame, rounded down (a failing score never reads as its threshold); `vmaf*` only with
+libvmaf (reported, not used to decide); `passed` is the gate's verdict; `needed` are the
+thresholds (§6.6). A job that failed the gate keeps its scores and says why in `error`.
 
 `original` (for `done` jobs): `"quarantined"` (restore possible; `op_id` is what
 `POST /history/ops/{op_id}/revert` takes), `"purged"` or `"restored"`. Fix pass: a `failed` job
@@ -747,7 +769,9 @@ History changes still publish the Phase 8 `history` event.
 - "A scan is already running."
 - "None of these files can be compressed."
 - "There are no originals in quarantine."
-- Job reasons: §6.5 (skip) and §6.6 (verify).
+- Job reasons: §6.5 (skip, new: `chroma`, `alpha`, `pix_fmt`, `deep`, `eight_bit`, `captions`)
+  and §6.6 (verify, new: frames, timing, frame rate, picture format and "The picture would
+  change visibly (…); the original was left as it was.").
 
 ---
 
@@ -760,11 +784,22 @@ WebVTT), MOV (H.264 + PCM + timecode): all convert with the commands below; audi
 subtitle stream hashes equal; frame counts equal (48 / 48); each encode about 0.75 s on 2 CPUs.
 Nothing here was run on ffmpeg 4.4; the 4.4 notes are from knowledge of that release.
 
+**Jalon's request of 2026-11-29T17:35Z ("Ensure compression doesnt lose fps or video
+quality") supersedes COMPRESS_PROMPT where they differ** (its 1 % frame tolerance and its
+"Smaller" preset that accepted small losses). Re-encoding can't be bit-exact and smaller at
+once, so it reads: every frame is kept with its timing, the picture keeps its format and does
+not visibly change, and a result that can't be shown to meet that is discarded with the
+original untouched, whatever the encoder (the guarantee comes from §6.6's verification, not
+from trusting encoder settings: Quick Sync and NVIDIA can't run here).
+
 ### 6.1 Probe
 
 1. `ffmpeg -version` (first line) and `ffmpeg -hide_banner -encoders`, `-filters`: which
    encoders are compiled in; `libvmaf` filter present → `vmaf: true`. An encoder that is not
-   compiled in is not probed (reason "Not in this ffmpeg build.").
+   compiled in is not probed (reason "Not in this ffmpeg build."). `ffmpeg -h long` lists
+   `-fps_mode` (5.1 and later) → encodes use `-fps_mode passthrough`, else `-vsync
+   passthrough` (4.4; also accepted, as deprecated, by 6.1 and 7); saved as `_timing`, and a
+   result saved before this was probed uses `-vsync`.
 2. For each remaining rung, in order, a real encode, 30 s timeout:
    `ffmpeg -hide_banner -nostdin -v error -f lavfi -i testsrc2=s=1280x720:r=24:d=1 <video args> -f null -`.
    First exit 0 wins. Failed rungs get "Not available on this machine." (the stderr tail goes
@@ -785,22 +820,31 @@ Rungs 5 and 6 are "CPU mode: slow". Measured here: rungs 1 to 4 fail in 0.05 to 
 passes in 1.4 s. AV1 ladder (only reported as available, used only when `compress_codec` is
 `av1`): `av1_qsv -preset slow -global_quality Q -pix_fmt p010le`, then libsvtav1 (§6.4).
 
-### 6.2 Presets (starting values, not tuned)
+### 6.2 Presets (every one meets the same check)
 
-| Preset | hevc_qsv | hevc_nvenc | libx265 | libsvtav1 / av1_qsv |
-| --- | --- | --- | --- | --- |
-| transparent (default) | 20 | 22 | 19 | 24 |
-| balanced | 23 | 24 | 21 | 27 |
-| smaller | 26 | 27 | 24 | 31 |
+| Preset | hevc_qsv | hevc_nvenc | libx265 | libsvtav1 / av1_qsv | Says |
+| --- | --- | --- | --- | --- | --- |
+| transparent (default) | 20 | 22 | 19 | 24 | Best quality, largest files |
+| balanced | 23 | 24 | 21 | 27 | Smaller files, same quality check |
+| smaller | 26 | 27 | 24 | 31 | Smallest files; the check refuses more grainy videos |
 
-Quality-based rate control only; never a bitrate target.
+Quality-based rate control only; never a bitrate target. No preset is described or tuned as
+accepting a visible change (Jalon's request of 2026-11-29T17:35Z): a preset only says how hard
+the encoder tries to save space, and every result, whatever the preset or encoder, must pass
+§6.6's measured check or it is discarded with the original untouched. Measured on the noisy
+fixtures (libx265, the gate's average PSNR): transparent 36.7 – 38.9 dB, balanced 35.6 – 38.0
+dB, smaller 33.9 – 36.5 dB (so "smaller" is refused on the noisiest clip, 160x120: "The picture
+would change visibly (average PSNR 33.8 dB, needed 35 dB); …"). The backend has no
+preset descriptions; the UI's words are §7.2.
 
 ### 6.3 Encode command
 
 ```
-ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -i SRC
+ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -noautorotate -i SRC
   -map 0:V:0 -map 0:a? -map 0:s? [-map 0:t?] -map_metadata 0 -map_chapters 0
-  <video args> [-tag:v hvc1]
+  [-vf scale=in_range=pc:out_range=pc,format=PIX] [-color_primaries P] [-color_trc T]
+  [-colorspace M] [-color_range R]
+  <video args> (-vsync | -fps_mode) passthrough -enc_time_base:v -1 [-tag:v hvc1]
   -c:a copy -c:s copy [-c:t copy]
   -disposition:a:0 F … -disposition:s:0 F …
   [-default_mode passthrough] [-movflags +faststart]
@@ -815,6 +859,31 @@ ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -i SRC
 | `.avi`, `.wmv`, `.flv`, `.webm` (VP8) | `.mkv` | MKV form plus `-fflags +genpts` before `-i` |
 
 - `0:V:0` skips cover art. Never `-map 0`.
+- **Frames and timing** (Jalon's request of 2026-11-29T17:35Z): `-vsync passthrough` (or
+  `-fps_mode passthrough`, §6.1) passes every frame with its own timestamp; without it MP4's
+  default constant rate duplicated or dropped frames of variable-rate video (measured: a 48-frame
+  24 → 30 fps clip came out with 45 frames in MP4 and 44 in MKV). `-enc_time_base:v -1` keeps
+  the input stream's time base in the encoder: 4.4 otherwise sets 1/frame rate and rounds every
+  timestamp of variable-rate video to it, even with passthrough. Both options exist in 4.4 and
+  6.1; with `-v error` 6.1's deprecation warning for `-vsync` is never printed, and stderr is
+  never parsed anyway.
+- `-noautorotate`: by default ffmpeg turns a phone video's pixels and drops its rotation tag
+  (measured: 320x240 with rotation 90 came out 240x320 without it); with it the stored picture
+  and the display matrix are kept (MP4 and, in 6.1, MKV).
+- **Colour**: the source's primaries, transfer, matrix and range (the first decoded frame's
+  values, else the stream's: a VP8 stream says nothing at stream level while its decoder
+  reports BT.601, which is what ffmpeg hands the encoder) are passed explicitly when both
+  ffmpeg versions accept the value (`picture.COLOUR_VALUES`). **Full range** (`yuvj*` or
+  `color_range=pc`): the conversion to the encoder's pixel format keeps PC levels
+  (`scale=in_range=pc:out_range=pc,format=PIX`, `-color_range pc`); by default it squeezed
+  them to TV levels (measured 30.7 dB against 42.8 dB on a fixture).
+- **Frame rate for rate control** (libx265 only): `-x265-params log-level=error:fps=<the
+  source's avg_frame_rate>` (else its `r_frame_rate`; only a plain `num/den`). ffmpeg hands the
+  encoder `r_frame_rate`, which for variable-rate video is the rate every timestamp fits (120
+  for a 24 + 30 fps clip); libx265 then gave each frame too few bits (SSIM 0.911 / PSNR 35.7 dB
+  instead of 0.930 / 37.6 dB). It changes no timestamp and no frame-rate field of the output.
+  `-r` can't be used (6.1 refuses it beside passthrough); Quick Sync, NVIDIA and SVT-AV1 get
+  ffmpeg's value (not verified whether it matters for them; the gate decides).
 - `-y` is safe here only because the app created `PART` itself with `O_EXCL` (§1.7).
 - **Dispositions are set explicitly** for every mapped audio and subtitle stream from the
   source's ffprobe dispositions (`default`, `forced`, `hearing_impaired`, `visual_impaired`,
@@ -835,7 +904,8 @@ ffmpeg -hide_banner -nostdin -v error -y [-fflags +genpts] -i SRC
 | First-of-type auto default | ffmpeg ≥ 5 sets it when no stream is default | Explicit `-disposition` per stream (works in both). |
 | libsvtav1 quality | `-preset 6 -crf Q -pix_fmt yuv420p10le` | `-crf` came in 5.1. Read `ffmpeg -h encoder=libsvtav1`: when it lists `-crf` use it, else `-preset 6 -rc cqp -qp Q -pix_fmt yuv420p10le`. The PC has no libsvtav1, so AV1 is "not offered" there either way. |
 | hevc_nvenc `-preset p7 -tune hq` | yes | needs 4.4 or newer; an older build fails the probe and falls to the next rung, which is the design. |
-| `-fps_mode` | exists | not used (4.4 only has `-vsync`); the default is kept. |
+| `-fps_mode` | exists (`-vsync` deprecated, still accepted) | `-fps_mode passthrough` when `ffmpeg -h long` lists it, else `-vsync passthrough` (§6.1). |
+| `-enc_time_base:v -1`, `-noautorotate`, `-read_intervals %+#1` (ffprobe), `ssim` / `psnr` / `metadata` (mode print, `file=/dev/fd/N`) / `settb=AVTB` / `split` / `nullsink` filters, `scale` `in_range` / `out_range` = `pc` / `tv`, x265's `fps=num/den` param, `hevc_metadata` (tests only) | yes | same in 4.4 (names checked against the 4.4 sources from knowledge, not run) |
 | `0:V:0`, `-map 0:t?`, `-map_chapters`, `-progress pipe:1`, `-f streamhash -hash md5` (4.2+), `ffprobe -count_packets -select_streams V:0`, `-fflags +genpts`, `-tag:v hvc1`, `-movflags +faststart`, `-x265-params` | yes | same in 4.4 |
 | DOVI side data in ffprobe | `side_data_list[].side_data_type == "DOVI configuration record"` | present since 4.3 for MP4; unsure for Matroska in 4.4. Also treat `codec_tag_string` in `dvh1`, `dvhe`, `dva1`, `dvav` as Dolby Vision. |
 | Error text | differs | never matched |
@@ -866,6 +936,12 @@ Verdict, first match wins:
 | `hdr` | skipped | `color_transfer` in `smpte2084`, `arib-std-b67`, or Dolby Vision (§6.4) | "HDR or Dolby Vision video is left alone in this version." |
 | `interlaced` | skipped | `field_order` not in (`progressive`, `unknown`, missing) | "Interlaced video is left alone." |
 | `extra_video` | skipped | more than one video stream: cover art (MP4 attached picture, Matroska image attachment, which ffprobe lists as video) or a second video track; the encode maps `0:V:0` only and would drop them (fix pass) | "This file has cover art or a second video track, which compressing would drop, so it is left alone." |
+| `alpha` | skipped | a transparent layer (`yuva*`, RGBA formats, WebM `alpha_mode=1`) | "This video has a transparent layer (alpha), which the compressed file can't keep, so it is left alone." |
+| `chroma` | skipped | chroma other than 4:2:0 (or grey): the output is 4:2:0 | "This video keeps more colour detail (4:2:2) than the compressed file would (4:2:0), so it is left alone." (4:4:4 / RGB: "keeps full colour detail (4:4:4)") |
+| `pix_fmt` | skipped | pixel format unknown (e.g. `pal8`) | "This video's picture format (pal8) can't be kept exactly, so it is left alone." |
+| `deep` | skipped | more than 10 bits | "This video has 12-bit colour; the compressed file can hold at most 10 bits, so it is left alone." |
+| `eight_bit` | skipped | 10-bit source and the encoder for the chosen codec is 8-bit (known from the saved probe; before a probe the job checks) | "This video has 10-bit colour, but this ffmpeg can only make 8-bit HEVC, which would lose colour precision, so it is left alone." |
+| `captions` | skipped | `closed_captions` set on the video stream (EIA-608/708 in the picture stream; the HEVC output would drop them) | "This video carries closed captions inside the picture, which compressing would drop, so it is left alone." |
 | `name_taken` | skipped | container changes and `<stem>.mkv` exists | "A file named X.mkv is already there." |
 | `not_worth_it` | skipped | `last_status = not_worth_it` and size + mtime unchanged | "Tried before: the result was not at least N% smaller." |
 | `failed_before` | skipped | `last_status = failed`, unchanged | "Failed before: <last_error>. It is tried again when the file changes." |
@@ -873,7 +949,10 @@ Verdict, first match wins:
 | `done` | (state done) | `last_status = done`, unchanged | none |
 | none | ready | otherwise | none |
 
-A changed file (size or mtime) clears `last_*` and `test` and is judged again.
+A changed file (size or mtime) clears `last_*` and `test` and is judged again. Facts saved
+before the picture-format rules (no `chroma` key) are probed again. A job re-checks the
+`alpha` … `captions` rules with the encoder it really uses (from the first decoded frame's
+pixel format) before it encodes.
 
 Rough estimate (labelled "rough guess" in the UI; Test replaces it): output ≈ non-video bytes
 + video bytes × factor, factor by source codec and preset: h264 0.55 / 0.45 / 0.35; mpeg4,
@@ -881,9 +960,16 @@ msmpeg4*, wmv*, vc1, mpeg2video, vp8, flv1 0.40 / 0.32 / 0.25; anything else 0.6
 
 ### 6.6 Verification (video), all must pass
 
+Jalon's request of 2026-11-29T17:35Z replaced the old checks "duration within max(2 s, 1 %)"
+and "video packet count within 1 %" with exact ones and added the measured picture check.
+Code: `compress/verify.py` (order and words), `compress/picture.py` (format facts),
+`compress/quality.py` (the comparison run and the gate).
+
 Commands: ffprobe JSON of source and `.part` (`-show_format -show_streams -show_chapters`);
-`ffprobe -v error -count_packets -select_streams V:0 -show_entries stream=nb_read_packets -of csv=p=0 F`;
-`ffmpeg -v error -nostdin -i F -map 0:a? -map 0:s? -c copy -f streamhash -hash md5 -`.
+the source's first decoded frame (`ffprobe -select_streams V:0 -read_intervals %+#1
+-show_entries frame=pix_fmt,color_range,color_space,color_primaries,color_transfer`); one
+comparison run (below); `ffmpeg -v error -nostdin -i F -map 0:a? -map 0:s? -c copy -f
+streamhash -hash md5 -`.
 
 1. ffmpeg exited 0 and the first video stream of the output is the codec asked for.
 2. Same layout: the ordered list of audio, subtitle and attachment streams, each as (type,
@@ -891,37 +977,131 @@ Commands: ffprobe JSON of source and `.part` (`-show_format -show_streams -show_
    language, "" and `und` are equal. Data streams (MP4 chapter and timecode tracks) are ignored.
    Same number of video streams, cover art included (fix pass: "The cover art or a second video
    track would be lost …"); the scan already skips such files, and a job re-checks the source
-   before encoding.
-3. Same chapter count. Duration within max(2 s, 1 %). Video packet count within 1 %.
-4. Stream hashes equal (when `compress_verify_hashes` is on). Skipped when the source has no
+   before encoding. Same chapter count.
+3. **Picture format** (rule 2): width and height ("The picture size would change (160x120
+   instead of 320x240)."), sample aspect ratio (unknown = 1:1), field order (unknown =
+   progressive), chroma 4:2:0 (or grey source), bit depth not lower ("The colour depth would
+   drop (8-bit instead of 10-bit)."), colour primaries / transfer / matrix / range equal or
+   absent in both, the source's values being the first frame's, else the stream's, and an
+   untagged range counting as TV (as players assume; PC for `yuvj*`) ("The colour information
+   would change (primaries: none instead of bt709)."), display rotation ("The picture's rotation
+   would change (0° instead of 90°)."), closed captions not lost.
+4. **Frame rate field** (rule 1): `r_frame_rate` equal within 0.1 % ("The frame rate would
+   change (25 fps instead of 24 fps).").
+5. Output at least `compress_min_saving` % smaller → else `not_worth_it` (before the slow steps).
+6. **The comparison run** (rules 1 and 3), one ffmpeg process that decodes each file once:
+
+   ```
+   ffmpeg -hide_banner -nostdin -v error [-fflags +genpts] -noautorotate -i SRC -noautorotate -i PART
+     -filter_complex "[0:V:0]scale=in_range=R:out_range=R,format=F,split=3[s0][s1][s2];
+       [1:V:0]scale=in_range=R:out_range=R,format=F,split=2[o0][o1];
+       [s0]settb=AVTB,metadata=mode=add:key=mm:value=1,metadata=mode=print:file=/dev/fd/A,nullsink;
+       [o0]settb=AVTB,metadata=mode=add:key=mm:value=1,metadata=mode=print:file=/dev/fd/B,nullsink;
+       [s1]settb=AVTB,setpts=N[ra];[s2]settb=AVTB,setpts=N[rb];[o1]settb=AVTB,setpts=N[da];
+       [da][ra]ssim[x];[x][rb]psnr[y];[y]metadata=mode=print:file=-[out]"
+     -map "[out]" -f null -
+   ```
+
+   F is the output's pixel format (the source is converted up to it, as the encoder's input
+   was), R the source's range (`pc` / `tv`, passed explicitly so a level change is measured,
+   not hidden). Each file's frame timestamps (µs) arrive on their own pipe (A, B: `pass_fds`);
+   the per-frame `lavfi.ssim.All` and `lavfi.psnr.psnr_avg` on stdout; only sums, minimums and
+   two int64 arrays are kept. `setpts=N` pairs frame n with frame n whatever the containers'
+   time bases (matching by time paired a frame with its neighbour after MKV's 1 ms rounding).
+   With libvmaf a third branch adds `libvmaf=log_fmt=json:log_path=<config>/compress-test/
+   job-N-vmaf.json` (only for plain paths; the log is removed through the executor; a run that
+   fails with VMAF is tried once more without it). The process is registered as the video
+   process, so Cancel and a stop end it; its time limit is 600 s + 4 × the duration.
+   Then, in order:
+   - the same number of decoded frames ("The new file has a different number of frames (119
+     instead of 120)."): decoded, not container packets, so an AVI's N-VOP placeholder (a packet
+     that decodes to nothing) is no false result;
+   - the video track's length (last − first timestamp) within one frame interval (+1 ms);
+   - every frame's time, both lists sorted and taken from their first frame, within half the
+     shortest frame interval of the source (at least 1.5 ms: containers round to 1 ms) ("The
+     frame timing would change (frame 25 at 1.042 s instead of 1.000 s)."): variable-rate video
+     keeps its timestamps;
+   - `avg_frame_rate` within rounding: max(0.2 %, 1 / (frames − 1)), because it divides by a
+     length that includes the last frame's duration, which the encoder assigns (measured: the
+     24 → 30 fps clip said 26.544 before and 26.422 after with identical timestamps);
+   - the gate: average SSIM ≥ **0.91**, worst-frame SSIM ≥ **0.89**, average PSNR ≥ **35 dB**
+     (PSNR of the mean error), worst-frame PSNR ≥ **33 dB**. Words: "The picture would change
+     visibly (average SSIM 0.865, needed 0.91); the original was left as it was." (first
+     failing score, in the order average SSIM, worst SSIM, average PSNR, worst PSNR; shown
+     rounded down). The scores go on the job (`quality`, §5.7) whenever the frames line up.
+7. Stream hashes equal (when `compress_verify_hashes` is on). Skipped when the source has no
    audio and no subtitle stream (fix pass: `-map 0:a? -map 0:s?` then matches nothing and
    ffmpeg hashed the video instead, so every such file failed); check 2 has proven the output
    has none either.
-5. Output at least `compress_min_saving` % smaller → else `not_worth_it`.
 
-Failure words name the check: "The audio or subtitle tracks came out different (track 2:
-language).", "The copied audio or subtitles are not bit-identical.", "The new file is only N%
-smaller (less than M%).", "ffmpeg stopped with an error." The `.part` is discarded, the
-original is untouched, `last_status` blocks a retry until the file changes.
+Failure words name the check (above, and "The audio or subtitle tracks came out different
+(track 2: language).", "The copied audio or subtitles are not bit-identical.", "The new file is
+only N% smaller (less than M%).", "ffmpeg stopped with an error.", "The new file could not be
+compared with the original, so it was not kept."). The `.part` is discarded through the
+existing path, the original is untouched, `last_status` blocks a retry until the file changes.
+
+**How the thresholds were chosen (measured in the cloud, ffmpeg 6.1, libx265 3.5 `-preset
+fast`, the comparison above).** Fixtures: the Phase 9 ones (mandelbrot + temporal noise
+`alls=12`, 320x240, 2 s: MP4, MKV, AVI mpeg4, WMV wmv2, FLV, MOV, WebM VP8), an 8 s 640x480
+one, a 160x120 5 s one, a 10-bit FFV1 one, a full-range one, a 24 → 30 fps one, plus two clean
+ones (mandelbrot without noise, testsrc2) for the degraded side. SSIM is ffmpeg's `All`
+(4:1:1 weighted Y/U/V), PSNR its `psnr_avg`. The table's average PSNR is the prototype's mean
+of the per-frame dB values; the gate uses the PSNR of the mean error, 0.1 – 0.3 dB lower (the
+lowest Transparent result is 36.74 dB that way, the highest degraded one 31.80 dB).
+
+| Encode | avg SSIM | worst SSIM | avg PSNR | worst PSNR |
+| --- | --- | --- | --- | --- |
+| Transparent (CRF 19), noisy 320x240 h264 (MP4/MKV/MOV) | 0.9316 | 0.9173 | 37.99 | 36.74 |
+| Transparent, noisy 640x480 8 s | 0.9258 | 0.9090 | 38.07 | 36.98 |
+| Transparent, noisy 160x120 120 frames | 0.9501 | 0.9309 | 37.04 | 34.95 |
+| Transparent, AVI / WMV / FLV / VP8 | 0.942 – 0.951 | 0.922 – 0.942 | 38.35 – 39.08 | 37.08 – 37.89 |
+| Transparent, 10-bit FFV1 / full range | 0.9275 / 0.9276 | 0.9127 / 0.9121 | 37.71 / 37.30 | 36.43 / 35.89 |
+| Transparent, clean mandelbrot / testsrc2 | 0.9920 / 0.9967 | 0.9889 / 0.9954 | 42.26 / 46.63 | 39.67 / 45.14 |
+| 8-bit rung (CRF 19, yuv420p), noisy | 0.9305 | 0.9172 | 37.93 | 36.79 |
+| Balanced (CRF 21), noisy | 0.920 – 0.944 | 0.909 – 0.928 | 35.80 – 38.05 | 33.55 – 36.51 |
+| Smaller (CRF 24), noisy | 0.903 – 0.938 | 0.894 – 0.922 | 34.10 – 36.56 | 32.33 – 34.94 |
+| CRF 30, noisy / clean | 0.893 – 0.921 / 0.969 – 0.979 | | 32.64 – 33.22 / 33.76 – 36.83 | 30.87 – 31.35 / 31.17 – 35.23 |
+| CRF 35, noisy / clean | 0.874 – 0.903 / 0.952 – 0.962 | | 30.81 – 31.33 / 31.80 – 33.41 | 29.02 – 29.44 / 29.47 – 32.13 |
+| CRF 45 | 0.795 – 0.893 | 0.760 – 0.878 | 27.29 – 28.15 | 25.77 – 26.85 |
+| half size and back (`scale=iw/2:ih/2,scale=iw*2:ih*2`) | 0.877 – 0.950 | | 28.72 – 30.95 | 28.51 – 30.07 |
+| blur (`gblur=sigma=1`) | 0.883 – 0.956 | | 30.33 – 31.87 | 30.12 – 30.70 |
+| blur (`boxblur=1:1`) | 0.857 – 0.899 | | 27.74 – 30.46 | 26.82 – 29.72 |
+
+As the gate computes them, every Transparent encode is at least SSIM 0.9258 average / 0.9090
+worst and PSNR 36.74 / 34.95 dB (job scores: MP4 / MKV / MOV / mkv2 0.9315 / 0.9172 / 37.80 /
+36.73; AVI / WMV / FLV 0.950 / 0.935 / 38.8 / 37.4; VP8 0.9423 / 0.9221 / 38.15 / 37.08; the
+24 → 30 fps clip 0.9296 / 0.9166 / 37.58 / 36.41; full range 0.9276 / 0.9120 / 37.07 / 35.88;
+640x480 0.9258 / 0.9090 / 37.91 / 36.97; 160x120 0.9500 / 0.9309 / 36.74 / 34.95); every
+clearly degraded one (CRF 35 and above, half size and back, a blur) at most PSNR 31.80 dB
+average and 30.70 dB worst (job scores of the test's broken encodes: boxblur 0.8655 / 28.51 dB,
+half size and back 0.8744 / 28.83 dB, CRF 45 0.7585 / 25.54 dB). PSNR separates them (≥ 4.9 dB
+gap); SSIM on this heavy noise does not (a blurred noisy clip keeps 0.911, a clean CRF 30 one
+0.979), so the SSIM thresholds sit under the noisy Transparent results with 0.016 / 0.019 to
+spare and catch gross structural damage, and PSNR does the separating: 35 / 33 dB leave 1.74 /
+1.95 dB under the lowest Transparent result and 3.2 / 2.3 dB over the highest degraded one.
+Known limit (session-notes Open questions): fixed thresholds that pass heavy synthetic noise
+also pass a clean picture at about CRF 30 (36.62 dB on testsrc2); real films will tell whether
+stricter values are wanted. Found while measuring: libx265 is handed `r_frame_rate` as the frame
+rate, 120 for the 24 → 30 fps clip, and gave it SSIM 0.911 / 35.7 dB; told the real average
+(`-x265-params fps=<avg_frame_rate>`, §6.3) it scores like the constant-rate clips. The comparison of a 2 s 320x240 clip takes about
+0.3 s here; on a film it decodes both files once more (not measured).
 
 ### 6.7 Test (samples)
 
 Sample length L = min(20, duration / 3); positions 10 %, 50 %, 85 % (one sample from 0 when
-duration < 6 s). Each sample is encoded to a pipe, so nothing is written:
+duration < 6 s). Each sample is encoded into the config folder, never next to the media:
 
-`ffmpeg -hide_banner -nostdin -v error -ss T -t L -i SRC -map 0:V:0 <video args> -an -sn -dn -progress pipe:2 -f matroska pipe:1`
+`ffmpeg -hide_banner -nostdin -v error -y -ss T -t L -noautorotate -i SRC -map 0:V:0 [colour, range as §6.3] <video args> (-vsync | -fps_mode) passthrough -enc_time_base:v -1 -an -sn -dn -progress pipe:2 -f matroska <config>/compress-test/test-<id>-<n>.mkv`
 
-The app counts stdout bytes and discards them. fps = frames / wall time. Output video bitrate
-= bytes × 8 / L; source video bitrate from the stream's `bit_rate`, else (size × 8 / duration)
-minus audio bitrates. `est_out_bytes` = size − (source − output video bitrate) × duration / 8.
-`eta_seconds` = total frames / fps.
-
-VMAF, only when the probe found `libvmaf`: the sample is written to
-`<config>/compress-test/<id>-<n>.mkv`, compared with
-`ffmpeg -v info -nostdin -i SAMPLE -ss T -t L -i SRC -lavfi "[0:v][1:v]libvmaf" -f null -`
-(score parsed from "VMAF score:"), then removed through `executor.discard_app_file`. Without
-libvmaf the `vmaf` field is null and the UI hides the column. Unverified: no libvmaf on either
-machine.
+then compared with the same stretch of the original (the comparison run of §6.6 with `-ss T
+-t L` before the original's `-i`, so it decodes exactly the frames the sample was made from),
+then removed through `executor.discard_app_file`. fps = frames / encode wall time. Output
+video bitrate = sample bytes × 8 / L; source video bitrate from the stream's `bit_rate`, else
+(size × 8 / duration) minus audio bitrates. `est_out_bytes` = size − (source − output video
+bitrate) × duration / 8. `eta_seconds` = total frames / fps. `quality` (§5.4) adds up the
+samples' frames: the SSIM and PSNR the job's check would measure, with `passed` against the
+same thresholds, so the user sees the quality before compressing. `vmaf` (the average) and
+`quality.vmaf*` only with libvmaf; unverified: no libvmaf on either machine.
 
 ### 6.8 Images
 
@@ -974,8 +1154,9 @@ Header: brand, preview switch and pill, header links (as the other screens).
 - Toolbar row 1: "Scan" (shows "Scanning… N files seen" while it runs), filter chips Ready ·
   In queue · Done · Skipped · All, search box.
 - Toolbar row 2 (Videos): preset picker (Transparent, Balanced, Smaller, each with one line:
-  "Looks the same as the original", "Hard to tell apart", "Smaller, small losses in fine
-  detail"); codec picker only when `av1.available`; "N selected · X GB · about Y GB smaller
+  "Best quality, largest files", "Smaller files, same quality check", "Smallest files; grainy
+  videos are refused more often"; Jalon's request of 2026-11-29T17:35Z: no preset is described
+  as accepting losses, every result must pass the measured check, §6.6); codec picker only when `av1.available`; "N selected · X GB · about Y GB smaller
   (rough guess)"; **Test**; **Compress**. Images: no preset; **Optimize**.
 - Table, virtualized (`VirtualList`), server-paginated (pages of 100), rows 56 px. Columns:
   checkbox; Name (path below, middle-trimmed, full path in a tooltip); Video (codec ·
@@ -1133,6 +1314,15 @@ New test files: `tests/compress_util.py` (fixture builders, helpers),
 | 21 | Docs: SPEC 0.7 has §15 row 9; `docs/dependencies.md` has the three packages; Dockerfile / Unraid notes mention `/dev/dri` | — | 2 | runs |
 | 22 | Browser checklist `tools/ui_compress.cjs` (§7.9) | — | 2 | SKIP (no browser); runs in the cloud. Step 2 leaves the slot printing SKIP "tools/ui_compress.cjs not written yet" |
 
+Quality pass (Jalon's request of 2026-11-29T17:35Z): `tests/test_compress_quality.py` joins
+part 1's first pytest call (its fixtures in `tests/quality_util.py`; most of its tests share
+one module-scoped server and one run of 23 jobs), one line per rule: Q1 frames and timing, Q2
+picture format and the scan skips, Q3 the measured check (blur, half size and back, CRF 45
+fail; Transparent passes on every fixture; scores in `GET /compress/jobs`), Q4 every preset
+meets the same check and Test reports SSIM / PSNR, Q5 command forms and migration 0011. Item
+18's live flow prints both jobs' scores and the Test's. It joins the `--ignore` lists of the
+earlier checks like the other Phase 9 test files.
+
 Fix pass (after the independent review): `tests/test_phase9_review.py` runs in part 1 as its
 own pytest call, with one line per review defect (R1 to R7), the suspicions found real (S2 a
 same-size rewrite during the job, S3 preview mode switched on with files queued, S4 the
@@ -1148,7 +1338,8 @@ From the prompt:
 
 - Quick Sync rungs 1 to 3 and the NVIDIA rung have never run on real hardware. First check on
   Unraid: `GET /api/v1/compress/capabilities` reports `hevc_qsv`.
-- Quality preset numbers are starting values, not tuned.
+- Quality preset numbers are not tuned; every preset meets the measured check of §6.6
+  (thresholds measured on generated fixtures only, never on real films).
 - `.heic` is recognize-and-skip only; no HEIC file was tested.
 - Legacy-container and image results come from generated fixtures, not real library files.
 
@@ -1157,7 +1348,11 @@ Added by this design:
 - ffmpeg 4.4 behavior (`-default_mode passthrough`, explicit dispositions, WebVTT copy into
   MKV, DOVI detection) is reasoned, not run, until the PC check.
 - The libsvtav1 4.4 form (`-rc cqp -qp`) and `av1_qsv` never ran (no such build here).
-- VMAF path (no libvmaf on either machine).
+- VMAF path (no libvmaf on either machine): measured and reported when present, not used to
+  decide; no VMAF threshold could be measured.
+- The picture check with Quick Sync / NVIDIA output (whether their Transparent results pass on
+  real footage), on 4.4 (`-enc_time_base:v -1`, `scale` range names, `metadata` print to
+  `/dev/fd/N`, the `-noautorotate` side-data copy into MKV), and its run time on a film.
 - Dolby Vision and HLG detection: no such fixture; only the `smpte2084` tag was tested.
 - The Docker image with jellyfin-ffmpeg was written, not built: image size against the 400 MB
   budget and the Intel driver are unknown.
