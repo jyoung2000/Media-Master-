@@ -232,7 +232,7 @@ Requests that now answer at once with a job (202, `{job}`) once `async` is the d
 | `POST /libraries/{id}/scan`, `POST /watch-rules/{id}/scan`, the timer | scan | |
 | `POST /local/datasets/refresh` | dataset_refresh | |
 | `POST /backup/export`, `POST /backup/import`, `POST /backup/import/apply` | backup_export, backup_plan, backup_import | §6.9 |
-| `POST /items/*` (new, Part 3) | rename, rename_pattern, delete, restore, sort, scan, duplicates, compress, optimize | §8.5 |
+| `POST /items/*` (new; Part 3, except `POST /items/restore`, Part 4) | rename, rename_pattern, delete, restore, sort, scan, duplicates, compress, optimize | §8.5, §11.1 |
 
 `?wait=true`: the request waits for the job and returns the old response fields at the top level plus `job`. Tests that read results from responses (Phase 8, 9 and the scan test) call with `?wait=true` and keep their assertions. Any test that must change is listed in `session-notes.md` with its old and new call.
 
@@ -328,7 +328,7 @@ For a change being restored, and for each file in it, in this order. The first s
    - Rows of the `orig-<uid>` identity (the compress original) are never steps of the file's chain (§5.2).
    The result is the place the app last left the file, and its expected values.
 2. **Proof at that place.** The file must exist there, and its size must equal the expected size, and either its mtime equals the expected mtime or its fingerprint equals the expected fingerprint (computed now). Then the file is the one. If the size differs, or mtime differs and no fingerprint was recorded, the file is "changed since" (§5.8). For a file whose chain ends in `quarantine` (the source is in `.mediamaster-trash`), `quarantine_copy_problem` (Phase 8, `duplicates/executor.py:501-523`) is used unchanged: size, mtime and fingerprint must all match, and the user is never offered Confirm.
-3. **Found by identity among scanned rows.** Look up `media_file` by the uid. If the scan merged the row (§5.1), its current path is where the file is now; prove it as in 2. If no live row has this uid, the row whose uid is the file's (`gone_at` set) is the subject, and the candidates are live rows (`gone_at` null) created or rebound after the file's last journaled place, inside the roots, matching by dev and inode (the candidate choice) and then proven as in 2, or matching by size and fingerprint. Exactly one proven candidate is proof; more than one is "cannot be told apart" (§5.8). Dev and inode alone never prove anything (B3). Nothing is walked. If the folder has not been checked since the file went missing, the answer is "Scan <folder>, then try again" and "Scan" is offered (it is a job).
+3. **Found by identity among scanned rows.** Look up `media_file` by the uid. If the scan merged the row (§5.1), its current path is where the file is now; prove it as in 2. If no live row has this uid, the row whose uid is the file's (`gone_at` set) is the subject, and the candidates are live rows (`gone_at` null) created or merged (§5.1) after the file's last journaled place, inside the roots, matching by dev and inode (the candidate choice) and then proven as in 2, or matching by size and fingerprint. Exactly one proven candidate is proof; more than one is "cannot be told apart" (§5.8). Dev and inode alone never prove anything (B3). Nothing is walked. If the folder has not been checked since the file went missing, the answer is "Scan <folder>, then try again" and "Scan" is offered (it is a job).
 4. **Not found.** Otherwise the file is reported as cannot be found (§5.8).
 
 Legacy rows (no uid, written before this phase): the chain is followed by `media_file_id` and by path equality, as today, and proof is size and mtime (today's rule). The uid of the `media_file` row is used as the identity for these rows: it is the recorded link, not a guess. The fingerprint of a legacy row is computed lazily on a restore that needs it, only when the file is still where the row left it.
@@ -506,9 +506,9 @@ Planning costs database lookups and at most one fingerprint per file with none. 
 ### 8.1 Locks
 
 - **Table `lock`** (`0013`): `id`, `path` (Text, unique), `kind` (`file` | `folder`), `dev` and `inode` (files), `uid` (files, nullable), `created_at`. Indexed on `path` and on `(dev, inode)`.
-- **`is_locked(path)`** (`backend/mediamaster/filemgr/locks.py`) is the one function every planner uses. It is true when the path has a file lock, or any folder lock is a prefix of it (the path is inside a locked folder). The lookup is indexed, so it is cheap at 50,000 files. It returns the name of the folder that locks it, for the words "Locked by folder <name>".
+- **`is_locked(path)`** (`backend/mediamaster/filemgr/locks.py`) is the one function every planner uses. It is true when the path has a file lock, or any folder lock is a prefix of it (the path is inside a locked folder). The lookup is indexed, so it is cheap at 50,000 files. It returns a `LockInfo` (the stub of Part 2, §11.1), whose `by_folder` names the locking folder for the words "Locked by folder <name>".
 - **The stub (I11).** Part 2 creates `backend/mediamaster/filemgr/locks.py` with `is_locked(path) -> LockInfo | None`, returning `None`, and every later planner imports that one function. `LockInfo` has `kind` (`file` | `folder`) and `by_folder` (the folder's name when the lock is inherited, else null). Part 3 fills it in; the signature does not change.
-- **Following a file.** A file lock is keyed by path and carries the uid; the rebind of §5.1 moves the lock's path with the file.
+- **Following a file.** A file lock is keyed by path and carries the uid; the scan merge of §5.1 moves the lock's path with the file.
 - **Lock and Unlock change no file.** Not a History change; preview mode does not apply. `POST /items/lock {selection, locked: true|false}`.
 - **A lock stops**: sort, tidy, rename to the naming pattern, move, routing move, duplicate removal (a locked file can be the keeper, never the copy removed), compress and image optimizing, NFO and sidecar writing, quarantine cleanup, and any History revert, restore or Undo that would move it. Reading is fine.
 - **Checked twice:** at plan and at run. A lock added between preview and Apply refuses that file with "Locked since the preview".
@@ -660,6 +660,7 @@ Test files and their subjects. Each part writes its tests first. The tests named
 | `tests/test_p10_identity.py` | 3 | §5.1: the merge of a moved file (a file moved between two watched folders, a file moved outside the app and scanned), the same-inode-reuse test (no merge, no restore), uniqueness (more than one candidate: no merge) |
 | `tests/test_p10_follow.py` | 4 | §5 tests, all of the prompt's list, including the compress-then-rename-folder-then-purge test (B1) and the chain's `movedir` and `swap_in` steps |
 | `tests/test_p10_backup.py` | 4 | §6 tests, all of the prompt's list |
+| `tests/test_p10_migration.py` | 2, 3, 4 | each migration's upgrade and downgrade on a database with jobs, routing folders, history and locks: `0012` (Part 2), `0013` (Part 3), `0014` (Part 4) |
 | `tests/test_p10_ui_static.py` | 5 | no `window.location` to `/compress` tabs; sub-header and bar in the layout; no action button in bar, list header or pane (a static scan of the built components) |
 | `tools/ui_files.cjs` | 6 | the browser checklist (§11 of this plan, the prompt's §10) |
 
@@ -717,7 +718,7 @@ Every check runs under 180 s on 2 CPUs. Items that cannot run on a machine print
 | The prompt's §3 says Rename in the list header; §7.3 says menu only | Menu only (C5) | His 18:13Z words |
 | Read-only jobs after a restart: continue by themselves, or stop | Stop, with the restart reason; the user starts them again. Exception: speech detection (its setting) | A scan that reads a 50 TB share should not resume unseen; the user decides |
 | Pause of a compress encode on Windows | Waits for the current file, stated in words | Windows has no portable suspend; the product runs on Linux (Unraid). Recorded in §13 |
-| A file sits in an identity clash after a scan (two identical files, one gone) | No carry; "cannot be told apart" at restore | §5.1 rule 2 |
+| A file sits in an identity clash after a scan (two identical files, one gone) | No carry; "cannot be told apart" at restore | §5.1 (the merge needs a unique key) |
 | Ordinary folder views show videos only | Images appear in the compress views only | The prompt does not say images belong in folder views; changing that widens the list's data |
 | A rename, delete or restore of one file | Still a job (one item) | Uniform bar, uniform History, uniform Stop |
 | Stop asks | Asks whenever work is thrown away, else never | Prompt's rule |
