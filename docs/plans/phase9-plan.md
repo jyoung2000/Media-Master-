@@ -597,8 +597,11 @@ queue then does to these files, so it is the previewed action.
 ### 5.7 `GET /jobs`
 
 Query: `kind` (optional), `status` (comma list, optional; `active` = queued, running,
-verifying, swapping), `limit` (default 100, max 500), `offset`. Newest first; active jobs
-first when no status is given.
+verifying, swapping), `limit` (default 100, max 500), `offset`, `order` (`newest` | `oldest`,
+default `newest`; second review). Newest first by default; `order=oldest` lists the queue in
+the order it runs (`?status=queued&order=oldest&limit=5` is what runs next). Active jobs first
+when no status is given. Another `order` answers 422. (The Queue card still asks for the last
+page of the newest-first list and reverses it; it can move to `order=oldest`.)
 
 ```json
 {"total": 12, "items": [{

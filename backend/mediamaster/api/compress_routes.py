@@ -254,7 +254,9 @@ def queue_jobs(body: JobsBody, _: AuthDep, db: DbDep, preview: bool | None = Non
 @router.get("/jobs")
 def list_jobs(_: AuthDep, db: DbDep, kind: Kind | None = None, status_: str | None = Query(None, alias="status",
                                                                                            max_length=200),
-              limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)) -> dict:
+              limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+              order: Literal["newest", "oldest"] = "newest") -> dict:
+    """Newest first by default; `order=oldest` lists the queue in the order it runs."""
     conds = []
     if kind:
         conds.append(CompressJob.kind == kind)
@@ -265,10 +267,10 @@ def list_jobs(_: AuthDep, db: DbDep, kind: Kind | None = None, status_: str | No
             wanted |= set(ACTIVE) if s == "active" else {s}
         conds.append(CompressJob.status.in_(wanted))
     total = db.scalar(select(func.count()).select_from(CompressJob).where(*conds)) or 0
-    order = [CompressJob.id.desc()]
+    by = [CompressJob.id.desc() if order == "newest" else CompressJob.id.asc()]
     if not status_:
-        order.insert(0, case((CompressJob.status.in_(ACTIVE), 0), else_=1))
-    jobs = list(db.scalars(select(CompressJob).where(*conds).order_by(*order).limit(limit).offset(offset)))
+        by.insert(0, case((CompressJob.status.in_(ACTIVE), 0), else_=1))
+    jobs = list(db.scalars(select(CompressJob).where(*conds).order_by(*by).limit(limit).offset(offset)))
     return {"total": total, "items": jobs_json(db, jobs)}
 
 
