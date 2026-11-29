@@ -191,14 +191,25 @@ def reconcile_folder(db: Session, folder: str) -> dict[str, Any] | None:
     return reconcile(db, r.key, walk)
 
 
+_IN = ("quarantine", "aside")
+_OUT = ("restore", "rollback", "delete", "swap_out")
+
+
 def recount_quarantine(db: Session) -> None:
-    """Set the quarantine figure from the journal (the same rule as history.quarantine_summary)."""
+    """Set the quarantine figure from the journal, with the same rules as the hook: a quarantine or
+    aside row that was ever done is in quarantine (a restore later changes its status, not the
+    fact that it was done); a restore, rollback, delete or swap_out that is done takes one out."""
     from sqlalchemy import func
 
-    files, size = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
-        JournalOp.op == "quarantine", JournalOp.status == "done")).one()
+    files = bytes_ = 0
+    for op, statuses, sign in ((_IN, ("done", "undone", "purged", "kept"), 1),
+                               (_OUT, ("done",), -1)):
+        f, b = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
+            JournalOp.op.in_(op), JournalOp.status.in_(statuses))).one()
+        files += sign * (f or 0)
+        bytes_ += sign * int(b or 0)
     row = _row(db, QUARANTINE, "")
-    row.files, row.bytes = int(files or 0), int(size or 0)
+    row.files, row.bytes = int(files), int(bytes_)
     _changed(db, row)
 
 
@@ -252,12 +263,19 @@ def _apply_row(db: Session, rs: list[Root], j: JournalOp) -> None:
         size = size if size is not None else _stat_size(dst)
         remove(db, src, size or 0, rs)
         quarantine_add(db, size or 0)
-    elif op == "restore":
+    elif op == "aside":  # Phase 9: the compressed file set aside in quarantine (src is in a folder)
+        size = size if size is not None else _stat_size(dst)
+        remove(db, src, size or 0, rs)
+        quarantine_add(db, size or 0)
+    elif op in ("restore", "rollback"):  # out of quarantine, to the original's place (dst)
         quarantine_remove(db, size or 0)
         if dst:
             add(db, dst, size or 0, rs)
-    elif op == "delete":
+    elif op in ("delete", "swap_out"):  # removed from quarantine for good (src is in quarantine)
         quarantine_remove(db, size or 0)
+    elif op == "swap_in":  # Phase 9: the compressed .part renamed into place; the .part was not counted
+        size = size if size is not None else _stat_size(dst)
+        add(db, dst, size or 0, rs)
 
 
 def _stat_size(p: str) -> int | None:

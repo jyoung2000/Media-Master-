@@ -173,3 +173,100 @@ def test_only_sizes_writes_size_total():
         if "size_total" in text or "SizeTotal" in text:
             offenders.append(str(p.relative_to(root)))
     assert offenders == []
+
+
+def test_compress_rows_move_the_totals(config_dir, tmp_path):
+    """Phase 9's compress rows (quarantine, aside, swap_in, rollback, restore, swap_out) change the
+    totals exactly as the files move, each when its row becomes done, and the startup recount agrees
+    with the running totals."""
+    from mediamaster.db import dispose_db, init_db, new_session
+    from mediamaster.models import JournalOp, LibraryRoot, MediaFile
+    from mediamaster import sizes
+    from p10_fixtures import make_file
+
+    init_db(tmp_path / "c.db")
+    try:
+        lib = tmp_path / "lib" / "Movies"
+        trash = tmp_path / "data" / ".mediamaster-trash" / "2026-11-29"
+        with new_session() as db:
+            root = LibraryRoot(category="movie", path=str(lib), organize_in_place=True, deletions_allowed=False)
+            db.add(root)
+            db.commit()
+            key = f"lr:{root.id}"
+            orig = make_file(lib / "a.mkv", 4000, seed=1)
+            part = make_file(lib / "a.mkv.part", 1500, seed=2)
+            st = os.stat(orig)
+            db.add(MediaFile(path=str(orig), unit_path=str(orig), unit_kind="file", role="video", dev=st.st_dev,
+                             inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="applied",
+                             first_seen_at=sizes._now()))
+            db.commit()
+            sizes.reconcile_folder(db, str(lib))  # the scan: the original is tracked after it
+            db.commit()
+            assert _row(db, key)["bytes"] == 4000
+            # the original is set aside in quarantine (quarantine row done)
+            target = trash / "a.mkv"
+            trash.mkdir(parents=True)
+            q = JournalOp(batch="b", op="quarantine", src=str(orig), dst=str(target), size=4000, status="pending",
+                          created_at=sizes._now())
+            db.add(q)
+            db.commit()
+            os.rename(orig, target)
+            q.status = "done"
+            db.commit()
+            assert sizes.snapshot(db) and _row(db, key)["bytes"] == 0
+            assert _q(db)["bytes"] == 4000
+            # the compressed part is renamed into place (swap_in)
+            s = JournalOp(batch="b", op="swap_in", src=str(part), dst=str(orig), size=1500, status="pending",
+                          created_at=sizes._now())
+            db.add(s)
+            db.commit()
+            os.rename(part, orig)
+            s.status = "done"
+            db.commit()
+            assert _row(db, key)["bytes"] == 1500 and _row(db, key)["files"] == 1
+            # Restore original: the compressed file leaves the folder, the original comes back
+            aside = trash / "a.mkv.mm-aside"
+            a = JournalOp(batch="b", op="aside", src=str(orig), dst=str(aside), size=1500, status="pending",
+                          created_at=sizes._now())
+            db.add(a)
+            db.commit()
+            os.rename(orig, aside)
+            a.status = "done"
+            db.commit()
+            assert _row(db, key)["bytes"] == 0 and _q(db)["bytes"] == 4000 + 1500
+            r = JournalOp(batch="b", op="rollback", src=str(target), dst=str(orig), size=4000, status="pending",
+                          created_at=sizes._now())
+            db.add(r)
+            db.commit()
+            os.rename(target, orig)
+            r.status = "done"
+            q.status = "undone"
+            db.commit()
+            assert _row(db, key)["bytes"] == 4000 and _q(db)["bytes"] == 1500
+            sw = JournalOp(batch="b", op="swap_out", src=str(aside), dst="", size=1500, status="pending",
+                           created_at=sizes._now())
+            db.add(sw)
+            db.commit()
+            os.remove(aside)
+            sw.status = "done"
+            db.commit()
+            assert _q(db)["bytes"] == 0
+            # the startup recount reads the same figures from the journal
+            sizes.recount_quarantine(db)
+            db.commit()
+            assert _q(db)["bytes"] == 0 and _q(db)["files"] == 0
+    finally:
+        dispose_db()
+
+
+def _row(db, key):
+    from mediamaster import sizes
+
+    rows = {(r["scope"], r["key"]): r for r in sizes.snapshot(db)}
+    return rows[("folder", key)]
+
+
+def _q(db):
+    from mediamaster import sizes
+
+    return {(r["scope"], r["key"]): r for r in sizes.snapshot(db)}[("quarantine", "")]
