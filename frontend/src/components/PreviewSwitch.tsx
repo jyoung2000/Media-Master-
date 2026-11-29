@@ -41,11 +41,12 @@ export function PreviewSwitch() {
   );
 }
 
-/** Header links to the other screens (UI_SPEC v2 §1: Browse, History, Settings). */
-export function HeaderLinks({ here }: { here: "browse" | "history" | "settings" }) {
+/** Header links to the other screens (UI_SPEC v3 §1: Browse, Compress, History, Settings). */
+export function HeaderLinks({ here }: { here: "browse" | "compress" | "history" | "settings" }) {
   return (
     <nav className="header-links" aria-label="Screens">
       {here !== "browse" && <Link to="/" className="btn">Files</Link>}
+      <Link to="/compress" className="btn" aria-current={here === "compress" ? "page" : undefined}>Compress</Link>
       <Link to="/history" className="btn" aria-current={here === "history" ? "page" : undefined}>History</Link>
       <Link to="/settings" className="btn" aria-current={here === "settings" ? "page" : undefined}>Settings</Link>
     </nav>

@@ -63,7 +63,18 @@ export interface PublicSettings {
   nfo_write?: boolean;
   /** Phase 8: how many recent changes History can revert (1 – 50). */
   history_keep?: number;
+  /** Phase 9: Compress (plan §4.3). */
+  compress_codec?: "hevc" | "av1";
+  compress_preset?: CompressPreset;
+  compress_min_saving?: number;
+  compress_window?: { always: boolean; start: string; end: string };
+  compress_verify_hashes?: boolean;
+  compress_keep_originals_days?: number;
+  compress_images?: boolean;
+  compress_image_min_saving?: number;
 }
+
+export type CompressPreset = "transparent" | "balanced" | "smaller";
 
 /** Phase 8: one operation an action would run (the preview dialog). */
 export interface PreviewOp {
@@ -98,7 +109,7 @@ export interface RevertResult {
   refused: Refusal[];
 }
 
-export type ChangeKind = "sort" | "sort_auto" | "duplicates" | "undo" | "revert" | "restore" | "cleanup";
+export type ChangeKind = "sort" | "sort_auto" | "duplicates" | "undo" | "revert" | "restore" | "cleanup" | "compress";
 
 export interface Change {
   id: number;
@@ -150,6 +161,8 @@ export interface QuarantineSummary {
   keep: number;
   days: number;
   on: boolean;
+  /** Phase 9: originals of compressed files, counted apart. */
+  compress?: { files: number; bytes: number };
 }
 
 /** Phase 7: GET /speech (spoken-language detection, SPEC §7). */
@@ -214,6 +227,11 @@ export const keys = {
   history: ["history"] as const,
   change: (id: number) => ["history", "change", id] as const,
   quarantine: ["quarantine"] as const,
+  compress: ["compress"] as const,
+  compressCaps: ["compress", "capabilities"] as const,
+  compressStatus: ["compress", "status"] as const,
+  compressList: ["compress", "candidates"] as const,
+  compressQueue: ["compress", "queue"] as const,
 };
 
 // --- Phase 6: routing rules (SPEC §6.3), media servers and webhook (SPEC §4.7) ---
@@ -554,4 +572,124 @@ export interface AuditRow {
   mode: "deleted" | "trashed";
   kind: "video" | "sidecar" | "link";
   freed: number;
+}
+
+// --- Phase 9: Compress (docs/plans/phase9-plan.md §5) ---
+
+export type CompressKind = "video" | "image";
+
+export interface Capabilities {
+  state: "ready" | "probing" | "unknown";
+  probed_at: string | null;
+  ffmpeg: { found: boolean; version: string | null };
+  hevc: { available: boolean; encoder: string | null; hardware?: boolean; cpu_mode?: boolean; label?: string | null };
+  av1: { available: boolean; encoder: string | null; label?: string | null };
+  vmaf: boolean;
+  images: { png: boolean; jpeg: boolean };
+  words: string;
+}
+
+export interface CompressTest {
+  status: "queued" | "running" | "done" | "failed";
+  preset: CompressPreset;
+  codec: string;
+  fps: number | null;
+  est_out_bytes: number | null;
+  est_saving_pct: number | null;
+  eta_seconds: number | null;
+  vmaf: number | null;
+  error: string | null;
+}
+
+export interface CompressJob {
+  id: number;
+  kind: CompressKind;
+  candidate_id: number;
+  path: string;
+  name: string;
+  out_path: string;
+  status: "queued" | "running" | "verifying" | "swapping" | "done" | "failed" | "skipped" | "not_worth_it" | "cancelled" | "restored";
+  src_bytes: number;
+  out_bytes: number | null;
+  saved_bytes: number | null;
+  saved_pct: number | null;
+  progress: number | null;
+  fps: number | null;
+  eta_seconds: number | null;
+  error: string | null;
+  change_id: number | null;
+  op_id: number | null;
+  original: "quarantined" | "purged" | "restored" | null;
+}
+
+export type CandidateState =
+  "ready" | "queued" | "running" | "done" | "skipped" | "unsupported" | "not_worth_it" | "failed" | "restored";
+
+export interface CompressCandidate {
+  id: number;
+  kind: CompressKind;
+  path: string;
+  name: string;
+  out_name: string;
+  container_changes: boolean;
+  size: number;
+  codec: string | null;
+  resolution: string | null;
+  duration: number | null;
+  bitrate: number | null;
+  state: CandidateState;
+  reason_code: string | null;
+  reason: string | null;
+  est_saving_bytes: number | null;
+  est_saving_pct: number | null;
+  test: CompressTest | null;
+  job: CompressJob | null;
+}
+
+export interface CandidatePage {
+  total: number;
+  totals: { files: number; bytes: number; est_saving_bytes: number | null };
+  items: CompressCandidate[];
+}
+
+export interface CompressQueue {
+  state: "idle" | "running" | "pausing" | "paused" | "waiting";
+  paused_reason: "user" | "disk_full" | "window" | "restart" | null;
+  words: string | null;
+  queued: number;
+  current: CompressJob | null;
+  run_done: number;
+  run_failed: number;
+}
+
+export interface CompressTotals {
+  done: number;
+  saved_bytes: number;
+  reclaimable_files: number;
+  reclaimable_bytes: number;
+  reclaimed_files: number;
+  reclaimed_bytes: number;
+}
+
+export interface CompressStatus {
+  scan: {
+    scanning: boolean;
+    kind: string | null;
+    finished_at: string | null;
+    seen: number;
+    video: { ready: number; skipped: number; unsupported: number };
+    image: { ready: number; skipped: number; unsupported: number };
+  };
+  queues: Record<CompressKind, CompressQueue>;
+  totals: Record<CompressKind, CompressTotals>;
+  keep_originals_days: number;
+  next_purge_at: string | null;
+}
+
+/** POST /compress/jobs answers this in preview mode (the confirm reads it for its numbers). */
+export interface CompressPreview extends PreviewResult {
+  bytes: number;
+  est_saving_bytes?: number | null;
+  container_changes?: number;
+  keep_originals_days?: number;
 }

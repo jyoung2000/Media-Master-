@@ -1,0 +1,976 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  api,
+  keys,
+  post,
+  type CandidatePage,
+  type Capabilities,
+  type CompressCandidate,
+  type CompressJob,
+  type CompressKind,
+  type CompressPreset,
+  type CompressPreview,
+  type CompressQueue,
+  type CompressStatus,
+  type Libraries,
+  type PublicSettings,
+  type RevertResult,
+} from "../lib/api";
+import { formatBitrate, formatEta, formatSize, plural } from "../lib/format";
+import { Brand } from "../components/Brand";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { HeaderLinks, PreviewSwitch } from "../components/PreviewSwitch";
+import { useSaySo } from "../components/SaySo";
+import { VirtualList } from "../components/VirtualList";
+
+/** UI_SPEC v3 §10 Compress screen (docs/plans/phase9-plan.md §7). Two fixed labels:
+ * "Compress video (audio and subtitles untouched)" and "Optimize images (lossless)".
+ * Video compression is never called by the second label's last word. */
+
+type Tab = "videos" | "images";
+type Filter = "ready" | "queued" | "done" | "skipped" | "all";
+
+const TABS: { id: Tab; label: string }[] = [{ id: "videos", label: "Videos" }, { id: "images", label: "Images" }];
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: "ready", label: "Ready" }, { id: "queued", label: "In queue" }, { id: "done", label: "Done" },
+  { id: "skipped", label: "Skipped" }, { id: "all", label: "All" },
+];
+export const PRESETS: { id: CompressPreset; label: string; line: string }[] = [
+  { id: "transparent", label: "Transparent", line: "Looks the same as the original" },
+  { id: "balanced", label: "Balanced", line: "Hard to tell apart" },
+  { id: "smaller", label: "Smaller", line: "Smaller, small losses in fine detail" },
+];
+const SORTS = [
+  { id: "size:desc", label: "Largest first" },
+  { id: "saving:desc", label: "Biggest saving first" },
+  { id: "bitrate:desc", label: "Highest bitrate first" },
+  { id: "name:asc", label: "Name, A to Z" },
+  { id: "path:asc", label: "Folder" },
+];
+const PAGE = 100;
+const TEST_MAX = 20;
+
+const WORDS = {
+  video: { one: "video", many: "videos", verb: "Compress", doing: "Compressing", stop: "Stop compressing?" },
+  image: { one: "image", many: "images", verb: "Optimize", doing: "Optimizing", stop: "Stop optimizing?" },
+} as const;
+
+function useNarrow(): boolean {
+  const query = "(max-width: 760px)";
+  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const on = () => setNarrow(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return narrow;
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export default function Compress() {
+  const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = params.get("tab") === "images" ? "images" : "videos";
+  const kind: CompressKind = tab === "images" ? "image" : "video";
+  const caps = useQuery({ queryKey: keys.compressCaps, queryFn: () => api<Capabilities>("/compress/capabilities") });
+  const status = useQuery({ queryKey: keys.compressStatus, queryFn: () => api<CompressStatus>("/compress/status") });
+  const settings = useQuery({ queryKey: keys.settings, queryFn: () => api<PublicSettings>("/settings") });
+  const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+
+  const setTab = (t: Tab) => setParams(t === "videos" ? {} : { tab: t }, { replace: true });
+  const onTabKey = (e: KeyboardEvent) => {
+    const at = TABS.findIndex((t) => t.id === tab);
+    const to = e.key === "ArrowRight" ? (at + 1) % TABS.length : e.key === "ArrowLeft" ? (at + TABS.length - 1) % TABS.length :
+      e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    setTab(TABS[to].id);
+    window.requestAnimationFrame(() => document.getElementById(`tab-${TABS[to].id}`)?.focus());
+  };
+
+  const c = caps.data;
+  const noEncoder = !!c && c.state === "ready" && !c.hevc.available;
+  const previewOn = settings.data ? settings.data.dry_run !== false : true;
+  const noFolders = !!libs.data && !libs.data.movie && !libs.data.tv && !libs.data.anime;
+
+  return (
+    <div className="app">
+      <header className="app-header">
+        <Brand />
+        <span className="spacer" />
+        <PreviewSwitch />
+        <HeaderLinks here="compress" />
+      </header>
+      <main className="compress">
+        <EncoderStrip caps={c} loading={caps.isPending} error={caps.isError ? message(caps.error) : null}
+          onCaps={(v) => qc.setQueryData(keys.compressCaps, v)} />
+        <div className="cmp-tabs" role="tablist" aria-label="What to make smaller" onKeyDown={onTabKey}>
+          {TABS.map((t) => (
+            <button key={t.id} type="button" role="tab" id={`tab-${t.id}`} aria-selected={tab === t.id}
+              aria-controls="cmp-panel" tabIndex={tab === t.id ? 0 : -1} className="cmp-tab" onClick={() => setTab(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div role="tabpanel" id="cmp-panel" aria-labelledby={`tab-${tab}`} className="cmp-panel">
+          <div className="cmp-intro">
+            {kind === "video" ? (
+              <>
+                <h1>Compress video (audio and subtitles untouched)</h1>
+                <p className="muted">
+                  Re-encodes the picture to HEVC at near-transparent quality. Audio, subtitles, attachments and chapters are
+                  copied bit for bit and checked. Originals wait in quarantine, so you can restore them.
+                </p>
+              </>
+            ) : (
+              <>
+                <h1>Optimize images (lossless)</h1>
+                <p className="muted">
+                  Makes PNG and JPEG files smaller without changing a single pixel. Every file is checked before the swap;
+                  originals wait in quarantine.
+                </p>
+              </>
+            )}
+          </div>
+          {status.isError && <p className="error" role="alert">{message(status.error)}</p>}
+          <div className="cmp-cols">
+            <Candidates key={kind} kind={kind} caps={c} status={status.data} settings={settings.data}
+              noEncoder={noEncoder} previewOn={previewOn} noFolders={noFolders} />
+            <div className="cmp-side">
+              <QueueCard kind={kind} queue={status.data?.queues[kind]} />
+              <TotalsCard kind={kind} status={status.data} previewOn={previewOn} />
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function EncoderStrip({ caps, loading, error, onCaps }: {
+  caps: Capabilities | undefined; loading: boolean; error: string | null; onCaps: (c: Capabilities) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const redetect = useCallback(async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      onCaps(await post<Capabilities>("/compress/capabilities/redetect"));
+    } catch (e) {
+      setErr(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [onCaps]);
+  // Never probed (the server was started without the start-up probe): look once, now.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (caps?.state === "unknown" && !asked.current) {
+      asked.current = true;
+      redetect();
+    }
+  }, [caps?.state, redetect]);
+
+  const probing = loading || busy || !caps || caps.state !== "ready";
+  const cpu = !!caps?.hevc.cpu_mode;
+  const none = !!caps && caps.state === "ready" && !caps.hevc.available;
+  const words = caps?.words ?? "";
+  return (
+    <section className="cmp-strip" aria-label="Video encoder">
+      <div className="cmp-strip-text" role="status">
+        {error ? <span className="error">{error}</span> : probing ? (
+          <span className="muted">Checking what this machine can encode with…</span>
+        ) : (
+          <>
+            {cpu && <span className="chip chip-needs_you">CPU mode: slow</span>}
+            {none && <span className="chip chip-problem">No video encoder</span>}
+            <span>{cpu ? words.replace(/^CPU mode: slow\.\s*/, "") : words}</span>
+          </>
+        )}
+      </div>
+      {err && <span className="error" role="alert">{err}</span>}
+      <button type="button" className="btn" disabled={busy} onClick={redetect}>{busy ? "Detecting…" : "Re-detect"}</button>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Candidates (left column)
+
+type Ask =
+  | { type: "run"; n: number; bytes: number; changes: number; refused: number; keep: number; body: unknown }
+  | { type: "restore"; row: CompressCandidate };
+
+function estText(r: CompressCandidate): { text: string; title?: string } {
+  const t = r.test;
+  if (t && (t.status === "queued" || t.status === "running")) return { text: "Testing…" };
+  if (t && t.status === "failed") return { text: "Test failed", title: t.error ?? undefined };
+  if (t && t.status === "done" && t.est_saving_pct != null) {
+    const parts = [`${t.est_saving_pct} %`];
+    if (t.fps) parts.push(`${Math.round(t.fps)} fps`);
+    const eta = formatEta(t.eta_seconds);
+    if (eta) parts.push(eta);
+    return {
+      text: parts.join(" · "),
+      title: `Measured on short samples: about ${t.est_saving_pct} % smaller${t.fps ? `, ${Math.round(t.fps)} frames per second` : ""}${eta ? `, about ${eta} to compress` : ""}.`,
+    };
+  }
+  if (r.est_saving_pct != null) return { text: `about ${r.est_saving_pct} %`, title: "A rough guess from the kind of video. Test measures it." };
+  return { text: "" };
+}
+
+function stateChip(r: CompressCandidate): { cls: string; word: string } {
+  switch (r.state) {
+    case "ready": return { cls: "ready", word: "Ready" };
+    case "queued": return { cls: "waiting", word: "In queue" };
+    case "running": return { cls: "waiting", word: WORDS[r.kind].doing };
+    // Videos show the saving in its own column; images have no such column.
+    case "done": return { cls: "sorted", word: r.kind === "image" && r.job?.saved_pct != null ? `Done · ${r.job.saved_pct} % smaller` : "Done" };
+    case "failed": return { cls: "problem", word: "Failed" };
+    case "restored": return { cls: "waiting", word: "Restored" };
+    default: return { cls: "waiting", word: "Skipped" };
+  }
+}
+
+const hasReason = (r: CompressCandidate) => !["ready", "queued", "running", "done"].includes(r.state) && !!r.reason;
+
+function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFolders }: {
+  kind: CompressKind; caps: Capabilities | undefined; status: CompressStatus | undefined;
+  settings: PublicSettings | undefined; noEncoder: boolean; previewOn: boolean; noFolders: boolean;
+}) {
+  const qc = useQueryClient();
+  const run = useSaySo();
+  const narrow = useNarrow();
+  const w = WORDS[kind];
+  const video = kind === "video";
+  const [filter, setFilter] = useState<Filter>("ready");
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState("size:desc");
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [allMode, setAllMode] = useState(false);
+  const [presetPick, setPreset] = useState<CompressPreset | null>(null);
+  const [codecPick, setCodec] = useState<"hevc" | "av1" | null>(null);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [busy, setBusy] = useState<"" | "scan" | "test" | "run" | "restore">("");
+  const [error, setError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [active, setActive] = useState(-1);
+  const anchor = useRef(-1);
+
+  const preset = presetPick ?? settings?.compress_preset ?? "transparent";
+  const av1 = !!caps?.av1.available;
+  const codec = av1 ? codecPick ?? settings?.compress_codec ?? "hevc" : "hevc";
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setQuery(q.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [q]);
+
+  const clearPicked = useCallback(() => {
+    setPicked(new Set());
+    setAllMode(false);
+    anchor.current = -1;
+  }, []);
+  useEffect(clearPicked, [filter, query, clearPicked]);
+
+  const [sortBy, sortDir] = sort.split(":");
+  const list = useInfiniteQuery({
+    queryKey: [...keys.compressList, kind, filter, query, sort],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => {
+      const p = new URLSearchParams({ kind, state: filter, sort: sortBy, dir: sortDir, limit: String(PAGE), offset: String(pageParam) });
+      if (query) p.set("q", query);
+      return api<CandidatePage>(`/compress/candidates?${p}`);
+    },
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, pg) => n + pg.items.length, 0);
+      return last.items.length > 0 && loaded < last.total ? loaded : undefined;
+    },
+    placeholderData: keepPreviousData,
+  });
+  const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
+  const total = list.data?.pages[0]?.total ?? 0;
+  const totals = list.data?.pages[0]?.totals;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = list;
+  const more = useCallback(() => {
+    if (hasNextPage && !isFetchingNextPage) fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  const readyRows = useMemo(() => rows.filter((r) => r.state === "ready"), [rows]);
+  const isPicked = (r: CompressCandidate) => r.state === "ready" && (allMode || picked.has(r.id));
+  const chosen = useMemo(() => readyRows.filter((r) => allMode || picked.has(r.id)), [readyRows, picked, allMode]);
+  const nPicked = allMode ? total : chosen.length;
+  const bytes = allMode ? totals?.bytes ?? 0 : chosen.reduce((n, r) => n + r.size, 0);
+  const est = allMode ? totals?.est_saving_bytes ?? 0 : chosen.reduce((n, r) => n + (r.est_saving_bytes ?? 0), 0);
+  const allLoadedPicked = readyRows.length > 0 && chosen.length === readyRows.length;
+
+  const toggle = (r: CompressCandidate, on?: boolean) => {
+    if (r.state !== "ready") return;
+    const next = new Set(allMode ? readyRows.map((x) => x.id) : picked);
+    if (on ?? !next.has(r.id)) next.add(r.id);
+    else next.delete(r.id);
+    setAllMode(false);
+    setPicked(next);
+  };
+  const pickLoaded = (on: boolean) => {
+    setAllMode(false);
+    setPicked(on ? new Set(readyRows.map((r) => r.id)) : new Set());
+  };
+
+  // Keyboard (plan §7.8): arrows move the row focus, Space toggles, Shift + arrows extend,
+  // Ctrl/Cmd + A selects the loaded rows.
+  const focusRow = (i: number) => {
+    setActive(i);
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => document.getElementById(`cmp-row-${rows[i]?.id}`)?.focus()));
+  };
+  const onRowsKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-index]");
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && (e.target as HTMLElement).tagName !== "INPUT") {
+      e.preventDefault();
+      pickLoaded(true);
+      return;
+    }
+    if (!el) return;
+    const i = Number(el.dataset.index);
+    const onRow = e.target === el;
+    if (e.key === " " && onRow) {
+      e.preventDefault();
+      toggle(rows[i]);
+      anchor.current = i;
+      return;
+    }
+    const to = e.key === "ArrowDown" ? Math.min(rows.length - 1, i + 1) : e.key === "ArrowUp" ? Math.max(0, i - 1) :
+      e.key === "Home" && onRow ? 0 : e.key === "End" && onRow ? rows.length - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    if (e.shiftKey) {
+      if (anchor.current < 0) anchor.current = i;
+      const [a, b] = anchor.current <= to ? [anchor.current, to] : [to, anchor.current];
+      setAllMode(false);
+      setPicked(new Set(rows.slice(a, b + 1).filter((r) => r.state === "ready").map((r) => r.id)));
+    } else {
+      anchor.current = to;
+    }
+    focusRow(to);
+  };
+
+  const scanning = !!status?.scan.scanning || busy === "scan";
+  const scan = async () => {
+    setBusy("scan");
+    setScanError(null);
+    try {
+      await post("/compress/scan", { kind: "all" });
+      qc.invalidateQueries({ queryKey: keys.compressStatus });
+    } catch (e) {
+      setScanError(message(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const test = async () => {
+    setBusy("test");
+    setError(null);
+    setNote(null);
+    try {
+      const r = await post<{ queued: number; refused: { id: number; reason: string }[] }>("/compress/test", {
+        candidate_ids: chosen.map((x) => x.id), preset, codec,
+      });
+      setNote(`Testing ${plural(r.queued, "file", "files")} on short samples. Nothing is written; the results show up in the table.`);
+      if (r.refused.length) setError(`${plural(r.refused.length, "file was", "files were")} not tested: ${r.refused[0].reason}`);
+      qc.invalidateQueries({ queryKey: keys.compressList });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  // The confirmation states exact numbers (UI_SPEC §5), so it first asks the server what it
+  // would do: a preview changes nothing.
+  const askRun = async () => {
+    setBusy("run");
+    setError(null);
+    setNote(null);
+    const body = allMode
+      ? { kind, all: true, q: query || undefined, ...(video ? { preset, codec } : {}) }
+      : { kind, candidate_ids: chosen.map((x) => x.id), ...(video ? { preset, codec } : {}) };
+    try {
+      const p = await post<CompressPreview>("/compress/jobs?preview=true", body);
+      setAsk({
+        type: "run", n: p.count, bytes: p.bytes, changes: p.container_changes ?? 0, refused: p.refused_count,
+        keep: p.keep_originals_days ?? status?.keep_originals_days ?? 7, body,
+      });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const doRun = async (a: Extract<Ask, { type: "run" }>) => {
+    setAsk(null);
+    setBusy("run");
+    try {
+      const r = await run<{ queued: number; refused: { id: number; reason: string }[] }>("/compress/jobs", a.body);
+      if (r) {
+        setNote(`${plural(r.queued, w.one + " is", w.many + " are")} in the queue.` +
+          (r.refused.length ? ` ${plural(r.refused.length, "file was", "files were")} left out: ${r.refused[0].reason}` : ""));
+        clearPicked();
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy("");
+      qc.invalidateQueries({ queryKey: keys.compress });
+    }
+  };
+
+  const doRestore = async (row: CompressCandidate) => {
+    setAsk(null);
+    setBusy("restore");
+    setError(null);
+    setNote(null);
+    try {
+      const r = await run<RevertResult>(`/history/ops/${row.job?.op_id}/revert`);
+      if (r) {
+        if (r.refused.length) setError(`${row.name} was not restored: ${r.refused[0].reason}`);
+        else setNote(`Restored the original of ${row.name}.`);
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy("");
+      qc.invalidateQueries({ queryKey: keys.compress });
+    }
+  };
+
+  // ---- what stands in place of the table -------------------------------------------------
+  const sc = status?.scan;
+  const scannedCount = sc ? sc.video.ready + sc.video.skipped + sc.video.unsupported + sc.image.ready + sc.image.skipped + sc.image.unsupported : 0;
+  const neverScanned = !!sc && !sc.finished_at && !sc.scanning && scannedCount === 0;
+  const qu = status?.queues[kind];
+  const queueBusy = !!qu && (qu.queued > 0 || !!qu.current);
+  const imagesOff = !video && settings?.compress_images === false;
+  const noImageTools = !video && !!caps && caps.state === "ready" && !caps.images.png && !caps.images.jpeg;
+  let empty: ReactNode = null;
+  if (noFolders) {
+    empty = <p className="empty"><strong>Add your folders in Settings first.</strong><Link to="/settings" className="btn cmp-empty-act">Open Settings</Link></p>;
+  } else if (imagesOff) {
+    empty = <p className="empty"><strong>Image optimizing is switched off in Settings.</strong><Link to="/settings#compress" className="btn cmp-empty-act">Open Settings</Link></p>;
+  } else if (noImageTools) {
+    empty = <p className="empty"><strong>The image tools are not installed, so images can't be optimized.</strong></p>;
+  } else if (list.isPending) {
+    empty = <p className="empty">Loading…</p>;
+  } else if (rows.length === 0 && neverScanned && !scanning) {
+    empty = (
+      <div className="empty">
+        <strong>Nothing scanned yet.</strong>
+        <p>Scan looks through your Movies, TV and Anime folders and lists what can be made smaller. It changes nothing.</p>
+        <button type="button" className="btn-primary cmp-empty-act" onClick={scan}>Scan</button>
+      </div>
+    );
+  } else if (rows.length === 0 && scanning) {
+    empty = <p className="empty">Scanning… {plural(sc?.seen ?? 0, "file", "files")} seen</p>;
+  } else if (rows.length === 0 && (query || filter !== "ready")) {
+    empty = <p className="empty">No file matches.</p>;
+  } else if (rows.length === 0 && queueBusy) {
+    empty = (
+      <div className="empty">
+        <strong>No more files are ready.</strong>
+        <p>The files you chose are in the queue; they show up under Done as each one is finished.</p>
+        <button type="button" className="btn cmp-empty-act" onClick={() => setFilter("queued")}>Show the queue</button>
+      </div>
+    );
+  } else if (rows.length === 0) {
+    empty = (
+      <div className="empty">
+        <strong>Nothing to {video ? "compress" : "optimize"} here.</strong>
+        <p>Everything is already efficient or was skipped; see Skipped for the reasons.</p>
+        <button type="button" className="btn cmp-empty-act" onClick={() => setFilter("skipped")}>Show skipped files</button>
+      </div>
+    );
+  }
+  const blocked = noFolders || imagesOff || noImageTools;
+
+  const rowH = narrow ? 72 : 56;
+  const vmaf = video && !!caps?.vmaf;
+  const tooMany = allMode || chosen.length > TEST_MAX;
+  const runDisabled = nPicked === 0 || busy !== "" || (video && noEncoder);
+  const summary = nPicked === 0 ? "No file selected" :
+    `${nPicked} selected · ${formatSize(bytes)}${video && est > 0 ? ` · about ${formatSize(est)} smaller (rough guess)` : ""}`;
+
+  return (
+    <section className="cmp-main" aria-label={video ? "Videos that can be made smaller" : "Images that can be made smaller"}>
+      <div className="cmp-toolbar">
+        <button type="button" className="btn" disabled={scanning || blocked} onClick={scan}>
+          {scanning ? `Scanning… ${plural(sc?.seen ?? 0, "file", "files")} seen` : "Scan"}
+        </button>
+        <div className="cmp-filters" role="group" aria-label="Show">
+          {FILTERS.map((f) => (
+            <button key={f.id} type="button" className="cmp-filter" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <label className="search cmp-search">
+          <span className="sr-only">Search by file name or path</span>
+          <input type="search" placeholder="Search by file name or path" value={q} onChange={(e) => setQ(e.target.value)} />
+        </label>
+        <select className="cmp-select" aria-label="Order" value={sort} onChange={(e) => setSort(e.target.value)}>
+          {SORTS.filter((s) => video || (s.id !== "saving:desc" && s.id !== "bitrate:desc")).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+        </select>
+      </div>
+      {scanError && <p className="error" role="alert">{scanError}</p>}
+
+      {video && !blocked && (
+        <div className="cmp-quality">
+          <fieldset className="cmp-presets">
+            <legend>Quality</legend>
+            {PRESETS.map((p) => (
+              <label key={p.id} className={preset === p.id ? "cmp-preset on" : "cmp-preset"}>
+                <input type="radio" name="cmp-preset" value={p.id} checked={preset === p.id} onChange={() => setPreset(p.id)} />
+                <span>
+                  <span className="cmp-preset-name">{p.label}</span>
+                  <span className="cmp-preset-line">{p.line}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          {av1 && (
+            <label className="cmp-codec">
+              <span className="cmp-codec-label">Video format</span>
+              <select className="cmp-select" value={codec} onChange={(e) => setCodec(e.target.value as "hevc" | "av1")}>
+                <option value="hevc">HEVC (plays almost everywhere)</option>
+                <option value="av1">AV1 (smaller, slower, fewer devices play it)</option>
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+
+      {!blocked && (
+        <div className="cmp-bar">
+          <span className="cmp-summary" role="status">{summary}</span>
+          {video && (
+            <button type="button" className="btn" disabled={chosen.length === 0 || tooMany || busy !== "" || noEncoder}
+              aria-describedby={noEncoder ? "cmp-why" : tooMany && nPicked > 0 ? "cmp-test-max" : undefined} onClick={test}>
+              {busy === "test" ? "Starting…" : "Test"}
+            </button>
+          )}
+          <button type="button" className="btn-primary" disabled={runDisabled}
+            aria-describedby={video && noEncoder ? "cmp-why" : previewOn ? "cmp-preview-hint" : undefined} onClick={askRun}>
+            {busy === "run" ? "Working…" : w.verb}
+          </button>
+          <div className="cmp-bar-notes">
+            {video && noEncoder && <span id="cmp-why" className="small error">{caps?.words}</span>}
+            {video && tooMany && nPicked > 0 && <span id="cmp-test-max" className="small muted">Test takes up to {TEST_MAX} files at a time.</span>}
+            {previewOn && <span id="cmp-preview-hint" className="small muted">Preview mode is on: you see the list first.</span>}
+          </div>
+        </div>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+      {note && <p className="note" role="status">{note}</p>}
+
+      {empty ?? (
+        <>
+          {filter === "ready" && allLoadedPicked && !allMode && total > readyRows.length && (
+            <p className="cmp-all">
+              The {readyRows.length} files loaded so far are selected.{" "}
+              <button type="button" className="link-btn" onClick={() => setAllMode(true)}>Select all {total} ready files</button>
+            </p>
+          )}
+          {allMode && (
+            <p className="cmp-all">
+              All {total} ready files{query ? " that match the search" : ""} are selected.{" "}
+              <button type="button" className="link-btn" onClick={clearPicked}>Clear the selection</button>
+            </p>
+          )}
+          <div className={`table cmp-table ${kind}${vmaf ? " vmaf" : ""}`} role="table" onKeyDown={onRowsKey}
+            aria-label={video ? "Videos" : "Images"} aria-rowcount={total + 1}
+            style={{ ["--rows-h" as string]: `${rows.length * rowH}px` }}>
+            <div className="cmp-head" role="row">
+              <span role="columnheader" className="cmp-check">
+                <input type="checkbox" aria-label="Select the files shown" disabled={readyRows.length === 0}
+                  checked={allLoadedPicked}
+                  ref={(el) => { if (el) el.indeterminate = chosen.length > 0 && !allLoadedPicked; }}
+                  onChange={(e) => pickLoaded(e.target.checked)} />
+              </span>
+              {narrow ? <span role="columnheader">Select the files shown</span> : (
+                <>
+                  <span role="columnheader">Name</span>
+                  {video && <span role="columnheader">Video</span>}
+                  <span role="columnheader" className="right">Size</span>
+                  {video && <span role="columnheader" className="right">Bitrate</span>}
+                  {video && <span role="columnheader">Estimated saving</span>}
+                  {vmaf && <span role="columnheader" className="right" title="A picture quality score from 0 to 100; above 95 is hard to tell from the original.">VMAF</span>}
+                  <span role="columnheader">State</span>
+                </>
+              )}
+            </div>
+            <VirtualList count={rows.length} rowHeight={rowH} onNearEnd={more} activeIndex={active}
+              render={(i) => (
+                <Row r={rows[i]} index={i} narrow={narrow} vmaf={vmaf} picked={isPicked(rows[i])} busy={busy !== ""}
+                  onToggle={(on) => { toggle(rows[i], on); anchor.current = i; }}
+                  onRestore={() => setAsk({ type: "restore", row: rows[i] })} />
+              )} />
+          </div>
+          <p className="muted small cmp-count" role="status">
+            {total === rows.length ? plural(total, "file", "files") : `${rows.length} of ${total} files loaded; scroll for more`}
+          </p>
+        </>
+      )}
+
+      {ask?.type === "run" && (
+        <RunConfirm a={ask} kind={kind} codec={codec} previewOn={previewOn} onCancel={() => setAsk(null)} onConfirm={() => doRun(ask)} />
+      )}
+      {ask?.type === "restore" && (
+        <ConfirmDialog title={`Restore the original of ${ask.row.name}?`} confirm="Restore the original" cancel="Cancel"
+          onCancel={() => setAsk(null)} onConfirm={() => doRestore(ask.row)}>
+          <p>The compressed file is removed and the original comes back from quarantine.</p>
+        </ConfirmDialog>
+      )}
+    </section>
+  );
+}
+
+function RunConfirm({ a, kind, codec, previewOn, onCancel, onConfirm }: {
+  a: Extract<Ask, { type: "run" }>; kind: CompressKind; codec: string; previewOn: boolean;
+  onCancel: () => void; onConfirm: () => void;
+}) {
+  const w = WORDS[kind];
+  const one = a.n === 1;
+  const what = plural(a.n, w.one, w.many);
+  const deletes = a.keep === 0 && !previewOn;
+  const days = plural(a.keep, "day", "days");
+  let middle: ReactNode;
+  if (kind === "video") {
+    middle = deletes ? (
+      <>The new file takes the original's name. The original is <strong>deleted</strong> as soon as the new file is checked. This can't be undone.</>
+    ) : a.keep === -1 ? (
+      <>The new file takes the original's name; the original moves to quarantine until you purge it, so you can restore it.</>
+    ) : a.keep === 0 ? (
+      <>The new file takes the original's name; the original moves to quarantine and stays there while preview mode is on, so you can restore it.</>
+    ) : (
+      <>The new file takes the original's name; the original moves to quarantine for {days}, so you can restore it.</>
+    );
+  } else {
+    middle = deletes ? (
+      <>{one ? "The original is" : "The originals are"} <strong>deleted</strong> as soon as {one ? "the new file" : "each new file"} is checked. This can't be undone.</>
+    ) : a.keep === -1 ? (
+      <>{one ? "The original moves" : "Originals move"} to quarantine until you purge {one ? "it" : "them"}.</>
+    ) : a.keep === 0 ? (
+      <>{one ? "The original moves" : "Originals move"} to quarantine and {one ? "stays" : "stay"} there while preview mode is on.</>
+    ) : (
+      <>{one ? "The original moves" : "Originals move"} to quarantine for {days}.</>
+    );
+  }
+  return (
+    <ConfirmDialog title={`${w.verb} ${what} (${formatSize(a.bytes)})?`} confirm={`${w.verb} ${what}`} cancel="Cancel"
+      danger={deletes} onCancel={onCancel} onConfirm={onConfirm}>
+      <p>
+        {kind === "video"
+          ? `${one ? "It is" : "Each one is"} re-encoded to ${codec === "av1" ? "AV1" : "HEVC"} and checked. `
+          : `${one ? "It is" : "Each one is"} rewritten smaller with identical pixels and checked. `}
+        {middle}
+        {a.changes > 0 && (one ? " It becomes a .mkv file." : ` ${a.changes} of them ${a.changes === 1 ? "becomes a .mkv file" : "become .mkv files"}.`)}
+      </p>
+      {a.refused > 0 && (
+        <p className="muted">{plural(a.refused, "selected file", "selected files")} can't be {kind === "video" ? "compressed" : "optimized"} any more and {a.refused === 1 ? "is" : "are"} left out.</p>
+      )}
+    </ConfirmDialog>
+  );
+}
+
+function Row({ r, index, narrow, vmaf, picked, busy, onToggle, onRestore }: {
+  r: CompressCandidate; index: number; narrow: boolean; vmaf: boolean; picked: boolean; busy: boolean;
+  onToggle: (on: boolean) => void; onRestore: () => void;
+}) {
+  const video = r.kind === "video";
+  const chip = stateChip(r);
+  const est = estText(r);
+  const canRestore = r.state === "done" && r.job?.original === "quarantined" && r.job.op_id != null;
+  const folder = r.path.slice(0, Math.max(0, r.path.length - r.name.length - 1));
+  const becomes = r.container_changes && r.state !== "done" ? `becomes ${r.out_name.slice(r.out_name.lastIndexOf("."))}` : "";
+  // The path is cut in the middle to the width there is: the last folder always shows.
+  const cut = folder.lastIndexOf("/");
+  const saved = r.state === "done" && r.job?.saved_pct != null ? `${r.job.saved_pct} % smaller` : "";
+  const facts = [video ? [r.codec, r.resolution].filter(Boolean).join(" · ") : "", formatSize(r.size)];
+  const check = (
+    <span role="cell" className="cmp-check">
+      <input type="checkbox" tabIndex={-1} aria-label={`Select ${r.name}`} checked={picked} disabled={r.state !== "ready"}
+        onChange={(e) => onToggle(e.target.checked)} />
+    </span>
+  );
+  const restore = canRestore && (
+    <button type="button" className="btn cmp-restore" disabled={busy} onClick={onRestore} aria-label={`Restore the original of ${r.name}`}>
+      Restore
+    </button>
+  );
+  const common = {
+    id: `cmp-row-${r.id}`, role: "row", tabIndex: 0, "data-index": index, "aria-selected": r.state === "ready" ? picked : undefined,
+    "aria-rowindex": index + 2,
+  } as const;
+  if (narrow) {
+    const line2 = hasReason(r) ? r.reason! : [...facts, r.state === "done" ? (video ? saved : "") : est.text, becomes].filter(Boolean).join(" · ");
+    return (
+      <div {...common} className={picked ? "cmp-row narrow picked" : "cmp-row narrow"}>
+        {check}
+        <span role="cell" className="row-name">
+          <span className="name" title={r.path}>{r.name}</span>
+          <span className="sub" title={hasReason(r) ? r.reason! : undefined}>{line2}</span>
+        </span>
+        <span role="cell" className="cmp-state">
+          <span className={`chip chip-${chip.cls}`}>{chip.word}</span>
+          {restore}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div {...common} className={picked ? "cmp-row picked" : "cmp-row"}>
+      {check}
+      <span role="cell" className="row-name">
+        <span className="name" title={r.path}>{r.name}</span>
+        {hasReason(r) ? <span className="sub" title={r.reason!}>{r.reason}</span> : (
+          <span className="sub cmp-path" title={r.path}>
+            {becomes && <span className="cmp-becomes">{becomes} ·&nbsp;</span>}
+            <span className="cmp-path-head">{folder.slice(0, cut)}</span>
+            <span className="cmp-path-tail">{folder.slice(cut)}</span>
+          </span>
+        )}
+      </span>
+      {video && <span role="cell" className="cmp-cell">{facts[0]}</span>}
+      <span role="cell" className="cmp-cell right">{formatSize(r.size)}</span>
+      {video && <span role="cell" className="cmp-cell right">{formatBitrate(r.bitrate)}</span>}
+      {video && <span role="cell" className="cmp-cell" title={r.state === "done" ? undefined : est.title}>{r.state === "done" ? saved : est.text}</span>}
+      {vmaf && <span role="cell" className="cmp-cell right">{r.test?.vmaf != null ? r.test.vmaf.toFixed(1) : ""}</span>}
+      <span role="cell" className="cmp-state">
+        <span className={`chip chip-${chip.cls}`}>{chip.word}</span>
+        {restore}
+      </span>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Queue card (right column)
+
+/** Text for the polite live region: changes at most every `ms` (plan §7.2: every 10 s). */
+function useSlowText(text: string, ms: number): string {
+  const [shown, setShown] = useState(text);
+  const latest = useRef(text);
+  const last = useRef(0);
+  latest.current = text;
+  useEffect(() => {
+    const wait = Math.max(0, last.current + ms - Date.now());
+    const t = window.setTimeout(() => {
+      last.current = Date.now();
+      setShown(latest.current);
+    }, wait);
+    return () => window.clearTimeout(t);
+  }, [text, ms]);
+  return shown;
+}
+
+function QueueCard({ kind, queue }: { kind: CompressKind; queue: CompressQueue | undefined }) {
+  const qc = useQueryClient();
+  const w = WORDS[kind];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const queued = queue?.queued ?? 0;
+  const cur = queue?.current ?? null;
+  const next = useQuery({
+    queryKey: [...keys.compressQueue, kind, queued],
+    queryFn: () => api<{ total: number; items: CompressJob[] }>(
+      `/compress/jobs?kind=${kind}&status=queued&limit=5&offset=${Math.max(0, queued - 5)}`),
+    enabled: queued > 0,
+    placeholderData: keepPreviousData,
+  });
+  // The list is newest first; the next file to run is the oldest.
+  const upNext = queued > 0 ? [...(next.data?.items ?? [])].reverse() : [];
+
+  const act = async (what: "pause" | "resume" | "cancel") => {
+    setBusy(true);
+    setError(null);
+    try {
+      await post(`/compress/${what}`, { kind });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+      setAsking(false);
+      qc.invalidateQueries({ queryKey: keys.compress });
+    }
+  };
+
+  const state = queue?.state ?? "idle";
+  const at = (queue?.run_done ?? 0) + (queue?.run_failed ?? 0) + 1;
+  const pct = Math.max(0, Math.min(100, Math.round((cur?.progress ?? 0) * 100)));
+  const working = !!cur;
+  let line: string;
+  if (state === "pausing") line = "Pausing after this file";
+  else if (state === "paused") line = queued > 0 || working ? `Paused · ${plural(queued, "file", "files")} waiting` : "Paused";
+  else if (state === "waiting") line = queue?.words || "Waiting for the time window";
+  else if (working) line = `${w.doing} ${at} of ${at + queued}`;
+  else if (queued > 0) line = `${plural(queued, "file", "files")} waiting`;
+  else line = `Nothing is queued. Select files and press ${w.verb}.`;
+  const step = cur?.status === "verifying" ? "Checking the new file" : cur?.status === "swapping" ? "Putting the new file in place" : "";
+  const speed = cur ? [step, cur.fps ? `${Math.round(cur.fps)} fps` : "", cur.eta_seconds ? `about ${formatEta(cur.eta_seconds)} left` : ""].filter(Boolean).join(" · ") : "";
+  const live = useSlowText(cur ? `${line}. ${cur.name}: ${pct} %${speed ? `, ${speed}` : ""}` : line, 10000);
+  const done = (queue?.run_done ?? 0) + (queue?.run_failed ?? 0);
+  const needsYou = queue?.words && (queue.paused_reason === "disk_full" || queue.paused_reason === "restart");
+  const canPause = state === "running" || state === "waiting" || (state === "idle" && queued > 0);
+  const canResume = state === "paused" || state === "pausing";
+  const canCancel = working || queued > 0;
+
+  return (
+    <section className="cmp-card" aria-labelledby="h-queue">
+      <h2 id="h-queue">Queue</h2>
+      <p className="cmp-queue-line">{line}</p>
+      <p className="sr-only" aria-live="polite">{live}</p>
+      {needsYou && <p className="cmp-warn">{queue?.words}</p>}
+      {cur && (
+        <div className="cmp-current">
+          <span className="name" title={cur.path}>{cur.name}</span>
+          <div className="progress-bar" role="progressbar" aria-label={`${w.doing} ${cur.name}`}
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+            <div style={{ width: `${pct}%` }} />
+          </div>
+          <span className="muted small">{[`${pct} %`, speed].filter(Boolean).join(" · ")}</span>
+        </div>
+      )}
+      {!working && state === "idle" && queued === 0 && done > 0 && (
+        <p className="muted small">
+          Last run: {queue?.run_done ?? 0} done{queue?.run_failed ? `, ${queue.run_failed} not done (see Skipped for the reasons)` : ""}.
+        </p>
+      )}
+      {(canPause || canResume || canCancel) && (
+        <div className="cmp-actions">
+          {canResume ? (
+            <button type="button" className="btn" disabled={busy} onClick={() => act("resume")}>Resume</button>
+          ) : (
+            <button type="button" className="btn" disabled={busy || !canPause} onClick={() => act("pause")}>Pause</button>
+          )}
+          <button type="button" className="btn" disabled={busy || !canCancel} onClick={() => setAsking(true)}>Cancel</button>
+        </div>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+      {upNext.length > 0 && (
+        <div className="cmp-next">
+          <h3>Next</h3>
+          <ul>
+            {upNext.map((j) => <li key={j.id} title={j.path}>{j.name}</li>)}
+          </ul>
+          {queued > upNext.length && <p className="muted small">and {queued - upNext.length} more</p>}
+        </div>
+      )}
+      {asking && (
+        <ConfirmDialog title={working ? w.stop : "Empty the queue?"} confirm="Stop" cancel="Keep going" busy={busy}
+          onCancel={() => setAsking(false)} onConfirm={() => act("cancel")}>
+          <p>
+            {working ? "The file in progress is left as it was" : "No file is in progress"}
+            {queued > 0 ? `, and ${plural(queued, "waiting file leaves", "waiting files leave")} the queue.` : "."}
+            {" "}Files that are already done stay done.
+          </p>
+        </ConfirmDialog>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Totals card (right column)
+
+function TotalsCard({ kind, status, previewOn }: { kind: CompressKind; status: CompressStatus | undefined; previewOn: boolean }) {
+  const qc = useQueryClient();
+  const run = useSaySo();
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const t = status?.totals[kind];
+  const keep = status?.keep_originals_days ?? 7;
+  const w = WORDS[kind];
+
+  const purge = async () => {
+    setAsking(false);
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const r = await run<{ deleted: number; failed: number; bytes: number }>("/compress/purge", { kind });
+      if (r) {
+        setNote(`Deleted ${plural(r.deleted, "original", "originals")} from quarantine, ${formatSize(r.bytes)} freed.` +
+          (r.failed ? ` ${plural(r.failed, "file", "files")} could not be deleted.` : ""));
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+      qc.invalidateQueries({ queryKey: keys.compress });
+    }
+  };
+
+  const when = status?.next_purge_at ? new Date(status.next_purge_at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "";
+  return (
+    <section className="cmp-card" aria-labelledby="h-totals">
+      <h2 id="h-totals">Totals: {w.many}</h2>
+      {!t ? <p className="muted">Loading…</p> : (
+        <>
+          <dl className="cmp-totals">
+            <div>
+              <dt>Saved so far</dt>
+              <dd><strong>{formatSize(t.saved_bytes)}</strong> <span className="muted">({plural(t.done, w.one, w.many)})</span></dd>
+            </div>
+            <div>
+              <dt>Reclaimable</dt>
+              <dd>
+                {t.reclaimable_files === 0 ? "Nothing in quarantine." : (
+                  <>
+                    <strong>{formatSize(t.reclaimable_bytes)}</strong> in quarantine ({plural(t.reclaimable_files, "original", "originals")}).
+                    {when && !previewOn && keep >= 0 ? ` Freed on ${when}, or now.` : ""}
+                  </>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Reclaimed</dt>
+              <dd><strong>{formatSize(t.reclaimed_bytes)}</strong> <span className="muted">({plural(t.reclaimed_files, "original", "originals")} cleared)</span></dd>
+            </div>
+          </dl>
+          {previewOn ? (
+            <p className="muted small">Originals are not cleared automatically while preview mode is on.</p>
+          ) : keep === -1 ? (
+            <p className="muted small">Originals stay until you purge them.</p>
+          ) : keep === 0 ? (
+            <p className="muted small">Originals are deleted as soon as each new file is checked.</p>
+          ) : null}
+          {t.reclaimable_files > 0 && (
+            <button type="button" className="btn" disabled={busy} onClick={() => setAsking(true)}>
+              {busy ? "Working…" : "Purge now"}
+            </button>
+          )}
+          {error && <p className="error" role="alert">{error}</p>}
+          {note && <p className="note" role="status">{note}</p>}
+          <Link to="/history?kind=compress" className="cmp-link">See these changes in History</Link>
+          {asking && (
+            <ConfirmDialog danger title={`Delete ${plural(t.reclaimable_files, "original", "originals")} from quarantine (${formatSize(t.reclaimable_bytes)})?`}
+              confirm={`Delete ${plural(t.reclaimable_files, "original", "originals")}`} cancel="Keep them"
+              onCancel={() => setAsking(false)} onConfirm={purge}>
+              <p>After this the {kind === "video" ? "compressed" : "optimized"} {t.reclaimable_files === 1 ? "file" : "files"} can't be turned back into the {t.reclaimable_files === 1 ? "original" : "originals"}.</p>
+            </ConfirmDialog>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

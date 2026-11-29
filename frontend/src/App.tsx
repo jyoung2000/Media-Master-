@@ -7,9 +7,11 @@ import Login from "./pages/Login";
 import Setup from "./pages/Setup";
 import { SaySoProvider } from "./components/SaySo";
 
-// UI_SPEC v2 §1: three screens, Browse (/), History (/history) and Settings (/settings);
+// UI_SPEC v3 §1: four screens, Browse (/), Compress (/compress), History (/history) and
+// Settings (/settings);
 // routes are code-split.
 const Browse = lazy(() => import("./pages/Browse"));
+const Compress = lazy(() => import("./pages/Compress"));
 const History = lazy(() => import("./pages/History"));
 const Settings = lazy(() => import("./pages/Settings"));
 
@@ -50,6 +52,7 @@ export default function App() {
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/setup" element={<Setup />} />
         <Route index element={<Browse />} />
+        <Route path="compress" element={<Compress />} />
         <Route path="history" element={<History />} />
         <Route path="settings" element={<Settings />} />
         <Route path="settings/:section" element={<Settings />} />

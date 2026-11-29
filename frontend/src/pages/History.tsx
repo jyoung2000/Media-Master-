@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
@@ -24,6 +25,7 @@ const KINDS: { id: string; label: string }[] = [
   { id: "", label: "All changes" },
   { id: "sort", label: "Sorted files" },
   { id: "duplicates", label: "Removed duplicates" },
+  { id: "compress", label: "Compress" },
   { id: "undo", label: "Undo" },
   { id: "revert,restore", label: "Reverts and restores" },
   { id: "cleanup", label: "Quarantine cleanup" },
@@ -37,6 +39,7 @@ const PAGE = 50;
 export function statusOf(c: Change): { word: string; cls: string } {
   if (c.reverted_at) return { word: "Reverted", cls: "waiting" };
   if (c.permanent) return { word: "Deleted permanently", cls: "problem" };
+  if (originalsCleared(c)) return { word: "Originals cleared", cls: "waiting" };
   if (c.why_not === "Too old to revert") return { word: "Too old to revert", cls: "waiting" };
   if (c.status === "partial") return { word: "Partly done", cls: "needs_you" };
   if (c.status === "failed") return { word: "Failed", cls: "problem" };
@@ -44,20 +47,28 @@ export function statusOf(c: Change): { word: string; cls: string } {
   return { word: "Done", cls: "sorted" };
 }
 
+/** Phase 9: a compress change whose originals have all left quarantine can't be restored. */
+export function originalsCleared(c: Change): boolean {
+  return c.kind === "compress" && !!c.why_not && c.why_not.startsWith("The originals were cleared from quarantine");
+}
+
 export function countsText(n: Record<string, number>): string {
   const parts: [string, string][] = [
-    ["moved", "moved"], ["copied", "copied"], ["linked", "linked"], ["quarantined", "to quarantine"],
+    ["compressed", "compressed"], ["moved", "moved"], ["copied", "copied"], ["linked", "linked"], ["quarantined", "to quarantine"],
     ["deleted", "deleted"], ["restored", "restored"], ["put_back", "put back"],
     ["folders_made", "folders made"], ["folders_removed", "folders removed"], ["failed", "failed"],
     ["refused", "refused"],
   ];
   return parts.filter(([k]) => (n[k] ?? 0) > 0)
+    // A compress change's originals are its quarantined files: "12 compressed" says it all.
+    .filter(([k]) => !(k === "quarantined" && (n.compressed ?? 0) > 0))
     .map(([k, w]) => `${n[k]} ${n[k] === 1 ? w.replace("folders", "folder") : w}`).join(" · ") || "No files changed";
 }
 
 function files(c: Change): number {
   const n = c.counts;
   if (c.kind === "duplicates") return n.quarantined ?? 0;
+  if (c.kind === "compress") return n.compressed ?? n.quarantined ?? 0;
   if (c.kind === "undo") return (n.put_back ?? 0) + (n.copied ?? 0) + (n.linked ?? 0) + (n.moved ?? 0);
   return (n.moved ?? 0) + (n.copied ?? 0) + (n.linked ?? 0);
 }
@@ -67,6 +78,7 @@ const OP_WORD: Record<string, string> = {
   delete: "Deleted permanently", restore: "Restored", mkdir: "Folder made", rmdir: "Folder removed",
   nfo: "NFO file written", unnfo: "NFO file removed", uncopy: "Sorted copy removed",
   unhardlink: "Sorted link removed", unsymlink: "Sorted link removed",
+  swap_in: "Compressed", swap_out: "Compressed file removed",
 };
 
 const RESULT_WORD: Record<string, string> = {
@@ -75,7 +87,10 @@ const RESULT_WORD: Record<string, string> = {
 };
 
 export default function History() {
-  const [kind, setKind] = useState("");
+  // Phase 9: the Compress screen links here with ?kind=compress.
+  const [urlParams, setParams] = useSearchParams();
+  const kind = KINDS.some((k) => k.id === urlParams.get("kind")) ? urlParams.get("kind")! : "";
+  const setKind = (k: string) => setParams(k ? { kind: k } : {}, { replace: true });
   const [onlyRevertible, setOnlyRevertible] = useState(false);
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
@@ -172,7 +187,8 @@ export default function History() {
           {list.isError && <p className="error">{(list.error as Error).message}</p>}
           {!list.isPending && rows.length === 0 && (
             <p className="empty">
-              {filtered ? "No change matches these filters." : "Nothing has changed yet. Sorted files and removed duplicates will show up here."}
+              {kind === "compress" && !onlyRevertible && !query ? "Nothing has been compressed yet. Compressed videos and optimized images will show up here."
+                : filtered ? "No change matches these filters." : "Nothing has changed yet. Sorted files and removed duplicates will show up here."}
             </p>
           )}
           {rows.length > 0 && (
@@ -292,11 +308,15 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
   const st = statusOf(c);
   const n = files(c);
   const restore = c.revert_label === "Restore";
-  const what = restore
+  const compress = c.kind === "compress";
+  const what = compress
+    ? `Restore the ${n === 1 ? "original of 1 file" : `originals of ${n} files`}? The compressed ${n === 1 ? "file is" : "files are"} removed and the ${n === 1 ? "original comes" : "originals come"} back from quarantine. A file that changed since, or whose original was cleared from quarantine, is left as it is.`
+    : restore
     ? `Restore ${n} ${n === 1 ? "file" : "files"} from quarantine to where ${n === 1 ? "it was" : "they were"}? Its sidecars come back too. Nothing is overwritten: a file whose place is taken, or that changed in quarantine, is left where it is.`
     : c.kind === "undo"
       ? `Sort ${n} ${n === 1 ? "file" : "files"} again, the way ${n === 1 ? "it was" : "they were"} before the Undo? Nothing is overwritten.`
       : `Put ${n} ${n === 1 ? "file" : "files"} back where ${n === 1 ? "it was" : "they were"} before this change? Folders it made are removed once empty. Nothing is overwritten: a file that changed since is left where it is.`;
+  const shown = compress ? compressRows(c.ops) : c.ops;
   return (
     <aside id="change-pane" className="preview change-pane" aria-label="Change">
       <div className="preview-top">
@@ -309,7 +329,8 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
       <p className="muted small">
         <span title={exactTime(c.created_at)}>{relativeTime(c.created_at)}</span> · {TRIGGER[c.trigger]} · {countsText(c.counts)}
       </p>
-      {c.why_not && !c.reverted_at && c.why_not !== "Too old to revert" && c.why_not !== "Deleted permanently, can't be restored" && (
+      {originalsCleared(c) && !c.reverted_at && <p className="note">Originals cleared: the originals were deleted from quarantine, so this can't be restored.</p>}
+      {c.why_not && !c.reverted_at && !originalsCleared(c) && c.why_not !== "Too old to revert" && c.why_not !== "Deleted permanently, can't be restored" && (
         <p className="muted small">{c.why_not}.</p>
       )}
       {c.permanent && <p className="note">Deleted permanently, can't be restored.</p>}
@@ -323,7 +344,7 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
         <div className="confirm" role="alertdialog" aria-label={`${c.revert_label} this change`}>
           <span>{what}</span>
           <button type="button" className="btn-primary" disabled={busy} onClick={() => go(`/history/${c.id}/revert`)}>
-            {busy ? "Working…" : restore ? `Restore ${n} ${n === 1 ? "file" : "files"}` : `Revert ${n} ${n === 1 ? "file" : "files"}`}
+            {busy ? "Working…" : compress ? `Restore ${n === 1 ? "the original" : `${n} originals`}` : restore ? `Restore ${n} ${n === 1 ? "file" : "files"}` : `Revert ${n} ${n === 1 ? "file" : "files"}`}
           </button>
           <button type="button" className="btn" onClick={() => setConfirm(false)}>Cancel</button>
         </div>
@@ -342,9 +363,9 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
         </div>
       )}
       {result && <ResultSummary r={result} />}
-      <h3 className="ops-head">Files in this change ({c.ops_total})</h3>
+      <h3 className="ops-head">Files in this change ({compress ? n || shown.length : c.ops_total})</h3>
       <ul className="change-ops">
-        {c.ops.map((o) => <OpRow key={o.id} o={o} onRun={(p) => go(p)} busy={busy} />)}
+        {shown.map((o) => <OpRow key={o.id} o={o} onRun={(p) => go(p)} busy={busy} ask={compress} />)}
       </ul>
       {c.ops_total > limit && (
         <div className="actions">
@@ -375,9 +396,69 @@ function ResultSummary({ r }: { r: RevertResult }) {
   );
 }
 
-function OpRow({ o, onRun, busy }: { o: ChangeOp; onRun: (path: string) => void; busy: boolean }) {
+/** Phase 9: a compressed file is two journal rows (the original to quarantine, the new file
+ * into its place). The list shows one row per file: "Compressed", From = the original, To =
+ * the new name when it changed. */
+export function compressRows(ops: ChangeOp[]): ChangeOp[] {
+  const out: ChangeOp[] = [];
+  for (const o of ops) {
+    const prev = out[out.length - 1];
+    if (o.op === "swap_in") {
+      if (prev && prev.op === "compressed" && !prev.dst) {
+        out[out.length - 1] = {
+          ...prev, dst: o.dst === prev.src ? "" : o.dst, error: prev.error ?? o.error,
+          // "Compressed 2.0 MB → 400 KB" needs both sizes; the new one goes in the result word.
+          status: prev.status === "done" && o.status !== "done" ? o.status : prev.status,
+          can_revert: prev.can_revert && o.can_revert, newSize: o.size,
+        } as ChangeOp;
+      } else {
+        const name = o.dst.split("/").pop() ?? o.name;
+        out.push({ ...o, op: "compressed", name, src: o.dst, dst: "", size: null, newSize: o.size } as ChangeOp);
+      }
+    } else if (o.op === "quarantine") {
+      out.push({ ...o, op: "compressed", dst: "" });
+    } else {
+      out.push(o);
+    }
+  }
+  return out;
+}
+
+function OpRow({ o, onRun, busy, ask }: { o: ChangeOp & { newSize?: number | null }; onRun: (path: string) => void; busy: boolean; ask?: boolean }) {
   const from = o.src;
   const to = o.dst;
+  const [asking, setAsking] = useState(false);
+  if (o.op === "compressed") {
+    return (
+      <li className="change-op">
+        <div className="op-top">
+          <span className="op-name" title={from}>{o.name}</span>
+          <span className="op-kind">Compressed</span>
+          <span className="op-result">{RESULT_WORD[o.status] ?? o.status}</span>
+        </div>
+        <div className="op-path small">
+          <span title={from}>{midTrim(from, 70)}</span>
+          {to && <> <span aria-hidden="true">→</span><span className="sr-only">to</span> <span title={to}>{to.split("/").pop()}</span></>}
+          {o.size != null && <span className="op-size"> · {formatSize(o.size)}{o.newSize != null ? <> <span aria-hidden="true">→</span><span className="sr-only">to</span> {formatSize(o.newSize)}</> : null}</span>}
+        </div>
+        {o.error && <div className="op-reason small">{o.error}</div>}
+        {o.can_revert && o.action && !asking && (
+          <button type="button" className="btn" disabled={busy} onClick={() => (ask ? setAsking(true) : onRun(`/history/ops/${o.id}/revert`))}>
+            {o.action}
+          </button>
+        )}
+        {asking && (
+          <div className="confirm" role="alertdialog" aria-label={`Restore the original of ${o.name}`}>
+            <span>Restore the original of {o.name}? The compressed file is removed and the original comes back from quarantine.</span>
+            <button type="button" className="btn-primary" disabled={busy} onClick={() => { setAsking(false); onRun(`/history/ops/${o.id}/revert`); }}>
+              Restore this file
+            </button>
+            <button type="button" className="btn" onClick={() => setAsking(false)}>Cancel</button>
+          </div>
+        )}
+      </li>
+    );
+  }
   return (
     <li className="change-op">
       <div className="op-top">

@@ -167,7 +167,13 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
     form.duplicate_trash !== settings.data.duplicate_trash || form.duplicate_trash_days !== settings.data.duplicate_trash_days ||
     form.history_keep !== settings.data.history_keep) || libDirty;
   useCard(reg, "advanced", dirty, async () => {
-    const s = await api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify(form) });
+    // Only this card's own keys: a whole-settings PATCH would undo what another card
+    // (Compress) saved a moment ago with the values this card loaded earlier.
+    const own = form && {
+      dry_run: form.dry_run, hardlink_fallback: form.hardlink_fallback, anime_layout: form.anime_layout,
+      duplicate_trash: form.duplicate_trash, duplicate_trash_days: form.duplicate_trash_days, history_keep: form.history_keep,
+    };
+    const s = await api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify(own) });
     qc.setQueryData(keys.settings, s);
     for (const [id, v] of Object.entries(libForm)) {
       await api<Libraries>(`/libraries/${id}`, { method: "PATCH", body: JSON.stringify(v) });

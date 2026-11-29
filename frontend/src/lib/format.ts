@@ -56,3 +56,23 @@ export function relativeTime(iso: string | null, now: number = Date.now()): stri
 export function exactTime(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "";
 }
+
+/** Phase 9: "1 h 30 min", "52 min", "40 s" (how long a file takes to compress). */
+export function formatEta(seconds: number | null | undefined): string {
+  if (seconds == null || !isFinite(seconds) || seconds < 0) return "";
+  const s = Math.round(seconds);
+  if (s < 60) return `${Math.max(1, s)} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+
+/** Phase 9: video bitrate in plain units. */
+export function formatBitrate(bits: number | null | undefined): string {
+  if (!bits || bits <= 0) return "";
+  if (bits >= 1e6) return `${(bits / 1e6).toFixed(bits >= 1e7 ? 0 : 1)} Mbps`;
+  return `${Math.round(bits / 1e3)} kbps`;
+}
+
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

@@ -36,7 +36,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
-    for (const k of [keys.summary, keys.browse, ["file"], keys.duplicates, keys.history, keys.quarantine, keys.journal]) {
+    for (const k of [keys.summary, keys.browse, ["file"], keys.duplicates, keys.history, keys.quarantine, keys.journal, keys.compress]) {
       qc.invalidateQueries({ queryKey: k });
     }
   }, [qc]);
@@ -98,6 +98,9 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
 }
 
 const GROUPS: { label: string; match: (op: string) => boolean }[] = [
+  { label: "Compress video", match: (o) => o === "compress" },
+  { label: "Optimize image", match: (o) => o === "optimize" },
+  { label: "Remove the compressed file", match: (o) => o === "swap_out" },
   { label: "Move", match: (o) => o === "move" },
   { label: "Copy", match: (o) => o === "copy" },
   { label: "Link", match: (o) => o === "hardlink" || o === "symlink" },
@@ -115,7 +118,8 @@ function name(p: string): string {
 
 function OpLine({ o }: { o: PreviewOp }) {
   const from = o.src || o.dst;
-  const to = o.src ? o.dst : "";
+  // Phase 9: a compressed file keeps its place; "to" is shown only when the name changes.
+  const to = o.src && o.dst !== o.src ? o.dst : "";
   return (
     <li className="op-line">
       <span className="op-name">{name(from || to)}</span>
@@ -135,6 +139,13 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: 
 }) {
   const applyRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  // Focus goes back to the control that started the action.
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    return () => {
+      if (opener && document.contains(opener)) opener.focus();
+    };
+  }, []);
   useEffect(() => {
     (prev.count > 0 ? applyRef.current : closeRef.current)?.focus();
   }, [prev]);

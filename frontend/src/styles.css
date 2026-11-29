@@ -83,9 +83,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .side-label { flex: 1; }
 .side-count { color: var(--muted); font-weight: 500; }
 .side-empty { margin: 4px 10px; color: var(--muted); font-size: 12.5px; }
-.side-settings, .side-history { margin-top: 12px; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--control); background: var(--surface); color: var(--text); font-weight: 600; text-decoration: none; }
-.side-settings svg, .side-history svg { color: var(--muted); }
-.side-history + .side-settings { margin-top: 8px; }
+.side-settings, .side-history, .side-compress { margin-top: 12px; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--control); background: var(--surface); color: var(--text); font-weight: 600; text-decoration: none; }
+.side-settings svg, .side-history svg, .side-compress svg { color: var(--muted); }
+.side-history + .side-compress, .side-compress + .side-settings, .side-history + .side-settings { margin-top: 8px; }
 
 .main { flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap; align-items: stretch; }
 .files { flex: 999 1 420px; min-width: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
@@ -348,3 +348,115 @@ button:disabled { opacity: 0.5; cursor: default; }
   .change-row > .btn, .change-row > .change-act { display: none; }
 }
 .mm-card .history-link { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+
+/* --- Phase 9: Compress screen (UI_SPEC v3 §10), confirm dialog, Settings card --- */
+.confirm-dialog { width: min(520px, 100%); }
+.confirm-text p { margin: 0 0 8px; }
+.compress { flex: 1; width: 100%; max-width: 1480px; margin: 0 auto; padding: 16px 20px 32px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cmp-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 8px 8px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.cmp-strip-text { flex: 1 1 280px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.cmp-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
+.cmp-tab { min-height: 44px; min-width: 96px; padding: 0 18px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--muted); font-weight: 600; border-radius: 8px 8px 0 0; }
+.cmp-tab:hover { background: var(--hover); }
+.cmp-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.cmp-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cmp-intro p { margin: 4px 0 0; max-width: 860px; }
+.cmp-cols { display: flex; align-items: flex-start; gap: 20px; min-width: 0; }
+.cmp-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.cmp-side { flex: 0 0 360px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.cmp-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.cmp-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.cmp-filter { min-height: 44px; padding: 0 14px; border: 1px solid var(--control); border-radius: 999px; background: var(--surface); color: var(--text); font-weight: 600; }
+.cmp-filter[aria-pressed="true"] { background: var(--selected); border-color: var(--ring); color: var(--ready-fg); }
+.cmp-search { flex: 1 1 130px; }
+.cmp-select { min-height: 44px; padding: 0 10px; border: 1px solid var(--control); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; max-width: 100%; }
+.cmp-quality { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
+.cmp-presets { flex: 999 1 480px; min-width: 0; margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.cmp-presets legend { padding: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.cmp-preset { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 6px 12px; border: 1px solid var(--control); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.cmp-preset.on { border-color: var(--ring); background: var(--selected); }
+.cmp-preset:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
+.cmp-preset input { width: 18px; height: 18px; flex: none; margin: 0; outline: 0; }
+.cmp-preset-name { display: block; font-weight: 600; }
+.cmp-preset-line { display: block; font-size: 12.5px; color: var(--muted); }
+.cmp-preset.on .cmp-preset-line { color: var(--text); }
+.cmp-codec { flex: 1 1 240px; display: flex; flex-direction: column; }
+.cmp-codec-label { padding: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.cmp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.cmp-summary { flex: 1 1 200px; min-width: 0; font-weight: 600; }
+.cmp-bar .btn, .cmp-bar .btn-primary { min-width: 108px; }
+.cmp-bar-notes { flex-basis: 100%; display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+.cmp-bar-notes:empty { display: none; }
+.cmp-all { margin: 0; padding: 0 12px; border-radius: 8px; background: var(--note-bg); color: var(--note-text); }
+.cmp-count { margin: 0; }
+.cmp-empty-act { margin-top: 12px; }
+.empty p { margin: 6px auto 0; max-width: 520px; }
+.cmp-table { --cmp-cols: 44px minmax(0, 1fr) 150px; overflow: hidden; }
+.cmp-table.image { --cmp-cols: 44px minmax(0, 1fr) 84px 230px; }
+.cmp-table.video { --cmp-cols: 44px minmax(120px, 1fr) 92px 68px 78px 134px 160px; }
+.cmp-table.video.vmaf { --cmp-cols: 44px minmax(120px, 1fr) 92px 68px 78px 134px 52px 160px; }
+.cmp-table .vlist { min-width: 0; min-height: 0; height: min(var(--rows-h, 336px), max(336px, calc(100vh - 300px))); }
+.cmp-head, .cmp-row { display: grid; grid-template-columns: var(--cmp-cols); align-items: center; gap: 10px; padding: 0 12px 0 0; }
+.cmp-head { min-height: 44px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--muted); }
+.cmp-row { height: 100%; border-bottom: 1px solid var(--row-line); }
+.cmp-row:hover { background: var(--hover); }
+.cmp-row.picked { background: var(--selected); }
+.cmp-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cmp-check { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; }
+.cmp-check input { width: 20px; height: 20px; margin: 0; cursor: pointer; }
+.cmp-check input:disabled { cursor: default; }
+/* The whole 44 px cell takes the click. */
+.cmp-check { position: relative; }
+.cmp-check input::after { content: ""; position: absolute; inset: 0; }
+.cmp-cell { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cmp-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.cmp-path { display: flex; }
+.cmp-becomes { flex: none; color: var(--text); }
+.cmp-path-head { flex: 0 1 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-path-tail { flex: 0 0 auto; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-state .chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
+.cmp-restore { flex: none; padding: 0 12px; }
+.cmp-row.narrow { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 6px; }
+.cmp-row.narrow .cmp-state { flex-direction: column; align-items: flex-end; justify-content: center; gap: 2px; }
+.cmp-card { padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cmp-card h2 { margin: 0; font-size: 16px; font-weight: 700; }
+.cmp-card h3 { margin: 0 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.cmp-card p { margin: 0; }
+.cmp-queue-line { font-weight: 600; }
+.cmp-warn { padding: 10px 12px; border-radius: 8px; background: var(--needs-bg); color: var(--needs-fg); }
+.cmp-current { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cmp-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cmp-actions > * { flex: 1 1 120px; }
+.cmp-next ul { margin: 0; padding: 0; list-style: none; }
+.cmp-next li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 0; }
+.cmp-totals { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.cmp-totals dt { font-size: 12px; font-weight: 600; color: var(--muted); }
+.cmp-totals dd { margin: 0; }
+.cmp-link { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; align-self: flex-start; }
+@media (max-width: 1099px) {
+  .cmp-cols { flex-direction: column; align-items: stretch; }
+  .cmp-side { flex: none; order: -1; flex-direction: row; flex-wrap: wrap; }
+  .cmp-side > * { flex: 1 1 300px; }
+}
+@media (max-width: 760px) {
+  .compress { padding: 12px 16px 120px; }
+  .cmp-presets { grid-template-columns: minmax(0, 1fr); }
+  .cmp-preset { min-height: 48px; }
+  .cmp-toolbar > .btn, .cmp-toolbar > .cmp-select { flex: 1 1 140px; }
+  .cmp-search { flex: 1 1 100%; }
+  .cmp-table { --cmp-cols: 44px minmax(0, 1fr); }
+  .cmp-table .vlist { height: min(var(--rows-h, 288px), 64vh); }
+  /* Sticky bottom bar (plan §7.8): the selection and its actions stay in reach. */
+  .cmp-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; padding: 8px 16px; background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -4px 16px rgb(0 0 0 / 0.08); }
+  .cmp-bar .btn, .cmp-bar .btn-primary { min-width: 88px; }
+  .cmp-summary { flex: 1 1 120px; font-size: 13px; }
+  .cmp-bar-notes { align-items: flex-start; text-align: left; }
+}
+.mm-radio { display: flex; flex-direction: column; gap: 2px; }
+.mm-radio .mm-check { align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+.mm-radio .mm-check input[type="radio"] { width: 20px; height: 20px; margin: 0; flex: none; }
+.mm-cards .mm-check input.mm-num { flex: 0 0 84px; width: 84px; }
+.mm-cards .mm-key > input.mm-num { flex: 0 0 auto; width: 84px; align-self: flex-start; }
+.mm-cards input.mm-time { flex: 0 0 140px; width: 140px; }
+.cmp-row.picked .chip-ready { background: var(--surface); }
+.mm-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
