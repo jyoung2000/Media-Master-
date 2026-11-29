@@ -620,7 +620,8 @@ class CompressService:
             argv = commands.encode_argv(
                 ffmpeg, job.path, job.part_path, src_ext=Path(job.path).suffix.lower(),
                 out_ext=Path(job.out_path).suffix.lower(),
-                video_args=commands.video_args(variant, commands.quality(encoder, job.preset or "transparent")),
+                video_args=commands.video_args(variant, commands.quality(encoder, job.preset or "transparent"),
+                                               fps=picture.encoder_fps(sv)),
                 codec=codec, audio=[s for s in streams if s.get("codec_type") == "audio"],
                 subs=[s for s in streams if s.get("codec_type") == "subtitle"], timing=probe.timing_of(caps),
                 colour=picture.colour_of(sv, src_frame), full=picture.full_range(sv, src_frame))
@@ -945,9 +946,9 @@ class CompressService:
             if dur <= 0:
                 return save(base | {"status": "failed", "error": "This file has no length to test."})
             variant, encoder = vv
-            va = commands.video_args(variant, commands.quality(encoder, preset))
             src_info, frame = self._source_picture(ffprobe, c.path)
             sv = verify.first_video(src_info or {}) or {}
+            va = commands.video_args(variant, commands.quality(encoder, preset), fps=picture.encoder_fps(sv))
             colour, full = picture.colour_of(sv, frame), picture.full_range(sv, frame)
             fmt = {"p010le": "yuv420p10le", "nv12": "yuv420p"}.get(commands.pix_fmt_of(va) or "",
                                                                    commands.pix_fmt_of(va) or "yuv420p10le")

@@ -136,6 +136,16 @@ def rate_of(text) -> float | None:
     return v if v > 0 else None
 
 
+def encoder_fps(stream: dict | None) -> str | None:
+    """The source's average frame rate as "num/den" for the encoder's rate control (else its
+    r_frame_rate); None when neither is a sane whole-number fraction."""
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        text = str((stream or {}).get(key) or "")
+        if re.fullmatch(r"\d{1,9}/\d{1,9}", text) and 1 <= (rate_of(text) or 0) <= 1000:
+            return text
+    return None
+
+
 def fps_words(v: float) -> str:
     return f"{v:.3f}".rstrip("0").rstrip(".")
 

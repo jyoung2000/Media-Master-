@@ -12,8 +12,8 @@ Only aggregates are kept in memory (sums, minimums, and the timestamps as int64 
 The gate: the average and the worst single frame must both clear the thresholds below. They
 were chosen by measurement on the generated fixtures (plan §6.6): every Transparent encode,
 the noisy ones included, scored at least SSIM 0.9258 average / 0.9090 worst and PSNR
-37.04 dB / 34.95 dB; every clearly degraded encode (CRF 30 to 45, half-size and back, a
-blur) scored at most PSNR 31.87 dB / 30.70 dB. VMAF is measured and reported when present
+36.74 dB / 34.95 dB; every clearly degraded encode (CRF 35 and 45, half size and back, a
+blur) scored at most PSNR 31.80 dB / 30.70 dB. VMAF is measured and reported when present
 but does not decide: no machine here has libvmaf, so no VMAF threshold could be measured."""
 
 from __future__ import annotations

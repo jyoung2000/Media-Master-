@@ -55,8 +55,12 @@ def quality(encoder: str, preset: str) -> int:
     return QUALITY.get(preset, QUALITY["transparent"])[fam]
 
 
-def video_args(variant: str, q: int) -> list[str]:
-    """The video encoder arguments of one ladder variant at quality q."""
+def video_args(variant: str, q: int, fps: str | None = None) -> list[str]:
+    """The video encoder arguments of one ladder variant at quality q. `fps` ("5760/217",
+    picture.encoder_fps) tells libx265 the source's real average frame rate: ffmpeg hands the
+    encoder r_frame_rate, which for variable-rate video is the rate every timestamp fits (120
+    for a 24 + 30 fps clip), and libx265's rate control then gave each frame too few bits
+    (measured SSIM 0.911 / PSNR 35.7 dB instead of 0.930 / 37.8 dB). It changes no timestamp."""
     q = str(q)
     if variant == "qsv10":
         return ["-c:v", "hevc_qsv", "-preset", "slow", "-global_quality", q, "-pix_fmt", "p010le",
@@ -75,7 +79,7 @@ def video_args(variant: str, q: int) -> list[str]:
     if variant in ("x265_10", "x265_8"):
         pix = "yuv420p10le" if variant == "x265_10" else "yuv420p"
         return ["-c:v", "libx265", "-preset", "fast", "-crf", q, "-pix_fmt", pix,
-                "-x265-params", "log-level=error"]
+                "-x265-params", "log-level=error" + (f":fps={fps}" if fps else "")]
     if variant == "av1_qsv":
         return ["-c:v", "av1_qsv", "-preset", "slow", "-global_quality", q, "-pix_fmt", "p010le"]
     if variant == "svt_crf":

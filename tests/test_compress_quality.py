@@ -98,6 +98,14 @@ def test_encode_keeps_frames_timing_rotation_and_colour():
     assert b[b.index("-vf") + 1] == "scale=in_range=pc:out_range=pc,format=yuv420p10le"
     assert b[b.index("-color_primaries") + 1] == "bt709" and b[b.index("-color_trc") + 1] == "bt709"
     assert b[b.index("-color_range") + 1] == "pc" and "-colorspace" not in b  # unknown values are not passed
+    # libx265 is told the real average frame rate (a VFR clip's r_frame_rate is the rate every
+    # timestamp fits: 120 for 24 + 30 fps, which starved its rate control); never a timestamp change.
+    from mediamaster.compress import picture
+
+    assert cm.video_args("x265_10", 19, fps="5760/217")[-1] == "log-level=error:fps=5760/217"
+    assert picture.encoder_fps({"avg_frame_rate": "5760/217", "r_frame_rate": "120/1"}) == "5760/217"
+    assert picture.encoder_fps({"avg_frame_rate": "0/0", "r_frame_rate": "24/1"}) == "24/1"
+    assert picture.encoder_fps({"avg_frame_rate": "0/0"}) is None
     s = cm.sample_argv("ffmpeg", "/m/A.mkv", 1.0, 2.0, va, "/config/compress-test/test-1-0.mkv")
     assert s[-1] == "/config/compress-test/test-1-0.mkv" and "-noautorotate" in s and "passthrough" in s
 
@@ -386,6 +394,8 @@ def test_rule1_variable_frame_rate_keeps_every_timestamp(batch):
     assert times[25] - times[24] == pytest.approx(1 / 30, abs=1e-3) and times[1] == pytest.approx(1 / 24, abs=1e-3)
     after = qu.frame_times(_out(batch, "vfr"))
     assert len(after) == 48 and max(abs(x - y) for x, y in zip(times, after)) < 0.001
+    # The encoder was told the real average rate, so the picture is as good as at a constant rate.
+    assert j["quality"]["psnr"] > 37 and j["quality"]["ssim"] > 0.92, j["quality"]
     assert qu.probe_video(_out(batch, "vfr"))["codec_name"] == "hevc"
 
 
