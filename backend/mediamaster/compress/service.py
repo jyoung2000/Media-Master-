@@ -39,6 +39,7 @@ from mediamaster.compress import (
     images,
     keep_days,
     min_saving,
+    plural,
     preset_of,
     probe,
     scan as scanmod,
@@ -71,6 +72,13 @@ STUCK_WORDS = ("A file could not be finished after an error. Restart mediaMaster
                "safe in quarantine.")
 
 
+def preview_words(n: int) -> str:
+    """Why a queue waits while preview mode is on (COMPRESS_PROMPT §5.7, the safer reading)."""
+    files = plural(n, "queued file waits", "queued files wait")
+    return (f"Preview mode is on, so {files} for your say-so. Press Resume to let "
+            f"{'it' if n == 1 else 'them'} run, or Cancel.")
+
+
 class Busy(Exception):
     pass
 
@@ -92,8 +100,12 @@ class _Queue:
         self.kind = kind
         self.event = threading.Event()
         self.lock = threading.Lock()
-        self.paused: str | None = None  # user | disk_full | restart
+        self.paused: str | None = None  # user | disk_full | restart | preview
         self.words: str | None = None
+        # Jobs the user said yes to while preview mode is on: queued by the preview's Apply,
+        # or already queued when the user pressed Resume. Only these start (and are swapped)
+        # while preview mode is on. In memory: after a restart the queue comes back paused.
+        self.approved: set[int] = set()
         self.busy = 0
         self.current: list[int] = []
         self.run: _Run | None = None
@@ -139,7 +151,7 @@ def candidate_json(c: CompressCandidate, preset: str, job: dict | None) -> dict:
     from mediamaster.media import resolution_label
 
     p = Path(c.path)
-    out_ext = c.out_ext or p.suffix
+    out_ext = swap.out_ext_of(c)
     est = scanmod.est_saving(c, preset)
     quiet = c.state in ("ready", "queued", "running", "done")
     return {"id": c.id, "kind": c.kind, "path": c.path, "name": p.name, "out_name": p.stem + out_ext,
@@ -270,6 +282,8 @@ class CompressService:
                     if db.scalar(select(func.count()).select_from(CompressJob).where(
                             CompressJob.kind == kind, CompressJob.status == "queued")):
                         timeout = self._seconds_until_open(db)
+                        if q.paused == "preview":
+                            timeout = 5.0  # goes on by itself once preview mode is off
             except Exception:  # noqa: BLE001
                 timeout = 60
             q.event.wait(timeout)
@@ -288,21 +302,32 @@ class CompressService:
         q = self.queues[kind]
         if self._stop.is_set():
             return False
-        if q.paused:
+        if q.paused and q.paused != "preview":
             self._end_run(kind)
             return False
         with self._sf() as db:
+            preview = bool(get_setting(db, "dry_run"))
+            if q.paused == "preview" and not preview:
+                q.paused = q.words = None  # preview mode is off again: the queue goes on
+                self._publish_queue(db, kind)
             if not self.window_open(db):
                 self._end_run(kind)
                 self._publish_queue(db, kind)
                 return False
-            sel = select(CompressJob).where(CompressJob.kind == kind, CompressJob.status == "queued")
+            base = select(CompressJob).where(CompressJob.kind == kind, CompressJob.status == "queued")
             if only is not None:
-                sel = sel.where(CompressJob.id.in_(only))
+                base = base.where(CompressJob.id.in_(only))
+            sel = base.where(CompressJob.id.in_(list(q.approved) or [-1])) if preview else base
             job = db.scalar(sel.order_by(CompressJob.id).limit(1))
             if job is None:
+                waiting = db.scalar(select(func.count()).select_from(base.subquery())) if preview else 0
+                if waiting:  # queued without the user's say-so while preview mode is on
+                    q.paused, q.words = "preview", preview_words(waiting)
+                    self._publish_queue(db, kind)
                 self._end_run(kind)
                 return False
+            if q.paused == "preview":
+                q.paused = q.words = None
             try:
                 free = shutil.disk_usage(Path(job.path).parent).free
             except OSError:
@@ -348,7 +373,15 @@ class CompressService:
                 if jid in q.current:
                     q.current.remove(jid)
             self._cancel.discard(jid)
+            with self._sf() as db:
+                j = db.get(CompressJob, jid)
+                if j is None or j.status != "queued":
+                    q.approved.discard(jid)
         return True
+
+    def approve(self, kind: str, job_ids: list[int]) -> None:
+        """The preview's Apply queued these jobs: they may run while preview mode is on."""
+        self.queues[kind].approved.update(job_ids)
 
     def run_now(self, kind: str, job_ids: list[int]) -> None:
         """?wait=true: run these jobs in the calling thread until none can run now."""
@@ -438,6 +471,19 @@ class CompressService:
             return False
         return st.st_size == job.src_bytes and abs(st.st_mtime - (job.src_mtime or 0)) < 1e-3
 
+    @staticmethod
+    def _signature(path: str) -> tuple | None:
+        """The source as the job started on it: device, inode, size, mtime, ctime (any write,
+        and putting the mtime back, changes the ctime) and the fingerprint. Compared right
+        before the swap, so a rewrite that keeps the size and restores the mtime is caught."""
+        from mediamaster.duplicates.hashing import fingerprint
+
+        try:
+            st = os.lstat(path)
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, fingerprint(path))
+        except OSError:
+            return None
+
     def _create_part(self, db: Session, job: CompressJob, data: bytes | None = None) -> str | None:
         """Record the .part path first (journal before write), then create it with O_EXCL."""
         part = Path(job.out_path + PART_SUFFIX)
@@ -523,6 +569,7 @@ class CompressService:
             why = self._precheck(db, job)
             if why:
                 return self._finish(db, job, cand, "skipped", why)
+            sig = self._signature(job.path)
             ffmpeg, ffprobe = tool("ffmpeg"), tool("ffprobe")
             if not ffmpeg or not ffprobe:
                 return self._finish(db, job, cand, "failed", probe.NO_FFMPEG)
@@ -533,6 +580,9 @@ class CompressService:
                 src_info = None
             if not src_info:
                 return self._finish(db, job, cand, "failed", "ffprobe could not read this file.", remember=True)
+            if verify.video_count(src_info) > 1:  # cover art or a second video track (scanned before that rule)
+                return self._finish(db, job, cand, "skipped", scanmod.WORDS["extra_video"], remember=True,
+                                    code="extra_video")
             why = self._create_part(db, job)
             if why:
                 return self._finish(db, job, cand, "failed", why)
@@ -568,7 +618,7 @@ class CompressService:
                                       out_bytes=out_bytes)
             if res is not None:
                 return self._finish(db, job, cand, res[0], res[1], remember=True)
-            self._swap_and_finish(db, job, cand, codec)
+            self._swap_and_finish(db, job, cand, codec, sig)
 
     def _run_image(self, jid: int) -> None:
         with self._sf() as db:
@@ -584,6 +634,7 @@ class CompressService:
             why = self._precheck(db, job)
             if why:
                 return self._finish(db, job, cand, "skipped", why)
+            sig = self._signature(job.path)
             data = Path(job.path).read_bytes()
             skip = images.inspect(data, ext)
             if skip:
@@ -605,7 +656,7 @@ class CompressService:
             if why:
                 return self._finish(db, job, cand, "failed", why)
             job.progress = 1.0
-            self._swap_and_finish(db, job, cand, cand.codec if cand else None)
+            self._swap_and_finish(db, job, cand, cand.codec if cand else None, sig)
 
     def _settle_now(self, db: Session, jid: int) -> str | None:
         """An error after the swap began: settle the job from the disk now (swap.settle), a
@@ -623,13 +674,20 @@ class CompressService:
                 time.sleep(1)
         return None
 
-    def _swap_and_finish(self, db: Session, job: CompressJob, cand: CompressCandidate | None,
-                         codec: str | None) -> None:
+    def _swap_and_finish(self, db: Session, job: CompressJob, cand: CompressCandidate | None, codec: str | None,
+                         sig: tuple | None = None) -> None:
         if job.id in self._cancel:
             return self._finish(db, job, cand, "cancelled", CANCELLED)
-        if not self._unchanged(job):  # right before the swap (plan §2.2)
+        # Right before the swap (plan §2.2): size and mtime as scanned, and the source exactly
+        # as the job started on it (a same-size rewrite with the mtime put back included).
+        if not self._unchanged(job) or (sig is not None and self._signature(job.path) != sig):
             return self._finish(db, job, cand, "skipped", CHANGED)
         q = self.queues[job.kind]
+        if get_setting(db, "dry_run") and job.id not in q.approved:
+            # Preview mode was switched on after this file was queued: no swap without the
+            # user's say-so. Back to the queue (its .part removed); the queue says why it waits.
+            self._finish(db, job, cand, "queued", None)
+            return
         ch = self._change(db, job.kind)
         try:
             swap.swap(db, ch, job)
@@ -931,6 +989,12 @@ class CompressService:
         self.kick(kind)  # an idle worker ends its run
 
     def resume(self, kind: str | None) -> None:
+        """Resume is also the user's say-so for the files already queued (they may run while
+        preview mode is on)."""
+        with self._sf() as db:
+            for k in ([kind] if kind else KINDS):
+                self.queues[k].approved.update(db.scalars(select(CompressJob.id).where(
+                    CompressJob.kind == k, CompressJob.status == "queued")))
         for k in ([kind] if kind else KINDS):
             self.queues[k].paused, self.queues[k].words = None, None
         self.kick(kind)

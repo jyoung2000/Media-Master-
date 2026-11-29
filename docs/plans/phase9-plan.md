@@ -180,8 +180,11 @@ reported in the scan counts as "leftover" and left alone.
 - **Inside the roots** (§13.3): source, `.part`, final path and quarantine path are resolved
   and checked before each write. Symlinked files are skipped at scan.
 - **Unchanged source**: at job start and again right before the swap, the source's size and
-  mtime must equal the candidate's. Otherwise the job is `skipped` ("The file changed while it
-  was being compressed; scan again") and the `.part` is discarded.
+  mtime must equal the candidate's, and right before the swap the source must still be exactly
+  as the job started on it: device, inode, size, mtime, ctime and fingerprint (fix pass: a
+  rewrite that keeps the size and puts the mtime back still changes the ctime). Otherwise the
+  job is `skipped` ("The file changed while it was being compressed; scan again") and the
+  `.part` is discarded.
 - **Hard links**: a file with `st_nlink > 1` is skipped ("Another name shares this file's data
   (a hard link), so compressing it would not free space and would split the two").
 
@@ -344,7 +347,7 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
 | verdict | String(12), index | `ready` \| `skipped` \| `unsupported` |
 | reason_code | String(20) | §6.5 |
 | reason | Text | plain words |
-| out_ext | String(8) | `.mkv` when the container changes, else the source's |
+| out_ext | String(8) | `.mkv` when the container changes, else the source's own extension, case kept (`IMG_0001.JPG` stays `.JPG`) |
 | last_status | String(14), nullable | `done`, `not_worth_it`, `failed`, `restored` |
 | last_size, last_mtime | Integer, Float | the file's stat when `last_status` was set |
 | last_error | Text | |
@@ -513,7 +516,13 @@ Preview answer (Phase 8 shape):
 (changed since the scan, already queued, not ready) is listed with `will: "refused"` and the
 reason. Run answer: `{"preview": false, "queued": 2, "job_ids": [5, 6], "refused": []}`.
 409 `{"detail": "None of these files can be compressed.", "refused": [...]}` when every file
-is refused. 409 when no video encoder works. `?wait=true` (tests and the check only) runs the
+is refused, also when another request queued the same files a moment earlier (each file is
+claimed with a conditional update, so one file never has two active jobs; the loser's reason
+is "Already in the queue.").
+
+The `preview_token` also covers the `preset`, the `codec` and `keep_originals_days` (fix
+pass): the apply must send the same `preset` / `codec` as the preview (or leave both out in
+both calls); a different one answers 409 "Something changed since the preview; preview again". 409 when no video encoder works. `?wait=true` (tests and the check only) runs the
 queued jobs to the end before answering and adds `"jobs": [<5.7 objects>]`.
 
 Queuing changes no media file by itself, but it is the user's say-so for everything the
@@ -551,7 +560,8 @@ words for failed, skipped, not_worth_it and cancelled.
 Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `queues`.
 
 - Pause: no new job starts; the file in progress finishes ("Pausing after this file").
-- Resume: also clears a `disk_full` pause (the guard runs again).
+- Resume: also clears a `disk_full` pause (the guard runs again), and is the user's say-so for
+  the files already queued: they may run while preview mode is on (fix pass).
 - Cancel: body may carry `"job_ids": [5]` to cancel those only; without it, the file in
   progress is stopped (ffmpeg terminated, `.part` discarded, original untouched) and every
   queued job of that kind becomes `cancelled`. Answer adds `"cancelled": N`.
@@ -584,9 +594,17 @@ Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `qu
 ```
 
 - `queues.*.state`: `idle` | `running` | `pausing` | `paused` | `waiting` (run window closed).
-  `paused_reason`: `user` | `disk_full` | `window` | `restart` | null. `words`: plain sentence
-  for disk_full, window ("Waits until 01:00") and restart ("Paused after a restart; press
-  Resume").
+  `paused_reason`: `user` | `disk_full` | `window` | `restart` | `preview` | null. `words`:
+  plain sentence for disk_full, window ("Waits until 01:00"), restart ("Paused after a restart;
+  press Resume") and preview ("Preview mode is on, so 2 queued files wait for your say-so.
+  Press Resume to let them run, or Cancel.").
+- `preview` (fix pass, COMPRESS_PROMPT §5.7 read the safer way): while preview mode is on, a
+  queued file starts, and is swapped, only with the user's say-so: queued by the preview's
+  Apply, or already queued when the user pressed Resume. Files queued with preview mode off
+  wait when it is switched on (a file whose check ends after the switch goes back to the queue,
+  its `.part` removed); the queue goes on by itself when preview mode is switched off. After a
+  restart with preview mode on the reason stays `restart`. A swap that could not be settled
+  after an error (§2.3) also pauses with reason `restart` and its own words.
 - `saved_bytes`: Σ (source − output) over done jobs not restored.
 - `reclaimable_*`: originals still in quarantine (their full size: what "Purge now" frees).
 - `reclaimed_*`: originals already purged (their full size).
@@ -760,6 +778,7 @@ Verdict, first match wins:
 | `already` | skipped | codec `hevc`, `av1`, `vp9` | "Already HEVC" / "Already AV1" / "Already VP9: already efficient." |
 | `hdr` | skipped | `color_transfer` in `smpte2084`, `arib-std-b67`, or Dolby Vision (§6.4) | "HDR or Dolby Vision video is left alone in this version." |
 | `interlaced` | skipped | `field_order` not in (`progressive`, `unknown`, missing) | "Interlaced video is left alone." |
+| `extra_video` | skipped | more than one video stream: cover art (MP4 attached picture, Matroska image attachment, which ffprobe lists as video) or a second video track; the encode maps `0:V:0` only and would drop them (fix pass) | "This file has cover art or a second video track, which compressing would drop, so it is left alone." |
 | `name_taken` | skipped | container changes and `<stem>.mkv` exists | "A file named X.mkv is already there." |
 | `not_worth_it` | skipped | `last_status = not_worth_it` and size + mtime unchanged | "Tried before: the result was not at least N% smaller." |
 | `failed_before` | skipped | `last_status = failed`, unchanged | "Failed before: <last_error>. It is tried again when the file changes." |
@@ -783,8 +802,14 @@ Commands: ffprobe JSON of source and `.part` (`-show_format -show_streams -show_
 2. Same layout: the ordered list of audio, subtitle and attachment streams, each as (type,
    codec, channels, language, default, forced); attachments also by `filename` tag. A missing
    language, "" and `und` are equal. Data streams (MP4 chapter and timecode tracks) are ignored.
+   Same number of video streams, cover art included (fix pass: "The cover art or a second video
+   track would be lost …"); the scan already skips such files, and a job re-checks the source
+   before encoding.
 3. Same chapter count. Duration within max(2 s, 1 %). Video packet count within 1 %.
-4. Stream hashes equal (when `compress_verify_hashes` is on).
+4. Stream hashes equal (when `compress_verify_hashes` is on). Skipped when the source has no
+   audio and no subtitle stream (fix pass: `-map 0:a? -map 0:s?` then matches nothing and
+   ffmpeg hashed the video instead, so every such file failed); check 2 has proven the output
+   has none either.
 5. Output at least `compress_min_saving` % smaller → else `not_worth_it`.
 
 Failure words name the check: "The audio or subtitle tracks came out different (track 2:
@@ -1104,3 +1129,12 @@ contract mismatch, which it may fix with a test.
     resolved.
 16. **AV1 in `.mov`**: MOV output is always HEVC.
 17. **Rung 6** (8-bit libx265) added so an ffmpeg without 10-bit x265 still works.
+18. **Preview mode switched on while files are queued** (fix pass): §5.7 of the prompt read the
+    safer way. No queued file starts and no swap or purge happens without the user's say-so;
+    the queue pauses with reason `preview` and words (§5.9). Resume counts as the say-so for
+    what is already queued, as after a restart.
+19. **Cover art and second video tracks** (fix pass): skipped at scan (`extra_video`), not
+    carried over: copying attached pictures into MP4 / Matroska could not be checked on
+    ffmpeg 4.4 here. Open question for a later version.
+20. **The purge rule** (fix pass): §2.3. It also covers "Purge now" (an explicit request), so
+    an original whose compressed file is gone or changed stays until it is restored.

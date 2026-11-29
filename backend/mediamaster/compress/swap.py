@@ -51,9 +51,17 @@ class SwapFailed(Exception):
 # --- the plan step (preview and run) --------------------------------------------------------
 
 
+def out_ext_of(c: CompressCandidate) -> str:
+    """The output extension; the source's own spelling when only its case differs (a file
+    named IMG_0001.JPG or Movie.MKV keeps its name)."""
+    real = Path(c.path).suffix
+    ext = c.out_ext or real
+    return real if ext.lower() == real.lower() else ext
+
+
 def out_path_of(c: CompressCandidate) -> str:
     p = Path(c.path)
-    return str(p.with_name(p.stem + (c.out_ext or p.suffix)))
+    return str(p.with_name(p.stem + out_ext_of(c)))
 
 
 def _active_ids(db: Session) -> set[int]:
@@ -122,21 +130,32 @@ def preview_extra(db: Session, kind: str, steps: list[Step], cands: list, preset
             "keep_originals_days": keep_days(db)}
 
 
-def create_jobs(db: Session, kind: str, steps: list[Step], cands: list, *, preset: str, codec: str) -> list[int]:
-    out = []
+def create_jobs(db: Session, kind: str, steps: list[Step], cands: list, *, preset: str,
+                codec: str) -> tuple[list[int], list[dict]]:
+    """Queue the files the plan step found ready: (job ids, refused). One file has at most
+    one active job: each file is claimed with a conditional update (ready → queued) in the
+    same transaction as its job, so a second request for the same file finds it claimed."""
+    out, refused = [], []
     now = utcnow()
+    db.commit()  # end any read, so each claim below sees the latest committed state
     for s, c in zip(steps, cands):
         if s.will != "ok" or c is None:
+            continue
+        won = db.execute(update(CompressCandidate).where(CompressCandidate.id == c.id,
+                                                         CompressCandidate.state == "ready")
+                         .values(state="queued")).rowcount
+        if not won:
+            db.rollback()
+            refused.append({"id": c.id, "reason": ALREADY_QUEUED})
             continue
         j = CompressJob(kind=kind, candidate_id=c.id, path=c.path, out_path=s.dst, status="queued",
                         preset=preset if kind == "video" else None, codec=codec if kind == "video" else None,
                         src_codec=c.codec, src_bytes=c.size, src_mtime=c.mtime, created_at=now)
         db.add(j)
-        c.state = "queued"
         db.flush()
         out.append(j.id)
-    db.commit()
-    return out
+        db.commit()
+    return out, refused
 
 
 # --- the swap ----------------------------------------------------------------------------------
@@ -375,7 +394,7 @@ def after_swap(db: Session, job: CompressJob, cand: CompressCandidate | None, co
             cand.path = final
         cand.size, cand.mtime = st.st_size, st.st_mtime
         cand.codec = codec
-        cand.out_ext = Path(final).suffix.lower()
+        cand.out_ext = Path(final).suffix
         cand.verdict, cand.state, cand.reason_code, cand.reason = "done", "done", "done", None
         cand.last_status, cand.last_size, cand.last_mtime, cand.last_error = "done", st.st_size, st.st_mtime, None
         cand.test = None
@@ -422,8 +441,9 @@ def after_restore(db: Session, g) -> None:
 
             cand.size, cand.mtime = st.st_size, st.st_mtime
             cand.codec = job.src_codec or cand.codec
-            ext = Path(original).suffix.lower()
-            cand.out_ext = commands.output_ext(ext, cand.codec) if cand.kind == "video" else ext
+            ext = Path(original).suffix
+            out = commands.output_ext(ext, cand.codec) if cand.kind == "video" else ext
+            cand.out_ext = ext if out is None or out.lower() == ext.lower() else out
             cand.verdict, cand.state, cand.reason_code = "skipped", "restored", "restored"
             cand.reason = WORDS["restored"]
             cand.last_status, cand.last_size, cand.last_mtime, cand.last_error = "restored", st.st_size, st.st_mtime, None
