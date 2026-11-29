@@ -8,7 +8,8 @@
 main            Container facts (who the app runs as, one process, ffmpeg, memory), then the
                 whole sort flow on generated fixtures under <data>/smoke: first-run setup,
                 folders, scan, identify (local stand-in for TMDB and TVmaze), preview mode
-                moves nothing, sort, thumbnails, playback stream, undo.
+                moves nothing, sort, thumbnails, playback stream, undo, History, and (Phase 9)
+                Compress: the detected encoder, one AVI compressed and restored.
 after-restart   The account, the settings and the sorted files are still there after a restart.
 live            Informational only: presses "Test" for every source that needs no key and
                 downloads the anime lists, against the real services. Never fails the run.
@@ -441,6 +442,7 @@ def _flow_with_stub() -> None:
         undone.add(target["file_id"])
 
     history_step(items, set(ids) | set(case_ids))
+    compress_step()
 
     for page in ("/", "/settings", "/history"):
         status, _h, raw = http("GET", page)
@@ -516,6 +518,55 @@ def history_step(items: list, used: set) -> None:
         back = all(os.path.exists(v) and _sha(v) == d for v, d in digests.items())
         check(status == 200 and back, "history: Restore brought the removed copies back with the same bytes (HTTP %d, %s)"
               % (status, json.dumps(res)[:200]))
+
+
+def compress_step() -> None:
+    """Phase 9: what this image's ffmpeg can encode with (Quick Sync when /dev/dri is passed
+    in, else CPU mode), then compress a generated 2-second AVI (mpeg4 + mp2, built-in
+    encoders) through the preview token, check it became a verified .mkv with the original in
+    quarantine, and restore it from History byte for byte."""
+    status, caps = api("GET", "/compress/capabilities", timeout=120)
+    hevc = (caps or {}).get("hevc") or {}
+    say("INFO", "compress: encoder %s (rung %s, %s); AV1 %s; /dev/dri %s" % (
+        hevc.get("encoder"), hevc.get("rung"), (caps or {}).get("words"),
+        "available" if ((caps or {}).get("av1") or {}).get("available") else "not offered",
+        "present" if os.path.exists("/dev/dri") else "not passed in"))
+    if not check(status == 200 and hevc.get("available") is True, "compress: a working HEVC encoder was found"):
+        return
+    status, libs = api("GET", "/libraries")
+    movies = (libs or {}).get("movie")
+    if not movies:
+        say("INFO", "compress: no Movies folder to put the fixture in")
+        return
+    folder = Path(movies) / "Compress Smoke (2024)"
+    folder.mkdir(parents=True, exist_ok=True)
+    src = folder / "Compress Smoke (2024).avi"
+    cp = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-t", "2", "-i",
+                         "mandelbrot=s=320x240:r=24", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                         "-c:v", "mpeg4", "-q:v", "2", "-c:a", "mp2", "-shortest", str(src)],
+                        capture_output=True, text=True, timeout=120)
+    if not check(cp.returncode == 0, "compress: fixture AVI generated", cp.stderr[-300:]):
+        return
+    old = time.time() - 30 * 60  # past the 15-minute rule
+    os.utime(src, (old, old))
+    digest = _sha(str(src))
+    status, scan = api("POST", "/compress/scan?wait=true", {"kind": "video"}, timeout=300)
+    status, cands = api("GET", "/compress/candidates?kind=video&state=ready&limit=500")
+    cand = next((c for c in (cands or {}).get("items", []) if c["path"] == str(src)), None)
+    if not check(cand is not None, "compress: the scan lists the fixture as ready (%s)" % json.dumps((scan or {}).get("video"))):
+        return
+    status, res = say_so("/compress/jobs?wait=true", {"kind": "video", "candidate_ids": [cand["id"]]}, timeout=600)
+    job = ((res or {}).get("jobs") or [None])[0] or {}
+    out = src.with_suffix(".mkv")
+    check(status == 200 and job.get("status") == "done" and out.exists() and not src.exists(),
+          "compress: the AVI became a verified HEVC .mkv (%s, %s %% smaller, %s fps, encoder %s)"
+          % (job.get("status"), job.get("saved_pct"), job.get("fps"), job.get("encoder")), json.dumps(res)[:300])
+    if job.get("status") != "done":
+        return
+    status, res = say_so("/history/ops/%d/revert" % job["op_id"])
+    back = src.exists() and not out.exists() and _sha(str(src)) == digest
+    check(status == 200 and back, "compress: Restore brought the original .avi back byte for byte (HTTP %d)" % status,
+          json.dumps(res)[:300])
 
 
 CASE_FILES = ["Rocky (1976)/rocky (1976).mkv",       # only the file name's letter case is off

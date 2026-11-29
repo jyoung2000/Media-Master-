@@ -14,7 +14,11 @@ services:
       MEDIAMASTER_COOKIE_SECURE: "false"  # "true" behind HTTPS
     volumes:
       - ./devconfig:/config
-      - ./testdata:/data
+      - ./testdata:/data  # read-write: Compress writes beside the original (Phase 9)
+    # Phase 9, Compress: pass the Intel GPU in for Quick Sync (hevc_qsv). Without it the probe
+    # falls back to libx265 ("CPU mode: slow").
+    # devices:
+    #   - /dev/dri:/dev/dri
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8642/api/v1/health', timeout=4)"]

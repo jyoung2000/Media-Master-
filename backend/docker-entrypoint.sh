@@ -21,6 +21,17 @@ if [ "$(id -u)" = "0" ]; then
   if [ "$(stat -c %u:%g /config)" != "$PUID:$PGID" ]; then
     chown -R "$PUID:$PGID" /config
   fi
+  # Phase 9: when the GPU is passed in (--device /dev/dri:/dev/dri), the app's user joins the
+  # render device's group so Compress can use Intel Quick Sync; nothing else changes.
+  EXTRA_GROUPS=""
+  for dev in /dev/dri/renderD*; do
+    [ -e "$dev" ] || continue
+    gid="$(stat -c %g "$dev")"
+    case ",$EXTRA_GROUPS," in *",$gid,"*) ;; *) EXTRA_GROUPS="${EXTRA_GROUPS:+$EXTRA_GROUPS,}$gid" ;; esac
+  done
+  if [ -n "$EXTRA_GROUPS" ]; then
+    exec setpriv --reuid="$PUID" --regid="$PGID" --groups="$PGID,$EXTRA_GROUPS" -- "$@"
+  fi
   exec setpriv --reuid="$PUID" --regid="$PGID" --init-groups -- "$@"
 fi
 

@@ -15,6 +15,9 @@ One line of justification per runtime dependency (SPEC §3.1). Dev-only tools ar
 | guessit | Release-name parser chosen in SPEC §3 / §4.2; pulls in rebulk, babelfish and python-dateutil (pure Python). Imported lazily so idle RAM does not pay for it. |
 | httpx | Async HTTP client for metadata sources (SPEC §3 "httpx async, one shared wrapper"); used only inside the source scheduler. |
 | cryptography | Fernet (AES-128-CBC + HMAC) to encrypt source credentials at rest with a key file in `/config` (SPEC §5.6); the stdlib has no authenticated cipher. |
+| pyoxipng | Phase 9, Optimize images: lossless PNG recompression (oxipng, Rust) from memory; about 1.6 MB installed; the stdlib cannot re-deflate PNG better without changing pixels. Imported only by `compress/images.py`, on first use. |
+| mozjpeg-lossless-optimization | Phase 9, Optimize images: lossless JPEG re-encoding (mozjpeg's optimized Huffman / progressive scans, same DCT coefficients) that keeps EXIF with `COPY_MARKERS.ALL`; about 0.6 MB installed. Imported on first use only. |
+| Pillow | Phase 9: decodes the original and the optimized image to prove the pixels, PNG text chunks and JPEG EXIF are identical before the swap, and reads image sizes for the 50-megapixel limit; about 20 MB installed (6.6 MB wheel, bundled codecs). Imported on first use only; never loaded while idle (checked). |
 
 ## Frontend (shipped JavaScript)
 
@@ -28,7 +31,8 @@ One line of justification per runtime dependency (SPEC §3.1). Dev-only tools ar
 
 | Component | Why |
 | --- | --- |
-| ffprobe (static build from `mwader/static-ffmpeg`) | Media info (SPEC §3); ffprobe only, not full ffmpeg (SPEC §3.1). |
+| ffprobe (static build from `mwader/static-ffmpeg`) | Media info (SPEC §3); ffprobe only, not full ffmpeg (SPEC §3.1). Phase 9: still available with `--build-arg FFMPEG=static` (libx265 and libsvtav1, no Quick Sync). |
+| jellyfin-ffmpeg (`jellyfin-ffmpeg7`, Jellyfin's Debian repo; default since Phase 9) | Compress needs `hevc_qsv` with Intel's media driver, `libx265` and `libsvtav1` (COMPRESS_PROMPT.md §7); Jellyfin already runs this build on the same box. Written, not built: the image size against the 400 MB target is an open question (session-notes.md). |
 
 ## Dev only (not in the image)
 
@@ -52,3 +56,9 @@ pytest, respx (replays recorded source responses), pyyaml (golden test tables), 
 - **Dev group `speech-test`**: `espeakng-loader` (espeak-ng library + voice data as a wheel) to synthesise the German / French / Italian speech samples for the Phase 7 check. English uses ffmpeg's `flite` filter. Never installed by default.
 - The speech model (Whisper tiny, multilingual, ONNX int8 export by k2-fsa/sherpa-onnx, 116 MB archive, 103 MB kept) is downloaded at runtime into `/config/models` only after the user turns detection on; its sha256 is pinned in `speech/model.py`.
 - No new dependency for NFO files (standard library) or OMDb (httpx, through the scheduler).
+
+## Phase 9
+
+- **`pyoxipng`, `mozjpeg-lossless-optimization`, `Pillow`** (default install, see the Backend table): Optimize images (lossless). All three are imported only inside `backend/mediamaster/compress/images.py`, on first use; `tests/test_compress_safety.py::test_no_heavy_imports_at_idle` and the live step of `tools/check_phase9.sh` check that none of them is loaded while the app is idle (SPEC §3.1, idle RAM ≤ 150 MB).
+- No new npm dependency in step 2 (the backend step).
+- The image's ffmpeg becomes jellyfin-ffmpeg (see the Image table); the static build stays as a build argument.

@@ -1,6 +1,6 @@
 # mediaMaster — build spec
 
-Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.6, written 2026-11-29. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9). Version 0.5 applies `UI_SPEC.md` (UI spec v1): the UI moves to that file (§11), the app previews media (stills, browser playback) and ships ffmpeg, the image and `/config` targets grow to 400 MB and 800 MB, the staging folder is called "New files", and phases 2, 3, 5 and 6 build the new screens. Version 0.6 (Phase 8) adds the preview mode switch that covers every action that changes files, the History screen with the revert window, and quarantine on by default (§17, `UI_SPEC.md` v2).
+Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.7, written 2026-11-29. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9). Version 0.5 applies `UI_SPEC.md` (UI spec v1): the UI moves to that file (§11), the app previews media (stills, browser playback) and ships ffmpeg, the image and `/config` targets grow to 400 MB and 800 MB, the staging folder is called "New files", and phases 2, 3, 5 and 6 build the new screens. Version 0.6 (Phase 8) adds the preview mode switch that covers every action that changes files, the History screen with the revert window, and quarantine on by default (§17, `UI_SPEC.md` v2). Version 0.7 (Phase 9) adds Compress: video re-encoded to HEVC at near-transparent quality with audio, subtitles, attachments and chapters copied bit for bit and checked per file, lossless PNG / JPEG optimization, originals in quarantine restorable from History, and an image that ships jellyfin-ffmpeg (§18; design in `docs/plans/phase9-plan.md`).
 
 A self-hosted media organizer that combines the behavior of MediaMarshal and CineSync in one new program, and adds three things neither has: selectable metadata sources per category, real anime database support, and duplicate detection with reviewed deletion.
 
@@ -86,7 +86,7 @@ Targets, measured by the footprint check in §14. Missing one is a bug.
 | Measure | Target |
 | --- | --- |
 | Image size | ≤ 400 MB (ffmpeg and ffprobe, static build; multi-stage build; no Node at runtime) |
-| Processes | one Python process, one uvicorn worker; ffprobe as short-lived subprocesses |
+| Processes | one Python process, one uvicorn worker; ffprobe as short-lived subprocesses; one ffmpeg encode subprocess while the Compress video queue runs (§18) |
 | RAM idle | ≤ 150 MB |
 | RAM during a 50,000-file scan | ≤ 400 MB |
 | CPU idle | near zero: no polling loops, no busy timers |
@@ -484,7 +484,8 @@ SQLite tables:
 - **Config:** `setting`, `provider_config`, `watch_rule`, `library_root` (category, path, organize_in_place, deletions_allowed), `routing_rule`, `template`, `user`, `session`
 - **Files:** `media_file` (path, dev, inode, size, mtime, fingerprint, full_hash, state), `media_stream` (type, codec, language, channels), `parsed_name`
 - **Identity:** `identity` (category, primary source + id, title, year, external_ids JSON), `episode_ref`, `match` (file → identity, score, method, decided_by), `review_item`, `series_group`, `match_rule`
-- **Operations:** `plan`, `journal_op` (op `move|copy|hardlink|symlink|mkdir|rmdir|nfo|quarantine|delete|restore|uncopy|unhardlink|unsymlink|unnfo`, with `hash` and `undoes`), `change_set` (§17.2), `job`
+- **Operations:** `plan`, `journal_op` (op `move|copy|hardlink|symlink|mkdir|rmdir|nfo|quarantine|delete|restore|uncopy|unhardlink|unsymlink|unnfo|rollback|swap_in|swap_out`, with `hash`, `undoes` and `unit`, the compress job a row belongs to), `change_set` (§17.2), `job`
+- **Compress (§18):** `compress_jobs` (kind video | image, path, out_path, part_path, status, encoder, preset, codec, src_codec, src / out bytes, progress, fps, eta, times, purged_at, error, batch, change_id, op_id), `compress_candidates` (one row per file the Compress scan saw: facts, verdict, state, reason_code and reason, the remembered outcome `last_*`, the Test result, gone)
 - **Duplicates:** `duplicate_group`, `duplicate_member`, `duplicate_exception`, `deletion_audit`
 - **Sources:** `provider_cache`, `provider_budget`, `anime_mapping`, `anime_episode_offset`, `anime_title_index`
 
@@ -511,6 +512,7 @@ REST under `/api/v1`, JSON, session cookie or `X-Api-Key`. Every list endpoint i
 
 Every endpoint that changes files takes `preview` (true / false; left out = follow the preview mode setting) and `preview_token`. A preview answers `{preview: true, ops: [{op, src, dst, size, will: "ok" | "refused", reason}], count, preview_token, …}` (§17.1). A real run while preview mode is on needs the token; a token that no longer matches the operations built now gets 409 "Something changed since the preview; preview again".
 | Mapping | `GET /mapping/status`, `POST /mapping/refresh` |
+| Compress (§18) | `GET /compress/capabilities`, `POST /compress/capabilities/redetect`, `POST /compress/scan` (202; `?wait=true` runs it), `GET /compress/candidates?kind=&state=&q=&sort=&dir=&limit=&offset=`, `POST /compress/test` (≤ 20 videos; `?wait=true`), `POST /compress/jobs?preview=&preview_token=` (`?wait=true` for tests and checks), `GET /compress/jobs?kind=&status=&limit=&offset=`, `POST /compress/pause`, `POST /compress/resume`, `POST /compress/cancel`, `GET /compress/status`, `POST /compress/purge?preview=&preview_token=`; restore through the History endpoints; SSE event `compress` (types capabilities, scan, job, queue, test, totals) |
 
 ---
 
@@ -557,9 +559,9 @@ Also ship `unraid/mediamaster.xml` (Community Applications template) and a conta
 ## 13. Safety rules
 
 1. Never overwrite a file.
-2. Never delete a file outside the executor in §8.5. Removing a folder that a move left empty is the only other removal.
+2. Never delete a file outside the executor in §8.5. Its entry points include Compress's `discard_compress_part` (only the `.mm-compress.part` file a job recorded and created itself) and `remove_compressed_output` (Restore: only while the new file is unchanged and the original is still whole in quarantine), and `purge_quarantined` for compress originals (§18). Removing a folder that a move left empty is the only other removal.
 3. Never touch a path outside configured roots; resolve real paths before every write or delete.
-4. Preview mode (dry-run) is on by default at first install. While it is on, every action that changes files (sorting, duplicate removal, undo, revert, restore, quarantine cleanup) first shows the exact operations and runs only when the user applies that preview; the watcher never acts on its own.
+4. Preview mode (dry-run) is on by default at first install. While it is on, every action that changes files (sorting, duplicate removal, undo, revert, restore, quarantine cleanup, Compress and Purge now) first shows the exact operations and runs only when the user applies that preview; the watcher never acts on its own, and no automatic purge runs.
 5. Every write is journaled before it runs.
 6. Development and tests run only on generated fixtures, never on a real library.
 7. No source is called without its limiter, cache and User-Agent.
@@ -598,6 +600,7 @@ One Claude Code session per phase. Each ends with a single proving check.
 | 6 | Language tokens, routing rules, media-server refresh, webhook, Unraid template; its settings as Settings cards | 3.1, 6.3, 7, 4.7, 12; `UI_SPEC.md` 4 – 6 | fixture run routes by language and by 4K; refresh call is mocked and asserted; footprint check within §3.1; UI acceptance checklist passes |
 | 7 (optional) | Speech-based language detection, NFO writing, OMDb | 7 | detection test on generated speech samples |
 | 8 | Preview mode switch covering every file-changing action, History screen, revert window, restore from quarantine, quarantine on by default | 4.6, 8.5, 10, 13, 17; `UI_SPEC.md` v2 §1, §2, §4, §8 | `tools/check_phase8.sh`: preview changes nothing and the token applies exactly the previewed ops; revert and restore tests; migration backfill; History UI checklist |
+| 9 | Compress: video re-encoded to HEVC (AV1 opt-in) with audio, subtitles, attachments and chapters copied bit for bit and verified per file; lossless PNG / JPEG optimization; originals in quarantine, restore from History, retention and Purge now; jellyfin-ffmpeg in the image | 3.1, 13, 17, 18; `COMPRESS_PROMPT.md`; `docs/plans/phase9-plan.md` | `tools/check_phase9.sh`: every verify item holds after a job, restore is byte-identical, skips with reasons, kill / restart / crash mid-swap lose nothing, CPU-mode probe, preview changes nothing, legacy containers become .mkv, images keep pixels and metadata, revert window and retention, live flow over HTTP, footprint; Compress UI checklist |
 
 ---
 
@@ -632,7 +635,7 @@ Added in 0.6 (Phase 8). The UI is `UI_SPEC.md` v2 §8.
 
 ### 17.2 Every change is recorded
 
-- `change_set`: id, batch (unique, = `journal_op.batch`), kind (`sort | sort_auto | duplicates | undo | revert | restore | cleanup`), trigger (`user | watcher | maintenance`), title in plain words, counts (JSON: moved, copied, linked, quarantined, deleted, restored, put_back, folders_made, folders_removed, failed, refused), status (`done | partial | failed`), created_at, finished_at, reverted_at, reverted_by (→ change_set.id), backfilled.
+- `change_set`: id, batch (unique, = `journal_op.batch`), kind (`sort | sort_auto | duplicates | undo | revert | restore | cleanup | compress`), trigger (`user | watcher | maintenance`), title in plain words, counts (JSON: moved, copied, linked, quarantined, deleted, restored, put_back, folders_made, folders_removed, failed, refused; `compressed` for compress changes), status (`done | partial | failed`), created_at, finished_at, reverted_at, reverted_by (→ change_set.id), backfilled.
 - Every batch the app runs creates exactly one row, before its first journal row, and finishes it after its last.
 - The duplicate executor journals every removal (`quarantine` / `delete`, with size, mtime and fingerprint) before it runs, and every folder it prunes. Restores, reversals (`move` back, `uncopy`, `unhardlink`, `unsymlink`, `unnfo`), folders made again and purges are journaled too; a reversal row points at the row it reverses (`undoes`).
 - Migration 0009 backfills one change per existing batch (`dup-…` = duplicates, else sort) and per deletion-audit group without journal rows, and adds journal rows for past deletions (`quarantine` when the trashed file is still at its computed path, else `delete`). Backfilled changes are never revertible ("Recorded before history existed").
@@ -640,14 +643,48 @@ Added in 0.6 (Phase 8). The UI is `UI_SPEC.md` v2 §8.
 ### 17.3 Revert window
 
 - Setting `history_keep` (default 10, 1 to 50): "How many recent changes you can undo".
+- Only changes of kind sort, sort_auto, duplicates and undo take a position in the window (`WINDOW_KINDS`). A compress change (0.7) takes none, so no number of compress runs can make a sort or a duplicate removal "Too old to revert"; it can be restored while at least one of its originals is still in quarantine, else "The originals were cleared from quarantine, so this can't be restored". Compress changes block an older change of the same file (overlap) like the four window kinds.
 - A change can be reverted when it is among the latest `history_keep` changes of kind sort, sort_auto, duplicates or undo, is done or partial, is not reverted, is not backfilled and did not delete permanently. Older changes stay listed, read-only, "Too old to revert". Revert, restore and cleanup changes cannot be reverted.
 - A change cannot be reverted while a newer, un-reverted change touched any of the same files: 409 with the newer change's title; `with_newer=true` reverts them all, newest first, as one preview ("Revert both").
 
 ### 17.4 Reverting
 
-- A revert runs as a new `revert` change (`restore` for duplicates), newest operation first, file by file. One refused file never stops the others; the change is then `partial` and lists each refused file with its reason. Refused files can be tried again ("Put this file back" / "Restore this file") while the change is in the window. When every file is refused nothing runs and the answer is 409 with the reasons.
+- A revert runs as a new `revert` change (`restore` for duplicates and compress), newest operation first, file by file. One refused file never stops the others; the change is then `partial` and lists each refused file with its reason. Refused files can be tried again ("Put this file back" / "Restore this file") while the change is in the window. When every file is refused nothing runs and the answer is 409 with the reasons.
 - move → moved back with `rename_noreplace`; copy, hard link, symlink → the app's own copy removed through the executor, only while the original is in place; quarantine → size, mtime and fingerprint checked, then moved back, missing parent folders made again inside the roots, sidecars and the subtitles moved to the keeper come back too; delete → refused ("deleted permanently").
 - Refused, touching nothing, when the file changed since the change, something already sits at the original path, the path is outside the configured roots, or the quarantine copy is gone.
+- Compress (0.7): a file's rows are grouped by `journal_op.unit` (the compress job). Newest first, `swap_in` is reversed as `swap_out` (the compressed file removed through the executor, only while unchanged and while the original is still whole in quarantine), then `quarantine` as `restore` (the original back at its path, extension included). Refused when the compressed file changed: "The compressed file was changed after mediaMaster made it, so it was left alone. The original stays in quarantine."
+- Quarantine retention (0.7): Phase 8's cleanup never takes compress originals; they follow `compress_keep_originals_days` (§18).
 - Folders the original change made are removed once empty (also for Undo of one file at a time).
 - DB state follows: a reverted sort puts the file back in its pre-sort state (held, as Undo does); a reverted Undo makes it sorted again and its sort revertible again; a restored duplicate is live again and its group goes back to `open` for review (members still gone leave the group).
 
+---
+
+## 18. Compress
+
+Added in 0.7 (Phase 9). Design and API contract: `docs/plans/phase9-plan.md` (§5 is the API the UI builds against). Never call the video part "lossless": the labels are "Compress video (audio and subtitles untouched)" and "Optimize images (lossless)".
+
+### 18.1 What it does
+
+- **Video**: only the picture is re-encoded, to HEVC (10-bit Main10 where the encoder can; AV1 opt-in, only when the probe finds a working AV1 encoder; MOV output is always HEVC). Audio, subtitles, attachments and chapters are stream-copied. `.mkv`, `.mp4`, `.m4v` and `.mov` keep their container and name; `.avi`, `.wmv`, `.flv` and VP8 `.webm` become `.mkv` with the same name. Quality-based rate control only, never a bitrate target. Presets transparent (default) / balanced / smaller are starting values, not tuned.
+- **Images**: PNG through oxipng (level 4, metadata kept) and JPEG through mozjpeg's lossless optimization (`COPY_MARKERS.ALL`, EXIF kept); same name, same format.
+- **Skipped with the reason shown**: already HEVC / AV1 / VP9, HDR or Dolby Vision (always: there is no switch in this version), interlaced, no real video track, unreadable, symlinks, hard links, changed in the last 15 minutes, a `.mkv` name already taken, unsupported extensions, `.heic` / `.heif`, animated PNG, 16-bit colour PNG, more than 50 megapixels, and files whose earlier result was "not worth it", failed or restored, until they change (size or mtime).
+
+### 18.2 Encoders
+
+At startup (a background thread; never blocks startup) and on Re-detect, each compiled-in encoder is tried with a real 1-second encode of a test pattern; the first that exits 0 wins: Intel Quick Sync 10-bit, 8-bit, constant QP, NVIDIA, libx265 10-bit, libx265 8-bit. libx265 is "CPU mode: slow". ffmpeg's error text is never used to decide anything. The command forms work in ffmpeg 4.4 and 6.1: `-map 0:V:0` (never `-map 0`), explicit `-disposition` per audio and subtitle stream, `-default_mode passthrough` for Matroska, `-tag:v hvc1` for HEVC in MP4 / MOV, `-fflags +genpts` for legacy containers, libsvtav1 `-crf` or `-rc cqp -qp` from its help text.
+
+### 18.3 The job
+
+Free space ≥ source size or the queue pauses ("disk_full"); the source must still match the scan (size, mtime); the `.part` (`<final name>.mm-compress.part`, beside the source) is recorded in `compress_jobs.part_path` before it is created with O_EXCL; ffmpeg runs at low CPU and IO priority, one at a time. Verification, all must pass: the output is the codec asked for; same ordered audio / subtitle / attachment layout (type, codec, channels, language, default, forced, attachment name); same chapter count; duration within max(2 s, 1 %); video packet count within 1 %; audio and subtitle stream hashes equal (setting, default on); at least `compress_min_saving` % smaller (default 10; images `compress_image_min_saving`, default 3; images also pixel-identical with the same text chunks / EXIF). A failed or not-worth-it result discards the `.part` through the executor and leaves the original untouched.
+
+### 18.4 The swap and History
+
+1. journal `quarantine` → the original is renamed (never copied, never overwriting) into `<data>/.mediamaster-trash/<date>/…`; 2. journal `swap_in` (size, mtime, fingerprint of the new file) → the `.part` is renamed to the final name. If step 2 fails the original is put back (journaled `rollback`). At startup a job left mid-swap is settled from the disk before Phase 8's recovery; jobs left running go back to the queue and only their recorded `.part` is removed (folders are never swept). One `compress` change per uninterrupted queue run ("Compressed 12 videos, saved 4.2 GB"), outside the revert window (§17.3); per-file and whole-run restore through the History endpoints (§17.4).
+
+### 18.5 Queues, retention, settings
+
+One video worker thread (Tests run on it between jobs), an image pool of two threads, a manual scan (at most 2 ffprobe at a time); idle cost three sleeping threads, the image libraries are not imported until used. Pause lets the file in progress finish; Cancel stops it. A run window (`compress_window`, default always) delays new files. `compress_keep_originals_days` (default 7): N ≥ 1 the nightly maintenance purges originals older than N days, 0 right after each check, -1 only through "Purge now"; while preview mode is on no automatic purge runs. Settings: `compress_codec`, `compress_preset`, `compress_min_saving`, `compress_window`, `compress_verify_hashes`, `compress_keep_originals_days`, `compress_images`, `compress_image_min_saving`.
+
+### 18.6 Deployment
+
+The image ships jellyfin-ffmpeg (`hevc_qsv` with Intel's media driver, libx265, libsvtav1); pass the GPU with `--device /dev/dri:/dev/dri` (the entrypoint adds the render device's group to the app's user) and mount the media read-write. `--build-arg FFMPEG=static` keeps the static ffmpeg without Quick Sync. Written, not built: the image size against the 400 MB target is unverified.
