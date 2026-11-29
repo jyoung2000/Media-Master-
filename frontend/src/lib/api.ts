@@ -665,8 +665,13 @@ export interface CompressQueue {
 export interface CompressTotals {
   done: number;
   saved_bytes: number;
+  /** Originals a purge would clear now. */
   reclaimable_files: number;
   reclaimable_bytes: number;
+  /** Originals in quarantine a purge does not clear now (a file that was not finished, or a
+   * compressed file gone or changed). With reclaimable, what is in quarantine. */
+  held_files: number;
+  held_bytes: number;
   reclaimed_files: number;
   reclaimed_bytes: number;
 }

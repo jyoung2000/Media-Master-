@@ -1091,15 +1091,12 @@ class CompressService:
         done, saved = db.execute(select(func.count(), func.coalesce(func.sum(
             CompressJob.src_bytes - CompressJob.out_bytes), 0)).where(
             CompressJob.kind == kind, CompressJob.status == "done")).one()
-        rec_n, rec_b = db.execute(select(func.count(), func.coalesce(func.sum(CompressJob.src_bytes), 0))
-                                  .join(JournalOp, JournalOp.id == CompressJob.op_id)
-                                  .where(CompressJob.kind == kind, CompressJob.status == "done",
-                                         JournalOp.status == "done")).one()
         gone_n, gone_b = db.execute(select(func.count(), func.coalesce(func.sum(CompressJob.src_bytes), 0)).where(
             CompressJob.kind == kind, CompressJob.purged_at.is_not(None))).one()
-        return {"done": done or 0, "saved_bytes": int(saved or 0), "reclaimable_files": rec_n or 0,
-                "reclaimable_bytes": int(rec_b or 0), "reclaimed_files": gone_n or 0,
-                "reclaimed_bytes": int(gone_b or 0)}
+        q = swap.quarantine_totals(db, kind)  # reclaimable (a purge clears them now) and held apart
+        return {"done": done or 0, "saved_bytes": int(saved or 0), "reclaimable_files": q["reclaimable_files"],
+                "reclaimable_bytes": q["reclaimable_bytes"], "held_files": q["held_files"],
+                "held_bytes": q["held_bytes"], "reclaimed_files": gone_n or 0, "reclaimed_bytes": int(gone_b or 0)}
 
     def status(self, db: Session) -> dict:
         return {"scan": self.scan_json(db), "queues": self.queues_json(db),

@@ -1060,11 +1060,14 @@ function TotalsCard({ kind, status, previewOn }: { kind: CompressKind; status: C
             <div>
               <dt>Reclaimable</dt>
               <dd>
-                {t.reclaimable_files === 0 ? "Nothing in quarantine." : (
+                {t.reclaimable_files === 0 ? (t.held_files > 0 ? "Nothing that can be cleared now." : "Nothing in quarantine.") : (
                   <>
                     <strong>{formatSize(t.reclaimable_bytes)}</strong> in quarantine ({plural(t.reclaimable_files, "original", "originals")}).
                     {when && !previewOn && keep >= 0 ? ` Freed on ${when}, or now.` : ""}
                   </>
+                )}
+                {t.held_files > 0 && (
+                  <span className="held-note"> {plural(t.held_files, "other original waits", "other originals wait")} in quarantine ({formatSize(t.held_bytes)}) and {t.held_files === 1 ? "is" : "are"} not cleared: {t.held_files === 1 ? "its file was" : "their files were"} not finished, or the new file is gone or changed. Restore from History.</span>
                 )}
               </dd>
             </div>

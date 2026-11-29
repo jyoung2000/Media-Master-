@@ -608,16 +608,18 @@ async function main() {
     return [ok, `sent ${sent.map((x) => `${x.body.preset}/${x.body.codec}`).join(", ")}; picked meanwhile "${picked.slice(0, 7)}"; job preset ${job && job.preset}; errors shown ${errs}`];
   });
 
-  await check("9.24", "Purge now with an original the server refuses to clear (its compressed file was removed from the disk): the confirm and the Apply button count 1, the dialog lists the other as 'Not deleted, stays in quarantine' with the reason; afterwards Purge now says none can be cleared", async () => {
+  await check("9.24", "Purge now with an original the server refuses to clear (its compressed file was removed from the disk): the totals count it apart (held), the confirm and the Apply button count the others, the dialog lists it as 'Not deleted, stays in quarantine' with the reason; afterwards the totals say nothing can be cleared now and 1 other original waits, and Purge now is gone", async () => {
     if (!DATA) return [false, "needs DATA_DIR"];
     fs.unlinkSync(path.join(DATA, "lib", "Movies", W2.replace(/\.mkv$/, ""), W2));
     // The originals of 9.23's file and of Wait One can be cleared; Wait Two's can not.
+    // Second review: reclaimable counts only what a purge clears now; Wait Two's is held.
     const before = await api("/compress/status");
-    const total = before.totals.video.reclaimable_files;
-    const can = total - 1;
+    const can = before.totals.video.reclaimable_files;
+    const heldBefore = before.totals.video.held_files;
+    const total = can + heldBefore;
     const originals = (n) => `${n} ${n === 1 ? "original" : "originals"}`;
     const changes = (n) => `${n} ${n === 1 ? "change" : "changes"}`;
-    if (can < 1) return [false, `only ${total} in quarantine`];
+    if (can < 1 || heldBefore !== 1) return [false, `reclaimable ${can}, held ${heldBefore}`];
     const card = page.locator(".cmp-card", { has: page.locator("#h-totals") });
     await card.getByRole("button", { name: "Purge now" }).click();
     await confirm().waitFor();
@@ -631,19 +633,19 @@ async function main() {
     await shot("purge-refused-preview-1280");
     await preview().getByRole("button", { name: `Apply these ${changes(can)}`, exact: true }).click();
     await card.locator(".note", { hasText: new RegExp(`Deleted ${originals(can)} from quarantine`) }).waitFor();
-    await page.waitForFunction(() => /\(1 original\)/.test(document.getElementById("h-totals")?.parentElement?.textContent || ""));
-    await card.getByRole("button", { name: "Purge now" }).click();
-    const err = card.locator(".error");
-    await err.waitFor();
-    const none = flat(await err.innerText());
+    await page.waitForFunction(() => /Nothing that can be cleared now\./.test(document.getElementById("h-totals")?.parentElement?.textContent || ""));
+    const none = flat(await card.locator(".cmp-totals").innerText());
+    const buttons = await card.getByRole("button", { name: "Purge now" }).count();
+    const after = (await api("/compress/status")).totals.video;
     const dialogs = (await confirm().count()) + (await preview().count());
     await shot("purge-none-1280");
     const okConfirm = new RegExp(`^Delete ${originals(can)} from quarantine \\([\\d.]+ [KMG]B\\)\\?`).test(q)
       && /1 other original is not deleted\. The compressed file that replaced it is gone, so the original stays in quarantine \(restore it from History\)\./.test(q);
     const okPrev = new RegExp(`Preview: ${changes(can)}`).test(p) && new RegExp(`^Delete permanently \\(${can}\\)`).test(deleted) && !deleted.includes("Wait Two")
       && /^Not deleted, stays in quarantine \(1\)/.test(kept) && kept.includes("Wait Two (2002).mkv") && /The compressed file that replaced it is gone/.test(kept);
-    const okNone = /^No original can be cleared now\. The compressed file that replaced it is gone, so the original stays in quarantine \(restore it from History\)\.$/.test(none) && dialogs === 0;
-    return [okConfirm && okPrev && okNone, `in quarantine ${total}; confirm ${okConfirm}: ${q.slice(0, 50)}; preview ${okPrev}: ${kept.slice(0, 60)}; then: ${none.slice(0, 60)}`];
+    const okNone = /Nothing that can be cleared now\. 1 other original waits in quarantine \([\d.]+ [KMG]?B\) and is not cleared: its file was not finished, or the new file is gone or changed\. Restore from History\./.test(none)
+      && buttons === 0 && after.reclaimable_files === 0 && after.held_files === 1 && dialogs === 0;
+    return [okConfirm && okPrev && okNone, `in quarantine ${total}; confirm ${okConfirm}: ${q.slice(0, 50)}; preview ${okPrev}: ${kept.slice(0, 60)}; then: ${none.replace(/^.*Reclaimable/, "").slice(0, 170)}; Purge now buttons ${buttons}`];
   });
 
   // The next two items show a file whose swap or Restore stopped halfway (a failed job whose

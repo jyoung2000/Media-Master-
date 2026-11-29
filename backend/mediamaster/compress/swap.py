@@ -98,7 +98,7 @@ def plan_jobs(db: Session, *, kind: str, candidate_ids: list[int] | None = None,
         why = None
         if c is None:
             steps.append(Step(op, "", "", None, "refused", "There is no such file."))
-            refused.append({"id": cid, "reason": "There is no such file."})
+            refused.append({"id": cid, "reason": "There is no such file.", "path": None, "name": None})
             continue
         if c.kind != kind:
             why = "This is not a video." if kind == "video" else "This is not an image."
@@ -120,7 +120,7 @@ def plan_jobs(db: Session, *, kind: str, candidate_ids: list[int] | None = None,
             except OSError:
                 why = "The file is no longer there; scan again."
         if why:
-            refused.append({"id": c.id, "reason": why})
+            refused.append({"id": c.id, "reason": why, "path": c.path, "name": Path(c.path).name})
         steps.append(Step(op, c.path, out_path_of(c), c.size, "refused" if why else "ok", why))
     return steps, cands, refused
 
@@ -154,7 +154,7 @@ def create_jobs(db: Session, kind: str, steps: list[Step], cands: list, *, prese
                          .values(state="queued")).rowcount
         if not won:
             db.rollback()
-            refused.append({"id": c.id, "reason": ALREADY_QUEUED})
+            refused.append({"id": c.id, "reason": ALREADY_QUEUED, "path": c.path, "name": Path(c.path).name})
             continue
         j = CompressJob(kind=kind, candidate_id=c.id, path=c.path, out_path=s.dst, status="queued",
                         preset=preset if kind == "video" else None, codec=codec if kind == "video" else None,
@@ -689,6 +689,41 @@ def replacement_problem(db: Session, q: JournalOp) -> str | None:
     if executor.quarantine_copy_problem(path, s.size, s.mtime, s.hash) is not None:
         return NEW_CHANGED
     return None
+
+
+def _in_place(db: Session, q: JournalOp) -> bool:
+    """Cheap form of `replacement_problem` for the totals: the compressed file is where the
+    journal says (followed through moves) with the size and mtime its swap_in row recorded.
+    The purge itself also compares the fingerprint."""
+    s = db.scalar(select(JournalOp).where(JournalOp.unit == q.unit, JournalOp.batch == q.batch,
+                                          JournalOp.op == "swap_in").order_by(JournalOp.id.desc()))
+    if s is None or s.status != "done":
+        return False
+    try:
+        st = os.lstat(_current_path(db, s))
+    except OSError:
+        return False
+    return st.st_size == s.size and (s.mtime is None or abs(st.st_mtime - s.mtime) < 1e-3)
+
+
+def quarantine_totals(db: Session, kind: str) -> dict:
+    """The originals of `kind` in quarantine (their `quarantine` row done), split in two that
+    add up to the quarantine summary's compress count: `reclaimable_*`, the ones a purge would
+    clear now (the purge rule, `originals` and `_in_place`), and `held_*`, the rest (a swap or
+    a Restore that did not finish, or a compressed file gone or changed since the swap). UI
+    follow-up observations 1 and 2: held originals were in no total, and originals a purge
+    refuses were counted as reclaimable."""
+    rows = db.execute(select(JournalOp, CompressJob.src_bytes).join(ChangeSet, ChangeSet.batch == JournalOp.batch)
+                      .join(CompressJob, CompressJob.id == JournalOp.unit)
+                      .where(ChangeSet.kind == "compress", JournalOp.op == "quarantine", JournalOp.status == "done",
+                             CompressJob.kind == kind)).all()
+    purgeable = {q.id for q in originals(db, kind=kind)}
+    out = {"reclaimable_files": 0, "reclaimable_bytes": 0, "held_files": 0, "held_bytes": 0}
+    for q, size in rows:
+        key = "reclaimable" if q.id in purgeable and _in_place(db, q) else "held"
+        out[f"{key}_files"] += 1
+        out[f"{key}_bytes"] += int(size if size is not None else (q.size or 0))
+    return out
 
 
 def _mark_purged(db: Session):

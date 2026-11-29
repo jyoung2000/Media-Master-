@@ -581,8 +581,9 @@ Preview answer (Phase 8 shape):
 `op` is `compress` for videos and `optimize` for images. A file that can no longer be queued
 (changed since the scan, already queued, not ready) is listed with `will: "refused"` and the
 reason. Run answer: `{"preview": false, "queued": 2, "job_ids": [5, 6], "refused": []}`.
-409 `{"detail": "None of these files can be compressed.", "refused": [...]}` when every file
-is refused, also when another request queued the same files a moment earlier (each file is
+Each refused entry is `{"id", "reason", "path", "name"}` (second review: the file's path and
+name were missing, so the UI could not say which file). 409 `{"detail": "None of these files
+can be compressed.", "refused": [...]}` when every file is refused, also when another request queued the same files a moment earlier (each file is
 claimed with a conditional update, so one file never has two active jobs; the loser's reason
 is "Already in the queue.").
 
@@ -655,9 +656,11 @@ Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `qu
   "totals": {
     "video": {"done": 40, "saved_bytes": 91000000000,
               "reclaimable_files": 12, "reclaimable_bytes": 30100000000,
+              "held_files": 1, "held_bytes": 2400000000,
               "reclaimed_files": 28, "reclaimed_bytes": 61000000000},
     "image": {"done": 340, "saved_bytes": 120000000,
               "reclaimable_files": 340, "reclaimable_bytes": 410000000,
+              "held_files": 0, "held_bytes": 0,
               "reclaimed_files": 0, "reclaimed_bytes": 0}
   },
   "keep_originals_days": 7,
@@ -678,7 +681,15 @@ Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `qu
   restart with preview mode on the reason stays `restart`. A swap that could not be settled
   after an error (§2.3) also pauses with reason `restart` and its own words.
 - `saved_bytes`: Σ (source − output) over done jobs not restored.
-- `reclaimable_*`: originals still in quarantine (their full size: what "Purge now" frees).
+- `reclaimable_*`: originals in quarantine that "Purge now" would clear now (their full size:
+  what it frees): the purge rule holds, with the compressed file checked by size and mtime
+  (the purge also compares its fingerprint). Second review (UI follow-up observation 2): an
+  original whose compressed file is gone or changed was counted here although every purge
+  refuses it.
+- `held_*` (second review, UI follow-up observation 1): every other original in quarantine: a
+  swap or a Restore that did not finish (job failed, `original: "quarantined"`), or a compressed
+  file gone or changed. `reclaimable_files + held_files` of both kinds is
+  `GET /quarantine/summary`'s `compress.files`.
 - `reclaimed_*`: originals already purged (their full size).
 - `next_purge_at`: null when keep is -1, when nothing is waiting, or while preview mode is on.
 
