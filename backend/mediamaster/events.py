@@ -6,17 +6,34 @@ growing memory. Publishing is safe from worker threads.
 
 import asyncio
 import json
+import secrets
+import threading
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
-QUEUE_SIZE = 100
+# Phase 10 (plan §3.7): a subscriber may fall 1,000 events behind. Past that it is told to resync
+# (event: resync, with the current seq and epoch) instead of losing events silently.
+QUEUE_SIZE = 1000
+
+
+class _Subscriber:
+    __slots__ = ("queue", "overflow")
+
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(QUEUE_SIZE)
+        self.overflow = False
 
 
 class EventBus:
     def __init__(self) -> None:
-        self._subscribers: set[asyncio.Queue[tuple[str, Any]]] = set()
+        self._subscribers: set[_Subscriber] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        # Every event carries seq (process-wide, increasing) and epoch (random, per process), so a
+        # client can tell that it missed events (a gap) or restarted (a new epoch).
+        self.epoch: str = secrets.token_hex(8)
+        self.seq: int = 0
+        self._mu = threading.Lock()
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -26,14 +43,19 @@ class EventBus:
         return len(self._subscribers)
 
     def _put(self, event: str, data: Any) -> None:
-        for q in list(self._subscribers):
+        for sub in list(self._subscribers):
             try:
-                q.put_nowait((event, data))
+                sub.queue.put_nowait((event, data))
             except asyncio.QueueFull:
-                pass
+                sub.overflow = True
 
     def publish(self, event: str, data: Any) -> None:
         """Publish from the event loop or from any thread."""
+        with self._mu:
+            self.seq += 1
+            seq = self.seq
+        if isinstance(data, dict):
+            data = {**data, "seq": seq, "epoch": self.epoch}
         loop = self._loop
         if loop is None:
             return
@@ -48,19 +70,29 @@ class EventBus:
 
     async def stream(self, heartbeat_seconds: float) -> AsyncIterator[str]:
         """Yield SSE-formatted frames: a heartbeat at once, then events and heartbeats."""
-        q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(QUEUE_SIZE)
-        self._subscribers.add(q)
+        sub = _Subscriber()
+        self._subscribers.add(sub)
         try:
             yield "retry: 5000\n\n"
             yield format_sse("heartbeat", {"ts": _now()})
             while True:
+                if sub.overflow:
+                    # Events were lost: drop what is queued and say so (the client refetches GET /activity).
+                    sub.overflow = False
+                    while True:
+                        try:
+                            sub.queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                    yield format_sse("resync", {"seq": self.seq, "epoch": self.epoch})
+                    continue
                 try:
-                    event, data = await asyncio.wait_for(q.get(), timeout=heartbeat_seconds)
+                    event, data = await asyncio.wait_for(sub.queue.get(), timeout=heartbeat_seconds)
                 except TimeoutError:
                     event, data = "heartbeat", {"ts": _now()}
                 yield format_sse(event, data)
         finally:
-            self._subscribers.discard(q)
+            self._subscribers.discard(sub)
 
 
 def _now() -> str:
