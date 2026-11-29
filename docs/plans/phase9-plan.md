@@ -622,8 +622,11 @@ words for failed, skipped, not_worth_it and cancelled.
 Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `queues`.
 
 - Pause: no new job starts; the file in progress finishes ("Pausing after this file").
-- Resume: also clears a `disk_full` pause (the guard runs again), and is the user's say-so for
-  the files already queued: they may run while preview mode is on (fix pass).
+- Resume: also clears a `disk_full` pause (the guard runs again), and, while preview mode is
+  on, is the user's say-so for the files already queued: they may run while preview mode is on
+  (fix pass). With preview mode off Resume approves nothing, and switching preview mode on
+  (`PATCH /settings` `dry_run` false → true) ends every earlier say-so (second review: a Resume
+  with preview mode off was a say-so forever).
 - Cancel: body may carry `"job_ids": [5]` to cancel those only; without it, the file in
   progress is stopped (ffmpeg terminated, `.part` discarded, original untouched) and every
   queued job of that kind becomes `cancelled`. Answer adds `"cancelled": N`.

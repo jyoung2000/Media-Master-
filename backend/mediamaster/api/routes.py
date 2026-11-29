@@ -214,11 +214,19 @@ def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSetting
 
         if not probe.capabilities(db)["av1"]["available"]:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "AV1 is not available with this ffmpeg")
+    preview_was = bool(get_setting(db, "dry_run"))
     for field in SETTING_FIELDS:
         value = getattr(body, field)
         if value is not None:
             set_setting(db, field, value.model_dump() if isinstance(value, BaseModel) else value)
     db.commit()
+    if body.dry_run is True and not preview_was:  # Phase 9: earlier say-sos for the queue end
+        from mediamaster.compress.service import get_service
+
+        try:
+            get_service().preview_switched_on()
+        except RuntimeError:  # the compress service is not running (some tests)
+            pass
     result = _public(db)
     bus.publish("settings", result.model_dump())
     return result

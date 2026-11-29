@@ -103,8 +103,10 @@ class _Queue:
         self.paused: str | None = None  # user | disk_full | restart | preview
         self.words: str | None = None
         # Jobs the user said yes to while preview mode is on: queued by the preview's Apply,
-        # or already queued when the user pressed Resume. Only these start (and are swapped)
-        # while preview mode is on. In memory: after a restart the queue comes back paused.
+        # or already queued when the user pressed Resume with preview mode on. Only these start
+        # (and are swapped) while preview mode is on. Cleared when preview mode is switched on
+        # (second review: a Resume with preview mode off, or an earlier spell of preview mode,
+        # is no say-so for later). In memory: after a restart the queue comes back paused.
         self.approved: set[int] = set()
         self.busy = 0
         self.current: list[int] = []
@@ -385,6 +387,13 @@ class CompressService:
     def approve(self, kind: str, job_ids: list[int]) -> None:
         """The preview's Apply queued these jobs: they may run while preview mode is on."""
         self.queues[kind].approved.update(job_ids)
+
+    def preview_switched_on(self) -> None:
+        """Settings switched preview mode on: every earlier say-so ends. Queued files wait for
+        a new one (an Apply from the preview, or Resume); the queue says why it waits."""
+        for k in KINDS:
+            self.queues[k].approved.clear()
+        self.kick()
 
     def run_now(self, kind: str, job_ids: list[int]) -> None:
         """?wait=true: run these jobs in the calling thread until none can run now."""
@@ -996,12 +1005,15 @@ class CompressService:
         self.kick(kind)  # an idle worker ends its run
 
     def resume(self, kind: str | None) -> None:
-        """Resume is also the user's say-so for the files already queued (they may run while
-        preview mode is on)."""
+        """With preview mode on, Resume is also the user's say-so for the files already queued
+        (they may run while preview mode is on). With preview mode off it approves nothing:
+        nothing needs a say-so then, and it must not count for a later spell of preview mode
+        (second review, defect 2)."""
         with self._sf() as db:
-            for k in ([kind] if kind else KINDS):
-                self.queues[k].approved.update(db.scalars(select(CompressJob.id).where(
-                    CompressJob.kind == k, CompressJob.status == "queued")))
+            if get_setting(db, "dry_run"):
+                for k in ([kind] if kind else KINDS):
+                    self.queues[k].approved.update(db.scalars(select(CompressJob.id).where(
+                        CompressJob.kind == k, CompressJob.status == "queued")))
         for k in ([kind] if kind else KINDS):
             self.queues[k].paused, self.queues[k].words = None, None
         self.kick(kind)
