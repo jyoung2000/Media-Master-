@@ -361,18 +361,18 @@ async function main() {
     return [ok, `${rows.length} rows; ${imageRow.slice(0, 70)}; file: ${op.slice(0, 60)}`];
   });
 
-  await check("9.19", "History banner: its count is named as removed duplicates, and one sentence says the originals of compressed files are counted on the Compress screen (a link), with their number", async () => {
+  await check("9.19", "History banner: after its own count (removed duplicates), one sentence says the originals of compressed files are counted on the Compress screen (a link), with their number", async () => {
     const qs = await api("/quarantine/summary");
     const banner = page.locator(".history-banner");
     await banner.locator(".history-compress").waitFor();
     const t = flat(await banner.innerText());
     const href = await banner.getByRole("link", { name: "Compress screen" }).getAttribute("href");
     const n = qs.compress.files;
-    const ok = /Removed duplicates in quarantine: 0 files, 0 B/.test(t)
-      && t.includes("Originals of compressed videos and optimized images are not in that count: they are counted on the Compress screen")
+    const ok = /In quarantine: 0 files, 0 B/.test(t)
+      && t.includes("Originals of compressed videos and optimized images are not in this count: they are counted on the Compress screen")
       && n === 2 && new RegExp(`\\(${n} originals, [\\d.]+ [KMG]?B now\\)\\.`).test(t) && href === "/compress";
     await shot("history-banner-1280");
-    return [ok, t.slice(t.indexOf("Removed duplicates"), t.indexOf("Removed duplicates") + 260)];
+    return [ok, t.slice(t.indexOf("In quarantine"), t.indexOf("In quarantine") + 330)];
   });
 
   await check("9.13", "Purge now names the count and the size; Escape closes it and focus returns to the button; 'Delete 1 original' previews, then clears it; History then says 'Originals cleared'", async () => {

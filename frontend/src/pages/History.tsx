@@ -168,14 +168,14 @@ export default function History() {
             </p>
             {qz && (
               <p className="small">
-                Removed duplicates in quarantine: {qz.files} {qz.files === 1 ? "file" : "files"}, {formatSize(qz.bytes)}
+                In quarantine: {qz.files} {qz.files === 1 ? "file" : "files"}, {formatSize(qz.bytes)}
                 {qz.folders.length > 0 && <> in <span title={qz.folders.join("\n")}>{qz.folders.map((f) => midTrim(f, 48)).join(", ")}</span></>}.
-                {" "}They leave quarantine once their change is too old to revert and older than {qz.days} days.
+                {" "}Files leave quarantine once their change is too old to revert and older than {qz.days} days.
               </p>
             )}
             {qz?.compress && (
               <p className="small history-compress">
-                Originals of compressed videos and optimized images are not in that count: they are counted on
+                Originals of compressed videos and optimized images are not in this count: they are counted on
                 the <Link to="/compress">Compress screen</Link>
                 {qz.compress.files > 0 ? ` (${qz.compress.files} ${qz.compress.files === 1 ? "original" : "originals"}, ${formatSize(qz.compress.bytes)} now)` : ""}.
               </p>
