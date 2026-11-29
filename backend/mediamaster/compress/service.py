@@ -47,7 +47,7 @@ from mediamaster.compress import (
 )
 from mediamaster.duplicates import executor
 from mediamaster.events import bus
-from mediamaster.history import NOT_RUN, Change
+from mediamaster.history import Change
 from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
@@ -65,6 +65,10 @@ CANCELLED = "Cancelled; the original was left as it was."
 STOPPED = "mediaMaster stopped while this file was being compressed; it is queued again."
 UNCLEAR_SWAP = ("mediaMaster stopped during the swap and it is not clear what happened, so nothing was "
                 "touched. Check the file and its original in quarantine.")
+UNCLEAR_NOW = ("The swap stopped with an error and it is not clear what happened, so nothing more was touched. "
+               "Check the file; its original is in quarantine.")
+STUCK_WORDS = ("A file could not be finished after an error. Restart mediaMaster to settle it; its original is "
+               "safe in quarantine.")
 
 
 class Busy(Exception):
@@ -112,8 +116,10 @@ def job_json(j: CompressJob, op_status: str | None = None) -> dict:
     original = None
     if j.status == "restored":
         original = "restored"
-    elif j.status == "done":
-        original = "purged" if j.purged_at else ("quarantined" if op_status == "done" else None)
+    elif j.purged_at:
+        original = "purged"
+    elif op_status == "done" and j.status in ("done", "failed"):
+        original = "quarantined"  # also a failed swap or restore whose original waits in quarantine
     return {"id": j.id, "kind": j.kind, "candidate_id": j.candidate_id, "path": j.path, "name": Path(j.path).name,
             "out_path": j.out_path, "status": j.status, "encoder": j.encoder, "preset": j.preset,
             "src_codec": j.src_codec, "src_bytes": j.src_bytes, "out_bytes": j.out_bytes, "saved_bytes": saved,
@@ -601,22 +607,57 @@ class CompressService:
             job.progress = 1.0
             self._swap_and_finish(db, job, cand, cand.codec if cand else None)
 
-    def _swap_and_finish(self, db: Session, job: CompressJob, cand: CompressCandidate | None, codec: str | None) -> None:
+    def _settle_now(self, db: Session, jid: int) -> str | None:
+        """An error after the swap began: settle the job from the disk now (swap.settle), a
+        few tries for a database that is busy for a moment. None when even that failed: the
+        job stays `swapping` and the startup recovery settles it."""
+        for attempt in range(3):
+            try:
+                db.rollback()
+                job = db.get(CompressJob, jid)
+                if job.op_id is None:  # nothing was moved
+                    return "nothing"
+                return swap.settle(db, job)
+            except Exception:  # noqa: BLE001
+                log.exception("compress: settling job %s after an error (try %d)", jid, attempt + 1)
+                time.sleep(1)
+        return None
+
+    def _swap_and_finish(self, db: Session, job: CompressJob, cand: CompressCandidate | None,
+                         codec: str | None) -> None:
         if job.id in self._cancel:
             return self._finish(db, job, cand, "cancelled", CANCELLED)
         if not self._unchanged(job):  # right before the swap (plan §2.2)
             return self._finish(db, job, cand, "skipped", CHANGED)
+        q = self.queues[job.kind]
         ch = self._change(db, job.kind)
         try:
             swap.swap(db, ch, job)
         except swap.SwapFailed as exc:
             job = db.get(CompressJob, job.id)
             return self._finish(db, job, cand, "failed", str(exc))
-        except OSError as exc:  # stat / fingerprint of the files failed before anything moved
-            job = db.get(CompressJob, job.id)
-            if job.status == "swapping" and job.op_id is None:
-                job.status = "verifying"
-            return self._finish(db, job, cand, "failed", f"The swap could not start ({exc}).")
+        except Exception as exc:  # noqa: BLE001 - never a deletion: settled from the disk
+            log.exception("compress: swap of job %s", job.id)
+            jid = job.id
+            outcome = self._settle_now(db, jid)
+            if outcome is None:
+                q.paused, q.words = "restart", STUCK_WORDS
+                return
+            job = db.get(CompressJob, jid)
+            cand = db.get(CompressCandidate, job.candidate_id)
+            if outcome == "nothing":
+                return self._finish(db, job, cand, "failed", f"The swap could not start ({exc}); nothing was moved.")
+            if outcome == "back":
+                return self._finish(db, job, cand, "failed",
+                                    f"The swap could not finish ({exc}); the original was put back and nothing "
+                                    "was replaced.")
+            if outcome == "unclear":
+                job.status, job.error, job.finished_at, job.eta_seconds = "failed", UNCLEAR_NOW, utcnow(), None
+                q.run_failed += 1
+                db.commit()
+                self._publish_job(db, job, force=True)
+                return
+            # "done": both renames ran; finish as usual
         job.part_path = None
         job.status, job.finished_at, job.progress, job.eta_seconds = "done", utcnow(), 1.0, 0
         db.commit()
@@ -990,62 +1031,27 @@ def _last_block(text: str) -> str:
 
 
 def recover(db: Session) -> dict:
-    """Before Phase 8's recover_interrupted: settle jobs left `swapping` from the disk, put
-    jobs left `running` / `verifying` back in the queue and remove their recorded `.part`
-    (only that path; folders are never swept), clear Tests that were running."""
-    from mediamaster.organize.apply import ApplyError, rename_noreplace
-
+    """Before Phase 8's recover_interrupted: settle jobs left `swapping` from the disk
+    (swap.settle: only renames, nothing deleted), put jobs left `running` / `verifying` back
+    in the queue and remove their recorded `.part` (only that path; folders are never swept),
+    clear Tests that were running. An unclear swap fails its job and touches nothing; its
+    original stays restorable while it is whole in quarantine, and is never purged."""
     out = {"swapping": 0, "requeued": 0, "tests": 0}
     allowed = libraries.allowed_roots(db)
     requeue: list[CompressJob] = []
     for job in list(db.scalars(select(CompressJob).where(CompressJob.status == "swapping"))):
         out["swapping"] += 1
-        rows = list(db.scalars(select(JournalOp).where(JournalOp.unit == job.id).order_by(JournalOp.id)))
-        if job.batch:
-            rows = [r for r in rows if r.batch == job.batch] or rows
-        q = next((r for r in reversed(rows) if r.op == "quarantine"), None)
-        s = next((r for r in reversed(rows) if r.op == "swap_in"), None)
-        if q is None or q.status in ("failed", "rolled_back"):
+        outcome = swap.settle(db, job)
+        if outcome == "back":
             requeue.append(job)
-            continue
-        src, target, final, part = q.src, q.dst, job.out_path, job.part_path
-        at_src, at_q, at_final = os.path.lexists(src), os.path.lexists(target), os.path.lexists(final)
-        at_part = bool(part) and os.path.lexists(part)
-        cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == q.batch))
-        if at_q and not at_final and (final != src or not at_src) and not (final != src and at_src):
-            # The original is in quarantine and nothing took its name: put it back.
-            ch = Change(db, q.batch, "compress")
-            ch.id = cs.id if cs else None
-            rb = ch.journal(q.media_file_id, "rollback", target, src, q.size, q.mtime, hash=q.hash, undoes=q.id,
-                            unit=job.id)
-            try:
-                rename_noreplace(target, src)
-            except (OSError, ApplyError) as exc:
-                rb.status, rb.error = "failed", str(exc)
-                job.status, job.error, job.finished_at = "failed", UNCLEAR_SWAP, utcnow()
-                db.commit()
-                continue
-            rb.status = "done"
-            q.status, q.error = "rolled_back", swap.ROLLED_BACK
-            if s is not None and s.status == "pending":
-                s.status, s.error = "failed", NOT_RUN
-            db.commit()
-            requeue.append(job)
-        elif at_final and at_q and not at_part:
-            # Both renames ran: settle the rows and finish the job.
-            for r in (q, s):
-                if r is not None and r.status == "pending":
-                    r.status = "done"
+        elif outcome == "done":
+            q, _s = swap._rows_of(db, job)
+            cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == q.batch)) if q is not None else None
             job.part_path = None
             job.status, job.finished_at, job.progress = "done", utcnow(), 1.0
             job.change_id = cs.id if cs else job.change_id
             db.commit()
             swap.after_swap(db, job, db.get(CompressCandidate, job.candidate_id), job.codec or "hevc")
-        elif at_src and not at_q:
-            if q.status == "pending":
-                q.status, q.error = "failed", NOT_RUN
-            db.commit()
-            requeue.append(job)
         else:
             job.status, job.error, job.finished_at = "failed", UNCLEAR_SWAP, utcnow()
             db.commit()
@@ -1091,5 +1097,15 @@ def get_service() -> CompressService:
     return _service
 
 
+def reconcile(db: Session) -> int:
+    """At startup, after Phase 8's recover_interrupted: a done job whose compressed file is,
+    by its rows, no longer in place (a Restore that mediaMaster stopped partway) is failed in
+    plain words; its original stays in quarantine, restorable, and is never purged."""
+    n = swap.reconcile_all(db)
+    if n:
+        log.warning("compress: %d jobs left partly restored; their originals stay in quarantine", n)
+    return n
+
+
 __all__ = ["Busy", "CompressService", "candidate_json", "codec_of", "get_service", "job_json", "jobs_json",
-           "preset_of", "recover", "set_service"]
+           "preset_of", "reconcile", "recover", "set_service"]

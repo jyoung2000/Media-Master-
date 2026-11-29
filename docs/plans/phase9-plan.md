@@ -115,10 +115,15 @@ space: quarantine is a rename on the same drive.
 Order at startup, in the existing `_recover` thread, before workers start:
 
 1. `compress.service.recover(db)`:
-   - A job left `swapping`: read the disk. Original in quarantine and nothing at the final
-     path: put the original back with `rename_noreplace`, journaled as a `rollback` row in the
-     same batch (the Phase 8 op), then treat it as the next case. New file at the final path
-     and `.part` gone: the swap ran; settle the rows as done and finish the job as `done`.
+   - A job left `swapping`: `swap.settle` reads the disk (only renames, nothing deleted).
+     Original in quarantine and nothing at either name: put the original back with
+     `rename_noreplace`, journaled as a `rollback` row in the same batch (the Phase 8 op), then
+     treat it as the next case. The journaled new file (size, mtime, fingerprint of its
+     `swap_in` row) at the final path and `.part` gone: the swap ran; settle the rows as done
+     and finish the job as `done`. Anything else is unclear: the job fails in plain words and
+     nothing is touched; the `quarantine` row is set `done` while the original is provably
+     whole in quarantine (so History can restore it), else `failed`. (Fix pass: before, the
+     unclear branch left the row to Phase 8, which marked it failed or left it done.)
    - A job left `running` or `verifying` (or rolled back above): remove its recorded `.part`
      through `executor.discard_compress_part` (§2.1), set `queued`, clear progress.
    - Candidates left with a running test: test cleared.
@@ -127,6 +132,10 @@ Order at startup, in the existing `_recover` thread, before workers start:
 2. `history.recover_interrupted(db)` (Phase 8) settles any row still `pending` (it learns
    `swap_in` like `move`, `swap_out` like `uncopy`) and finishes the `running` change with
    " (mediaMaster stopped partway)".
+3. `compress.service.reconcile(db)` (fix pass): a `done` job whose `swap_in` row is no longer
+   done (a Restore stopped after the compressed file was removed and before the original went
+   back) becomes `failed` with "The restore stopped partway: …"; its original stays in
+   quarantine, restorable, and is never purged.
 
 Only `.part` paths recorded in `compress_jobs.part_path` are removed. The app never sweeps
 folders for `*.part`. A `.mm-compress.part` file that the scan meets and no job row records is
@@ -187,10 +196,25 @@ After verification passed, job status `swapping`:
    `rename_noreplace(.part, final path)` → row `done`.
 3. DB follow-up (§3.5), job `done`.
 
-If step 1 fails: nothing moved; job `failed`, `.part` discarded. If step 2 fails (something
-appeared at the final path): the original is put back (`rename_noreplace`, journaled
-`rollback`), job `failed`, `.part` discarded. A crash between 1 and 2 is handled by §1.8.
-At no instant is the original gone: it is at its path or in quarantine, whole.
+The size, mtime and fingerprint of both files are read before step 1, so an I/O error there
+moves nothing. If step 1 fails: nothing moved; job `failed`, `.part` discarded. If step 2
+fails (something appeared at the final path): the original is put back (`rename_noreplace`,
+journaled `rollback`), job `failed`, `.part` discarded. Any other error after step 1 (a
+database error, an unexpected exception) is settled from the disk at once by the same
+`swap.settle` the startup recovery uses (§1.8): the original is put back, or the swap is
+finished, or (unclear) nothing more is touched; never a deletion. When even that fails, the job
+stays `swapping` for the startup recovery and the queue pauses with words. A crash between 1
+and 2 is handled by §1.8. At no instant is the original gone: it is at its path or in
+quarantine, whole.
+
+**The purge rule (fix pass, the invariant):** an original leaves quarantine for good only when
+the compressed file that replaces it is provably in place and the job is done: the job is
+`done`, its `swap_in` row (same job, same batch) is `done`, and the file there (followed
+through later `move` rows still in effect, when a sort moved it) has the size, mtime and
+fingerprint the `swap_in` row recorded. This holds for every purge: nightly, keep = 0 and
+"Purge now". Originals of a failed swap, a Restore stopped partway or an unclear recovery are
+never offered; an original whose compressed file is gone or changed is listed as refused by
+"Purge now" and skipped by the automatic purges, and stays restorable.
 
 ---
 
@@ -227,8 +251,8 @@ in the job list only.
   otherwise purge them by `duplicate_trash_days` because they are never in the window).
   `quarantine_summary` excludes them too and gains `compress: {files, bytes}`.
 - `swap.purge_originals(db, *, preview, token, job_ids=None, now=None, trigger)` is the compress
-  purge: candidates are compress `quarantine` rows still `done`; for the automatic paths only
-  those older than `compress_keep_originals_days`. Same shape as `history.purge_quarantine`
+  purge: candidates are compress `quarantine` rows still `done` that the purge rule (§2.3)
+  allows; for the automatic paths only those older than `compress_keep_originals_days`. Same shape as `history.purge_quarantine`
   (share its loop; do not copy it): per file `quarantine_copy_problem`, journal `delete` in a
   `cleanup` change (title "Cleared N compressed originals from quarantine"), then
   `executor.purge_quarantined`. The quarantine row becomes `purged`; the job gets `purged_at`.
@@ -248,8 +272,10 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
   `unit` is set; `/history/ops/{op_id}/revert` gathers the rows with the same batch and unit.
 - Per file, newest row first, all or nothing (Phase 8 `_run_group` with rollback):
   1. `swap_in` reversed as `swap_out`: `executor.remove_compressed_output` (§2.1). Refused when
-     the new file changed or is gone: "The compressed file was changed after mediaMaster made
-     it, so it was left alone. The original stays in quarantine."
+     the new file changed: "The compressed file was changed after mediaMaster made it, so it
+     was left alone. The original stays in quarantine." When the new file is already gone there
+     is nothing to remove and the original comes back (fix pass: refusing left the original in
+     quarantine with no way back).
   2. `quarantine` reversed as `restore` (Phase 8, unchanged): the original goes back to its
      original path, extension included, with `rename_noreplace`.
 - `plan_revert` change needed: inside one group the `quarantine` check must see that the
@@ -258,6 +284,9 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
   for other kinds must not change (its tests are the proof).
 - Preview steps: `swap_out` (src = new file, dst = "") and `restore` (src = quarantine path,
   dst = original path).
+- A file whose group fails after `swap_out` ran (the original could not go back) is
+  reconciled (fix pass): its job becomes `failed` with "The restore stopped partway: …", the
+  original stays in quarantine (`original: "quarantined"`) and can be restored again.
 
 ### 3.5 DB follow-up
 
@@ -512,7 +541,9 @@ first when no status is given.
 ```
 
 `original` (for `done` jobs): `"quarantined"` (restore possible; `op_id` is what
-`POST /history/ops/{op_id}/revert` takes), `"purged"` or `"restored"`. `error` holds the plain
+`POST /history/ops/{op_id}/revert` takes), `"purged"` or `"restored"`. Fix pass: a `failed` job
+whose original waits in quarantine (a swap whose rollback failed, a Restore stopped partway,
+an unclear recovery) also says `"quarantined"`, and the same restore works for it. `error` holds the plain
 words for failed, skipped, not_worth_it and cancelled.
 
 ### 5.8 `POST /pause`, `POST /resume`, `POST /cancel`
@@ -565,7 +596,10 @@ Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `qu
 
 Body `{"kind": "video" | "image"}` (optional) or `{"job_ids": [5, 6]}`. Ignores the day limit.
 Preview answer: Phase 8 shape with `op: "delete"` per quarantined original (`src` = quarantine
-path, `dst` = "", refused ones with the reason), `title: "Delete 12 originals from
+path, `dst` = "", refused ones with the reason; fix pass: an original whose compressed file is
+gone or changed is refused with "The compressed file that replaced it is gone, …" / "… was
+changed since the swap, …" and left in quarantine, still restorable; originals no compressed
+file replaced are not listed), `title: "Delete 12 originals from
 quarantine"`, plus `"bytes": 30100000000`. Run answer: `{"preview": false, "deleted": 12,
 "failed": 0, "bytes": 30100000000, "change_id": 77}`. 409 "There are no originals in
 quarantine." when the list is empty.
