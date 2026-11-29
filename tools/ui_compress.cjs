@@ -10,7 +10,9 @@
  * fixtures are in; without it the Restore item does not look at the disk and items 9.22 to
  * 9.26 (which move the spare videos in and remove a generated file) fail.
  * Items 9.25 and 9.26 change two answers on their way to the page (a route-level mock): the
- * half-finished state they show cannot be made on a live server without changing the backend. Prints one "PASS  ui …" / "FAIL  ui …" line per
+ * half-finished state they show cannot be made on a live server without changing the backend.
+ * Items 9.29 and 9.30 read the measured picture check (plan §5.7: SSIM of the Test's samples
+ * and of each finished job) off the screen and compare it with the server's numbers. Prints one "PASS  ui …" / "FAIL  ui …" line per
  * item. Exit 0 when all pass, 1 when any fails, 3 when Playwright or Chromium is missing (the
  * caller prints SKIP).
  */
@@ -80,6 +82,7 @@ async function main() {
     () => /Nothing is queued/.test(document.querySelector(".cmp-card")?.textContent || ""), null, { timeout: 90000 });
   const bodyText = () => page.evaluate(() => document.body.innerText);
   const flat = (t) => t.replace(/\s+/g, " ").trim();
+  const plural = (n) => `${n} ${n === 1 ? "sample" : "samples"}`;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, ms = 60000) => {
     const end = Date.now() + ms;
@@ -247,6 +250,26 @@ async function main() {
     return [st.queues.video.queued === 0 && !st.queues.video.current, t.slice(0, 110)];
   });
 
+  // Scores are shown rounded down to two places (a failing score never reads as its threshold).
+  const two = (x) => (Math.floor(x * 100 + 1e-6) / 100).toFixed(2);
+  const whole = (el) => el.evaluate((x) => x.scrollHeight <= x.clientHeight + 1 && x.scrollWidth <= x.clientWidth + 1);
+  await check("9.29", "quality, before compressing: the tested row says what the samples measured in the server's numbers ('Test on N samples · picture checked: SSIM …, worst frame …', whole, not cut); the line under the heading says every file is compared with its original before it replaces it; no preset is described as accepting a visible change", async () => {
+    const all = await api("/compress/candidates?kind=video&state=all&limit=500");
+    const q = all.items.find((x) => x.name === MKV).test.quality;
+    const line = row(MKV).locator(".cmp-result");
+    const t = flat(await line.innerText());
+    const want = `Test on ${plural(all.items.find((x) => x.name === MKV).test.samples)} · picture checked: SSIM ${two(q.ssim)}, worst frame ${two(q.ssim_min)}`;
+    const intro = flat(await page.locator(".cmp-intro p").innerText());
+    const presets = (await page.locator(".cmp-preset-line").allInnerTexts()).map(flat);
+    const legend = flat(await page.locator(".cmp-legend").innerText());
+    const okIntro = /Every file is compared with its original, frame by frame, before it replaces it/.test(intro) && !/near-transparent/.test(intro);
+    const okPresets = presets.join(" | ") === "Best quality, largest files | Smaller files, same quality check | Smallest files; grainy videos are refused more often"
+      && !/loss|tell apart|looks the same/i.test(presets.join(" "));
+    const okLegend = legend.includes(`at least ${q.needed.ssim} on average and ${q.needed.ssim_min} on its worst frame`);
+    return [q.passed === true && t === want && await whole(line) && okIntro && okPresets && okLegend,
+      `row: ${t}; server: SSIM ${q.ssim} / ${q.ssim_min}, PSNR ${q.psnr} / ${q.psnr_min} dB, ${q.frames} frames; intro ${okIntro}, presets ${okPresets}, legend ${okLegend}`];
+  });
+
   await check("9.8", "preview mode on: Compress asks first (how many, how big, quarantine days, the .mkv change), then the preview dialog lists the files; Apply queues them and the rows end as Done", async () => {
     await row(AVI).locator("input[type=checkbox]").check();
     const hint = await page.locator("#cmp-preview-hint").innerText();
@@ -272,6 +295,34 @@ async function main() {
     const okDone = done.length === 2 && done.every((d) => /Done/.test(d) && /\d+ % smaller/.test(d) && /Restore/.test(d));
     return [/Preview mode is on: you see the list first\./.test(hint) && okText && okPrev && before.totals.video.done === 0 && okDone,
       `confirm ${okText}, preview ${okPrev}, rows: ${done.map((d) => d.slice(0, 60)).join(" | ")}`];
+  });
+
+  await check("9.30", "quality, after compressing: each Done row says 'Every frame kept · picture checked: SSIM …, worst frame …' with the scores of its job (GET /compress/jobs, rounded down), whole at 1280 px, and History shows the same line on each file of the run", async () => {
+    const jobs = (await api("/compress/jobs?kind=video&status=done&limit=50")).items;
+    const said = [];
+    let ok = jobs.length === 2;
+    for (const j of jobs) {
+      const q = j.quality;
+      const want = q ? `Every frame kept · picture checked: SSIM ${two(q.ssim)}, worst frame ${two(q.ssim_min)}` : "(no scores on the job)";
+      const line = row(path.basename(j.out_path)).locator(".cmp-result");
+      const t = (await line.count()) ? flat(await line.innerText()) : "(no line)";
+      ok = ok && !!q && q.passed === true && q.ssim >= q.needed.ssim && q.psnr >= q.needed.psnr && t === want && await whole(line);
+      said.push(`${path.basename(j.out_path)}: ${t} [server ${q ? `${q.ssim} / ${q.ssim_min}, PSNR ${q.psnr} / ${q.psnr_min} dB, ${q.frames} frames` : "none"}]`);
+    }
+    // History in a second tab, so this screen stays as the next items expect it.
+    const h = await ctx.newPage();
+    let hist = [];
+    try {
+      await h.goto(`${BASE}/history?kind=compress`);
+      await h.locator(".change-row", { hasText: /Compressed 2 videos/ }).locator(".change-main").click();
+      await h.locator("#change-pane .op-check").nth(1).waitFor();
+      hist = (await h.locator("#change-pane .op-check").allInnerTexts()).map(flat);
+    } finally {
+      await h.close();
+    }
+    const wantHist = jobs.map((j) => j.quality ? `Every frame kept · picture checked: SSIM ${two(j.quality.ssim)}, worst frame ${two(j.quality.ssim_min)}` : "").sort();
+    const okHist = hist.length === 2 && hist.slice().sort().join("|") === wantHist.join("|");
+    return [ok && okHist, `${said.join("; ")}; History: ${okHist ? "the same 2 lines" : hist.join(" | ") || "no line"}`];
   });
 
   await check("9.18", "a notice does not outlive what it describes: 'Testing 1 file' went with the test result, and '2 videos are in the queue.' is gone once the Queue card says 'Nothing is queued'", async () => {
