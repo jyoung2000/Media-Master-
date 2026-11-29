@@ -211,6 +211,44 @@ Phase 5 API: `POST /duplicates/scan` · `GET /duplicates` (status live|open|appr
 
 Phase 4 API: `GET /sources/local/datasets` (ready, counts, per-dataset state without ETags) · `POST /sources/local/datasets/refresh` (forced conditional download) · `GET/PATCH /settings` gain `anime_episode_titles`, `anime_season_source` · `POST /review/{id}/choose` and `/files/{id}/choose` accept `layout: "entries"` for anime.
 
+### Polish pass over every screen (Fable 5.2, cloud copy, 2026-11-29, after Jalon's 17:56Z request)
+
+Jalon: "ensure buttons and text in buttons are inline and borders are fully completed, the ui on some elements still looks a bit weird". Every screen and state was screenshotted at 1280, 800 and 390 px (device scale 2) and measured before anything was changed; the list below is what was found. Frontend only: `backend/`, `tests/`, `FILE_MANAGER_PROMPT.md` and part 1 of `tools/check_phase9.sh` are untouched. No screen was restructured (Phase 10 rebuilds the navigation and Files).
+
+**Defects found and fixed** (screen · element · what was wrong → fix; all in `frontend/src/styles.css` unless said):
+
+1. First-run wizard (Folders, Sources, API keys steps) · every Browse / Show / Test / move-up / move-down button and every On / Off switch · the login card's `.card button` rule outranked the Settings-card skins inside the wizard: no border on any side, all painted solid accent, so Off looked like On → the login skin now applies only to the card's own plain buttons, labels and inputs.
+2. Browse sidebar (1280 and 800 px) · History / Compress / Settings buttons · labels took two lines ("History: changes and / undo") → one line; while the sidebar is a narrow column the buttons say only the screen's name (UI_SPEC §2 wording), the longer label shows when the sidebar is full width (`Browse.tsx`: the tail is a `.side-more` span).
+3. Preview pane (1280 px) · "Undo, put it back"; Duplicates bar (800, 390 px) · "Preview removing 1 approved copy" · label wrapped to two lines → every button class is one line (`white-space: nowrap`), centred with inline-flex, and action rows wrap whole buttons (`.actions`, `.cmp-actions` flex-basis auto).
+4. Browse header of the list (390 px) · "1011 files" beside the title broke into two lines → no wrap; the Sort all button moves to its own row.
+5. History · selected change · the 2 px ring was an inset shadow on the row: the row's button painted over it (only the right third showed while the pointer was on the row) and its bottom side sat a pixel above the edge → the ring is an outline on the row's border box. Same for the selected row in Browse.
+6. Browse, History, folder browser, Compress table · focus ring of rows, changes, folder items and the row's Restore button · cut on the left and right (and top for the first row) by the list's scroll or clip box → inside a clipping box the ring is drawn inside the control (`outline-offset: -2px`).
+7. Browse at 781 to 899 px · sidebar · a line under the sidebar and none on its right (the 899 px media query disagreed with the 780 px wrap point); at 900 to 980 px the stacked preview pane had its line on the left → the lines between panes are a 1 px gap showing the border colour, so they are on the side where the panes meet at every width. History list / pane the same.
+8. Browse at 800 and 390 px · file table · scrolled sideways inside its box, the Size column cut ("Si") → no minimum width below 900 px; at 600 px and less the Size column is left out (it is in the preview pane).
+9. Compress · Videos / Images tabs · label 1.8 px above centre (3 px underline, nothing above) → balanced with a transparent top border.
+10. Settings › Naming › Custom names · "Replace a colon with" · the box was 100 px tall (a row flex-basis used in a column) → 44 px high, 100 px wide.
+11. Settings › Naming custom names and Media servers · stacked fields · a label sat directly under the box above it (no gap) → 10 px.
+12. Settings › Sources · rows with three or four lines of text touched the row lines → 6 px padding.
+13. Duplicate compare table · row heading "Languages" broke mid-word ("Languag / es") → wider heading column, no mid-word break.
+14. Preview player · picture's square corners showed the dark box in the rounded corners → the picture takes the box's radius.
+15. Login and wizard account step · fields had no gap between them (wizard) → one 14 px grid.
+
+**How it stays fixed:** `tools/ui_polish.cjs` (new, shared) measures the live page: `audit` (rules wraps, icon-line, clipped, off-centre, touch, row, cut, corner, double, open), `sweep` (audit per state and width), `focusRings` and `selectedRing` (pixels read back from a screenshot, four sides), `separator`. New checklist items: `ui_acceptance.cjs` 5.7 (inline), 5.8 (rows), 5.9 (borders), 5.10 (focus rings) over 14 states × 3 widths (login, wizard, Browse states, dialogs, Settings with everything open); `ui_history.cjs` 8.17, 8.18, 8.19; `ui_compress.cjs` 9.27, 9.28. Run against the old CSS (stashed, rebuilt): 5.7, 5.9, 5.10, 8.18, 8.19 and 9.27 FAIL; 5.8, 8.17 and 9.28 pass there too (no row or Compress border defect was found by measurement; they guard against new ones).
+
+**Files changed:** `frontend/src/styles.css`, `frontend/src/pages/Browse.tsx` (sidebar labels), `tools/ui_polish.cjs` (new), `tools/ui_acceptance.cjs`, `tools/ui_history.cjs`, `tools/ui_compress.cjs` (new items; 9.6 now waits for the focus, not only the address: it failed once under load on unchanged behaviour); `ui_acceptance.cjs` `open()` waits for the searched row (2.19 timed out once under load) and a missed focus ring is measured once more after the page settles (5.10 missed once while a list was loading). Final runs here: check 6 `62 passed, 0 failed, 0 skipped, 2 deferred`, check 8 `53 passed, 0 failed, 0 skipped`, check 9 part 2 `44 passed, 0 failed, 0 skipped`; first-load JS 99.2 KB gzipped, `tools/check_phase6.sh` and `tools/check_phase8.sh` (time limits of the browser step only: checklist 100 → 240 s and 150 → 270 s, their servers 140 → 300 s and 280 → 420 s), `UI_SPEC.md` §5 (two rules), this file.
+
+**Seen and left alone (and why):**
+- Header links at 390 px on Compress, History and Settings wrap 3 + 1 (Files, Compress, History / Settings). Each button is whole; Phase 10 rebuilds the navigation.
+- History table and Browse table keep a fixed-height list, so a short list leaves an empty box. Layout, Phase 10.
+- Wizard steps 2 and 3 show a card inside the card; at 390 px "Next" sits alone under "Skip for now". Layout.
+- Compress table head at 390 px: "Select the files shown" takes two lines (a label, not a button).
+- Text links (`.link-btn`, "Keep X as its own series folder") and disclosure lines may wrap like prose; the wrap rule leaves them out.
+- Settings › Activity: the "History page" link keeps its 44 px target, which leaves air above the sentence.
+- Dark mode: `.btn-danger`, `.keep-tag`, `.del-tag` and the `.mm-cards` palette are hard-coded light values (no §6 token for a filled danger button). Not changed; the pass was measured in light mode only.
+- Hover and disabled states were looked at but are not in the measured sweep.
+
+**Not verified:** dark mode; browsers other than Chromium; real media (generated fixtures only); the "Account created" step of the wizard was seen with a mocked `POST /setup` (the fixture servers already have an account); the Compress sweep in the checklist runs on what the earlier items leave (a running queue was looked at by hand at 1280 px, not measured in the checklist); on the PC the browser items print SKIP.
+
 ### API so far (all under /api/v1)
 
 `GET health` · `GET/POST setup` · `POST auth/login` · `POST auth/logout` · `GET auth/me` · `POST auth/api-key` (rotate) · `GET/PATCH settings` (`dry_run`) · `GET summary` (stub, zeros) · `GET events` (SSE; heartbeat every 15 s, `MEDIAMASTER_SSE_HEARTBEAT_SECONDS`).

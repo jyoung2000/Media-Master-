@@ -156,7 +156,7 @@ mv "$DATA/fx/scale/Huge Show (2001)" "$DATA/fx/staging/tv/"
 rm -rf "$DATA/fx/scale"
 mkdir -p "$DATA/fx/staging/extra" "$DATA/lib/Movies" "$DATA/lib/TV" "$DATA/lib/Anime"
 head -c 2048 /dev/urandom >"$DATA/fx/staging/extra/Godzilla.1954.720p.WEB.mkv"  # a second copy → Duplicate
-timeout -k 5 140 "$PY" tests/fake_metadata_server.py "$WORK/stub.port" --scale >"$WORK/stub.log" 2>&1 &
+timeout -k 5 300 "$PY" tests/fake_metadata_server.py "$WORK/stub.port" --scale >"$WORK/stub.log" 2>&1 &
 STUB_PID=$!
 for _ in $(seq 1 40); do [ -s "$WORK/stub.port" ] && break; sleep 0.25; done
 STUB="http://127.0.0.1:$(cat "$WORK/stub.port" 2>/dev/null)"
@@ -164,7 +164,7 @@ STUB="http://127.0.0.1:$(cat "$WORK/stub.port" 2>/dev/null)"
   MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$STUB/tmdb/3" \
   MEDIAMASTER_TVMAZE_BASE_URL="$STUB/tvmaze" MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
   MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
-  timeout -k 5 140 "$ROOT/.venv/bin/mediamaster" >"$WORK/server.log" 2>&1 &
+  timeout -k 5 300 "$ROOT/.venv/bin/mediamaster" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 up=1
 for _ in $(seq 1 80); do
@@ -191,7 +191,7 @@ ids="$("$PY" -c 'import json,sys; print(json.dumps([p["file_id"] for p in json.l
 # Preview mode is on: preview, then apply with the preview's token (Phase 8).
 tok="$(c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("preview_token",""))' 2>/dev/null)"
 c -o /dev/null -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply?preview=false&preview_token=$tok"
-(cd "$WORK" && timeout -k 5 100 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >"$WORK/ui.log" 2>&1
+(cd "$WORK" && timeout -k 5 240 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >"$WORK/ui.log" 2>&1
 rc=$?
 while IFS= read -r line; do
   case "$line" in

@@ -182,7 +182,7 @@ prepare() {
     MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$STUB/tmdb/3" \
     MEDIAMASTER_TVMAZE_BASE_URL="$STUB/tvmaze" MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
     MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
-    timeout -k 5 280 "$ROOT/.venv/bin/mediamaster" >>"$dir.server.log" 2>&1 &
+    timeout -k 5 420 "$ROOT/.venv/bin/mediamaster" >>"$dir.server.log" 2>&1 &
   SERVER_PID=$!
   local up=1
   for _ in $(seq 1 80); do
@@ -292,7 +292,7 @@ fi
 prepare ui
 rc=$?
 if [ $rc -ne 0 ]; then fail "browser step: server and data ready (code $rc)"; tail -n 10 "$WORK/ui.setup.log"; summary; fi
-(cd "$WORK" && timeout -k 5 150 node "$ROOT/tools/ui_history.cjs" "$BASE" admin "correct horse") >"$WORK/ui.log" 2>&1
+(cd "$WORK" && timeout -k 5 270 node "$ROOT/tools/ui_history.cjs" "$BASE" admin "correct horse") >"$WORK/ui.log" 2>&1
 rc=$?
 while IFS= read -r l; do
   case "$l" in
