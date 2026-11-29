@@ -1,14 +1,14 @@
-# mediaMaster UI spec v2
+# mediaMaster UI spec v3
 
-Replaces SPEC.md section 11. Written 2026-11-28; v2 (2026-11-29, Phase 8) adds the History screen, the header preview mode switch and the shared preview dialog (§1, §2, §4, §8, §9).
+Replaces SPEC.md section 11. Written 2026-11-28; v2 (2026-11-29, Phase 8) adds the History screen, the header preview mode switch and the shared preview dialog (§1, §2, §4, §8, §9). v3 (2026-11-29, Phase 9) adds the Compress screen (§10), the Settings › Compress card (§4) and the compress entries in History and the preview dialog (§1, §8, §9).
 
 Source: the design canvas "mediaMaster UI" (https://claude.ai/artifact/CwREQ74FKJdUXknUPf5yG1), artboards Main and Settings. When `design/Main.dc.html` and `design/Settings.dc.html` are present in the project, treat them as reference markup: match their structure, spacing, colors and wording. The titles and drawn thumbnails in them are stand-ins for real data.
 
 ## 1. Screens
 
-Three screens: **Browse** (`/`), **History** (`/history`) and **Settings** (`/settings`). Login and the first-run wizard stay; the wizard reuses the Folders, Sources and API keys cards from Settings.
+Four screens: **Browse** (`/`), **Compress** (`/compress`, §10), **History** (`/history`) and **Settings** (`/settings`). Login and the first-run wizard stay; the wizard reuses the Folders, Sources and API keys cards from Settings.
 
-The earlier five destinations collapse into these three. Sorted and Duplicates become status views in the Browse sidebar. Activity becomes the History screen (§8); `/activity` redirects to `/history`. Every header has links to History and Settings (Browse also has a History button in its sidebar).
+The earlier five destinations collapse into Browse, History and Settings. Sorted and Duplicates become status views in the Browse sidebar. Activity becomes the History screen (§8); `/activity` redirects to `/history`. Every header has the links Files · Compress · History · Settings, with the current screen marked (Browse leaves out Files; its sidebar also has History and Compress buttons).
 
 ## 2. Browse screen
 
@@ -20,13 +20,13 @@ A file-manager layout: header on top, then three columns (sidebar, file list, pr
 - Progress sentence with a bar: "N of M sorted · X left to sort · Y need you". Live over SSE.
 - Search box (file name and matched title).
 - A labelled switch "Preview mode" (On / Off), on Browse, History and Settings. Flipping it saves `dry_run` at once (no Save button) and every open tab follows over SSE. While it is on, the pill "Preview mode: nothing moves until you say so" shows beside it. Turning it off asks inline: "Turn off preview mode? Sorting and deletions will change files on disk." (Turn off / Keep it on). Turning it on needs no question.
-- Links to History and Settings.
+- Links to Compress, History and Settings.
 
 **Sidebar**
 
 - Status views with live counts: All files, Left to sort (Ready + Waiting), Needs you, Sorted, Duplicates, Problems. Default view: Left to sort.
 - Folders with live counts: New files (only when configured), Movies, TV, Anime.
-- A button to Settings.
+- Buttons to History, Compress and Settings.
 
 **File list**
 
@@ -70,6 +70,16 @@ One scrolling page of cards. "Back to files" in the header. "Save changes" at th
 - **Folders:** Movies, TV, Anime, and "New files folder (optional)". Each has a help line, a path box and Browse (the folder browser of SPEC 4.9).
 - **Sources:** one ordered list each for Movies, TV and Anime. Each row: position, name, a note ("Used first", "Backup" or "Switched off", then "No key needed", "Key entered" or "Needs a key, add it below"), move up, move down, On/Off switch. The first switched-on source is primary (SPEC 5.1).
 - **API keys:** only sources that need one: TMDB, TVDB, OMDb, AniDB client name. Each has a "Not set" or "Entered" tag, a help line, a masked box with Show/Hide, and Test (calls `POST /sources/{id}/test` and reports the result in words).
+- **Compress** (v3; joins the page's Save):
+  - Video format: HEVC; AV1 is offered only when this ffmpeg has an AV1 encoder, with "smaller files, slower, fewer devices play it".
+  - Quality: Transparent ("looks the same as the original"), Balanced ("hard to tell apart"), Smaller ("small losses in fine detail"). It is the starting choice on the Compress screen.
+  - "Keep a result only if it is at least this much smaller (%)", 1 to 90, default 10.
+  - "When to compress": Any time, or Between [01:00] and [06:00]. Outside the hours the queue waits; a file in progress is finished first.
+  - "Check that audio and subtitles are bit-identical" (switch, on): "Slower, and the proof that nothing but the picture changed."
+  - "Originals": Keep for [7] days in quarantine, then delete them | Delete right after checking | Keep until I purge them. Choosing "Delete right after checking" asks first: "Originals will be deleted as soon as each new file is checked. You will not be able to restore them." (Delete right after checking / Keep them in quarantine).
+  - "Optimize images" (switch, on) and "Keep an image only if it is at least this much smaller (%)", default 3.
+  - A fixed line: "HDR and Dolby Vision videos are always left alone in this version."
+  - "Video encoder on this machine": what was detected, in words, with "Re-detect".
 - **More cards in the same style**, not drawn in the design: Naming, Rules, Advanced (preview mode, bound to the header switch; deletions allowed; anime layout; **Quarantine**: "Removed duplicates go to quarantine first, so you can restore them.", switching it off asks first: "Deletions will be permanent and can't be restored from History."; days to keep quarantined copies; "How many recent changes you can undo", 1 to 50, default 10), Activity (one line: "All changes are on the History page", with a link), About (source credits). The UI never says "trash"; the folder keeps its name `.mediamaster-trash`.
 
 ## 5. Rules for every screen
@@ -106,8 +116,8 @@ One scrolling page of cards. "Back to files" in the header. "Save changes" at th
 
 **List** (paginated on the server, virtualized, rows 76 px)
 
-- Each row: title in plain words ("Sorted 12 files into TV"), when (relative, exact time on hover), trigger (You / Automatic / Nightly), counts, status chip (word plus color: Done, Partly done, Failed, Reverted, Too old to revert, Deleted permanently), and a Revert or Restore button while the change can be reverted.
-- Filters: kind, "Can be reverted", search by file name or path.
+- Each row: title in plain words ("Sorted 12 files into TV"), when (relative, exact time on hover), trigger (You / Automatic / Nightly), counts, status chip (word plus color: Done, Partly done, Failed, Reverted, Too old to revert, Deleted permanently, and v3: Originals cleared), and a Revert or Restore button while the change can be reverted.
+- Filters: kind (v3: also "Compress"; the choice is in the URL, `/history?kind=compress`), "Can be reverted", search by file name or path.
 - Empty state: "Nothing has changed yet. Sorted files and removed duplicates will show up here." With filters: "No change matches these filters."
 - Keyboard: Tab reaches the rows, arrows move the selection.
 
@@ -115,10 +125,70 @@ One scrolling page of cards. "Back to files" in the header. "Save changes" at th
 
 **Revert / Restore**: first a confirmation that says what will happen and to how many files (§5); then, in preview mode, the preview dialog (§9); otherwise, and after applying, a result summary: put back N, restored N, refused N with each reason. A change blocked by a newer one shows the newer change's title and offers "Revert both, newest first".
 
+**Compress changes (v3)**
+
+- One change per run: "Compressed 12 videos, saved 4.1 GB" or "Optimized 340 images, saved 120 MB", counts "12 compressed", button "Restore" while any original is still in quarantine. They take none of the last-N positions; they can be restored until their originals are purged.
+- Status chip "Originals cleared" (Waiting colors) once the originals have left quarantine; the pane then says "Originals cleared: the originals were deleted from quarantine, so this can't be restored."
+- The file list shows one row per file: "Compressed", From = the original's path, To = the new name when it changed (a container change to .mkv), size before → after, and "Restore this file". Restore asks first: "Restore the original of <name>? The compressed file is removed and the original comes back from quarantine." Restoring the whole change asks the same for N files.
+- Empty state with the Compress filter: "Nothing has been compressed yet. Compressed videos and optimized images will show up here."
+
 ## 9. The preview dialog (v2)
 
-One dialog for every action that changes files (Sort this file, Sort all, removing approved duplicates, Undo, Revert, Restore, quarantine cleanup) while preview mode is on.
+One dialog for every action that changes files (Sort this file, Sort all, removing approved duplicates, Undo, Revert, Restore, quarantine cleanup, and v3: Compress, Optimize, Purge now, restoring a compressed file) while preview mode is on.
 
-- Title "Preview: N changes". It lists the exact operations grouped by kind (Move, Copy, Link, Quarantine, Delete permanently, Restore, Put back) and the operations that will not be done with their reasons. Folders are not listed.
+- Title "Preview: N changes". It lists the exact operations grouped by kind (v3: Compress video, Optimize image, Remove the compressed file; then Move, Copy, Link, Quarantine, Delete permanently, Restore, Put back) and the operations that will not be done with their reasons. Folders are not listed. A Compress or Optimize row shows From → To only when the name changes.
 - Buttons "Apply these N changes" and "Close". Escape closes. Apply is the explicit say-so: the same request with `preview=false` and the preview's token. If something changed since the preview, the server refuses and the dialog offers "Preview again". Applying does not turn preview mode off.
+- v3: when the dialog closes, focus goes back to the control that started the action.
 
+## 10. Compress screen (v3)
+
+`/compress` (its own lazy chunk; the tab is in the URL, `?tab=images`). It makes files smaller: video is re-encoded to HEVC with audio and subtitles copied bit for bit; PNG and JPEG are rewritten with identical pixels. Every file is checked before it takes the original's place, and the original waits in quarantine.
+
+**Two fixed labels.** The Videos tab is titled "Compress video (audio and subtitles untouched)", the Images tab "Optimize images (lossless)". Video compression is never called lossless: that word appears nowhere on the Videos tab.
+
+**Layout (1280 px)**: header as on the other screens; the encoder strip; the tabs; under the tab its title and one line of explanation; then two columns: the candidates (fluid) and, 360 px wide, the Queue card above the Totals card.
+
+**Encoder strip** (one line): what this machine encodes video with, in the server's words, and "Re-detect". CPU mode shows a Needs-you chip "CPU mode: slow" before the sentence; no working encoder shows a Problem chip "No video encoder", and Test and Compress on the Videos tab are disabled with that sentence as their description. While looking: "Checking what this machine can encode with…". A server that has never looked is asked to look once when the screen opens.
+
+**Tabs**: "Videos" and "Images" (ARIA tabs: arrows, Home and End move and select).
+
+**Candidates**
+
+- Toolbar: "Scan" (while it runs: "Scanning… N files seen"), filter chips Ready · In queue · Done · Skipped · All, a search box (file name or path) and an order list (Largest first, Biggest saving first, Highest bitrate first, Name, Folder).
+- Videos only: Quality, three radio cards with one line each (Transparent "Looks the same as the original", Balanced "Hard to tell apart", Smaller "Smaller, small losses in fine detail"), starting on the Settings value; "Video format" (HEVC / AV1) only when AV1 is available.
+- Action bar: "N selected · X GB · about Y GB smaller (rough guess)", **Test** (videos; up to 20 files at a time; encodes short samples, writes nothing) and **Compress** / **Optimize**. While preview mode is on, under the buttons: "Preview mode is on: you see the list first."
+- Table, virtualized, pages of 100 from the server, rows 56 px. Columns: checkbox; Name with the folder under it (cut in the middle so the last folder always shows; full path in a tooltip; "becomes .mkv" first when the container changes); Video (codec · resolution); Size; Bitrate; Estimated saving ("about 45 %" as a rough guess, or the test result "46 % · 41 fps · 1 h 30 min"; for a Done row what was saved, "38 % smaller"); VMAF only when the server can measure it; State. Images have Name, Size and State only.
+- State chips (word plus color): Ready (Ready colors); In queue, Compressing / Optimizing (Waiting); Done (Sorted colors; on images "Done · 19 % smaller"); Skipped and Restored (Waiting) and Failed (Problem), with the reason in plain words under the name in place of the folder.
+- Selection: only Ready rows. The header checkbox selects the rows loaded so far; when all of them are selected and the server has more, a line offers "Select all N ready files" (the action then covers every ready file that matches the search). Changing the filter or the search clears the selection.
+- A Done row has "Restore" while its original is in quarantine.
+
+**Queue card**: one line of state ("Compressing 1 of 12", "Pausing after this file", "Paused · N files waiting", "Waits until 01:00", or "Nothing is queued. Select files and press Compress."); the current file with a progress bar and "20 % · 38 fps · about 52 min left" ("Checking the new file" while it is verified); Pause / Resume and Cancel; a Needs-you box with the server's words when the queue paused itself (disk nearly full, or after a restart); "Next": up to five waiting names and "and N more". A screen-reader live region repeats the progress at most every 10 seconds.
+
+**Totals card** (for the open tab): "Saved so far" (size, number of files); "Reclaimable": size and number of originals in quarantine, "Freed on <date>, or now." when a date is known, and **Purge now**; "Reclaimed": what earlier purges freed. One more line when it applies: "Originals are not cleared automatically while preview mode is on." / "Originals stay until you purge them." / "Originals are deleted as soon as each new file is checked." A link "See these changes in History".
+
+**Confirmations** (a modal question that states what happens and to how many files; Escape closes; focus returns to the button that opened it; a destructive one starts on the safe answer). The numbers come from the server (a preview request, which changes nothing).
+
+- Compress: "Compress 12 videos (38.2 GB)? Each one is re-encoded to HEVC and checked. The new file takes the original's name; the original moves to quarantine for 7 days, so you can restore it. 3 of them become .mkv files." Buttons "Compress 12 videos" / "Cancel". With "Delete right after checking" and preview mode off: "The original is **deleted** as soon as the new file is checked. This can't be undone.", danger button. With "Keep until I purge them": "…moves to quarantine until you purge it…".
+- Optimize: "Optimize 340 images (410 MB)? Each one is rewritten smaller with identical pixels and checked. Originals move to quarantine for 7 days."
+- Purge now: "Delete 12 originals from quarantine (30.1 GB)? After this the compressed files can't be turned back into the originals." Buttons "Delete 12 originals" (danger) / "Keep them".
+- Cancel: "Stop compressing? The file in progress is left as it was, and 11 waiting files leave the queue. Files that are already done stay done." Buttons "Stop" / "Keep going".
+- Restore: "Restore the original of Dune (2021).avi? The compressed file is removed and the original comes back from quarantine."
+
+Order: the confirmation, then (preview mode on) the preview dialog (§9), then a result line ("12 videos are in the queue.", "Restored the original of …", "Deleted 12 originals from quarantine, 30.1 GB freed."). Scan, Test, Pause, Resume and Cancel change no media file and need no preview.
+
+**Empty and error states**
+
+- Never scanned: "Nothing scanned yet. Scan looks through your Movies, TV and Anime folders and lists what can be made smaller. It changes nothing." with a Scan button.
+- No folders: "Add your folders in Settings first." with a link.
+- Nothing ready: "Nothing to compress here. Everything is already efficient or was skipped; see Skipped for the reasons." with "Show skipped files". While the queue is working: "No more files are ready. The files you chose are in the queue…" with "Show the queue".
+- A filter or search without a match: "No file matches."
+- Images switched off: "Image optimizing is switched off in Settings." with a link. Image tools missing: "The image tools are not installed, so images can't be optimized."
+- A request that fails shows the server's sentence in an alert line beside the control.
+
+**Phone (390 px)**: everything stacks: encoder strip, tabs, Queue card, Totals card, candidates. Rows are two lines (name and state chip; codec · size · saving), 72 px. The action bar ("N selected", Test, Compress) sticks to the bottom of the screen. No sideways scroll; every control is at least 44 px high.
+
+**Keyboard**: Tab reaches every row; arrows move the row focus, Home and End jump, Space selects, Shift + arrows extend the selection, Ctrl / Cmd + A selects the loaded rows. Focus ring: accent, 2 px.
+
+**Live**: the queue, the progress, test results, scan progress and the totals update over the existing event stream (event `compress`); nothing polls.
+
+No new colors: chips reuse the six status pairs of §6.

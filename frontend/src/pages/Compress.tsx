@@ -81,9 +81,15 @@ export default function Compress() {
   const settings = useQuery({ queryKey: keys.settings, queryFn: () => api<PublicSettings>("/settings") });
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
 
-  const setTab = (t: Tab) => setParams(t === "videos" ? {} : { tab: t }, { replace: true });
+  // The ref is ahead of the render, so quick key presses never work from a stale tab.
+  const tabNow = useRef(tab);
+  tabNow.current = tab;
+  const setTab = (t: Tab) => {
+    tabNow.current = t;
+    setParams(t === "videos" ? {} : { tab: t }, { replace: true });
+  };
   const onTabKey = (e: KeyboardEvent) => {
-    const at = TABS.findIndex((t) => t.id === tab);
+    const at = TABS.findIndex((t) => t.id === tabNow.current);
     const to = e.key === "ArrowRight" ? (at + 1) % TABS.length : e.key === "ArrowLeft" ? (at + TABS.length - 1) % TABS.length :
       e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : -1;
     if (to < 0) return;
@@ -237,6 +243,9 @@ function stateChip(r: CompressCandidate): { cls: string; word: string } {
   }
 }
 
+/** The original's own name: after a container change the row carries the new file's name. */
+const originalName = (r: CompressCandidate) => r.job?.name ?? r.name;
+
 const hasReason = (r: CompressCandidate) => !["ready", "queued", "running", "done"].includes(r.state) && !!r.reason;
 
 function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFolders }: {
@@ -293,7 +302,9 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
       const loaded = pages.reduce((n, pg) => n + pg.items.length, 0);
       return last.items.length > 0 && loaded < last.total ? loaded : undefined;
     },
-    placeholderData: keepPreviousData,
+    // Keep the rows while a search or another order loads, but never show one filter's rows
+    // under another filter's name.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === kind && prevQuery?.queryKey[3] === filter ? prev : undefined),
   });
   const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
   const total = list.data?.pages[0]?.total ?? 0;
@@ -434,6 +445,7 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
   };
 
   const doRestore = async (row: CompressCandidate) => {
+    const original = originalName(row);
     setAsk(null);
     setBusy("restore");
     setError(null);
@@ -441,8 +453,8 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
     try {
       const r = await run<RevertResult>(`/history/ops/${row.job?.op_id}/revert`);
       if (r) {
-        if (r.refused.length) setError(`${row.name} was not restored: ${r.refused[0].reason}`);
-        else setNote(`Restored the original of ${row.name}.`);
+        if (r.refused.length) setError(`${original} was not restored: ${r.refused[0].reason}`);
+        else setNote(`Restored the original of ${original}.`);
       }
     } catch (e) {
       setError(message(e));
@@ -632,7 +644,7 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
         <RunConfirm a={ask} kind={kind} codec={codec} previewOn={previewOn} onCancel={() => setAsk(null)} onConfirm={() => doRun(ask)} />
       )}
       {ask?.type === "restore" && (
-        <ConfirmDialog title={`Restore the original of ${ask.row.name}?`} confirm="Restore the original" cancel="Cancel"
+        <ConfirmDialog title={`Restore the original of ${originalName(ask.row)}?`} confirm="Restore the original" cancel="Cancel"
           onCancel={() => setAsk(null)} onConfirm={() => doRestore(ask.row)}>
           <p>The compressed file is removed and the original comes back from quarantine.</p>
         </ConfirmDialog>
@@ -710,7 +722,7 @@ function Row({ r, index, narrow, vmaf, picked, busy, onToggle, onRestore }: {
     </span>
   );
   const restore = canRestore && (
-    <button type="button" className="btn cmp-restore" disabled={busy} onClick={onRestore} aria-label={`Restore the original of ${r.name}`}>
+    <button type="button" className="btn cmp-restore" disabled={busy} onClick={onRestore} aria-label={`Restore the original of ${originalName(r)}`}>
       Restore
     </button>
   );
