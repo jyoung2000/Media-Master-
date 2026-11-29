@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from organize_util import all_plans, load_anime, make_client, run, set_folders, setup_admin, tree
+from organize_util import all_plans, load_anime, make_client, run, set_folders, setup_admin, tree, say_so
 
 HERE = Path(__file__).resolve().parent
 
@@ -82,12 +82,12 @@ def test_b2_undo_refuses_when_the_original_is_gone(world_client, tmp_path):
     c, _ = world_client
     staging, lib, _f, plans = _planned(c, tmp_path)
     p = _plan_for(plans, "Godzilla.1954.1080p.mkv")
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.status_code == 200 and r.json()["applied"] == 1, r.text
     dst = Path(p["dst"])
     data = dst.read_bytes()
     os.unlink(p["src"])  # the user clears the download folder
-    r = c.post(f"/api/v1/files/{p['file_id']}/undo")
+    r = say_so(c, f"/api/v1/files/{p['file_id']}/undo")
     assert r.status_code >= 400, r.text
     assert "only copy" in r.text
     assert dst.exists() and dst.read_bytes() == data  # the only copy is still there
@@ -97,10 +97,10 @@ def test_b2_undo_of_a_copy_refuses_when_the_original_is_gone(world_client, tmp_p
     c, _ = world_client
     staging, lib, _f, plans = _planned(c, tmp_path, action="copy")
     p = _plan_for(plans, "Godzilla.2014.1080p.mkv")
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.status_code == 200 and r.json()["applied"] == 1, r.text
     os.unlink(p["src"])
-    r = c.post(f"/api/v1/files/{p['file_id']}/undo")
+    r = say_so(c, f"/api/v1/files/{p['file_id']}/undo")
     assert r.status_code >= 400, r.text
     assert Path(p["dst"]).exists()
 
@@ -131,7 +131,7 @@ def test_i2_move_across_drives_keeps_the_original(world_client, tmp_path, monkey
     monkeypatch.setattr(apply_mod, "os", _OsProxy(stat=stat))
     p = _plan_for(plans, "Godzilla.1954.1080p.mkv")
     before = Path(p["src"]).read_bytes()
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.status_code == 200, r.text
     assert r.json()["applied"] == 0 and r.json()["failed"] == 1, r.text
     assert "another drive" in r.json()["errors"][0]
@@ -156,7 +156,7 @@ def test_i3_file_dropped_at_destination_between_plan_and_apply(world_client, tmp
     src, dst = Path(p["src"]), Path(p["dst"])
     original = src.read_bytes()
     dropped = _drop(dst)
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.status_code == 200, r.text
     assert r.json()["applied"] == 0, r.text
     assert dst.read_bytes() == dropped and not dst.is_symlink()  # untouched
@@ -181,7 +181,7 @@ def test_i3_rename_itself_never_replaces_a_file(world_client, tmp_path, monkeypa
     original = src.read_bytes()
     dropped = _drop(dst)
     monkeypatch.setattr(apply_mod, "os", _OsProxy(path=_PathProxy(lexists=lambda _p: False)))
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.status_code == 200, r.text
     assert r.json()["applied"] == 0, r.text
     assert dst.read_bytes() == dropped
@@ -199,7 +199,7 @@ def test_i3_link_fallback_never_replaces_a_file(world_client, tmp_path, monkeypa
     src, dst = Path(p["src"]), Path(p["dst"])
     dropped = _drop(dst)
     monkeypatch.setattr(apply_mod, "os", _OsProxy(path=_PathProxy(lexists=lambda _p: False)))
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.json()["applied"] == 0, r.text
     assert dst.read_bytes() == dropped and src.exists()
     monkeypatch.undo()
@@ -207,7 +207,7 @@ def test_i3_link_fallback_never_replaces_a_file(world_client, tmp_path, monkeypa
     # Without the dropped file the fallback move works and keeps one inode.
     p2 = _plan_for(plans, "Godzilla.2014.1080p.mkv")
     ino = os.stat(p2["src"]).st_ino
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p2["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p2["file_id"]]})
     assert r.json()["applied"] == 1, r.text
     assert not Path(p2["src"]).exists() and os.stat(p2["dst"]).st_ino == ino
     assert os.stat(p2["dst"]).st_nlink == 1
@@ -218,10 +218,10 @@ def test_i3_move_and_undo_round_trip(world_client, tmp_path):
     staging, lib, _f, plans = _planned(c, tmp_path, action="move")
     p = _plan_for(plans, "Godzilla.1954.1080p.mkv")
     ino = os.stat(p["src"]).st_ino
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.json()["applied"] == 1, r.text
     assert os.stat(p["dst"]).st_ino == ino and not Path(p["src"]).exists()
-    r = c.post(f"/api/v1/files/{p['file_id']}/undo")
+    r = say_so(c, f"/api/v1/files/{p['file_id']}/undo")
     assert r.status_code == 200, r.text
     assert os.stat(p["src"]).st_ino == ino and not Path(p["dst"]).exists()
 
@@ -232,11 +232,11 @@ def test_i3_undo_never_replaces_a_file_at_the_old_place(world_client, tmp_path, 
     c, _ = world_client
     staging, lib, _f, plans = _planned(c, tmp_path, action="move")
     p = _plan_for(plans, "Godzilla.1954.1080p.mkv")
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.json()["applied"] == 1, r.text
     dropped = _drop(Path(p["src"]), b"new download with the same name")
     monkeypatch.setattr(apply_mod, "os", _OsProxy(path=_PathProxy(lexists=lambda _p: False)))
-    r = c.post(f"/api/v1/files/{p['file_id']}/undo")
+    r = say_so(c, f"/api/v1/files/{p['file_id']}/undo")
     assert r.status_code >= 400, r.text
     assert Path(p["src"]).read_bytes() == dropped and Path(p["dst"]).exists()
 
@@ -247,7 +247,7 @@ def test_i3_undo_never_replaces_a_file_at_the_old_place(world_client, tmp_path, 
 def test_i1_library_folders_count_hard_linked_sorts(world_client, tmp_path):
     c, _ = world_client
     staging, lib, f, plans = _planned(c, tmp_path)
-    r = c.post("/api/v1/plans/apply", json={})
+    r = say_so(c, "/api/v1/plans/apply", json={})
     assert r.status_code == 200 and r.json()["failed"] == 0, r.text
     n = r.json()["applied"]
     expect = {k: sum(1 for p in plans if Path(p["dst"]).is_relative_to(lib / d))
@@ -296,12 +296,12 @@ def test_m3_undo_checks_roots_before_making_folders(world_client, tmp_path):
     c, _ = world_client
     staging, lib, f, plans = _planned(c, tmp_path, action="move")
     p = next(x for x in plans if "Some.Film.2015" in x["src"])
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]})
     assert r.json()["applied"] == 1, r.text
     old_folder = Path(p["src"]).parent
     assert not old_folder.exists()  # the move left it empty and it was removed
     assert c.delete(f"/api/v1/watch-rules/{f['new_rule_id']}").status_code == 204
-    r = c.post(f"/api/v1/files/{p['file_id']}/undo")
+    r = say_so(c, f"/api/v1/files/{p['file_id']}/undo")
     assert r.status_code == 409, r.text
     assert "outside your folders" in r.text
     assert not old_folder.exists()  # nothing made before the refusal
@@ -316,7 +316,7 @@ def test_m3_undo_journals_each_step_before_it_runs(world_client, tmp_path, monke
     c, _ = world_client
     staging, lib, _f, plans = _planned(c, tmp_path, action="move")
     p = _plan_for(plans, "Godzilla.1954.1080p.mkv")
-    assert c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]}).json()["applied"] == 1
+    assert say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]}).json()["applied"] == 1
     seen = []
     real = apply_mod._undo_step
 
@@ -329,7 +329,7 @@ def test_m3_undo_journals_each_step_before_it_runs(world_client, tmp_path, monke
         return real(j, src, dst, allowed)
 
     monkeypatch.setattr(apply_mod, "_undo_step", spy)
-    assert c.post(f"/api/v1/files/{p['file_id']}/undo").status_code == 200
+    assert say_so(c, f"/api/v1/files/{p['file_id']}/undo").status_code == 200
     assert seen and all(st == "undoing" for _op, st in seen), seen
 
 
@@ -401,14 +401,14 @@ def test_m1_change_match_on_a_sorted_file(world_client, tmp_path):
     c, _ = world_client
     staging, lib, _f, plans = _planned(c, tmp_path)
     p = _plan_for(plans, "Godzilla.1954.1080p.mkv")
-    assert c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"]]}).json()["applied"] == 1
+    assert say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"]]}).json()["applied"] == 1
     d = c.get(f"/api/v1/files/{p['file_id']}").json()
     assert d["status"] == "sorted" and d["can_undo"] is True
     cand = d["group"]["candidates"][0]
     # Choosing without the undo is refused, so the UI must undo first.
     assert c.post(f"/api/v1/files/{p['file_id']}/choose",
                   json={"source": cand["source"], "ext_id": cand["ext_id"]}).status_code == 409
-    assert c.post(f"/api/v1/files/{p['file_id']}/undo").status_code == 200
+    assert say_so(c, f"/api/v1/files/{p['file_id']}/undo").status_code == 200
     r = c.post(f"/api/v1/files/{p['file_id']}/choose", json={"source": cand["source"], "ext_id": cand["ext_id"]})
     assert r.status_code == 200 and r.json()["matched"] >= 1, r.text
     d = c.get(f"/api/v1/files/{p['file_id']}").json()

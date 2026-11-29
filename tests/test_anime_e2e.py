@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from organize_util import all_plans, load_anime, make_client, run, set_folders, setup_admin, tree
+from organize_util import all_plans, load_anime, make_client, run, set_folders, setup_admin, tree, say_so
 
 HERE = Path(__file__).resolve().parent
 
@@ -85,7 +85,7 @@ def test_messy_library_anime_offline(world_client, tmp_path):
         "Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E06.mkv"
     anime_calls = [x for x in world.calls if not x.startswith(("api.themoviedb.org", "api.tvmaze.com"))]
     assert anime_calls == []
-    r = c.post("/api/v1/plans/apply", json={})
+    r = say_so(c, "/api/v1/plans/apply", json={})
     assert r.status_code == 200 and r.json()["failed"] == 0
     assert [x for x in tree(m) if x.startswith("Anime/")] == [
         "Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E05.mkv",

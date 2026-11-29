@@ -128,20 +128,24 @@ def test_fixture_duplicates_dry_run_then_live(dup_client, tmp_path):
         "Movies/Alien (1979) SD/Alien.1979.DVDRip.nfo", home_rel,
         str(Path(home_rel).parent) + "/"])
     assert gone == expected_gone, gone
+    # Phase 8: removed copies wait in quarantine (on by default) until History lets them go.
+    quarantined = sorted(x for x in new if x.startswith(".mediamaster-trash/") and not x.endswith("/"))
+    new = [x for x in new if not x.startswith(".mediamaster-trash")]
     assert new == ["Movies/Alien (1979)/Alien (1979).en.srt"], new
+    assert len(quarantined) == 3 and all(Path(lib / q).is_file() for q in quarantined), quarantined
     # Every other path is untouched (same size, mtime, inode).
     assert all(after[k] == before[k] for k in after if k in before)
     audit = c.get("/api/v1/duplicates/audit").json()
     assert audit["total"] == 3
     assert {a["kind"] for a in audit["items"]} == {"video", "sidecar"}
-    assert all(a["keeper_path"] and a["mode"] == "deleted" for a in audit["items"])
+    assert all(a["keeper_path"] and a["mode"] == "trashed" for a in audit["items"])
     assert c.get("/api/v1/duplicates?status=executed").json()["total"] == 2
     # The keeper still plays.
     from mediamaster.media import probe_sync
 
     assert (probe_sync(keeper["path"]).get("duration") or 0) > 0
     report(f"dry run OFF: {out['executed']} groups executed, {out['deleted']} files removed "
-           f"({out['freed']} bytes), subtitle moved to the keeper, {len(after)} paths left")
+           f"to quarantine, subtitle moved to the keeper, {len(after)} paths left")
 
     # A new scan finds nothing left to do.
     c.post("/api/v1/duplicates/scan")

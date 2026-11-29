@@ -59,11 +59,12 @@ class PublicSettings(BaseModel):
     anime_layout: str = "seasons"
     anime_episode_titles: bool = True
     anime_season_source: str = "tmdb"
-    duplicate_trash: bool = False
+    duplicate_trash: bool = True
     duplicate_trash_days: int = 30
     duplicate_scan_staging: bool = False
     duplicate_editions: bool = False
     nfo_write: bool = False
+    history_keep: int = 10
 
 
 class SettingsPatch(BaseModel):
@@ -77,11 +78,13 @@ class SettingsPatch(BaseModel):
     duplicate_scan_staging: bool | None = None
     duplicate_editions: bool | None = None
     nfo_write: bool | None = None
+    history_keep: int | None = Field(default=None, ge=1, le=50)
 
 
 SETTING_FIELDS = ("dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
                   "anime_season_source", "duplicate_trash", "duplicate_trash_days",
-                  "duplicate_scan_staging", "duplicate_editions", "nfo_write")
+                  "duplicate_scan_staging", "duplicate_editions", "nfo_write",
+                  "history_keep")
 
 
 def _public(db) -> PublicSettings:

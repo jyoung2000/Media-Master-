@@ -20,11 +20,12 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from mediamaster import post
 from mediamaster.duplicates import executor
+from mediamaster.history import TRASH_DIR, Change, Step
 from mediamaster.models import JournalOp, MediaFile, PlanRow, WatchRule, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
@@ -97,22 +98,21 @@ class ApplyStats:
     batch: str = ""
     errors: list[str] = field(default_factory=list)
     nfo_written: int = 0
+    change_id: int | None = None
 
     def to_dict(self) -> dict:
         return dict(applied=self.applied, failed=self.failed, skipped=self.skipped,
-                    batch=self.batch, errors=self.errors[:20], nfo_written=self.nfo_written)
+                    batch=self.batch, errors=self.errors[:20], nfo_written=self.nfo_written,
+                    change_id=self.change_id, preview=False)
 
 
-def _journal(db: Session, batch: str, fid: int | None, op: str, src: str, dst: str,
+def _journal(ch: Change, fid: int | None, op: str, src: str, dst: str,
              size: int | None = None, mtime: float | None = None) -> JournalOp:
-    j = JournalOp(batch=batch, media_file_id=fid, op=op, src=src, dst=dst, size=size,
-                  mtime=mtime, status="pending", created_at=utcnow())
-    db.add(j)
-    db.commit()  # journaled before it runs (SPEC §13.5)
-    return j
+    return ch.journal(fid, op, src, dst, size, mtime)  # journaled before it runs (SPEC §13.5)
 
 
-def _makedirs(db: Session, batch: str, fid: int, d: Path, allowed: list[Path]) -> None:
+def _makedirs(ch: Change, fid: int, d: Path, allowed: list[Path]) -> None:
+    db = ch.db
     missing = []
     p = d
     while not p.exists():
@@ -121,7 +121,7 @@ def _makedirs(db: Session, batch: str, fid: int, d: Path, allowed: list[Path]) -
     for m in reversed(missing):
         if not libraries.is_allowed(m, allowed):
             raise ApplyError("The destination is outside your folders.")
-        j = _journal(db, batch, fid, "mkdir", "", str(m))
+        j = _journal(ch, fid, "mkdir", "", str(m))
         os.mkdir(m)
         j.status = "done"
         db.commit()
@@ -166,8 +166,9 @@ def _copy_verified(src: Path, dst: Path) -> None:
         executor.discard_partial(tmp)
 
 
-def _remove_empty_dirs(db: Session, batch: str, fid: int, start: Path, stop_at: list[Path]) -> None:
+def _remove_empty_dirs(ch: Change, fid: int | None, start: Path, stop_at: list[Path]) -> None:
     """Remove folders a move left empty, up to (never including) the folder roots."""
+    db = ch.db
     stops = {s.resolve() for s in stop_at}
     d = start
     while d not in stops and any(d.is_relative_to(s) for s in stops):
@@ -176,7 +177,7 @@ def _remove_empty_dirs(db: Session, batch: str, fid: int, start: Path, stop_at: 
                 return
         except OSError:
             return
-        j = _journal(db, batch, fid, "rmdir", str(d), "")
+        j = _journal(ch, fid, "rmdir", str(d), "")
         try:
             os.rmdir(d)
         except OSError:
@@ -188,19 +189,90 @@ def _remove_empty_dirs(db: Session, batch: str, fid: int, start: Path, stop_at: 
         d = d.parent
 
 
-def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held: bool = True,
-                batch: str | None = None) -> ApplyStats:
-    stats = ApplyStats(batch=batch or uuid.uuid4().hex)
+# --- sort: plan step and run step (Phase 8: the preview is built by the same code) --------
+
+
+@dataclass
+class PlannedSort:
+    plan: PlanRow
+    m: MediaFile
+    reason: str | None  # set: the file would be refused, in plain words
+    sidecars: list[tuple[Path, Path]]
+
+
+def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path]) -> str | None:
+    """The checks a sort runs before it touches anything; the reason it would refuse."""
+    src, dst = Path(plan.src), Path(plan.dst)
+    if m.path != plan.src:
+        return "The file moved since the plan was made; it will be planned again."
+    if not libraries.is_allowed(src, allowed) or not libraries.is_allowed(dst, allowed):
+        return "The file or its destination is outside your folders."
+    try:
+        st = os.stat(src)
+    except OSError as exc:
+        return _plain(exc)
+    if st.st_size != m.size or abs(st.st_mtime - m.mtime) > 1e-3:
+        return "The file changed since it was found; it will be checked again."
+    return None
+
+
+def _sidecar_moves(plan: PlanRow, allowed: list[Path]) -> list[tuple[Path, Path]]:
+    """Sidecars that follow the video: present, destination free and inside your folders."""
+    out = []
+    for s_src, s_dst in json.loads(plan.sidecars or "[]"):
+        sp, dp = Path(s_src), Path(s_dst)
+        if not sp.exists() or os.path.lexists(dp) or not libraries.is_allowed(dp, allowed):
+            continue
+        out.append((sp, dp))
+    return out
+
+
+def plan_sort(db: Session, file_ids: list[int] | None = None, *,
+              include_held: bool = True) -> list[PlannedSort]:
+    """What a sort would do now, changing nothing."""
     q = select(PlanRow).where(PlanRow.status.in_(("planned", "held") if include_held else ("planned",)))
     if file_ids is not None:
         q = q.where(PlanRow.media_file_id.in_(file_ids))
-    plans = list(db.scalars(q.order_by(PlanRow.id)))
+    allowed = libraries.allowed_roots(db)
+    out = []
+    for plan in db.scalars(q.order_by(PlanRow.id)):
+        m = db.get(MediaFile, plan.media_file_id)
+        if m is None or m.state != "planned":
+            continue
+        reason = _check_one(plan, m, allowed)
+        if reason is None and os.path.lexists(plan.dst):
+            reason = EXISTS
+        out.append(PlannedSort(plan, m, reason, _sidecar_moves(plan, allowed) if reason is None else []))
+    return out
+
+
+def sort_steps(planned: list[PlannedSort]) -> list[Step]:
+    steps: list[Step] = []
+    for ps in planned:
+        will = "refused" if ps.reason else "ok"
+        steps.append(Step(ps.plan.action, ps.plan.src, ps.plan.dst, ps.m.size, will, ps.reason))
+        for sp, dp in ps.sidecars:
+            try:
+                size = os.lstat(sp).st_size
+            except OSError:
+                size = None
+            steps.append(Step(ps.plan.action, str(sp), str(dp), size))
+    return steps
+
+
+def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held: bool = True,
+                batch: str | None = None, kind: str = "sort", trigger: str = "user",
+                planned: list[PlannedSort] | None = None) -> ApplyStats:
+    stats = ApplyStats(batch=batch or uuid.uuid4().hex)
+    if planned is None:
+        planned = plan_sort(db, file_ids, include_held=include_held)
     allowed = libraries.allowed_roots(db)
     fallback = get_setting(db, "hardlink_fallback") or "fail"
+    ch = Change(db, stats.batch, kind, trigger)
     applied: list[dict] = []
     failed: list[dict] = []
     try:
-        _apply_all(db, plans, allowed, fallback, stats, applied, failed)
+        _apply_all(ch, planned, allowed, fallback, stats, applied, failed)
         if applied:
             # Phase 7: opt-in NFO files, journaled in this batch so Undo removes them.
             from mediamaster.organize import nfo
@@ -212,6 +284,8 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
                 db.rollback()
                 log.exception("writing NFO files failed")
     finally:
+        row = ch.finish()
+        stats.change_id = row.id if row else None
         # SPEC §4.7: media-server refresh and the webhook (debounced, sent off this thread).
         post.record("applied", applied)
         post.record("failed", failed)
@@ -222,15 +296,17 @@ def _event(m: MediaFile, plan: PlanRow, reason: str | None = None) -> dict:
     return {"id": m.id, "path": plan.src, "dst": plan.dst, "reason": reason}
 
 
-def _apply_all(db: Session, plans: list[PlanRow], allowed: list[Path], fallback: str,
+def _apply_all(ch: Change, planned: list[PlannedSort], allowed: list[Path], fallback: str,
                stats: ApplyStats, applied: list[dict], failed: list[dict]) -> None:
-    for plan in plans:
-        m = db.get(MediaFile, plan.media_file_id)
-        if m is None or m.state != "planned":
+    db = ch.db
+    for ps in planned:
+        plan = db.get(PlanRow, ps.plan.id)
+        m = db.get(MediaFile, ps.m.id)
+        if plan is None or m is None or m.state != "planned":
             stats.skipped += 1
             continue
         try:
-            _apply_one(db, plan, m, allowed, fallback, stats.batch)
+            _apply_one(ch, plan, m, allowed, fallback, ps.sidecars)
             stats.applied += 1
             applied.append(_event(m, plan))
         except FileExistsError as exc:
@@ -276,18 +352,16 @@ def _plain(exc: Exception) -> str:
     return str(exc) or exc.__class__.__name__
 
 
-def _apply_one(db: Session, plan: PlanRow, m: MediaFile, allowed: list[Path], fallback: str,
-               batch: str) -> None:
+def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fallback: str,
+               sidecars: list[tuple[Path, Path]] | None = None) -> None:
+    db = ch.db
     src, dst = Path(plan.src), Path(plan.dst)
-    if m.path != plan.src:
-        raise ApplyError("The file moved since the plan was made; it will be planned again.")
-    if not libraries.is_allowed(src, allowed) or not libraries.is_allowed(dst, allowed):
-        raise ApplyError("The file or its destination is outside your folders.")
+    reason = _check_one(plan, m, allowed)
+    if reason is not None:
+        raise ApplyError(reason)
     st = os.stat(src)
-    if st.st_size != m.size or abs(st.st_mtime - m.mtime) > 1e-3:
-        raise ApplyError("The file changed since it was found; it will be checked again.")
-    _makedirs(db, batch, m.id, dst.parent, allowed)
-    j = _journal(db, batch, m.id, plan.action, str(src), str(dst), st.st_size, st.st_mtime)
+    _makedirs(ch, m.id, dst.parent, allowed)
+    j = _journal(ch, m.id, plan.action, str(src), str(dst), st.st_size, st.st_mtime)
     try:
         ran = _do(plan.action, src, dst, fallback)
     except (OSError, ApplyError) as exc:
@@ -297,13 +371,12 @@ def _apply_one(db: Session, plan: PlanRow, m: MediaFile, allowed: list[Path], fa
     j.op, j.status = ran, "done"
     db.commit()
     moved = ran == "move"
-    for s_src, s_dst in json.loads(plan.sidecars or "[]"):
-        sp, dp = Path(s_src), Path(s_dst)
+    for sp, dp in (sidecars if sidecars is not None else _sidecar_moves(plan, allowed)):
         if not sp.exists() or os.path.lexists(dp) or not libraries.is_allowed(dp, allowed):
             continue
-        _makedirs(db, batch, m.id, dp.parent, allowed)
+        _makedirs(ch, m.id, dp.parent, allowed)
         sst = os.stat(sp)
-        sj = _journal(db, batch, m.id, plan.action, str(sp), str(dp), sst.st_size, sst.st_mtime)
+        sj = _journal(ch, m.id, plan.action, str(sp), str(dp), sst.st_size, sst.st_mtime)
         try:
             sj.op = _do(plan.action, sp, dp, fallback)
             sj.status = "done"
@@ -316,23 +389,63 @@ def _apply_one(db: Session, plan: PlanRow, m: MediaFile, allowed: list[Path], fa
             sj.status, sj.error = "failed", _plain(exc)
         db.commit()
     plan.status, plan.reason = "applied", None
-    m.state, m.state_reason, m.updated_at = "applied", None, utcnow()
+    _settle_sorted(db, m, str(dst) if moved else None)
+    db.commit()
     if moved:
-        m.path = str(dst)
-        m.unit_path = str(dst)
+        _remove_empty_dirs(ch, m.id, src.parent, allowed)
+
+
+def _settle_sorted(db: Session, m: MediaFile, moved_to: str | None) -> None:
+    """DB state of a sorted file (also after a revert of its Undo)."""
+    m.state, m.state_reason, m.updated_at = "applied", None, utcnow()
+    if moved_to is not None:
+        m.path = moved_to
+        m.unit_path = moved_to
         m.unit_kind = "file"
-        root = libraries.containing_root(db, str(dst))
+        root = libraries.containing_root(db, moved_to)
         lib_rule = db.scalar(select(WatchRule).where(WatchRule.library_id == root.id)) if root else None
         if lib_rule is not None:
             m.watch_rule_id = lib_rule.id
-        plan.src = plan.src  # kept: where it came from
-    db.commit()
-    if moved:
-        stops = allowed
-        _remove_empty_dirs(db, batch, m.id, src.parent, stops)
 
 
-# --- undo -----------------------------------------------------------------------------
+# --- undo and revert (SPEC §4.6; Phase 8 History) ------------------------------------------
+#
+# One engine reverses journal rows: Undo of a file, Undo of a batch, History's Revert /
+# Restore of a change and "Put this file back" / "Restore this file". Its plan step checks
+# each file and lists the operations (the preview); its run step does exactly those, file by
+# file, newest first. One refused file never stops the others.
+#
+#   move              → move the file back (rename_noreplace: never over another file)
+#   copy/hardlink/sym → remove the app's own copy (executor.remove_own_copy: only while the
+#                       original is still in place)
+#   quarantine        → check size, mtime and fingerprint, then move it back from quarantine
+#   uncopy/...        → (reverting an Undo) make the copy / link again
+#   delete            → refused: it was deleted permanently
+#   mkdir / rmdir     → folders follow the files: missing folders are made again (journaled),
+#                       folders the original batch made are removed once empty (journaled)
+
+SORT_FILE_OPS = ("move", "copy", "hardlink", "symlink")
+REMOVE_OF = {"copy": "uncopy", "hardlink": "unhardlink", "symlink": "unsymlink"}
+REDO_OF = {v: k for k, v in REMOVE_OF.items()}
+
+OUTSIDE = "The original folder is outside your folders."
+CHANGED = "The file changed after it was sorted, so it cannot be put back."
+OCCUPIED = "Something else now sits where the file was."
+ORIGINAL_GONE = "The original is gone, so the sorted file is the only copy; it was left in place."
+Q_GONE = "The quarantine copy is gone, so it cannot be restored."
+Q_CHANGED = "The file in quarantine changed since it was removed, so it was not restored."
+Q_OCCUPIED = "Something already sits at the original place; nothing was overwritten."
+DELETED = "It was deleted permanently, so it can't be restored."
+NOT_BACK = "This step can't be reverted."
+
+
+class RevertRefused(ApplyError):
+    """Every file was refused: nothing ran. `refused` lists each file and why."""
+
+    def __init__(self, refused: list[dict]) -> None:
+        first = refused[0]["reason"] if refused else "There is nothing to put back."
+        super().__init__(first)
+        self.refused = refused
 
 
 def _unchanged(path: Path, size: int | None, mtime: float | None) -> bool:
@@ -345,79 +458,422 @@ def _unchanged(path: Path, size: int | None, mtime: float | None) -> bool:
     return (size is None or st.st_size == size) and (mtime is None or abs(st.st_mtime - mtime) < 1e-3)
 
 
-def undo_file(db: Session, file_id: int) -> dict:
-    """Undo the latest applied batch of operations for one file (SPEC §4.6)."""
-    last = db.scalar(select(JournalOp).where(JournalOp.media_file_id == file_id,
-                                             JournalOp.status == "done",
-                                             JournalOp.op.in_(("move", "copy", "hardlink", "symlink")))
-                     .order_by(JournalOp.id.desc()))
-    if last is None:
-        raise ApplyError("There is nothing to undo for this file.")
-    ops = list(db.scalars(select(JournalOp).where(JournalOp.media_file_id == file_id,
-                                                  JournalOp.batch == last.batch,
-                                                  JournalOp.status == "done")
-                          .order_by(JournalOp.id.desc())))
-    allowed = libraries.allowed_roots(db)
-    # Check every file op first: undo only while the files are unchanged, and every place a
-    # file or folder goes back to is inside your folders (checked before anything is made).
+class _View:
+    """The filesystem as it will be after the groups planned so far ("Revert both")."""
+
+    def __init__(self) -> None:
+        self.arrived: dict[str, tuple[int | None, float | None]] = {}
+        self.left: set[str] = set()
+
+    def exists(self, p: str) -> bool:
+        if p in self.arrived:
+            return True
+        return p not in self.left and os.path.lexists(p)
+
+    def unchanged(self, p: str, size: int | None, mtime: float | None) -> bool:
+        if p in self.arrived:
+            a_size, a_mtime = self.arrived[p]
+            return (size is None or a_size is None or a_size == size) and (
+                mtime is None or a_mtime is None or abs(a_mtime - mtime) < 1e-3)
+        return p not in self.left and _unchanged(Path(p), size, mtime)
+
+    def real(self, p: str) -> bool:
+        return p not in self.arrived and p not in self.left
+
+
+@dataclass
+class _Inverse:
+    j: JournalOp
+    op: str  # the journal op written for it ("" when it cannot be reversed)
+    src: str  # where the file is now (preview "From")
+    dst: str  # where it goes (preview "To"; "" for a removal)
+    preview: str
+    arrive: str | None = None  # a file arrives here (parents may need making)
+    leave: str | None = None  # a file leaves here (its folders may be left empty)
+
+
+@dataclass
+class _Group:
+    batch: str
+    kind: str  # the kind of the change these rows belong to
+    fid: int | None
+    inv: list[_Inverse] = field(default_factory=list)
+    nfo: list[JournalOp] = field(default_factory=list)
+    refused: str | None = None
+    path: str = ""
+    first_id: int = 0
+
+    def steps(self) -> list[Step]:
+        will = "refused" if self.refused else "ok"
+        return [Step(i.preview, i.src, i.dst, i.j.size, will, self.refused) for i in self.inv]
+
+
+def _parents_allowed(p: Path, allowed: list[Path]) -> bool:
+    d = p.parent
+    while not d.exists():
+        if not libraries.is_allowed(d, allowed):
+            return False
+        d = d.parent
+    return libraries.is_allowed(p, allowed)
+
+
+def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, str | None]:
+    """How to reverse one journal row, and why it would be refused (None: it can run)."""
+    redo = j.undoes is not None  # this row was itself a reversal: reversing it re-does
+    if j.op == "move":
+        inv = _Inverse(j, "move", j.dst, j.src, "move" if redo else "putback",
+                       arrive=j.src, leave=j.dst)
+        if not _parents_allowed(Path(j.src), allowed):
+            return inv, OUTSIDE
+        if not view.unchanged(j.dst, j.size, j.mtime):
+            return inv, CHANGED
+        if view.exists(j.src):
+            return inv, OCCUPIED
+        return inv, None
+    if j.op in REMOVE_OF:
+        inv = _Inverse(j, REMOVE_OF[j.op], j.dst, j.src, "putback", leave=j.dst)
+        if not view.unchanged(j.dst, j.size, j.mtime):
+            return inv, CHANGED
+        if j.op in ("copy", "hardlink") and not view.exists(j.src):
+            return inv, ORIGINAL_GONE
+        return inv, None
+    if j.op in REDO_OF:
+        inv = _Inverse(j, REDO_OF[j.op], j.src, j.dst, REDO_OF[j.op], arrive=j.dst)
+        if not view.exists(j.src):
+            return inv, "The original is gone, so it cannot be sorted again."
+        if not _parents_allowed(Path(j.dst), allowed):
+            return inv, "The destination is outside your folders."
+        if view.exists(j.dst):
+            return inv, EXISTS
+        return inv, None
+    if j.op == "quarantine":
+        inv = _Inverse(j, "restore", j.dst, j.src, "restore", arrive=j.src, leave=j.dst)
+        if not j.dst or not view.exists(j.dst):
+            return inv, Q_GONE
+        if not _parents_allowed(Path(j.src), allowed):
+            return inv, OUTSIDE
+        if not view.unchanged(j.dst, j.size, j.mtime):
+            return inv, Q_CHANGED
+        if j.hash and view.real(j.dst) and not os.path.islink(j.dst):
+            from mediamaster.duplicates.hashing import fingerprint
+
+            try:
+                if fingerprint(Path(j.dst)) != j.hash:
+                    return inv, Q_CHANGED
+            except OSError:
+                return inv, Q_GONE
+        if view.exists(j.src):
+            return inv, Q_OCCUPIED
+        return inv, None
+    if j.op == "delete":
+        return _Inverse(j, "", "", j.src, "restore"), DELETED
+    return _Inverse(j, "", j.dst, j.src, "putback"), NOT_BACK
+
+
+def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = None) -> list[_Group]:
+    """Group rows per file (per batch and media file; rows without a file stand alone),
+    newest group first, and check each one. Changes nothing."""
+    from mediamaster.history import kind_of_batch
+
+    allowed = allowed if allowed is not None else libraries.allowed_roots(db)
+    buckets: dict[tuple, list[JournalOp]] = {}
     for j in ops:
-        if j.op == "move" and not libraries.is_allowed(Path(j.src), allowed):
-            raise ApplyError("The original folder is outside your folders.")
-        if j.op == "rmdir" and not libraries.is_allowed(Path(j.src), allowed):
-            raise ApplyError("The original folder is outside your folders.")
-        if j.op in ("move", "copy", "hardlink", "symlink"):
-            if not _unchanged(Path(j.dst), j.size, j.mtime):
-                raise ApplyError("The file changed after it was sorted, so it cannot be put back.")
-            if j.op == "move" and os.path.lexists(j.src):
-                raise ApplyError("Something else now sits where the file was.")
-            if j.op in ("copy", "hardlink") and not os.path.exists(j.src):
-                raise ApplyError("The original is gone, so the sorted file is the only copy; "
-                                 "it was left in place.")
-    m = db.get(MediaFile, file_id)
-    main = next((j for j in ops if m is not None and j.dst == m.path
-                 and j.op in ("move", "copy", "hardlink", "symlink")), last)
-    for j in ops:
-        src, dst = Path(j.src), Path(j.dst)
-        if j.op == "nfo":  # Phase 7: an NFO this app wrote; never fatal to the undo
-            _undo_nfo(db, j, main.dst, allowed)
+        key = (j.batch, j.media_file_id) if j.media_file_id is not None else (j.batch, "op", j.id)
+        buckets.setdefault(key, []).append(j)
+    ordered = sorted(buckets.values(), key=lambda js: max(j.id for j in js), reverse=True)
+    view = _View()
+    kinds: dict[str, str] = {}
+    groups: list[_Group] = []
+    for js in ordered:
+        js.sort(key=lambda j: j.id, reverse=True)
+        batch = js[0].batch
+        if batch not in kinds:
+            kinds[batch] = kind_of_batch(db, batch)
+        g = _Group(batch, kinds[batch], js[0].media_file_id, first_id=min(j.id for j in js))
+        main = None
+        for j in js:
+            if j.op == "nfo":
+                g.nfo.append(j)
+                continue
+            if j.op in ("mkdir", "rmdir", "unnfo"):
+                continue  # folders follow the files
+            inv, reason = _inverse(j, allowed, view)
+            g.inv.append(inv)
+            if reason and g.refused is None:
+                g.refused = reason
+            # The file the group is about: the video's own row (quarantine before its
+            # subtitle move to the keeper), else the oldest row (the video, then sidecars).
+            if main is None or (inv.j.op == "quarantine") > (main.j.op == "quarantine") or (
+                    (inv.j.op == "quarantine") == (main.j.op == "quarantine") and j.id < main.j.id):
+                main = inv
+        if not g.inv:
             continue
-        # Journaled before it runs (SPEC §13 rule 5): the row says "undoing" while the step
-        # is in flight, "undone" after.
+        g.path = main.arrive or main.j.src or main.dst
+        if not g.refused:
+            for inv in g.inv:
+                if inv.leave:
+                    view.left.add(inv.leave)
+                    view.arrived.pop(inv.leave, None)
+                if inv.arrive:
+                    view.arrived[inv.arrive] = (inv.j.size, inv.j.mtime)
+                    view.left.discard(inv.arrive)
+        groups.append(g)
+    return groups
+
+
+_REVIVED: dict[int, set[str]] = {}  # id(db session) → batches whose rows came back
+
+
+def _restore_prior(db: Session, j: JournalOp) -> None:
+    """Undoing a reversal row brings the row it reversed back into effect."""
+    if j.undoes is not None:
+        orig = db.get(JournalOp, j.undoes)
+        if orig is not None and orig.status == "undone":
+            orig.status, orig.undone_at = "done", None
+            _REVIVED.setdefault(id(db), set()).add(orig.batch)
+
+
+def _make_parents(ch: Change, g: _Group, p: Path, allowed: list[Path]) -> None:
+    db = ch.db
+    missing = []
+    d = p.parent
+    while not d.exists():
+        missing.append(d)
+        d = d.parent
+    for m in reversed(missing):
+        if not libraries.is_allowed(m, allowed):
+            raise ApplyError(OUTSIDE)
+        gone = db.scalar(select(JournalOp).where(JournalOp.batch == g.batch, JournalOp.op == "rmdir",
+                                                 JournalOp.src == str(m), JournalOp.status == "done"))
+        row = ch.journal(g.fid, "mkdir", "", str(m), undoes=gone.id if gone else None)
+        os.mkdir(m)
+        row.status = "done"
+        if gone is not None:
+            gone.status, gone.undone_at = "undone", utcnow()
+            _restore_prior(db, gone)
+        db.commit()
+
+
+def _remove_left_folders(ch: Change, g: _Group, left: list[str], allowed: list[Path]) -> None:
+    """Folders the original batch made, and quarantine folders, that a file left empty."""
+    db = ch.db
+    made = {j.dst: j for j in db.scalars(select(JournalOp).where(
+        JournalOp.batch == g.batch, JournalOp.op == "mkdir", JournalOp.status == "done"))}
+    stops = {a.resolve() for a in allowed}
+    cands: set[Path] = set()
+    for lp in left:
+        d = Path(lp).parent
+        while d != d.parent and d not in stops:
+            cands.add(d)
+            if d.name == TRASH_DIR:
+                break
+            d = d.parent
+    for d in sorted(cands, key=lambda x: len(x.parts), reverse=True):
+        mk = made.get(str(d))
+        in_quarantine = TRASH_DIR in d.parts
+        if mk is None and not in_quarantine:
+            continue
+        try:
+            if not d.is_dir() or d.is_symlink() or any(d.iterdir()):
+                continue
+        except OSError:
+            continue
+        row = ch.journal(g.fid, "rmdir", str(d), "", undoes=mk.id if mk else None)
+        try:
+            os.rmdir(d)
+        except OSError as exc:
+            row.status, row.error = "failed", str(exc)
+            db.commit()
+            continue
+        row.status = "done"
+        if mk is not None:
+            mk.status, mk.undone_at = "undone", utcnow()
+            _restore_prior(db, mk)
+        db.commit()
+
+
+def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
+    """Reverse one journal row on disk (src / dst are the row's own paths)."""
+    if j.op in ("move", "quarantine"):
+        rename_noreplace(dst, src)  # never replaces a file that now sits at the old place
+    elif j.op in REMOVE_OF:
+        # this app made it; removed only while unchanged and the original is in place
+        executor.remove_own_copy(j.op, j.src, j.dst, j.size, j.mtime, allowed)
+    elif j.op in REDO_OF:
+        _do(REDO_OF[j.op], src, dst, "fail")  # never overwrites
+    elif j.op == "mkdir":
+        try:
+            os.rmdir(dst)
+        except OSError:
+            pass  # not empty (something else lives there now): leave it
+    elif j.op == "rmdir":
+        src.mkdir(parents=True, exist_ok=True)
+    else:
+        raise ApplyError(NOT_BACK)
+
+
+def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
+    db = ch.db
+    m = db.get(MediaFile, g.fid) if g.fid is not None else None
+    main_inv = min(g.inv, key=lambda i: i.j.id)
+    main = main_inv.j
+    left: list[str] = []
+    arrived: list[str] = []
+    for inv in g.inv:  # newest first
+        j = db.get(JournalOp, inv.j.id)
+        if inv.arrive:
+            _make_parents(ch, g, Path(inv.arrive), allowed)
+        prev = j.status
+        # Journaled before it runs (SPEC §13 rule 5): the original row says "undoing" while
+        # the step is in flight, and the new row in this change says what is being done.
         j.status = "undoing"
         db.commit()
+        row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore") else j.src,
+                         inv.dst if inv.op in ("move", "restore") else j.dst,
+                         j.size, j.mtime, hash=j.hash, undoes=j.id)
         try:
-            _undo_step(j, src, dst, allowed)
+            _undo_step(j, Path(j.src), Path(j.dst), allowed)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
-            j.status = "done"  # nothing was changed by the failed step
+            j.status = prev  # nothing was changed by the failed step
+            row.status = "failed"
+            row.error = OCCUPIED if isinstance(exc, FileExistsError) else (
+                str(exc) if isinstance(exc, (ApplyError, executor.RemovalRefused)) else _plain(exc))
             db.commit()
-            if isinstance(exc, FileExistsError):
-                raise ApplyError("Something else now sits where the file was.") from None
-            if isinstance(exc, executor.RemovalRefused):
-                raise ApplyError(str(exc)) from None
-            raise
-        if j.op == "move":
-            row = db.scalar(select(MediaFile).where(MediaFile.path == str(dst)))
-            if row is not None:
-                row.path = str(src)
+            raise ApplyError(row.error) from None
+        if inv.leave and inv.arrive:
+            r = db.scalar(select(MediaFile).where(MediaFile.path == inv.leave))
+            if r is not None:
+                r.path = inv.arrive
+                if r.unit_path == inv.leave:
+                    r.unit_path = inv.arrive
         j.status, j.undone_at = "undone", utcnow()
+        row.status = "done"
+        _restore_prior(db, j)
         db.commit()
-    if m is not None:
+        if inv.leave:
+            left.append(inv.leave)
+        if inv.arrive:
+            arrived.append(inv.arrive)
+    for nj in g.nfo:  # Phase 7: NFO files this app wrote; never fatal to the undo
+        if g.kind in ("sort", "sort_auto"):
+            _undo_nfo(db, nj, main.dst, allowed, ch)
+    _remove_left_folders(ch, g, left, allowed)
+    # DB state follows the files.
+    if g.kind in ("sort", "sort_auto") and m is not None:
         if main.op == "move":
             m.path = main.src
             m.unit_path = main.src
             owner = _owning_rule(db, main.src)
             if owner is not None:
                 m.watch_rule_id = owner.id
-        plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == file_id))
+        plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == m.id))
         if plan is not None:
             plan.status, plan.src = "held", m.path
             plan.reason = "Put back by Undo; it stays here until you sort it."
         m.state, m.state_reason = "planned", "Put back by Undo; it stays here until you sort it."
         db.commit()
-    return {"undone": len(ops), "batch": last.batch}
+    elif g.kind == "undo" and m is not None:
+        plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == m.id))
+        if plan is not None:
+            plan.status, plan.reason = "applied", None
+        _settle_sorted(db, m, main.src if main.op == "move" else None)
+        db.commit()
+    elif g.kind == "duplicates":
+        restored = [i.arrive for i in g.inv if i.op == "restore" and i.arrive]
+        executor.after_restore(db, g.batch, restored + [i.arrive for i in g.inv
+                                                        if i.op == "move" and i.arrive])
+    ops = [i.op for i in g.inv]
+    return {"put_back": sum(o in ("move", "uncopy", "unhardlink", "unsymlink") for o in ops),
+            "restored": sum(o == "restore" for o in ops),
+            "redone": sum(o in REDO_OF.values() for o in ops)}
 
 
-def _undo_nfo(db: Session, j: JournalOp, video_dst: str, allowed: list[Path]) -> None:
+def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = False,
+               token: str | None = None, trigger: str = "user", title: str | None = None) -> dict:
+    """Plan, then preview or run, the reversal of these journal rows as one change."""
+    from mediamaster.history import change_of, check_token, preview_payload
+
+    allowed = libraries.allowed_roots(db)
+    groups = plan_revert(db, ops, allowed)
+    steps = [s for g in groups for s in g.steps()]
+    if preview:
+        return preview_payload(steps, title=title)
+    check_token(db, steps, token)
+    refused = [{"path": g.path, "reason": g.refused, "op_id": g.first_id} for g in groups if g.refused]
+    if not groups or len(refused) == len(groups):
+        raise RevertRefused(refused)
+    ch = Change(db, uuid.uuid4().hex, kind, trigger, title)
+    _REVIVED.pop(id(db), None)
+    out = {"put_back": 0, "restored": 0, "redone": 0}
+    batches = {j.batch for j in ops}
+    for g in groups:
+        if g.refused:
+            for inv in g.inv:
+                ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, inv.j.size, status="refused",
+                           error=g.refused)
+            continue
+        try:
+            got = _run_group(ch, g, allowed)
+        except ApplyError as exc:
+            db.rollback()
+            refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
+            continue
+        for k, v in got.items():
+            out[k] += v
+    row = ch.finish(title)
+    # A change none of whose files is still in effect is reverted (by this change).
+    from mediamaster.history import REVERSIBLE_OPS
+
+    now = utcnow()
+    for b in batches:
+        cs = change_of(db, b)
+        if cs is None:
+            continue
+        live = db.scalar(select(func.count()).select_from(JournalOp).where(
+            JournalOp.batch == b, JournalOp.status == "done", JournalOp.op.in_(REVERSIBLE_OPS)))
+        if not live and cs.reverted_at is None:
+            cs.reverted_at, cs.reverted_by = now, row.id if row else None
+    # Changes whose rows came back into effect (an Undo was reverted) are live again.
+    back = _REVIVED.pop(id(db), set())
+    for b in back - batches:
+        cs = change_of(db, b)
+        if cs is not None and cs.reverted_at is not None:
+            cs.reverted_at, cs.reverted_by = None, None
+    db.commit()
+    return {"preview": False, "status": row.status if row else "failed",
+            "change_id": row.id if row else None, "batch": ch.batch, **out,
+            "refused": refused[:200]}
+
+
+def _latest_sort_op(db: Session, file_id: int) -> JournalOp | None:
+    """The file's newest sort operation still in effect (reversal rows carry `undoes`)."""
+    return db.scalar(select(JournalOp).where(
+        JournalOp.media_file_id == file_id, JournalOp.status == "done",
+        JournalOp.op.in_(SORT_FILE_OPS), JournalOp.undoes.is_(None),
+        ~JournalOp.batch.like("dup-%")).order_by(JournalOp.id.desc()))
+
+
+def undo_file(db: Session, file_id: int, *, preview: bool = False, token: str | None = None,
+              trigger: str = "user") -> dict:
+    """Undo the latest applied batch of operations for one file (SPEC §4.6). Recorded as an
+    `undo` change; folders the sort made are removed once empty."""
+    last = _latest_sort_op(db, file_id)
+    if last is None:
+        raise ApplyError("There is nothing to undo for this file.")
+    ops = list(db.scalars(select(JournalOp).where(JournalOp.media_file_id == file_id,
+                                                  JournalOp.batch == last.batch,
+                                                  JournalOp.status == "done")))
+    res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
+    if not res["preview"]:
+        if res["refused"]:
+            raise ApplyError(res["refused"][0]["reason"])
+        res["undone"] = len(ops)
+    res["batch"] = last.batch
+    return res
+
+
+def _undo_nfo(db: Session, j: JournalOp, video_dst: str, allowed: list[Path],
+              ch: Change | None = None) -> None:
     """Remove an NFO this app wrote, through the executor, only while it is unchanged; a
     changed one is kept and the row says why; a tvshow.nfo that other sorted episodes still
     use is handed to one of them."""
@@ -428,6 +884,7 @@ def _undo_nfo(db: Session, j: JournalOp, video_dst: str, allowed: list[Path]) ->
         return
     j.status = "undoing"
     db.commit()
+    row = ch.journal(j.media_file_id, "unnfo", j.dst, "", j.size, j.mtime, undoes=j.id) if ch else None
     keep = None
     try:
         executor.remove_own_nfo(j.dst, j.size, j.mtime, allowed, nfo.MARKER)
@@ -435,26 +892,14 @@ def _undo_nfo(db: Session, j: JournalOp, video_dst: str, allowed: list[Path]) ->
         keep = str(exc)
     if keep is not None:
         j.status, j.error = "kept", keep
+        if row is not None:
+            row.status, row.error = "kept", keep
     else:
         j.status = "undone"
+        if row is not None:
+            row.status = "done"
     j.undone_at = utcnow()
     db.commit()
-
-
-def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
-    if j.op == "move":
-        src.parent.mkdir(parents=True, exist_ok=True)  # inside your folders: checked above
-        rename_noreplace(dst, src)  # never replaces a file that now sits at the old place
-    elif j.op in ("copy", "hardlink", "symlink"):
-        # this app made it; removed only while unchanged and the original is in place
-        executor.remove_own_copy(j.op, j.src, j.dst, j.size, j.mtime, allowed)
-    elif j.op == "mkdir":
-        try:
-            os.rmdir(dst)
-        except OSError:
-            pass  # not empty (something else lives there now): leave it
-    elif j.op == "rmdir":
-        src.mkdir(parents=True, exist_ok=True)
 
 
 def _owning_rule(db: Session, path: str) -> WatchRule | None:
@@ -465,22 +910,17 @@ def _owning_rule(db: Session, path: str) -> WatchRule | None:
     return best
 
 
-def undo_batch(db: Session, batch: str) -> dict:
-    fids = sorted({fid for fid in db.scalars(select(JournalOp.media_file_id).where(
-        JournalOp.batch == batch, JournalOp.status == "done")) if fid is not None}, reverse=True)
-    done, errors = 0, []
-    for fid in fids:
-        try:
-            undo_file(db, fid)
-            done += 1
-        except (ApplyError, OSError) as exc:
-            db.rollback()
-            errors.append(str(exc))
-    # Folders this batch created and that are empty again are removed, deepest first.
-    made = db.scalars(select(JournalOp.dst).where(JournalOp.batch == batch, JournalOp.op == "mkdir"))
-    for d in sorted(set(made), key=len, reverse=True):
-        try:
-            os.rmdir(d)
-        except OSError:
-            pass
-    return {"undone_files": done, "errors": errors[:20]}
+def undo_batch(db: Session, batch: str, *, preview: bool = False, token: str | None = None,
+               trigger: str = "user") -> dict:
+    """Undo every file of one batch, as one `undo` change."""
+    ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == batch, JournalOp.status == "done")))
+    try:
+        res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
+    except RevertRefused as exc:
+        return {"preview": False, "undone_files": 0, "errors": [r["reason"] for r in exc.refused][:20],
+                "refused": exc.refused[:200]}
+    if res["preview"]:
+        return res
+    res["undone_files"] = res["put_back"] + res["redone"]
+    res["errors"] = [r["reason"] for r in res["refused"]][:20]
+    return res

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from fake_post_server import EMBY_KEY, JF_KEY, PLEX_TOKEN, FakePostServer
-from organize_util import all_plans, make_client, run, set_folders, setup_admin
+from organize_util import all_plans, make_client, run, set_folders, setup_admin, say_so
 
 HERE = Path(__file__).resolve().parent
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
@@ -229,7 +229,7 @@ def test_fixture_run_routes_by_language_and_4k(app_client, tmp_path):
     facts = c.get(f"/api/v1/files/{fid}").json()["facts"]
     assert facts["audio"] == ["fra"] and facts["audio_untagged"] == 0
     # Apply one file and check it lands in the routed folder.
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [fid]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [fid]})
     assert r.status_code == 200 and r.json()["applied"] == 1, r.text
     assert (lib / "Movies French" / "Real Film (2021)" / "Real Film (2021) [fra].mp4").exists()
     # Folder counts list the routing folder too.
@@ -291,7 +291,7 @@ def test_media_server_refresh_and_webhook_are_called(config_dir, monkeypatch, tm
         srv.requests.clear()
 
         lib, fid = _apply_one_movie(c, tmp_path)
-        r = c.post("/api/v1/plans/apply", json={"file_ids": [fid]})
+        r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [fid]})
         assert r.status_code == 200 and r.json()["applied"] == 1, r.text
         dst_dir = lib / "Movies" / "Godzilla (1954)"
         assert _wait(lambda: srv.find("GET", "/library/sections/1/refresh")

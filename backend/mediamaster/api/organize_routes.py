@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -35,7 +35,17 @@ from mediamaster.models import (
     WatchRule,
 )
 from mediamaster.organize import libraries, naming, views
-from mediamaster.organize.apply import ApplyError, apply_plans, undo_batch, undo_file
+from mediamaster import history
+from mediamaster.organize.apply import (
+    ApplyError,
+    RevertRefused,
+    _latest_sort_op,
+    apply_plans,
+    plan_sort,
+    sort_steps,
+    undo_batch,
+    undo_file,
+)
 from mediamaster.organize.identify import Identifier
 from mediamaster.organize.pipeline import leave_group, load_group, save_decision
 from mediamaster.organize.plan import plan_pending
@@ -423,9 +433,7 @@ def _file_detail(file_id: int, info: dict) -> dict:
                    DuplicateGroup.status.in_(("open", "approved", "stale")))
             .order_by(DuplicateGroup.id.desc()))
         out["note"] = _note(m, mt, plan, st)
-        out["can_undo"] = db.scalar(select(func.count()).select_from(JournalOp).where(
-            JournalOp.media_file_id == file_id, JournalOp.status == "done",
-            JournalOp.op.in_(("move", "copy", "hardlink", "symlink")))) > 0
+        out["can_undo"] = _latest_sort_op(db, file_id) is not None
         g = db.get(SeriesGroup, m.group_id) if m.group_id else None
         out["group"] = None
         if g is not None:
@@ -522,13 +530,26 @@ def reprocess(file_id: int, request: Request, _: AuthDep, db: DbDep) -> dict:
     return {"ok": True}
 
 
+def refused_response(exc: Exception) -> JSONResponse:
+    """409 in plain words; a revert that refused every file lists each one and why."""
+    body: dict = {"detail": str(exc)}
+    if isinstance(exc, RevertRefused):
+        body["refused"] = exc.refused
+    if isinstance(exc, history.HistoryRefused):
+        body |= exc.extra
+    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=body)
+
+
 @router.post("/files/{file_id}/undo")
-def undo_one(file_id: int, _: AuthDep, db: DbDep) -> dict:
+def undo_one(file_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
+             preview_token: str | None = None):
+    """Undo: put the file back. In preview mode it lists what it would do (Phase 8)."""
     try:
-        result = undo_file(db, file_id)
-    except ApplyError as exc:
-        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
-    bus.publish("files", {"status": "undone"})
+        result = undo_file(db, file_id, preview=history.wants_preview(db, preview), token=preview_token)
+    except (ApplyError, history.StaleToken) as exc:
+        return refused_response(exc)
+    if not result["preview"]:
+        bus.publish("files", {"status": "undone"})
     return result
 
 
@@ -560,20 +581,34 @@ def list_plans(_: AuthDep, db: DbDep, status_: Literal["planned", "held", "appli
 
 class ApplyBody(BaseModel):
     file_ids: list[int] | None = Field(None, max_length=50000)
+    preview_token: str | None = Field(None, max_length=64)
 
 
 @router.post("/plans/apply")
-async def plans_apply(body: ApplyBody, request: Request, _: AuthDep) -> dict:
-    """Sort now. An explicit request: it runs in preview mode too ("until you say so")."""
+async def plans_apply(body: ApplyBody, request: Request, _: AuthDep, preview: bool | None = None,
+                      preview_token: str | None = None):
+    """Sort now. While preview mode is on this answers with the exact operations it would
+    run; it sorts only with preview=false and the preview's token (Phase 8, SPEC 0.6:
+    "nothing moves until you say so")."""
     proc = _processor(request)
     await proc.wait_idle()
+    token = preview_token or body.preview_token
 
     def _go() -> dict:
         with new_session() as db:
-            return apply_plans(db, body.file_ids).to_dict()
+            planned = plan_sort(db, body.file_ids)
+            steps = sort_steps(planned)
+            if history.wants_preview(db, preview):
+                return history.preview_payload(steps, title=f"Sort {len(planned)} files")
+            history.check_token(db, steps, token)
+            return apply_plans(db, body.file_ids, planned=planned).to_dict()
 
-    result = await asyncio.to_thread(_go)
-    bus.publish("files", {"status": "applied", **result})
+    try:
+        result = await asyncio.to_thread(_go)
+    except history.StaleToken as exc:
+        return refused_response(exc)
+    if not result["preview"]:
+        bus.publish("files", {"status": "applied", **result})
     return result
 
 
@@ -590,20 +625,23 @@ def journal(_: AuthDep, db: DbDep, limit: int = Query(50, ge=1, le=200), offset:
 
 
 @router.post("/journal/{op_id}/undo")
-def journal_undo(op_id: int, _: AuthDep, db: DbDep, whole_batch: bool = False) -> dict:
+def journal_undo(op_id: int, _: AuthDep, db: DbDep, whole_batch: bool = False,
+                 preview: bool | None = None, preview_token: str | None = None):
     j = db.get(JournalOp, op_id)
     if j is None:
         raise _bad("Journal entry not found", status.HTTP_404_NOT_FOUND)
-    if whole_batch:
-        result = undo_batch(db, j.batch)
-    else:
-        if j.media_file_id is None:
-            raise _bad("This entry has no file to put back.", status.HTTP_409_CONFLICT)
-        try:
-            result = undo_file(db, j.media_file_id)
-        except ApplyError as exc:
-            raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
-    bus.publish("files", {"status": "undone"})
+    pv = history.wants_preview(db, preview)
+    try:
+        if whole_batch:
+            result = undo_batch(db, j.batch, preview=pv, token=preview_token)
+        else:
+            if j.media_file_id is None:
+                raise _bad("This entry has no file to put back.", status.HTTP_409_CONFLICT)
+            result = undo_file(db, j.media_file_id, preview=pv, token=preview_token)
+    except (ApplyError, history.StaleToken) as exc:
+        return refused_response(exc)
+    if not result.get("preview"):
+        bus.publish("files", {"status": "undone"})
     return result
 
 

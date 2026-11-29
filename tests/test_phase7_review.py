@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 import respx
 
-from organize_util import all_plans, make_client, run, set_folders, setup_admin
+from organize_util import all_plans, make_client, run, set_folders, setup_admin, say_so
 
 # Characters XML 1.0 does not allow (C0 controls except tab / LF / CR, U+FFFE, U+FFFF) and
 # a lone surrogate (cannot be written as UTF-8 at all).
@@ -89,7 +89,7 @@ def test_nfo_files_written_by_the_app_parse_as_xml(world, tmp_path):
             ep.title = "Pilot\x01\x1f"
         db.commit()
     c.patch("/api/v1/settings", json={"nfo_write": True, "dry_run": False})
-    r = c.post("/api/v1/plans/apply", json={"file_ids": [p["file_id"] for p in plans.values()]})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": [p["file_id"] for p in plans.values()]})
     assert r.status_code == 200, r.text
     assert r.json()["nfo_written"] == 3, r.json()
     nfos = sorted(lib.rglob("*.nfo"))

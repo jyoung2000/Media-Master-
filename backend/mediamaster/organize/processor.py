@@ -117,7 +117,8 @@ class Processor:
                 dups = _incremental_duplicates(db)
                 applied = None
                 if get_setting(db, "dry_run") is False:
-                    applied = apply_plans(db, include_held=False).to_dict()
+                    applied = apply_plans(db, include_held=False, kind="sort_auto",
+                                          trigger="watcher").to_dict()
                 return {"planned": planned, "applied": applied, "duplicates": dups}
 
         rest = await asyncio.to_thread(_plan_and_apply)

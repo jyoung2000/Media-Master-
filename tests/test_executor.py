@@ -289,7 +289,8 @@ def test_unapproved_group_deletes_nothing(lib, db):
     assert audit_rows(db) == []
 
 
-def test_live_delete_writes_audit(lib, db):
+def test_live_delete_writes_audit(client, lib, db):
+    client.patch("/api/v1/settings", json={"duplicate_trash": False})  # permanent deletion
     keep, dup = pair(lib)
     gid = make_group(db, [keep, dup], keep)
     res = run(db, gid)

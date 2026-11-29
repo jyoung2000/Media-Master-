@@ -186,7 +186,8 @@ def series_folder(db: Session, video: Path) -> Path | None:
 def _latest_batch(db: Session, fid: int) -> str | None:
     return db.scalar(select(JournalOp.batch).where(
         JournalOp.media_file_id == fid, JournalOp.status == "done",
-        JournalOp.op.in_(("move", "copy", "hardlink", "symlink"))).order_by(JournalOp.id.desc()))
+        JournalOp.op.in_(("move", "copy", "hardlink", "symlink")),
+        JournalOp.undoes.is_(None), ~JournalOp.batch.like("dup-%")).order_by(JournalOp.id.desc()))
 
 
 def write_one(db: Session, path: Path, content: str, fid: int, batch: str,

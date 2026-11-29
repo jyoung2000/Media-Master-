@@ -299,7 +299,9 @@ class JournalOp(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     batch: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     media_file_id: Mapped[int | None] = mapped_column(ForeignKey("media_file.id", ondelete="SET NULL"), index=True)
-    op: Mapped[str] = mapped_column(String(10), nullable=False)  # move|copy|hardlink|symlink|mkdir|rmdir
+    # move|copy|hardlink|symlink|mkdir|rmdir|nfo; Phase 8 adds quarantine|delete|restore and,
+    # in undo / revert batches, uncopy|unhardlink|unsymlink|unnfo (the app removed its own copy).
+    op: Mapped[str] = mapped_column(String(10), nullable=False)
     src: Mapped[str] = mapped_column(Text, nullable=False)
     dst: Mapped[str] = mapped_column(Text, nullable=False)
     size: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -308,6 +310,32 @@ class JournalOp(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Phase 8: the file's fingerprint (quarantine / delete / restore), checked before a restore.
+    hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Phase 8: in an undo / revert batch, the journal row this row reverses.
+    undoes: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+
+
+class ChangeSet(Base):
+    """One row per batch the app runs (Phase 8, History). Created before the batch's first
+    journal row, finished after its last."""
+
+    __tablename__ = "change_set"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    # sort | sort_auto | duplicates | undo | revert | restore | cleanup
+    kind: Mapped[str] = mapped_column(String(12), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(12), nullable=False)  # user | watcher | maintenance
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    counts: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
+    status: Mapped[str] = mapped_column(String(10), default="running", nullable=False)  # done|partial|failed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reverted_by: Mapped[int | None] = mapped_column(ForeignKey("change_set.id", ondelete="SET NULL"),
+                                                    nullable=True)
+    backfilled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class Job(Base):

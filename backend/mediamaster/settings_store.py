@@ -15,8 +15,10 @@ DEFAULTS: dict[str, Any] = {
     "anime_episode_titles": True,
     # Which series numbering the anime Series → Season layout follows (SPEC §5.5 mapping).
     "anime_season_source": "tmdb",  # tmdb | tvdb
-    # Phase 5, SPEC §8.5: trash mode (off) moves deletions to <data>/.mediamaster-trash/<date>/.
-    "duplicate_trash": False,
+    # SPEC §8.5 quarantine (called trash before Phase 8): removed duplicates move to
+    # <data>/.mediamaster-trash/<date>/ so History can restore them. On by default since
+    # Phase 8 (migration 0009 switches it on for existing installs too).
+    "duplicate_trash": True,
     "duplicate_trash_days": 30,
     "duplicate_scan_staging": False,  # §8.2: scopes are library roots, optionally staging
     "duplicate_editions": False,  # §8.1: different editions are not duplicates unless opted in
@@ -27,6 +29,8 @@ DEFAULTS: dict[str, Any] = {
     # Phase 7 (both opt-in, off by default): NFO files beside sorted media, and
     # spoken-language detection for untagged audio tracks (downloads a model when turned on).
     "nfo_write": False,
+    # Phase 8: how many recent changes History can revert (1 – 50).
+    "history_keep": 10,
     "speech_detect": False,
     "naming": {"preset": "plain", "movie": None, "tv": None, "colon": " - "},
 }

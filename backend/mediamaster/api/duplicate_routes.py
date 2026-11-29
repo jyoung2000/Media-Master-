@@ -213,13 +213,22 @@ def bulk_approve(body: BulkBody, _: AuthDep, db: DbDep):
 
 class ExecuteBody(BaseModel):
     group_ids: list[int] | None = Field(default=None, max_length=1000)
+    preview_token: str | None = Field(default=None, max_length=64)
 
 
 @router.post("/duplicates/execute")
-def execute(body: ExecuteBody, _: AuthDep, db: DbDep) -> dict:
+def execute(body: ExecuteBody, _: AuthDep, db: DbDep, preview: bool | None = None,
+            preview_token: str | None = None):
     """Carry out approved groups through the one delete executor (SPEC §8.5). In preview
-    mode (dry run) it only reports what would be deleted."""
-    out = executor.execute_approved(db, body.group_ids)
+    mode it answers with the exact operations (quarantine / delete / subtitle moves) and
+    changes nothing; it runs with preview=false and the preview's token (Phase 8)."""
+    from mediamaster import history
+
+    try:
+        out = executor.execute_approved(db, body.group_ids, dry_run=history.wants_preview(db, preview),
+                                        token=preview_token or body.preview_token, require_token=True)
+    except history.StaleToken as exc:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
     bus.publish("duplicates", {"status": "executed", "dry_run": out["dry_run"],
                                "deleted": out["deleted"]})
     if out["deleted"]:

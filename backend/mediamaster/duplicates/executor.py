@@ -5,7 +5,10 @@ removes anything goes through one of the entry points below, each with its own g
 
 - `execute_group` / `execute_approved`: duplicate deletion. Every §8.5 precondition is
   checked **at execution time**; any failure aborts the whole group before the first removal
-  and marks it `stale`. Global preview mode (dry run) only reports what would go.
+  and marks it `stale`. Global preview mode (dry run) only reports what would go and changes
+  nothing (Phase 8: not even the group's status). Removed copies go to quarantine (on by
+  default) or are deleted; either way each removal is journaled before it runs.
+- `purge_quarantined`: History's quarantine cleanup (per file, journal driven).
 - `remove_own_copy`: Undo of a copy / hard link / symlink this app made (SPEC §4.6). Refuses
   unless the original is still in place, so Undo can never remove the only copy.
 - `discard_partial`: a hidden `.mm-partial` file this app was writing (failed copy).
@@ -23,7 +26,7 @@ import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -34,7 +37,6 @@ from mediamaster.models import (
     DeletionAudit,
     DuplicateGroup,
     DuplicateMember,
-    JournalOp,
     LibraryRoot,
     MediaFile,
     utcnow,
@@ -177,11 +179,13 @@ class GroupResult:
     notes: list[str] = field(default_factory=list)
     reason: str | None = None
     dry_run: bool = False
+    ops: list[dict] = field(default_factory=list)  # Phase 8: the operations, preview words
 
     def to_dict(self) -> dict:
         return {"group_id": self.group_id, "status": self.status, "deleted": self.deleted,
                 "would_delete": self.would_delete, "moved": self.moved, "freed": self.freed,
-                "notes": self.notes, "reason": self.reason, "dry_run": self.dry_run}
+                "notes": self.notes, "reason": self.reason, "dry_run": self.dry_run,
+                "ops": self.ops[:200]}
 
 
 @dataclass
@@ -375,29 +379,57 @@ def _trash_target(p: Path, root: LibraryRoot, today: str) -> Path:
     return t
 
 
-def _dispose(p: Path, root: LibraryRoot, trash: bool, today: str) -> str:
-    """Remove one file (trash mode: move it to <data>/.mediamaster-trash/<date>/)."""
+def _dispose(p: Path, root: LibraryRoot, trash: bool, today: str, target: Path | None = None) -> str:
+    """Remove one file (quarantine: move it to <data>/.mediamaster-trash/<date>/)."""
     if not trash:
         _remove_file(p)
         return "deleted"
+    from mediamaster.organize.apply import rename_noreplace
     from mediamaster.organize.libraries import inside_roots
 
-    t = _trash_target(p, root, today)
+    t = target or _trash_target(p, root, today)
     if not inside_roots(t.parent.parent):
-        raise Refused("The trash folder would be outside the folders mediaMaster may use.")
+        raise Refused("The quarantine folder would be outside the folders mediaMaster may use.")
     t.parent.mkdir(parents=True, exist_ok=True)
-    os.rename(p, t)  # same drive as the library: a rename, never a copy
+    rename_noreplace(p, t)  # same drive as the library: a rename, never a copy or overwrite
     return "trashed"
 
 
-def _prune(start: Path, root: Path) -> None:
-    """Remove folders the deletion left empty, up to (never including) the root."""
+def purge_quarantined(path: str | Path) -> None:
+    """History's quarantine cleanup: remove one quarantined file. Only a file or link inside
+    a `.mediamaster-trash` folder within the folders mediaMaster may use."""
+    from mediamaster.organize.libraries import inside_roots
+
+    p = Path(path)
+    rp = _real_location(p)
+    if TRASH_DIR not in rp.parts or not inside_roots(rp.parent):
+        raise RemovalRefused(f"refusing to remove {p}: not in quarantine")
+    if not (p.is_symlink() or p.is_file()):
+        raise RemovalRefused(f"refusing to remove {p}: not a file")
+    _remove_file(rp)
+
+
+def _prune(start: Path, root: Path, ch=None, fid: int | None = None) -> None:
+    """Remove folders the deletion left empty, up to (never including) the root. Each
+    removal is journaled first when a change is being recorded."""
     d = start
     while d != root and d.is_relative_to(root):
         try:
-            os.rmdir(d)  # only succeeds when empty
+            if any(d.iterdir()):
+                return
         except OSError:
             return
+        j = ch.journal(fid, "rmdir", str(d), "") if ch is not None else None
+        try:
+            os.rmdir(d)  # only succeeds when empty
+        except OSError as exc:
+            if j is not None:
+                j.status, j.error = "failed", str(exc)
+                ch.db.commit()
+            return
+        if j is not None:
+            j.status = "done"
+            ch.db.commit()
         d = d.parent
 
 
@@ -418,30 +450,90 @@ def _default_probe(path: str) -> dict:
     return probe_sync(path)
 
 
-def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
-                  probe: Callable[[str], dict] | None = None) -> GroupResult:
-    """Run one approved group. Preconditions are checked now, not at approval time."""
+@dataclass
+class GroupPlan:
+    """The plan step of one group: what would run, built by the same code that runs it."""
+
+    group: DuplicateGroup | None
+    keeper: DuplicateMember | None = None
+    victims: list[_Victim] = field(default_factory=list)
+    steps: list = field(default_factory=list)  # history.Step
+    refused: str | None = None
+    trash: bool = True
+    today: str = ""
+
+
+def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None = None) -> GroupPlan:
+    """Check every §8.5 precondition now and list the operations that would run. Changes
+    nothing (no file, no row): the caller decides whether this is a preview or a run."""
+    from mediamaster.history import Step
+
     g = db.get(DuplicateGroup, group_id)
+    plan = GroupPlan(group=g, trash=bool(get_setting(db, "duplicate_trash")),
+                     today=datetime.now(UTC).strftime("%Y-%m-%d"))
+    if g is None:
+        plan.refused = "There is no such duplicate group."
+        return plan
+    if g.status != "approved":
+        plan.refused = "Approve the group first; nothing was deleted."
+        return plan
+    try:
+        plan.victims, plan.keeper = _preflight(db, g, probe or _default_probe)
+    except Refused as exc:
+        plan.refused = str(exc)
+        for m in db.scalars(select(DuplicateMember).where(DuplicateMember.group_id == g.id,
+                                                          DuplicateMember.action == "delete")):
+            plan.steps.append(Step("quarantine" if plan.trash else "delete", m.path, "", m.size,
+                                   "refused", str(exc)))
+        return plan
+    gone = "quarantine" if plan.trash else "delete"
+    for v in plan.victims:
+        for s in v.sidecars:
+            if s.move_to is not None:
+                plan.steps.append(Step("move", str(s.path), str(s.move_to), _size(s.path)))
+        dst = str(_trash_target(v.path, v.root, plan.today)) if plan.trash else ""
+        plan.steps.append(Step(gone, str(v.path), dst, v.member.size))
+        for s in v.sidecars:
+            if s.move_to is None:
+                sdst = str(_trash_target(s.path, v.root, plan.today)) if plan.trash else ""
+                plan.steps.append(Step(gone, str(s.path), sdst, _size(s.path)))
+    return plan
+
+
+def _size(p: Path) -> int | None:
+    try:
+        return os.lstat(p).st_size
+    except OSError:
+        return None
+
+
+def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
+                  probe: Callable[[str], dict] | None = None, plan: GroupPlan | None = None,
+                  trigger: str = "user") -> GroupResult:
+    """Run one approved group. Preconditions are checked now, not at approval time."""
     if dry_run is None:
         dry_run = bool(get_setting(db, "dry_run"))
+    if plan is None:
+        plan = plan_group(db, group_id, probe)
+    g = plan.group
     res = GroupResult(group_id=group_id, status=g.status if g else "missing", dry_run=dry_run)
-    if g is None:
-        res.reason = "There is no such duplicate group."
+    res.ops = [s.public() for s in plan.steps]
+    if g is None or (plan.refused and g.status != "approved"):
+        res.reason = plan.refused
         return res
-    if g.status != "approved":
-        res.reason = "Approve the group first; nothing was deleted."
-        return res
-    try:
-        victims, keeper = _preflight(db, g, probe or _default_probe)
-    except Refused as exc:
-        return _stale(db, g, str(exc), res)
+    if plan.refused:
+        if dry_run:  # preview mode changes nothing, not even the group's status
+            res.reason = plan.refused
+            res.notes.append("Preview mode is on: nothing was deleted.")
+            return res
+        return _stale(db, g, plan.refused, res)
 
-    for v in victims:
+    for v in plan.victims:
         if v.left:
             res.notes.append(f"Left in place next to {v.path.name} (not a known sidecar type): "
                              + ", ".join(v.left) + ".")
     if dry_run:
-        for v in victims:
+        for v in plan.victims:
             res.would_delete.append(str(v.path))
             for s in v.sidecars:
                 if s.move_to is not None:
@@ -451,7 +543,7 @@ def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
         log.info("preview mode: duplicate group %s would delete %s", g.id, res.would_delete)
         res.notes.append("Preview mode is on: nothing was deleted.")
         return res
-    return _execute(db, g, keeper, victims, res)
+    return _execute(db, g, plan, res, trigger)
 
 
 def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
@@ -505,32 +597,44 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
     return victims, keeper
 
 
-def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: list[_Victim],
-             res: GroupResult) -> GroupResult:
-    trash = bool(get_setting(db, "duplicate_trash"))
-    today = datetime.now(UTC).strftime("%Y-%m-%d")
+def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
+             trigger: str = "user") -> GroupResult:
+    from mediamaster.history import Change
+
+    keeper, victims, trash, today = plan.keeper, plan.victims, plan.trash, plan.today
     batch = f"dup-{g.id}-{uuid.uuid4().hex[:12]}"
-    if trash:
-        purge_trash(db)
+    ch = Change(db, batch, "duplicates", trigger)
+    label = g.label
+    removed = 0
+
+    def finish(status: str | None = None) -> None:
+        what = "duplicate copy" if removed == 1 else "duplicate copies"
+        if trash:
+            title = f"Moved {removed} {what} of {label} to quarantine"
+        else:
+            title = f"Deleted {removed} {what} of {label} permanently"
+        ch.finish(title, status)
+
     # §8.5.6 first half: subtitles the keeper lacks move to its stem. A failure here aborts
     # the group before anything is removed.
     for v in victims:
         for s in v.sidecars:
             if s.move_to is None:
                 continue
-            j = JournalOp(batch=batch, media_file_id=None, op="move", src=str(s.path),
-                          dst=str(s.move_to), status="pending", created_at=utcnow())
             try:
                 _keeper_still_ok(keeper)
             except Refused as exc:
+                finish()
                 return _stale(db, g, str(exc), res)
-            db.add(j)
-            db.commit()  # journaled before it runs (§13.5)
+            sst = os.lstat(s.path)
+            j = ch.journal(v.member.media_file_id, "move", str(s.path), str(s.move_to),
+                           sst.st_size, sst.st_mtime)  # journaled before it runs (§13.5)
             try:
                 _move_sidecar(s.path, s.move_to)
             except OSError as exc:
                 j.status, j.error = "failed", str(exc)
                 db.commit()
+                finish()
                 return _stale(db, g, f"A subtitle could not be moved to the keeper ({s.path.name}: "
                               f"{exc.strerror or exc}); nothing was deleted.", res)
             j.status = "done"
@@ -541,6 +645,7 @@ def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: l
             res.moved.append([str(s.path), str(s.move_to)])
 
     now = utcnow()
+    gone_op = "quarantine" if trash else "delete"
     try:
         for v in victims:
             m = v.member
@@ -549,7 +654,18 @@ def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: l
             if st.st_size != m.size or abs(st.st_mtime - m.mtime) >= 1e-3:
                 raise Refused(f"{v.path.name} changed while deleting; it was left in place.")
             _keeper_still_ok(keeper)
-            mode = _dispose(v.path, v.root, trash, today)
+            target = _trash_target(v.path, v.root, today) if trash else None
+            lst = os.lstat(v.path)
+            j = ch.journal(m.media_file_id, gone_op, str(v.path), str(target or ""), m.size,
+                           lst.st_mtime, hash=m.fingerprint)
+            try:
+                mode = _dispose(v.path, v.root, trash, today, target=target)
+            except (OSError, Refused) as exc:
+                j.status, j.error = "failed", str(exc)
+                db.commit()
+                raise
+            j.status = "done"
+            removed += 1
             freed = 0 if (v.is_link or v.nlink > 1) else m.size
             if v.nlink > 1 and not v.is_link:
                 res.notes.append(f"{v.path.name} has other hard links; its space is freed only "
@@ -576,9 +692,22 @@ def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: l
                     continue
                 sst = os.lstat(s.path)
                 _keeper_still_ok(keeper)
-                smode = _dispose(s.path, v.root, trash, today)
-                sfreed = 0 if (trash or os.path.islink(s.path) or sst.st_nlink > 1) else sst.st_size
-                db.add(DeletionAudit(at=now, path=str(s.path), size=sst.st_size, hash="",
+                starget = _trash_target(s.path, v.root, today) if trash else None
+                try:
+                    shash = fingerprint(s.path) if not os.path.islink(s.path) else None
+                except OSError:
+                    shash = None
+                sj = ch.journal(m.media_file_id, gone_op, str(s.path), str(starget or ""),
+                                sst.st_size, sst.st_mtime, hash=shash)
+                try:
+                    smode = _dispose(s.path, v.root, trash, today, target=starget)
+                except (OSError, Refused) as exc:
+                    sj.status, sj.error = "failed", str(exc)
+                    db.commit()
+                    raise
+                sj.status = "done"
+                sfreed = 0 if (trash or stat_is_link(sst) or sst.st_nlink > 1) else sst.st_size
+                db.add(DeletionAudit(at=now, path=str(s.path), size=sst.st_size, hash=shash or "",
                                      group_id=g.id, keeper_path=keeper.path, mode=smode,
                                      kind="sidecar", freed=sfreed))
                 srow = db.scalar(select(MediaFile).where(MediaFile.path == str(s.path)))
@@ -587,34 +716,52 @@ def _execute(db: Session, g: DuplicateGroup, keeper: DuplicateMember, victims: l
                 res.deleted.append(str(s.path))
                 res.freed += sfreed
                 db.commit()
-            _prune(_real_location(v.path).parent, Path(v.root.path).resolve())
+            _prune(_real_location(v.path).parent, Path(v.root.path).resolve(), ch, m.media_file_id)
     except (OSError, Refused) as exc:
         db.rollback()
         reason = str(exc) if isinstance(exc, Refused) else f"Deleting stopped: {exc.strerror or exc}."
         g = db.get(DuplicateGroup, g.id)
         g.status, g.reason, g.updated_at = "stale", reason, utcnow()
         db.commit()
+        finish("partial" if removed or res.moved else None)
         res.status, res.reason = "stale", reason
         return res
     g.status, g.executed_at, g.updated_at, g.reason = "executed", now, now, None
     keeper.result = "kept"
     db.commit()
+    finish()
     res.status = "executed"
     log.info("duplicate group %s executed: removed %s, freed %d bytes", g.id, res.deleted, res.freed)
     return res
 
 
+def stat_is_link(st: os.stat_result) -> bool:
+    import stat as _stat
+
+    return _stat.S_ISLNK(st.st_mode)
+
+
 def execute_approved(db: Session, group_ids: list[int] | None = None, *,
                      dry_run: bool | None = None,
-                     probe: Callable[[str], dict] | None = None) -> dict:
+                     probe: Callable[[str], dict] | None = None,
+                     token: str | None = None, require_token: bool = False,
+                     trigger: str = "user") -> dict:
+    """Plan every approved group, then preview or run them. With `require_token` (the API),
+    a real run must present the token of the preview built from the same plan."""
+    from mediamaster.history import check_token
+
+    if dry_run is None:
+        dry_run = bool(get_setting(db, "dry_run"))
     q = select(DuplicateGroup.id).where(DuplicateGroup.status == "approved")
     if group_ids is not None:
         q = q.where(DuplicateGroup.id.in_(group_ids))
-    results = [execute_group(db, gid, dry_run=dry_run, probe=probe)
-               for gid in list(db.scalars(q.order_by(DuplicateGroup.id)))]
-    if dry_run is None:
-        dry_run = bool(get_setting(db, "dry_run"))
-    return {
+    plans = [plan_group(db, gid, probe) for gid in list(db.scalars(q.order_by(DuplicateGroup.id)))]
+    steps = [s for p in plans for s in p.steps]
+    if not dry_run and require_token:
+        check_token(db, steps, token)
+    results = [execute_group(db, p.group.id, dry_run=dry_run, probe=probe, plan=p, trigger=trigger)
+               for p in plans]
+    out = {
         "dry_run": dry_run,
         "groups": len(results),
         "executed": sum(r.status == "executed" for r in results),
@@ -624,38 +771,52 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
         "freed": sum(r.freed for r in results),
         "results": [r.to_dict() for r in results[:200]],
     }
+    if dry_run:
+        from mediamaster.history import preview_payload
+
+        out |= preview_payload(steps)
+    else:
+        out["preview"] = False
+    return out
 
 
-def purge_trash(db: Session, now: datetime | None = None) -> int:
-    """Trash mode: remove dated trash folders older than `duplicate_trash_days`."""
-    days = int(get_setting(db, "duplicate_trash_days") or 30)
-    cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
-    removed = 0
-    bases = {Path(r.path).resolve().parent / TRASH_DIR for r in db.scalars(select(LibraryRoot))}
-    for base in bases:
-        if not base.is_dir() or base.is_symlink():
-            continue
-        for day in base.iterdir():
-            try:
-                when = datetime.strptime(day.name, "%Y-%m-%d").replace(tzinfo=UTC)
-            except ValueError:
-                continue
-            if when >= cutoff or day.is_symlink() or not day.is_dir():
-                continue
-            for dirpath, dirs, files in os.walk(day, topdown=False):
-                for f in files:
-                    _remove_file(Path(dirpath) / f)
-                    removed += 1
-                for d in dirs:
-                    dp = Path(dirpath) / d
-                    if dp.is_symlink():
-                        _remove_file(dp)
-                    else:
-                        os.rmdir(dp)
-            os.rmdir(day)
-    if removed:
-        log.info("trash: purged %d files older than %d days", removed, days)
-    return removed
+def after_restore(db: Session, batch: str, restored: list[str]) -> None:
+    """History restored these paths from quarantine: the files are back, so their rows are
+    live again, and the duplicate group goes back to review (SPEC §8.4: `open`) while at
+    least two of its copies are present; members still gone leave the group."""
+    now = utcnow()
+    for p in restored:
+        row = db.scalar(select(MediaFile).where(MediaFile.path == p))
+        if row is not None:
+            row.gone_at = None
+            if row.state_reason in ("Deleted as a duplicate.", "Deleted with its duplicate."):
+                row.state_reason = None
+            row.updated_at = now
+    try:
+        gid = int(batch.split("-")[1])
+    except (IndexError, ValueError):
+        db.commit()
+        return
+    g = db.get(DuplicateGroup, gid)
+    if g is None:
+        db.commit()
+        return
+    members = list(db.scalars(select(DuplicateMember).where(DuplicateMember.group_id == gid)))
+    back = set(restored)
+    for m in members:
+        if m.path in back:
+            m.result = None
+    present = [m for m in members if m.result not in ("trashed", "deleted")]
+    if g.status == "executed" and len(present) >= 2 and any(m.path in back for m in members):
+        for m in members:
+            if m.result in ("trashed", "deleted"):
+                db.delete(m)
+            elif m.result == "kept":
+                m.result = None
+        g.status, g.executed_at, g.approved_at = "open", None, None
+        g.reason = "Restored from quarantine; review it again."
+        g.updated_at = now
+    db.commit()
 
 
 def audit_json(row: DeletionAudit) -> dict:
@@ -664,6 +825,6 @@ def audit_json(row: DeletionAudit) -> dict:
             "keeper_path": row.keeper_path, "mode": row.mode, "kind": row.kind, "freed": row.freed}
 
 
-__all__ = ["GroupResult", "RemovalRefused", "Refused", "audit_json", "discard_app_file",
-           "discard_partial", "execute_approved", "execute_group", "purge_trash",
-           "remove_own_copy"]
+__all__ = ["GroupPlan", "GroupResult", "RemovalRefused", "Refused", "after_restore", "audit_json",
+           "discard_app_file", "discard_partial", "execute_approved", "execute_group",
+           "plan_group", "purge_quarantined", "remove_own_copy"]

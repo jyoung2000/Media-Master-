@@ -95,3 +95,14 @@ def all_plans(c: TestClient) -> list[dict]:
         off += 500
         if off >= r["total"]:
             return out
+
+
+def say_so(c: TestClient, path: str, json=None):
+    """Run an action the way the preview dialog does (Phase 8): preview, then apply with the
+    preview's token. With preview mode off the first call already runs it."""
+    r = c.post(path, json=json)
+    if r.status_code == 200 and r.json().get("preview"):
+        tok = r.json()["preview_token"]
+        sep = "&" if "?" in path else "?"
+        r = c.post(f"{path}{sep}preview=false&preview_token={tok}", json=json)
+    return r

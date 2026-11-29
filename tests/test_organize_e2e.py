@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from organize_util import (
+    say_so,
     all_plans,
     empty_dirs,
     load_anime,
@@ -81,7 +82,7 @@ def test_fixture_tree_dry_run_apply_undo(world_client, tmp_path):
 
     # 2. Apply (the explicit "Sort all" action works in preview mode too).
     calls_before = len(world.calls)
-    r = c.post("/api/v1/plans/apply", json={})
+    r = say_so(c, "/api/v1/plans/apply", json={})
     assert r.status_code == 200 and r.json()["failed"] == 0, r.text
     assert r.json()["applied"] == len(plans)
     assert tree(lib) == EXPECTED_TREE["library_after_apply"]
@@ -104,7 +105,7 @@ def test_fixture_tree_dry_run_apply_undo(world_client, tmp_path):
 
     # 3. Undo the whole batch: the library is empty again, staging unchanged.
     j = c.get("/api/v1/journal?limit=1").json()["items"][0]
-    r = c.post(f"/api/v1/journal/{j['id']}/undo?whole_batch=true")
+    r = say_so(c, f"/api/v1/journal/{j['id']}/undo?whole_batch=true")
     assert r.status_code == 200 and r.json()["errors"] == [], r.text
     assert tree(lib) == [] and empty_dirs(lib) == ["Anime", "Movies", "TV"]
     assert tree(staging) == before
@@ -144,7 +145,7 @@ def test_messy_library_tidy_in_place(world_client, tmp_path):
     review = c.get("/api/v1/review").json()
     assert review["total"] == len(EXPECTED_MESSY["needs_you"])
 
-    r = c.post("/api/v1/plans/apply", json={})
+    r = say_so(c, "/api/v1/plans/apply", json={})
     assert r.status_code == 200 and r.json()["failed"] == 0, r.text
     assert tree(m) == EXPECTED_MESSY["end_tree"]
     assert empty_dirs(m) == []  # folders left empty by moves are removed
@@ -158,7 +159,7 @@ def test_messy_library_tidy_in_place(world_client, tmp_path):
     assert names["Show Name (2019)"] == (3, 4) and names["Breaking Bad (2008)"] == (2, 2)
 
     j = c.get("/api/v1/journal?limit=1").json()["items"][0]
-    r = c.post(f"/api/v1/journal/{j['id']}/undo?whole_batch=true")
+    r = say_so(c, f"/api/v1/journal/{j['id']}/undo?whole_batch=true")
     assert r.json()["errors"] == []
     assert tree(m) == before
 
@@ -191,7 +192,7 @@ def test_never_overwrites_an_existing_destination(world_client, tmp_path):
     run(c)
     files = c.get("/api/v1/browse/files?view=duplicates").json()["items"]
     assert [i["name"] for i in files] == ["The.Matrix.1999.1080p.mkv"]
-    r = c.post("/api/v1/plans/apply", json={})
+    r = say_so(c, "/api/v1/plans/apply", json={})
     assert r.json()["applied"] == 0
     assert existing.read_bytes() == b"old"
 
@@ -272,9 +273,9 @@ def test_undo_refused_when_file_changed(world_client, tmp_path):
     c.post(f"/api/v1/watch-rules/{f['new_rule_id']}/scan?wait=true")
     run(c)
     fid = c.get("/api/v1/browse/files?view=left").json()["items"][0]["id"]
-    assert c.post("/api/v1/plans/apply", json={"file_ids": [fid]}).json()["applied"] == 1
+    assert say_so(c, "/api/v1/plans/apply", json={"file_ids": [fid]}).json()["applied"] == 1
     dst = lib / "Movies" / "Inception (2010)" / "Inception (2010).mkv"
     dst.write_bytes(b"changed!!!!!")
-    r = c.post(f"/api/v1/files/{fid}/undo")
+    r = say_so(c, f"/api/v1/files/{fid}/undo")
     assert r.status_code == 409 and "changed" in r.json()["detail"]
     assert dst.exists() and not (staging / "Inception.2010.mkv").exists()

@@ -1,7 +1,10 @@
 """Nightly maintenance (SPEC §3.1 retention): one sleeping task, no polling.
 
-Prunes journal and deletion-audit rows older than 180 days, finished jobs older than 14
-days and expired sessions, then runs an incremental vacuum. Runs at about 03:30 local time;
+Prunes journal and deletion-audit rows older than 180 days (journal rows of files still in
+quarantine are kept, so the quarantine can always be cleared or restored), History rows whose
+journal is gone, finished jobs older than 14 days and expired sessions, then runs an
+incremental vacuum. Phase 8: while preview mode is off it also clears quarantined files that
+are outside the revert window and past `duplicate_trash_days`, as a `cleanup` change. Runs at about 03:30 local time;
 the last run is kept in the setting table so a restart does not run it twice.
 """
 
@@ -12,10 +15,10 @@ import logging
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.orm import Session
 
-from mediamaster.models import DeletionAudit, Job, JournalOp, UserSession, utcnow
+from mediamaster.models import ChangeSet, DeletionAudit, Job, JournalOp, UserSession, utcnow
 from mediamaster.settings_store import get_setting, set_setting
 
 log = logging.getLogger("mediamaster.maintenance")
@@ -30,7 +33,11 @@ def prune(db: Session, now: datetime | None = None) -> dict:
     now = now or utcnow()
     out = {
         "journal": db.execute(delete(JournalOp).where(
-            JournalOp.created_at < now - timedelta(days=JOURNAL_DAYS))).rowcount,
+            JournalOp.created_at < now - timedelta(days=JOURNAL_DAYS),
+            or_(JournalOp.op != "quarantine", JournalOp.status != "done"))).rowcount,
+        "changes": db.execute(delete(ChangeSet).where(
+            ChangeSet.created_at < now - timedelta(days=JOURNAL_DAYS),
+            ChangeSet.batch.not_in(select(JournalOp.batch).distinct()))).rowcount,
         "audit": db.execute(delete(DeletionAudit).where(
             DeletionAudit.at < now - timedelta(days=AUDIT_DAYS))).rowcount,
         "jobs": db.execute(delete(Job).where(Job.status != "running",
@@ -81,7 +88,12 @@ class MaintenanceTimer:
 
             def _once() -> dict:
                 with self._sf() as db:
-                    return prune(db)
+                    out = prune(db)
+                    if get_setting(db, "dry_run") is False:
+                        from mediamaster.history import purge_quarantine
+
+                        out["quarantine"] = purge_quarantine(db, preview=False, trigger="maintenance")
+                    return out
 
             try:
                 log.info("maintenance: %s", await asyncio.to_thread(_once))

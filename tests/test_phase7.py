@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from organize_util import all_plans, make_client, run, set_folders, setup_admin
+from organize_util import all_plans, make_client, run, set_folders, setup_admin, say_so
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
@@ -301,7 +301,7 @@ def _sort(c, tmp_path, names: list[str], *, apply_ids=None) -> tuple[Path, dict]
 
 
 def _apply(c, ids):
-    r = c.post("/api/v1/plans/apply", json={"file_ids": ids})
+    r = say_so(c, "/api/v1/plans/apply", json={"file_ids": ids})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -343,15 +343,15 @@ def test_nfo_movie_and_episode_written_journaled_and_undone(world, tmp_path):
     assert c.get("/api/v1/nfo").json()["written"] == 4
     # Undo of episode 1: its NFO goes, tvshow.nfo stays (episode 2 is still there)
     e1 = plans["Real.Show.S01E01.720p.WEB.x264-FIX.mkv"]["file_id"]
-    assert c.post(f"/api/v1/files/{e1}/undo").status_code == 200
+    assert say_so(c, f"/api/v1/files/{e1}/undo").status_code == 200
     assert not ep_dst.exists() and not ep_dst.with_suffix(".nfo").exists() and show_nfo.exists()
     e2 = plans["Real.Show.S01E02.720p.WEB.x264-FIX.mkv"]["file_id"]
-    assert c.post(f"/api/v1/files/{e2}/undo").status_code == 200
+    assert say_so(c, f"/api/v1/files/{e2}/undo").status_code == 200
     assert not show_nfo.exists()
     # an NFO the user edited is kept on Undo
     movie_nfo.write_text(text + "<!-- my notes -->\n", encoding="utf-8")
     m = plans["Godzilla.1954.1080p.mkv"]["file_id"]
-    assert c.post(f"/api/v1/files/{m}/undo").status_code == 200
+    assert say_so(c, f"/api/v1/files/{m}/undo").status_code == 200
     assert not movie_dst.exists() and movie_nfo.exists()
     kept = [x for x in c.get("/api/v1/journal?limit=100").json()["items"]
             if x["op"] == "nfo" and x["dst"] == str(movie_nfo)]
@@ -380,7 +380,7 @@ def test_nfo_never_overwrites_and_preview_writes_nothing(world, tmp_path):
     r = c.post("/api/v1/nfo/run").json()
     assert r["written"] == 1 and "Written by mediaMaster" in foreign.read_text()
     # written later, it still belongs to the file's sort: Undo removes it
-    assert c.post(f"/api/v1/files/{fid}/undo").status_code == 200
+    assert say_so(c, f"/api/v1/files/{fid}/undo").status_code == 200
     assert not foreign.exists() and not dst.exists()
 
 
