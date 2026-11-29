@@ -324,6 +324,9 @@ class CompressService:
                 if waiting:  # queued without the user's say-so while preview mode is on
                     q.paused, q.words = "preview", preview_words(waiting)
                     self._publish_queue(db, kind)
+                elif q.paused == "preview":  # nothing waits any more (cancelled)
+                    q.paused = q.words = None
+                    self._publish_queue(db, kind)
                 self._end_run(kind)
                 return False
             if q.paused == "preview":
@@ -1032,6 +1035,9 @@ class CompressService:
                         threading.Timer(5.0, lambda p=proc: p.poll() is None and p.kill()).start()
             for k in kinds:
                 self._publish_queue(db, k)
+        for k in kinds:
+            if self.queues[k].paused == "preview":
+                self.kick(k)  # its words follow what is still queued
         return n
 
     # --- status ------------------------------------------------------------------------------

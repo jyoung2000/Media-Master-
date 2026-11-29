@@ -645,9 +645,34 @@ def test_preview_mode_switched_on_holds_the_queue(client, lib, monkeypatch):
     r = cu.compress(client, [by_path[str(srcs[2])]], kind="image")
     assert r.json()["jobs"][0]["status"] == "done", r.json()
     assert [cu.job(client, i)["status"] for i in held] == ["queued", "queued"]
+    # The words follow what still waits.
+    client.post("/api/v1/compress/cancel", json={"kind": "image", "job_ids": [held[0]]})
+    cu.wait_for(lambda: "1 queued file waits" in (client.get("/api/v1/compress/status").json()
+                                                   ["queues"]["image"]["words"] or ""), 20)
     # Resume is the say-so for what is already queued.
     client.post("/api/v1/compress/resume", json={"kind": "image"})
-    cu.wait_for(lambda: all(cu.job(client, i)["status"] == "done" for i in held), 30)
+    cu.wait_for(lambda: cu.job(client, held[1])["status"] == "done", 30)
+    assert cu.job(client, held[0])["status"] == "cancelled" and sha(srcs[0]) == digests[0]
+
+
+def test_preview_hold_ends_when_the_waiting_files_are_cancelled(client, lib):
+    from mediamaster.compress.service import get_service
+
+    src = cu.png_with_text(lib["movie"] / "S" / "poster.png", size=96)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    get_service().pause("image")
+    jid = client.post("/api/v1/compress/jobs", json={"kind": "image",
+                                                     "candidate_ids": [cu.cand(client, src.name, "image")["id"]]}).json()["job_ids"][0]
+    client.patch("/api/v1/settings", json={"dry_run": True})
+    q = get_service().queues["image"]
+    q.paused = None  # as if the user's pause had not been there: the preview hold takes over
+    get_service().kick("image")
+    cu.wait_for(lambda: client.get("/api/v1/compress/status").json()["queues"]["image"]["paused_reason"] == "preview", 20)
+    client.post("/api/v1/compress/cancel", json={"kind": "image"})
+    st = cu.wait_for(lambda: (lambda s: s if s["paused_reason"] is None else None)(
+        client.get("/api/v1/compress/status").json()["queues"]["image"]), 20)
+    assert st["state"] == "idle" and st["words"] is None and cu.job(client, jid)["status"] == "cancelled"
 
 
 def test_preview_mode_switched_on_during_a_job_stops_its_swap(client, lib, monkeypatch):
