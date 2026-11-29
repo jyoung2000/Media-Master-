@@ -1,0 +1,55 @@
+{
+  "_provenance": "synthetic, not live-verified: hand-written 2026-11-28 from the commonly used OMDb response shape; omdbapi.com was not reachable and its documentation pages show no example responses",
+  "request": {
+    "method": "GET",
+    "path": "/",
+    "params": {
+      "i": "tt1285016",
+      "plot": "short"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "Title": "The Social Network",
+    "Year": "2010",
+    "Rated": "PG-13",
+    "Released": "01 Oct 2010",
+    "Runtime": "120 min",
+    "Genre": "Biography, Drama",
+    "Director": "David Fincher",
+    "Writer": "Aaron Sorkin, Ben Mezrich",
+    "Actors": "Jesse Eisenberg, Andrew Garfield, Justin Timberlake",
+    "Plot": "As Harvard student Mark Zuckerberg creates the social networking site that would become known as Facebook, he is sued by the twins who claimed he stole their idea.",
+    "Language": "English, French",
+    "Country": "United States",
+    "Awards": "N/A",
+    "Poster": "N/A",
+    "Ratings": [
+      {
+        "Source": "Internet Movie Database",
+        "Value": "7.8/10"
+      },
+      {
+        "Source": "Rotten Tomatoes",
+        "Value": "96%"
+      },
+      {
+        "Source": "Metacritic",
+        "Value": "95/100"
+      }
+    ],
+    "Metascore": "95",
+    "imdbRating": "7.8",
+    "imdbVotes": "750,000",
+    "imdbID": "tt1285016",
+    "Type": "movie",
+    "DVD": "N/A",
+    "BoxOffice": "N/A",
+    "Production": "N/A",
+    "Website": "N/A",
+    "Response": "True"
+  }
+}

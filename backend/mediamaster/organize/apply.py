@@ -96,10 +96,11 @@ class ApplyStats:
     skipped: int = 0
     batch: str = ""
     errors: list[str] = field(default_factory=list)
+    nfo_written: int = 0
 
     def to_dict(self) -> dict:
         return dict(applied=self.applied, failed=self.failed, skipped=self.skipped,
-                    batch=self.batch, errors=self.errors[:20])
+                    batch=self.batch, errors=self.errors[:20], nfo_written=self.nfo_written)
 
 
 def _journal(db: Session, batch: str, fid: int | None, op: str, src: str, dst: str,
@@ -200,6 +201,16 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
     failed: list[dict] = []
     try:
         _apply_all(db, plans, allowed, fallback, stats, applied, failed)
+        if applied:
+            # Phase 7: opt-in NFO files, journaled in this batch so Undo removes them.
+            from mediamaster.organize import nfo
+
+            try:
+                res = nfo.write_for_files(db, [e["id"] for e in applied], batch=stats.batch)
+                stats.nfo_written = res["written"]
+            except Exception:  # noqa: BLE001 - an NFO never undoes a sort
+                db.rollback()
+                log.exception("writing NFO files failed")
     finally:
         # SPEC §4.7: media-server refresh and the webhook (debounced, sent off this thread).
         post.record("applied", applied)
@@ -367,6 +378,9 @@ def undo_file(db: Session, file_id: int) -> dict:
                  and j.op in ("move", "copy", "hardlink", "symlink")), last)
     for j in ops:
         src, dst = Path(j.src), Path(j.dst)
+        if j.op == "nfo":  # Phase 7: an NFO this app wrote; never fatal to the undo
+            _undo_nfo(db, j, main.dst, allowed)
+            continue
         # Journaled before it runs (SPEC §13 rule 5): the row says "undoing" while the step
         # is in flight, "undone" after.
         j.status = "undoing"
@@ -401,6 +415,30 @@ def undo_file(db: Session, file_id: int) -> dict:
         m.state, m.state_reason = "planned", "Put back by Undo; it stays here until you sort it."
         db.commit()
     return {"undone": len(ops), "batch": last.batch}
+
+
+def _undo_nfo(db: Session, j: JournalOp, video_dst: str, allowed: list[Path]) -> None:
+    """Remove an NFO this app wrote, through the executor, only while it is unchanged; a
+    changed one is kept and the row says why; a tvshow.nfo that other sorted episodes still
+    use is handed to one of them."""
+    from mediamaster.organize import nfo
+
+    if nfo.hand_over(db, j, video_dst):  # tvshow.nfo: other episodes still use it
+        db.commit()
+        return
+    j.status = "undoing"
+    db.commit()
+    keep = None
+    try:
+        executor.remove_own_nfo(j.dst, j.size, j.mtime, allowed, nfo.MARKER)
+    except executor.RemovalRefused as exc:
+        keep = str(exc)
+    if keep is not None:
+        j.status, j.error = "kept", keep
+    else:
+        j.status = "undone"
+    j.undone_at = utcnow()
+    db.commit()
 
 
 def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:

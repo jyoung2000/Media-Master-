@@ -1,0 +1,86 @@
+"""Phase 7 settings: spoken-language detection (SPEC §7) and NFO files."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, StrictBool
+
+from mediamaster.auth import AuthDep, DbDep
+from mediamaster.events import bus
+from mediamaster.settings_store import get_setting, set_setting
+from mediamaster.speech import SETTING as SPEECH_SETTING
+
+router = APIRouter(prefix="/api/v1")
+
+
+def _worker(request: Request):
+    w = getattr(request.app.state, "speech_worker", None)
+    if w is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The speech worker is not running.")
+    return w
+
+
+class SpeechBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+@router.get("/speech")
+def speech_status(request: Request, _: AuthDep, db: DbDep) -> dict:
+    return _worker(request).status(db)
+
+
+@router.put("/speech")
+def speech_set(body: SpeechBody, request: Request, _: AuthDep, db: DbDep) -> dict:
+    """Turn detection on or off. Turning it on downloads the model once (size shown first in
+    the UI) and starts the worker; off stops it after the current file."""
+    w = _worker(request)
+    set_setting(db, SPEECH_SETTING, body.enabled)
+    db.commit()
+    w.kick(delay=False)
+    out = w.status(db)
+    bus.publish("speech", {"state": out["state"]})
+    return out
+
+
+@router.post("/speech/model")
+def speech_download_now(request: Request, _: AuthDep, db: DbDep) -> dict:
+    """Try the model download again now (after a failure it otherwise waits a day)."""
+    w = _worker(request)
+    if not get_setting(db, SPEECH_SETTING):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Turn spoken-language detection on first; the model downloads then.")
+    w.kick(delay=False, force_download=True)
+    return w.status(db)
+
+
+@router.post("/speech/run")
+def speech_run_now(request: Request, _: AuthDep, db: DbDep) -> dict:
+    w = _worker(request)
+    w.kick(delay=False)
+    return w.status(db)
+
+
+# --- NFO files ---------------------------------------------------------------------------
+
+
+@router.get("/nfo")
+def nfo_status(_: AuthDep, db: DbDep) -> dict:
+    from mediamaster.organize import nfo
+
+    return {"enabled": bool(get_setting(db, nfo.SETTING)),
+            "dry_run": bool(get_setting(db, "dry_run")),
+            "written": nfo.written_count(db)}
+
+
+@router.post("/nfo/run")
+def nfo_run(_: AuthDep, db: DbDep) -> dict:
+    """Write NFO files for files sorted before NFO writing was turned on. In preview mode
+    nothing is written and the answer lists what would be."""
+    from mediamaster.organize import nfo
+
+    if not get_setting(db, nfo.SETTING):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Turn on NFO files first.")
+    res = nfo.write_for_files(db, nfo.sorted_file_ids(db))
+    res["dry_run"] = bool(get_setting(db, "dry_run"))
+    return res

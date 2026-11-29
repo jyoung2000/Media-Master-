@@ -329,8 +329,21 @@ def _facts(db, m: MediaFile, parsed: dict | None, info: dict) -> dict:
             [x[4:] for x in p.get("language_hints", []) if x.startswith("sub:")])),
         "audio_untagged": langs["audio_untagged"],
         "sub_untagged": langs["sub_untagged"],
+        # Phase 7: languages heard by the opt-in speech detection, per untagged audio track.
+        # Shown as "detected", never merged into "audio" (a real tag always wins).
+        "audio_detected": _detected(db, m),
         "readable": not info.get("error") if info else None,
     }
+
+
+def _detected(db, m: MediaFile) -> list[dict]:
+    from mediamaster.models import SpeechDetection
+
+    rows = db.scalars(select(SpeechDetection).where(SpeechDetection.media_file_id == m.id,
+                                                    SpeechDetection.probe_key == m.probe_key)
+                      .order_by(SpeechDetection.track))
+    return [{"track": r.track, "status": r.status, "language": r.language,
+             "confidence": round(r.confidence, 3)} for r in rows]
 
 
 async def _ensure_probe(file_id: int) -> tuple[MediaFile | None, dict]:
@@ -566,7 +579,7 @@ async def plans_apply(body: ApplyBody, request: Request, _: AuthDep) -> dict:
 
 @router.get("/journal")
 def journal(_: AuthDep, db: DbDep, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
-    conds = [JournalOp.op.in_(("move", "copy", "hardlink", "symlink"))]
+    conds = [JournalOp.op.in_(("move", "copy", "hardlink", "symlink", "nfo"))]
     total = db.scalar(select(func.count()).select_from(JournalOp).where(*conds)) or 0
     rows = db.scalars(select(JournalOp).where(*conds).order_by(JournalOp.id.desc()).limit(limit).offset(offset))
     return {"items": [{"id": j.id, "batch": j.batch, "file_id": j.media_file_id, "op": j.op,

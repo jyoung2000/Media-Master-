@@ -85,12 +85,30 @@ SOURCES: dict[str, SourceDef] = {
             ),
             built=True,
         ),
+        # OMDb: https://www.omdbapi.com/apikey.aspx (read 2026-11-28) lists "FREE! (1,000
+        # daily limit)"; paid tiers and any per-second limit are not stated. Half the free
+        # limit per §5.7 rule 1 (500 / day), and a low 1 / s since no rate is published.
+        # Licence on the pages: "All content licensed under CC BY-NC 4.0".
         SourceDef(
             "omdb", "OMDb", frozenset({M}), NumberingScheme.NONE,
             limits=((1, 1.0),), daily_cap=500,
             requires=(CredentialField("api_key", "OMDb key"),),
-            attribution=Attribution("Data from the OMDb API.", "https://www.omdbapi.com/"),
-            key_help="Needed for OMDb. Leave it empty if you do not use OMDb.",
+            attribution=Attribution(
+                "Movie data from the OMDb API, licensed CC BY-NC 4.0. Not endorsed by or "
+                "affiliated with IMDb.com.",
+                "https://www.omdbapi.com/",
+            ),
+            built=True,
+            key_help="Needed for OMDb. A free key (1,000 requests a day) comes from "
+                     "omdbapi.com.",
+        ),
+        # Phase 7: the optional speech model (SPEC §7) is one file from GitHub releases,
+        # fetched only after the user turns spoken-language detection on. It is not a
+        # metadata source (no categories); it goes through the scheduler like every download
+        # (SPEC §5.7): one at a time, at most one request a minute, never retried in a loop.
+        SourceDef(
+            "speechmodel", "Speech model download", frozenset(), NumberingScheme.NONE,
+            limits=((1, 60.0),), concurrency=1, built=True,
         ),
         SourceDef(
             "local", "Local anime dataset (works offline)", frozenset({A}),

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, keys, post, type Candidate, type FileDetail } from "../lib/api";
+import { api, keys, post, type Candidate, type DetectedTrack, type FileDetail } from "../lib/api";
 import { formatDuration, formatSize, langNames } from "../lib/format";
 import { StatusChip } from "./Status";
 import DuplicateCompare from "./DuplicateCompare";
@@ -10,10 +10,20 @@ import DuplicateCompare from "./DuplicateCompare";
 const STILLS = ["Start", "25%", "50%", "75%"];
 
 /** SPEC §7: tracks without a language tag are flagged, never guessed. */
-function Untagged({ n, first }: { n?: number; first: boolean }) {
+function Untagged({ n, first, detected }: { n?: number; first: boolean; detected?: DetectedTrack[] }) {
   if (!n) return null;
   const words = `${n} track${n === 1 ? "" : "s"} without a language tag`;
-  return <span className="lang-flag" title="The file does not say which language this track is in; mediaMaster does not guess.">{first ? words : ` · ${words}`}</span>;
+  const heard = (detected ?? []).filter((d) => d.status === "detected" && d.language);
+  return (
+    <>
+      <span className="lang-flag" title="The file does not say which language this track is in. mediaMaster only guesses when spoken-language detection is on in Settings, and shows the guess as detected.">{first ? words : ` · ${words}`}</span>
+      {heard.map((d) => (
+        <span key={d.track} className="lang-detected" title="Heard by spoken-language detection. The file itself was not changed and its tags still win.">
+          {` · track ${d.track + 1} sounds like ${langNames([d.language as string])} (detected, ${Math.round(d.confidence * 100)} % sure)`}
+        </span>
+      ))}
+    </>
+  );
 }
 
 function canPlayInBrowser(path: string): boolean {
@@ -126,7 +136,7 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
         <dt>Quality</dt><dd>{f.facts.quality ?? "Not known"}</dd>
         <dt>Length</dt><dd>{formatDuration(f.facts.duration) || "Not known"}</dd>
         <dt>Size</dt><dd>{formatSize(f.size)}</dd>
-        <dt>Audio</dt><dd>{f.facts.audio.length || !f.facts.audio_untagged ? langNames(f.facts.audio) : ""}<Untagged n={f.facts.audio_untagged} first={!f.facts.audio.length} /></dd>
+        <dt>Audio</dt><dd>{f.facts.audio.length || !f.facts.audio_untagged ? langNames(f.facts.audio) : ""}<Untagged n={f.facts.audio_untagged} first={!f.facts.audio.length} detected={f.facts.audio_detected} /></dd>
         <dt>Subtitles</dt><dd>{f.facts.subtitles.length ? langNames(f.facts.subtitles) : f.facts.sub_untagged ? "" : "None found"}<Untagged n={f.facts.sub_untagged} first={!f.facts.subtitles.length} /></dd>
         <dt>Matched by</dt>
         <dd>{m ? `${m.source} · ${m.score}% sure${m.method === "user" || m.method === "rule" ? " (your choice)" : m.method === "id" ? " (ID in the name)" : ""}` : "Not matched"}</dd>

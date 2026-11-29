@@ -45,3 +45,10 @@ pytest, respx (replays recorded source responses), pyyaml (golden test tables), 
 ## Phase 6
 
 - No new runtime dependency. Media-server refresh and the webhook use httpx (already a dependency since Phase 2); language codes use a small built-in table, not babelfish at runtime. Playwright is used only by the UI acceptance check where it is pre-installed; it is not in package.json.
+
+## Phase 7
+
+- **Optional extra `speech`** (never in the default install or image): `numpy` (audio samples and the log-mel spectrogram) and `onnxruntime` (runs the Whisper tiny ONNX model on the CPU, one thread). Only needed for opt-in spoken-language detection (SPEC §7); imported only by `mediamaster/speech/engine.py`, on first use. Install with `uv sync --extra speech`, or build the image with `--build-arg MEDIAMASTER_EXTRAS=speech`.
+- **Dev group `speech-test`**: `espeakng-loader` (espeak-ng library + voice data as a wheel) to synthesise the German / French / Italian speech samples for the Phase 7 check. English uses ffmpeg's `flite` filter. Never installed by default.
+- The speech model (Whisper tiny, multilingual, ONNX int8 export by k2-fsa/sherpa-onnx, 116 MB archive, 103 MB kept) is downloaded at runtime into `/config/models` only after the user turns detection on; its sha256 is pinned in `speech/model.py`.
+- No new dependency for NFO files (standard library) or OMDb (httpx, through the scheduler).

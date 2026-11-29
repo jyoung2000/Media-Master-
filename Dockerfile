@@ -14,10 +14,15 @@ FROM python:3.12-slim-bookworm AS backend
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
+# Phase 7: optional extras are never in the default image (SPEC §3.1, 400 MB target).
+# Build with --build-arg MEDIAMASTER_EXTRAS=speech for spoken-language detection
+# (numpy + onnxruntime, roughly +90 MB; the model itself downloads into /config when the
+# user turns detection on).
+ARG MEDIAMASTER_EXTRAS=""
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project ${MEDIAMASTER_EXTRAS:+--extra $MEDIAMASTER_EXTRAS}
 COPY backend/ backend/
-RUN uv sync --frozen --no-dev --no-editable
+RUN uv sync --frozen --no-dev --no-editable ${MEDIAMASTER_EXTRAS:+--extra $MEDIAMASTER_EXTRAS}
 
 # ---- ffmpeg + ffprobe, static build (SPEC §3, §3.1 v0.5; UI_SPEC §3 thumbnails) ----
 FROM mwader/static-ffmpeg:7.1.1 AS ffmpeg

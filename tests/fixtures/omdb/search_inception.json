@@ -1,0 +1,56 @@
+{
+  "_provenance": "synthetic, not live-verified: hand-written 2026-11-28 from the commonly used OMDb response shape; omdbapi.com was not reachable and its documentation pages show no example responses",
+  "request": {
+    "method": "GET",
+    "path": "/",
+    "params": {
+      "s": "Inception",
+      "type": "movie"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "Search": [
+      {
+        "Title": "Inception",
+        "Year": "2010",
+        "imdbID": "tt1375666",
+        "Type": "movie",
+        "Poster": "N/A"
+      },
+      {
+        "Title": "Inception: The Cobol Job",
+        "Year": "2010",
+        "imdbID": "tt5295894",
+        "Type": "movie",
+        "Poster": "N/A"
+      },
+      {
+        "Title": "The Crack: Inception",
+        "Year": "2019",
+        "imdbID": "tt6793710",
+        "Type": "movie",
+        "Poster": "N/A"
+      },
+      {
+        "Title": "Inception Mini Series",
+        "Year": "2010–2011",
+        "imdbID": "tt9999901",
+        "Type": "movie",
+        "Poster": "N/A"
+      },
+      {
+        "Title": "Inception (no year)",
+        "Year": "N/A",
+        "imdbID": "tt9999902",
+        "Type": "movie",
+        "Poster": "N/A"
+      }
+    ],
+    "totalResults": "5",
+    "Response": "True"
+  }
+}

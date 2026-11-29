@@ -1,0 +1,19 @@
+{
+  "_provenance": "synthetic, not live-verified: hand-written 2026-11-28 from the commonly used OMDb response shape; omdbapi.com was not reachable and its documentation pages show no example responses",
+  "request": {
+    "method": "GET",
+    "path": "/",
+    "params": {
+      "i": "tt1285016",
+      "plot": "short"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "Response": "False",
+    "Error": "Invalid API key!"
+  }
+}

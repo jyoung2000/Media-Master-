@@ -15,6 +15,14 @@ dependencies = [
     "cryptography>=43,<47",
 ]
 
+[project.optional-dependencies]
+# Phase 7, opt-in spoken-language detection (SPEC §7). Never part of the default install or
+# image: `uv sync --extra speech` (or the Docker build arg MEDIAMASTER_EXTRAS=speech).
+speech = [
+    "numpy>=2.0,<3",
+    "onnxruntime>=1.20,<2",
+]
+
 [project.scripts]
 mediamaster = "mediamaster.app:main"
 
@@ -24,6 +32,11 @@ dev = [
     "httpx>=0.28,<1",
     "pyyaml>=6,<7",
     "respx>=0.21,<1",
+]
+# Only for the Phase 7 check: espeak-ng speech synthesis (library + voice data in a wheel)
+# to make the generated speech samples. Installed with --group speech-test, never by default.
+speech-test = [
+    "espeakng-loader>=0.2.4,<0.3",
 ]
 
 [build-system]

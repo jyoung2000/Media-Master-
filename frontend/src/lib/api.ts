@@ -55,6 +55,40 @@ export interface PublicSettings {
   anime_layout: "seasons" | "entries";
   duplicate_trash?: boolean;
   duplicate_trash_days?: number;
+  /** Phase 7: write NFO files beside sorted media (off by default). */
+  nfo_write?: boolean;
+}
+
+/** Phase 7: GET /speech (spoken-language detection, SPEC §7). */
+export interface SpeechStatus {
+  enabled: boolean;
+  state: "off" | "idle" | "waiting" | "downloading" | "working" | "failed";
+  message: string;
+  packages_installed: boolean;
+  engine: string;
+  model: { name: string; ready: boolean; download_bytes: number; kept_bytes: number; size_text: string };
+  min_confidence: number;
+  pending: number;
+  detected: number;
+  unsure: number;
+  failed: number;
+  processed_since_start: number;
+}
+
+export interface NfoRun {
+  written: number;
+  would_write: number;
+  left_alone: number;
+  paths: string[];
+  notes: string[];
+  dry_run: boolean;
+}
+
+export interface DetectedTrack {
+  track: number;
+  status: "detected" | "unsure" | "failed";
+  language: string | null;
+  confidence: number;
 }
 
 export interface Me {
@@ -82,6 +116,8 @@ export const keys = {
   routing: ["routing-rules"] as const,
   servers: ["media-servers"] as const,
   webhook: ["webhook"] as const,
+  speech: ["speech"] as const,
+  nfo: ["nfo"] as const,
 };
 
 // --- Phase 6: routing rules (SPEC §6.3), media servers and webhook (SPEC §4.7) ---
@@ -202,6 +238,8 @@ export interface FileDetail {
     /** SPEC §7: tracks without a language tag (flagged, never guessed). */
     audio_untagged?: number;
     sub_untagged?: number;
+    /** Phase 7: languages heard in untagged audio tracks (stored as detected, never as tags). */
+    audio_detected?: DetectedTrack[];
     readable: boolean | null;
   };
   playable: boolean;

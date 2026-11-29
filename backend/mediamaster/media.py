@@ -123,6 +123,9 @@ def summarize(data: dict) -> dict:
         "sub_langs": [x for x in (lang(s) for s in subs) if x],
         # SPEC §7: untagged / "und" tracks are flagged in the UI, never guessed.
         "audio_untagged": sum(1 for a in audio if lang(a) is None),
+        # Phase 7: which audio tracks (0-based, in audio order) are untagged / "und", for the
+        # opt-in speech detection worker.
+        "audio_untagged_tracks": [i for i, a in enumerate(audio) if lang(a) is None],
         "sub_untagged": sum(1 for s in subs if lang(s) is None),
         "has_video": v is not None,
     }

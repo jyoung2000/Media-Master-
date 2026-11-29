@@ -7,6 +7,7 @@ import { Brand } from "../components/Brand";
 import FoldersCard from "../components/FoldersCard";
 import { AboutCard, ActivityCard, AdvancedCard, NamingCard, RulesCard } from "../components/SettingsCards";
 import { MediaServersCard, RoutingCard, WebhookCard } from "../components/RoutingCards";
+import { NfoCard, SpokenLanguageCard } from "../components/ExtrasCards";
 
 const SourcesCards = lazy(() => import("../components/SourcesCards"));
 
@@ -61,6 +62,8 @@ export default function Settings() {
         <RulesCard />
         <MediaServersCard reg={reg} />
         <WebhookCard reg={reg} />
+        <NfoCard reg={reg} />
+        <SpokenLanguageCard reg={reg} />
         <AdvancedCard reg={reg} />
         <ActivityCard />
         <AboutCard />

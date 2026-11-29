@@ -131,8 +131,12 @@ def test_test_button_bad_key(client, admin):
 
 
 def test_test_button_unbuilt_sources(client, admin):
-    r = client.post("/api/v1/sources/omdb/test").json()
-    assert r["ok"] is False and r["result"] == "not_built"
+    # OMDb is built now: without a key Test says so in plain words and makes no call.
+    with respx.mock(assert_all_mocked=True) as m:
+        r = client.post("/api/v1/sources/omdb/test").json()
+        assert m.calls.call_count == 0
+    assert r == {"ok": False, "result": "no_key",
+                 "message": "OMDb needs a key. Add it under API keys."}
     # The local dataset is built; before its first download Test says so in plain words.
     r = client.post("/api/v1/sources/local/test").json()
     assert r["ok"] is False and r["result"] == "not_ready" and "not been downloaded" in r["message"]
@@ -142,6 +146,40 @@ def test_test_button_unbuilt_sources(client, admin):
         r = client.post(f"/api/v1/sources/{sid}/test").json()
         assert r["result"] == "no_key", sid
     assert client.post("/api/v1/sources/nope/test").status_code == 404
+
+
+def test_omdb_enabled_without_key_is_harmless(client, admin):
+    """Like TVDB, a key-only source may be switched on before its key is entered: the row
+    says it needs a key, and identification skips it (NoKey) without any request."""
+    v = client.get("/api/v1/sources").json()
+    omdb = next(r for r in v["categories"]["movie"] if r["id"] == "omdb")
+    assert omdb["built"] and not omdb["enabled"] and omdb["needs_key"]
+    body = {"sources": [{"id": "tmdb", "enabled": True}, {"id": "omdb", "enabled": True}]}
+    v = client.put("/api/v1/sources/movie", json=body).json()
+    omdb = next(r for r in v["categories"]["movie"] if r["id"] == "omdb")
+    assert omdb["note"] == "Backup · Needs a key, add it below"
+    assert any(c["id"] == "omdb" and "CC BY-NC 4.0" in c["text"] for c in v["credits"])
+    key = next(k for k in v["keys"] if k["id"] == "omdb")
+    assert not key["entered"] and "omdbapi.com" in key["help"]
+
+
+def test_omdb_test_button_with_key(client, admin):
+    from sources_util import BASES as B
+
+    B.setdefault("omdb", "https://www.omdbapi.com")
+    secret = "omdb-secret-value-1a2b3c"
+    client.put("/api/v1/sources/omdb/credentials", json={"fields": {"api_key": secret}})
+    with respx.mock(assert_all_mocked=True) as m:
+        route = replay(m, "omdb", "title_tt1285016")
+        r = client.post("/api/v1/sources/omdb/test").json()
+    assert r == {"ok": True, "result": "ok", "message": "OMDb answered and accepted the key."}
+    assert route.calls.last.request.url.params["apikey"] == secret
+    with respx.mock(assert_all_mocked=True) as m:
+        replay(m, "omdb", "invalid_key")
+        r = client.post("/api/v1/sources/omdb/test").json()
+    assert r["result"] == "bad_key" and secret not in str(r)
+    budget = {b["id"]: b for b in client.get("/api/v1/sources/budget").json()}
+    assert budget["omdb"]["daily_cap"] == 500 and budget["omdb"]["daily_used"] == 2
 
 
 def test_test_button_keyless_anime_sources(client, admin):

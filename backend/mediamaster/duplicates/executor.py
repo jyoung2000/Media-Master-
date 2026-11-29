@@ -124,6 +124,30 @@ def remove_own_copy(op: str, src: str, dst: str, size: int | None, mtime: float 
     _remove_file(d)
 
 
+def remove_own_nfo(path: str | Path, size: int | None, mtime: float | None,
+                   allowed: list[Path], marker: str) -> None:
+    """Undo of an NFO file this app wrote (organize.nfo). Removed only while it is inside
+    your folders, a regular file named *.nfo, unchanged since it was written (size and
+    modification time as journaled) and still carrying our marker; otherwise it stays."""
+    d = Path(path)
+    rp = d.parent.resolve() / d.name
+    if not any(rp == a or rp.is_relative_to(a) for a in allowed):
+        raise RemovalRefused("The NFO file is outside your folders, so it was left in place.")
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        raise RemovalRefused("The NFO file is no longer there.") from None
+    if os.path.islink(d) or not d.name.endswith(".nfo") or not os.path.isfile(d):
+        raise RemovalRefused("That is not an NFO file this app wrote, so it was left in place.")
+    if (size is not None and st.st_size != size) or (
+            mtime is not None and abs(st.st_mtime - mtime) >= 1e-3):
+        raise RemovalRefused("The NFO file was changed after it was written, so it was kept.")
+    with open(d, encoding="utf-8", errors="replace") as fh:
+        if marker not in fh.read(4096):
+            raise RemovalRefused("The NFO file was not written by this app, so it was kept.")
+    _remove_file(d)
+
+
 def drop_old_name(old: str | Path, new: str | Path) -> None:
     """Finish a move done as hard link + unlink (organize.apply.rename_noreplace).
 

@@ -17,6 +17,7 @@ from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
 from mediamaster.api.post_routes import router as post_router
+from mediamaster.api.extras_routes import router as extras_router
 from mediamaster.api.source_routes import mapping_router
 from mediamaster.api.source_routes import router as source_router
 from mediamaster.config import Settings, get_settings
@@ -98,7 +99,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         processor = Processor(new_session, lambda: _app.state.scheduler)
         processor.bind(asyncio.get_running_loop())
         _app.state.processor = processor
-        watch.on_scanned = lambda _rid: processor.kick()
+        from mediamaster.speech import worker as speech_worker_mod
+
+        speech = speech_worker_mod.SpeechWorker(new_session, lambda: _app.state.scheduler,
+                                                settings)
+        speech.start()  # sleeps on an event; does nothing while detection is off
+        speech_worker_mod.set_worker(speech)
+        _app.state.speech_worker = speech
+
+        def _scanned(_rid) -> None:
+            processor.kick()
+            speech.kick()
+
+        watch.on_scanned = _scanned
         from mediamaster import post
         from mediamaster.maintenance import MaintenanceTimer
 
@@ -133,6 +146,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if datasets is not None:
             await datasets.stop()
         await maintenance.stop()
+        await speech.stop()
+        speech_worker_mod.set_worker(None)
         await watch.stop()
         await processor.stop()
         await notifier.stop()
@@ -154,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mapping_router)
     app.include_router(duplicate_router)
     app.include_router(post_router)
+    app.include_router(extras_router)
     app.include_router(organize_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)

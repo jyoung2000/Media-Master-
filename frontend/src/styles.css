@@ -292,3 +292,4 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* A text box that is a direct child of a column card row must never stretch tall. */
 .mm-key > input:not([type="checkbox"]), .mm-cond > input { flex: 0 0 auto; }
 .lang-flag { color: var(--mm-muted); }
+.lang-detected { color: var(--mm-text, inherit); font-style: italic; }

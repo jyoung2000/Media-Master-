@@ -399,3 +399,27 @@ class DeletionAudit(Base):
     mode: Mapped[str] = mapped_column(String(10), nullable=False)  # deleted | trashed
     kind: Mapped[str] = mapped_column(String(10), default="video", nullable=False)  # video | sidecar | link
     freed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # bytes actually freed
+
+
+# --- Phase 7: spoken-language detection (SPEC §7) ----------------------------------------
+
+
+class SpeechDetection(Base):
+    """A language heard in one untagged audio track. Stored beside the real tags, never in
+    place of them; the media file is never modified. Keyed on the file's probe key, so a
+    changed file is detected again."""
+
+    __tablename__ = "speech_detection"
+    __table_args__ = (Index("ux_speech_detection", "media_file_id", "track", unique=True),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    media_file_id: Mapped[int] = mapped_column(ForeignKey("media_file.id", ondelete="CASCADE"),
+                                               nullable=False)
+    track: Mapped[int] = mapped_column(Integer, nullable=False)  # audio track, 0-based
+    probe_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)  # detected|unsure|failed
+    language: Mapped[str | None] = mapped_column(String(8), nullable=True)  # ISO 639-3
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    detail: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
+    engine: Mapped[str] = mapped_column(String(32), nullable=False)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

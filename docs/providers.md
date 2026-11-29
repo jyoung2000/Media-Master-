@@ -61,9 +61,9 @@ machine that can reach the hosts to verify the shapes.
 
 ## Not yet checked (later phases)
 
-OMDb, Plex/Jellyfin ID tags, guessit license: SPEC §16 items for later phases (AniList,
-AniDB, Jikan, TVDB, anime-offline-database and the anime mapping lists: see Phase 4 below). The OMDb daily cap in the catalogue
-(500) is a placeholder until its key tiers are checked.
+Plex/Jellyfin ID tags, guessit license: SPEC §16 items for later phases (AniList,
+AniDB, Jikan, TVDB, anime-offline-database and the anime mapping lists: see Phase 4 below;
+OMDb: see its own section at the end).
 
 ## Phase 3 (2026-11-28)
 
@@ -244,3 +244,78 @@ read from the README and the downloaded files, not from the API.
   removal in this code, limited to `*.download` files the app wrote there).
 - Tables: `anime_entry`, `anime_title` (title index; keys normalized with season words as
   digits; keys without any Latin letter or digit are not stored), `anime_map`.
+
+## OMDb (built, 2026-11-28) — synthetic, not live-verified
+
+**How it was checked:** the orchestrator read https://www.omdbapi.com/ and
+https://www.omdbapi.com/apikey.aspx through web fetch on 2026-11-28. The API host is not
+reachable from either build machine, so **nothing was live-verified**, and no key was
+available.
+
+What the pages say (digest):
+
+- Data requests: `http://www.omdbapi.com/?apikey=[yourkey]&` (HTTPS works; mediamaster
+  uses `https://www.omdbapi.com/`, `MEDIAMASTER_OMDB_BASE_URL`). Poster API
+  `http://img.omdbapi.com/?apikey=[yourkey]&` is "only available to patrons": not used.
+- By ID or title: `i` (IMDb ID) or `t` (title), one required; `type` movie | series |
+  episode; `y` year; `plot` short | full (default short); `r` json | xml; `callback`;
+  `v` (default 1, reserved).
+- By search: `s` required; `type`, `y`, `r`, `page` (1–100), `callback`, `v`.
+- Change log: root-level `totalResults` for paging; `totalSeasons` for series; `Season` /
+  `Episode` parameters with `t` or `i`.
+- Limits: "FREE! (1,000 daily limit)". Paid tier limits are not stated. No per-second
+  limit is published.
+- Licence: "All content licensed under CC BY-NC 4.0". "This site is not endorsed by or
+  affiliated with IMDb.com." The credit shown in mediamaster: "Movie data from the OMDb API,
+  licensed CC BY-NC 4.0. Not endorsed by or affiliated with IMDb.com." linking to
+  https://www.omdbapi.com/.
+
+What the client uses (`backend/mediamaster/sources/omdb.py`):
+
+- Movies only. Search: `s=<title>&type=movie[&y=<year>]`, first page only (10 results).
+  Details: `i=<IMDb id>&plot=short` (one call; `details()`, `info()` and `external_ids()`
+  share it through the cache). `episodes()` is empty. Key: `apikey` query parameter, read
+  from the stored credentials (no environment fallback); no key gives "OMDb needs a key.
+  Add it under API keys." with no request.
+- ext_id: `imdb/<tt id>` (e.g. `imdb/tt1285016`); `external_ids` is `{"imdb": "tt…"}`, so
+  folder ID tags and the second-opinion check (shared IMDb id with TMDB) work unchanged.
+- Cache: search 7 days; details 90 days once the `Released` date is past, else 24 hours;
+  "not found" 24 hours; any other error body is never cached.
+- Rate: 1 / s and a daily cap of **500** (half the free tier's 1,000, SPEC §5.7 rule 1),
+  enforced and persisted by the scheduler like AniDB's. A paid key does not raise it; change
+  the catalogue if needed.
+- Off by default and stays off until the user switches it on. Switching it on without a key
+  is allowed (as for TVDB): the row says "Needs a key, add it below", identification skips
+  it, and Test answers `no_key`.
+
+**Unverified, from memory (not stated on the pages):** the response field names (`Title`,
+`Year`, `imdbID`, `Type`, `Runtime` as "148 min", `Plot`, `Language`, `Country`, `Genre`,
+`Rated`, `Released`, `Ratings` as `[{Source, Value}]`, `imdbRating`, `Search`,
+`Response`), "N/A" for missing values, the year-range form "2010–2013", and the error
+strings ("Movie not found!", "Incorrect IMDb ID.", "Invalid API key!", "Request limit
+reached!") with `{"Response": "False", "Error": …}` at HTTP 200. Some reports say key and
+limit errors come with HTTP 401; the scheduler reports any 401 as "did not accept the key",
+so a limit error sent as 401 would be shown as a bad key. The fixtures under
+`tests/fixtures/omdb/` are hand-written from the same memory. Run
+`MEDIAMASTER_LIVE=1 OMDB_API_KEY=… uv run pytest tests/test_live_sources.py -k omdb -v`
+to check.
+
+## NFO files (Phase 7)
+
+Read by the orchestrator through web fetch on 2026-11-28 (this build could not open the pages itself):
+Kodi wiki https://kodi.wiki/view/NFO_files/Movies, https://kodi.wiki/view/NFO_files/TV_shows, https://kodi.wiki/view/NFO_files/Episodes;
+Jellyfin https://jellyfin.org/docs/general/server/metadata/nfo; Plex https://support.plex.tv/articles/using-nfo-metadata-files-with-plex/.
+
+- Declaration in the examples: `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>`; files are UTF-8.
+- Movies: `<VideoFileName>.nfo` next to the video (Kodi's recommendation; Jellyfin and Plex read it too; `movie.nfo` is the alternative). Root `<movie>`, only `<title>` required. `<year>` is deprecated in favour of `<premiered>` (yyyy-mm-dd). Also `<originaltitle>`, `<plot>`. IDs: `<uniqueid type="tmdb" default="true">…</uniqueid>`, `<uniqueid type="imdb">…</uniqueid>`; types imdb, tmdb, tvdb; exactly one `default="true"`.
+- TV shows: `tvshow.nfo` in the show's root folder, root `<tvshow>`, `<title>` required, same uniqueid syntax.
+- Episodes: `<VideoFileName>.nfo` beside each episode, root `<episodedetails>`: `<title>`, `<season>`, `<episode>`, `<aired>` (yyyy-mm-dd), `<uniqueid>`. Multi-episode files: Kodi 21 and below and Plex read stacked `<episodedetails>` blocks in one NFO; Kodi 22+ no longer supports stacked blocks and wants one NFO per episode.
+- Jellyfin reads `<uniqueid type="…">` and `<imdbid>` / `<tmdbid>` / `<tvdbid>`, also `season.nfo`; NFO data takes priority over its remote providers. Plex needs PMS 1.43.1+ with the "Plex NFO Movie" / "Plex NFO Series" agent, prefers `<uniqueid>`, falls back to `<id>`.
+
+What mediaMaster writes (`organize/nfo.py`): the declaration, a marker comment, `<movie>` (title, originaltitle when different, **year** — only the year is known, no full date is invented for `<premiered>` — runtime, mpaa = US certification, set = TMDB collection, uniqueids), `<tvshow>` (title, originaltitle, year, mpaa, uniqueids) and one `<episodedetails>` per file (title, showtitle, season, episode, aired, runtime) — for a multi-episode file only its first episode (valid in every reader; see session-notes Open questions). The uniqueid default is the identity's own source. Not live-verified against a running Kodi, Jellyfin or Plex.
+
+## Speech model (Phase 7)
+
+- Whisper tiny, multilingual, exported to ONNX (with int8 weights) by k2-fsa/sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2 (116,204,861 bytes, sha256 c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1, downloaded 2026-11-28). Only `tiny-encoder.int8.onnx` and `tiny-decoder.int8.onnx` are kept; their sha256 are pinned in `speech/model.py`. The model metadata (language tokens, `sot`, `no_speech`) is read from the encoder file.
+- The model is used for Whisper's own language identification step only (first decoder step after the start token); no transcription.
+- faster-whisper (named in SPEC §7) loads CTranslate2 models from huggingface.co, which neither build machine can reach, so it was not used (see session-notes, Deviations).

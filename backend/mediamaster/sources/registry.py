@@ -11,6 +11,7 @@ from mediamaster.sources.catalogue import SOURCES
 from mediamaster.sources.config_store import get_anidb, get_credentials
 from mediamaster.sources.jikan import JikanProvider
 from mediamaster.sources.kitsu import KitsuProvider
+from mediamaster.sources.omdb import OmdbProvider
 from mediamaster.sources.scheduler import BACKGROUND, Scheduler
 from mediamaster.sources.tmdb import TmdbProvider
 from mediamaster.sources.tvdb import TvdbProvider
@@ -20,6 +21,11 @@ from mediamaster.sources.tvmaze import TvmazeProvider
 def _tmdb_key() -> str | None:
     with new_session() as db:
         return get_credentials(db, "tmdb").get("api_key")
+
+
+def _omdb_key() -> str | None:
+    with new_session() as db:
+        return get_credentials(db, "omdb").get("api_key")
 
 
 def _tvdb_creds() -> dict:
@@ -46,6 +52,8 @@ def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND):
         return JikanProvider(scheduler, settings.jikan_base_url, lane)
     if source == "tvdb":
         return TvdbProvider(scheduler, _tvdb_creds, settings.tvdb_base_url, lane)
+    if source == "omdb":
+        return OmdbProvider(scheduler, _omdb_key, settings.omdb_base_url, lane)
     if source == "anidb":
         return AniDBProvider(scheduler, _anidb_config, lane)
     if source == "local":
@@ -64,6 +72,7 @@ _OK = {
     "jikan": "Jikan (MyAnimeList) answered. No key needed.",
     "tvdb": "TVDB answered and accepted the key.",
     "anidb": "AniDB answered and accepted the client name.",
+    "omdb": "OMDb answered and accepted the key.",
 }
 
 

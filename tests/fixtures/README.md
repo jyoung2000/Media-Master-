@@ -15,6 +15,7 @@ available, so `tvdb/` has never been compared with a real answer.
 | `anidb/` | AniDB HTTP API | XML answer in `body_text`; errors (`<error>Banned</error>`) arrive with status 200 |
 | `jikan/` | Jikan v4 (MyAnimeList) | |
 | `tvdb/` | TVDB v4 | `login.json` answers `POST /login`; the token is fake |
+| `omdb/` | OMDb | Hand-written 2026-11-28 from the commonly used response shape (the docs pages show no example answers; www.omdbapi.com not reachable). Errors arrive with status 200 and `{"Response": "False", "Error": …}`; error strings unverified. `path` is `/` (the API root) |
 
 Each file is an envelope: `request` (method, path relative to the source's base URL,
 query params without credentials), `status`, `headers` and `body` (or `body_text` for a
@@ -22,7 +23,7 @@ text answer). `tests/sources_util.py`
 replays them with respx; the default test run never touches the network.
 
 To replace them with real recordings, run the live smoke tests with `MEDIAMASTER_LIVE=1`
-(and `TMDB_API_KEY` for TMDB, `TVDB_API_KEY` / `TVDB_PIN` for TVDB, `ANIDB_CLIENT` /
+(and `TMDB_API_KEY` for TMDB, `TVDB_API_KEY` / `TVDB_PIN` for TVDB, `OMDB_API_KEY` for OMDb, `ANIDB_CLIENT` /
 `ANIDB_CLIENTVER` for AniDB) and compare the shapes.
 
 ## `anime_datasets/` — real data, hand-trimmed (not synthetic)

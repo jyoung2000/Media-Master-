@@ -300,7 +300,7 @@ export function ActivityCard() {
     },
   });
   const items = journal.data?.pages.flatMap((p) => p.items) ?? [];
-  const verb: Record<string, string> = { move: "Moved", copy: "Copied", hardlink: "Linked", symlink: "Shortcut made" };
+  const verb: Record<string, string> = { move: "Moved", copy: "Copied", hardlink: "Linked", symlink: "Shortcut made", nfo: "Wrote" };
   return (
     <section className="mm-card" aria-labelledby="h-activity">
       <div>
@@ -315,11 +315,11 @@ export function ActivityCard() {
               <span className="mm-src-text">
                 <span className="mm-src-name">{verb[j.op] ?? j.op} {j.dst.split("/").pop()}</span>
                 <span className="mm-note">
-                  from {j.src} · {j.at ? new Date(j.at).toLocaleString() : ""}
-                  {j.status === "undone" ? " · put back" : j.status === "failed" ? ` · failed: ${j.error ?? ""}` : ""}
+                  {j.op === "nfo" ? "NFO file beside the sorted file; Undo of that file removes it" : `from ${j.src}`} · {j.at ? new Date(j.at).toLocaleString() : ""}
+                  {j.status === "undone" ? (j.op === "nfo" ? " · removed" : " · put back") : j.status === "failed" ? ` · failed: ${j.error ?? ""}` : j.status === "kept" ? ` · kept: ${j.error ?? ""}` : ""}
                 </span>
               </span>
-              {j.status === "done" && j.file_id && (
+              {j.status === "done" && j.file_id && j.op !== "nfo" && (
                 <button type="button" className="mm-btn" disabled={undo.isPending} onClick={() => undo.mutate(j.id)}>Undo</button>
               )}
             </li>

@@ -24,6 +24,10 @@ DEFAULTS: dict[str, Any] = {
     "duplicate_rank": {"order": ["resolution", "source", "hdr", "codec", "audio",
                                  "audio_language", "subtitle_language", "bitrate", "size"],
                        "codec": "hevc", "audio_language": "eng", "subtitle_language": "eng"},
+    # Phase 7 (both opt-in, off by default): NFO files beside sorted media, and
+    # spoken-language detection for untagged audio tracks (downloads a model when turned on).
+    "nfo_write": False,
+    "speech_detect": False,
     "naming": {"preset": "plain", "movie": None, "tv": None, "colon": " - "},
 }
 

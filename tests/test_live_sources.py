@@ -1,7 +1,7 @@
 """Opt-in live smoke tests, one per source (SPEC §14). Skipped unless MEDIAMASTER_LIVE=1.
 
 Run: MEDIAMASTER_LIVE=1 [TMDB_API_KEY=...] [TVDB_API_KEY=... TVDB_PIN=...]
-[ANIDB_CLIENT=... ANIDB_CLIENTVER=...] uv run pytest tests/test_live_sources.py -v
+[ANIDB_CLIENT=... ANIDB_CLIENTVER=...] [OMDB_API_KEY=...] uv run pytest tests/test_live_sources.py -v
 They go through the real scheduler (real clock, mediamaster rates) and make a handful of
 requests each. They also confirm the response shapes the synthetic fixtures assume.
 """
@@ -13,9 +13,11 @@ import pytest
 
 from mediamaster.sources.anidb import AniDBProvider
 from mediamaster.sources.anilist import AniListProvider
+from mediamaster.config import Settings
 from mediamaster.sources.base import Kind
 from mediamaster.sources.jikan import JikanProvider
 from mediamaster.sources.kitsu import KitsuProvider
+from mediamaster.sources.omdb import OmdbProvider
 from mediamaster.sources.scheduler import Scheduler
 from mediamaster.sources.tmdb import TmdbProvider
 from mediamaster.sources.tvdb import TvdbProvider
@@ -152,3 +154,25 @@ def test_live_tvdb(tmp_path):
     res, d, eps = asyncio.run(go())
     assert any(c.ext_id == "76885" for c in res) and d.external_ids.get("imdb") == "tt0213338"
     assert len([e for e in eps if e.season == 1]) == 26
+
+
+def test_live_omdb(tmp_path):
+    key = os.environ.get("OMDB_API_KEY")
+    if not key:
+        pytest.skip("OMDB_API_KEY not set")
+    s = sched(tmp_path)
+    p = OmdbProvider(s, lambda: key, Settings.model_fields["omdb_base_url"].default)
+
+    async def go():
+        try:  # two requests of the key's daily allowance
+            d = await p.details("imdb/tt1285016")
+            info = await p.info("imdb/tt1285016")  # cache hit
+            res = await p.search("Inception", 2010, Kind.MOVIE)
+            return d, info, res
+        finally:
+            await s.close()
+
+    d, info, res = asyncio.run(go())
+    assert d.title == "The Social Network" and d.year == 2010 and d.runtime_minutes
+    assert d.external_ids == {"imdb": "tt1285016"} and info["ratings"]
+    assert any(c.ext_id == "imdb/tt1375666" for c in res)

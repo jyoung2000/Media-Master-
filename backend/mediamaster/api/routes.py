@@ -63,6 +63,7 @@ class PublicSettings(BaseModel):
     duplicate_trash_days: int = 30
     duplicate_scan_staging: bool = False
     duplicate_editions: bool = False
+    nfo_write: bool = False
 
 
 class SettingsPatch(BaseModel):
@@ -75,11 +76,12 @@ class SettingsPatch(BaseModel):
     duplicate_trash_days: int | None = Field(default=None, ge=1, le=365)
     duplicate_scan_staging: bool | None = None
     duplicate_editions: bool | None = None
+    nfo_write: bool | None = None
 
 
 SETTING_FIELDS = ("dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
                   "anime_season_source", "duplicate_trash", "duplicate_trash_days",
-                  "duplicate_scan_staging", "duplicate_editions")
+                  "duplicate_scan_staging", "duplicate_editions", "nfo_write")
 
 
 def _public(db) -> PublicSettings:

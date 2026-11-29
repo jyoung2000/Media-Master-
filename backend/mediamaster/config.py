@@ -42,12 +42,20 @@ class Settings(BaseSettings):
     anilist_base_url: str = "https://graphql.anilist.co"
     jikan_base_url: str = "https://api.jikan.moe/v4"
     tvdb_base_url: str = "https://api4.thetvdb.com/v4"
+    omdb_base_url: str = "https://www.omdbapi.com/"
     # Offline anime datasets (SPEC §5.5), downloaded into <config_dir>/datasets at runtime,
     # stream-parsed into SQLite, then the downloaded file is removed. Weekly refresh.
     datasets_auto: bool = True
     datasets_first_delay_seconds: float = 120.0
     # Phase 5, SPEC §8.2 / §3.1: scheduled duplicate scan of the library roots (weekly).
     duplicate_scan_hours: float = 168.0
+    # Phase 7, SPEC §7: opt-in spoken-language detection. The model is downloaded only after
+    # the user turns detection on, into <config_dir>/models unless this points elsewhere.
+    speech_model_dir: Path | None = None
+    speech_model_url: str = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+                             "asr-models/sherpa-onnx-whisper-tiny.tar.bz2")
+    # Seconds the worker waits after new work before it starts (lets a scan settle).
+    speech_start_delay_seconds: float = 30.0
     anime_offline_db_url: str = ("https://github.com/manami-project/anime-offline-database/"
                                  "releases/latest/download/anime-offline-database.jsonl")
     anime_lists_url: str = ("https://raw.githubusercontent.com/Anime-Lists/anime-lists/"
@@ -61,6 +69,10 @@ class Settings(BaseSettings):
     @property
     def db_path(self) -> Path:
         return self.config_dir / "mediamaster.db"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.speech_model_dir or (self.config_dir / "models")
 
     @property
     def log_dir(self) -> Path:

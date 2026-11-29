@@ -2,7 +2,7 @@
 # Phase 0 check (SPEC §15), run natively: no Docker needed.
 # Builds everything from a fresh clone, starts the server with a temporary
 # config dir, exercises the endpoints with curl, measures footprint against
-# SPEC §3.1, runs pytest (all but tests/test_phase6.py, which check_phase6.sh runs), and prints one PASS/FAIL line per item.
+# SPEC §3.1, runs pytest (all but the Phase 6 and 7 tests, which check_phase6.sh / check_phase7.sh run), and prints one PASS/FAIL line per item.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -138,7 +138,7 @@ printf 'SKIP  image size: deferred (no Docker)\n'
 kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
 
 # Its own time limit: a hang becomes a FAIL line instead of stalling the check.
-timeout -s INT -k 10 400 "$ROOT/.venv/bin/pytest" -p no:cacheprovider --ignore=tests/test_phase6.py --ignore=tests/test_phase6_review.py >"$WORK/pytest.log" 2>&1
+timeout -s INT -k 10 400 "$ROOT/.venv/bin/pytest" -p no:cacheprovider --ignore=tests/test_phase6.py --ignore=tests/test_phase6_review.py --ignore=tests/test_phase7.py --ignore=tests/test_speech_real.py >"$WORK/pytest.log" 2>&1
 rc=$?
 result="$(grep -Eo '[0-9]+ (passed|failed|error)[^=]*' "$WORK/pytest.log" | tail -n1)"
 check "pytest: $result" $rc
