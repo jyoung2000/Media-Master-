@@ -50,26 +50,30 @@ def _optimize(client, paths: list[Path]) -> list[dict]:
 
 
 def test_one_change_per_run_and_a_new_one_after_a_pause(client, lib, compress_media):
-    srcs = [compress_media.copy("mkv2", lib["movie"] / f"M{i}", f"Movie {i}.mkv") for i in range(4)]
+    srcs = [compress_media.copy("mkv2", lib["movie"] / f"M{i}", f"Movie {i}.mkv") for i in range(3)]
+    imgs = _images(lib, 2)
     cu.preview_off(client)
     cu.scan(client)
     ids = [cu.cand(client, p.name)["id"] for p in srcs]
-    jobs = cu.compress(client, ids[:3]).json()["jobs"]
+    jobs = cu.compress(client, ids).json()["jobs"]
     assert [j["status"] for j in jobs] == ["done"] * 3
     hist = client.get("/api/v1/history?kind=compress").json()["items"]
     assert len(hist) == 1 and hist[0]["counts"]["compressed"] == 3
     assert hist[0]["title"].startswith("Compressed 3 videos, saved ")
     assert hist[0]["status"] == "done"
-    client.post("/api/v1/compress/pause", json={"kind": "video"})
-    r = client.post("/api/v1/compress/jobs", json={"kind": "video", "candidate_ids": [ids[3]]})
-    jid = r.json()["job_ids"][0]
-    assert cu.job(client, jid)["status"] == "queued"
+    # A run that a pause interrupts ends; the run after the resume is a second change (the
+    # image queue here: the same run logic, without another encode).
+    by_path = {i["path"]: i["id"] for i in cu.candidates(client, "image")}
+    client.post("/api/v1/compress/pause", json={"kind": "image"})
+    r = client.post("/api/v1/compress/jobs", json={"kind": "image", "candidate_ids": [by_path[str(p)] for p in imgs]})
+    jids = r.json()["job_ids"]
+    assert [cu.job(client, j)["status"] for j in jids] == ["queued", "queued"]
     assert len(client.get("/api/v1/history?kind=compress").json()["items"]) == 1
-    client.post("/api/v1/compress/resume", json={"kind": "video"})
-    cu.wait_for(lambda: cu.job(client, jid)["status"] == "done", 60)
+    client.post("/api/v1/compress/resume", json={"kind": "image"})
+    cu.wait_for(lambda: all(cu.job(client, j)["status"] == "done" for j in jids), 60)
     hist = cu.wait_for(lambda: (lambda h: h if len(h) == 2 and h[0]["status"] == "done" else None)(
         client.get("/api/v1/history?kind=compress").json()["items"]), 20)
-    assert hist[0]["title"].startswith("Compressed 1 video, saved ")
+    assert hist[0]["title"].startswith("Optimized 2 images, saved ") and hist[0]["counts"]["compressed"] == 2
 
 
 def test_compress_runs_never_push_a_sort_out_of_the_window(client, lib):
@@ -131,11 +135,10 @@ def test_overlap_sort_then_compress(client, lib, compress_media):
     assert cu.job(client, j["id"])["status"] == "restored"
 
 
-def test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file(client, lib, compress_media):
-    src = compress_media.copy("mkv2", lib["movie"] / "A")
+def test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file(client, lib):
     cu.preview_off(client)
-    cu.scan(client)
-    j = cu.compress(client, [cu.cand(client, src.name)["id"]]).json()["jobs"][0]
+    src = _images(lib, 1)[0]
+    j = _optimize(client, [src])[0]
     _sort(src, lib["movie"] / "Elsewhere" / src.name)
     r = client.post(f"/api/v1/history/ops/{j['op_id']}/revert")
     assert r.status_code == 409 and "newer change" in r.json()["detail"]

@@ -14,6 +14,10 @@ removes anything goes through one of the entry points below, each with its own g
 - `discard_partial`: a hidden `.mm-partial` file this app was writing (failed copy).
 - `discard_app_file`: a file this app made under its own folder in /config (thumbnails,
   dataset downloads).
+- `discard_compress_part` (Phase 9): the `.mm-compress.part` file a compress job recorded
+  and created itself.
+- `remove_compressed_output` (Phase 9): Restore of a compressed file, only while it is
+  unchanged and the original is still whole in quarantine.
 
 Removing an empty folder (`os.rmdir`) is the only other removal (§13 rule 2).
 """
@@ -148,6 +152,76 @@ def remove_own_nfo(path: str | Path, size: int | None, mtime: float | None,
         if marker not in fh.read(4096):
             raise RemovalRefused("The NFO file was not written by this app, so it was kept.")
     _remove_file(d)
+
+
+COMPRESS_PART_SUFFIX = ".mm-compress.part"
+
+
+def _inside(p: Path, allowed: list[Path]) -> bool:
+    rp = p.parent.resolve() / p.name
+    return any(rp == a or rp.is_relative_to(a) for a in (Path(x).resolve() for x in allowed))
+
+
+def discard_compress_part(path: str | Path, recorded_path: str | None, allowed: list[Path]) -> bool:
+    """Phase 9: remove the `.mm-compress.part` file a compress job was writing (failed,
+    not worth it, cancelled, startup recovery). Only when all hold: the name ends with
+    `.mm-compress.part`; it is a regular file, not a link; `path` is exactly the `part_path`
+    the caller loaded from its `compress_jobs` row (recorded before the app created the
+    file with O_EXCL); the resolved folder is inside `allowed`. False when it is missing."""
+    p = Path(path)
+    if not p.name.endswith(COMPRESS_PART_SUFFIX):
+        raise RemovalRefused(f"refusing to remove {p}: not a compress part file")
+    if recorded_path is None or str(p) != str(recorded_path):
+        raise RemovalRefused(f"refusing to remove {p}: not the part file this job recorded")
+    if not _inside(p, allowed):
+        raise RemovalRefused(f"refusing to remove {p}: outside your folders")
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return False
+    import stat as _stat
+
+    if not _stat.S_ISREG(st.st_mode):
+        raise RemovalRefused(f"refusing to remove {p}: not a regular file")
+    _remove_file(p)
+    return True
+
+
+NEW_FILE_CHANGED = ("The compressed file was changed after mediaMaster made it, so it was left alone. "
+                    "The original stays in quarantine.")
+ORIGINAL_NOT_SAFE = ("The original in quarantine is gone or changed, so the compressed file was kept "
+                     "(it is the only copy).")
+
+
+def remove_compressed_output(path: str | Path, size: int | None, mtime: float | None, hash: str | None,
+                             quarantine: tuple[str, int | None, float | None, str | None],
+                             allowed: list[Path]) -> None:
+    """Phase 9, Restore from History: remove the compressed file that took the original's
+    name. Only while it is unchanged since the swap (size, mtime and fingerprint as journaled
+    in its `swap_in` row), inside `allowed`, not a link, **and** the original's quarantine copy
+    is still the app's copy (`quarantine_copy_problem`), so the user can never be left with
+    neither file."""
+    p = Path(path)
+    if not _inside(p, allowed):
+        raise RemovalRefused("The compressed file is outside your folders, so it was left alone.")
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        raise RemovalRefused(NEW_FILE_CHANGED) from None
+    if os.path.islink(p) or not os.path.isfile(p):
+        raise RemovalRefused(NEW_FILE_CHANGED)
+    if (size is not None and st.st_size != size) or (mtime is not None and abs(st.st_mtime - mtime) >= 1e-3):
+        raise RemovalRefused(NEW_FILE_CHANGED)
+    if hash:
+        try:
+            if fingerprint(p) != hash:
+                raise RemovalRefused(NEW_FILE_CHANGED)
+        except OSError:
+            raise RemovalRefused(NEW_FILE_CHANGED) from None
+    qpath, qsize, qmtime, qhash = quarantine
+    if not qpath or quarantine_copy_problem(qpath, qsize, qmtime, qhash) is not None:
+        raise RemovalRefused(ORIGINAL_NOT_SAFE)
+    _remove_file(p)
 
 
 def drop_old_name(old: str | Path, new: str | Path) -> None:
@@ -865,5 +939,6 @@ def audit_json(row: DeletionAudit) -> dict:
 
 
 __all__ = ["GroupPlan", "GroupResult", "RemovalRefused", "Refused", "after_restore", "audit_json",
-           "discard_app_file", "discard_partial", "execute_approved", "execute_group",
-           "plan_group", "purge_quarantined", "quarantine_copy_problem", "remove_own_copy"]
+           "discard_app_file", "discard_compress_part", "discard_partial", "execute_approved",
+           "execute_group", "plan_group", "purge_quarantined", "quarantine_copy_problem",
+           "remove_compressed_output", "remove_own_copy"]

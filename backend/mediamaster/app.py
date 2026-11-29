@@ -17,6 +17,7 @@ from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
 from mediamaster.api.history_routes import router as history_router
+from mediamaster.api.compress_routes import router as compress_router
 from mediamaster.api.post_routes import router as post_router
 from mediamaster.api.extras_routes import router as extras_router
 from mediamaster.api.source_routes import mapping_router
@@ -90,9 +91,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         bus.bind_loop(asyncio.get_running_loop())
 
         def _recover() -> None:  # a run the app stopped in the middle of (Phase 8)
+            from mediamaster.compress.service import recover as recover_compress
             from mediamaster.history import recover_interrupted
 
             with new_session() as db:
+                recover_compress(db)  # Phase 9: jobs left swapping / running first
                 recover_interrupted(db)
 
         await asyncio.to_thread(_recover)
@@ -121,6 +124,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             speech.kick()
 
         watch.on_scanned = _scanned
+        from mediamaster.compress import service as compress_service
+
+        compress = compress_service.CompressService(new_session, settings)
+        compress_service.set_service(compress)
+        compress.start(probe_at_start=settings.compress_probe_at_start)  # threads sleep until work arrives
+        _app.state.compress = compress
         from mediamaster import post
         from mediamaster.maintenance import MaintenanceTimer
 
@@ -155,6 +164,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if datasets is not None:
             await datasets.stop()
         await maintenance.stop()
+        await asyncio.to_thread(compress.stop)
+        compress_service.set_service(None)
         await speech.stop()
         speech_worker_mod.set_worker(None)
         await watch.stop()
@@ -178,6 +189,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mapping_router)
     app.include_router(duplicate_router)
     app.include_router(history_router)
+    app.include_router(compress_router)
     app.include_router(post_router)
     app.include_router(extras_router)
     app.include_router(organize_router)

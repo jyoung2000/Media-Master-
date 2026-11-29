@@ -32,6 +32,15 @@ DEFAULTS: dict[str, Any] = {
     # Phase 8: how many recent changes History can revert (1 – 50).
     "history_keep": 10,
     "speech_detect": False,
+    # Phase 9: Compress (plan docs/plans/phase9-plan.md §4.3).
+    "compress_codec": "hevc",  # hevc | av1 (only when the probe finds an AV1 encoder)
+    "compress_preset": "transparent",  # transparent | balanced | smaller
+    "compress_min_saving": 10,  # percent, 1 – 90
+    "compress_window": {"always": True, "start": "01:00", "end": "06:00"},
+    "compress_verify_hashes": True,
+    "compress_keep_originals_days": 7,  # -1 = manual only, 0 = right after the check
+    "compress_images": True,
+    "compress_image_min_saving": 3,  # percent, 1 – 90
     "naming": {"preset": "plain", "movie": None, "tv": None, "colon": " - "},
 }
 

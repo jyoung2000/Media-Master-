@@ -101,6 +101,21 @@ def prunable_batches(db: Session, cutoff: datetime) -> list[str]:
     return out
 
 
+def nightly(db: Session, now: datetime | None = None) -> dict:
+    """The nightly run: prune, then (only while preview mode is off) Phase 8's quarantine
+    cleanup and Phase 9's purge of compress originals older than
+    compress_keep_originals_days (both through the executor's single deleter)."""
+    out = prune(db, now)
+    if get_setting(db, "dry_run") is False:
+        from mediamaster.compress.swap import purge_originals
+        from mediamaster.history import purge_quarantine
+
+        out["quarantine"] = purge_quarantine(db, preview=False, now=now, trigger="maintenance")
+        out["compress"] = purge_originals(db, preview=False, token=None, now=now, trigger="maintenance",
+                                          automatic=True)
+    return out
+
+
 def seconds_until_next(now: datetime, last: float, at: tuple[int, int] = RUN_AT) -> float:
     target = now.replace(hour=at[0], minute=at[1], second=0, microsecond=0)
     if target <= now or (last and now.timestamp() - last < 20 * 3600):
@@ -135,12 +150,7 @@ class MaintenanceTimer:
 
             def _once() -> dict:
                 with self._sf() as db:
-                    out = prune(db)
-                    if get_setting(db, "dry_run") is False:
-                        from mediamaster.history import purge_quarantine
-
-                        out["quarantine"] = purge_quarantine(db, preview=False, trigger="maintenance")
-                    return out
+                    return nightly(db)
 
             try:
                 log.info("maintenance: %s", await asyncio.to_thread(_once))

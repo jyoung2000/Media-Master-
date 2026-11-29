@@ -101,7 +101,8 @@ def revert_change(change_id: int, _: AuthDep, db: DbDep, preview: bool | None = 
                 _check(db, c, window)
     except history.HistoryRefused as exc:
         return refused_response(exc)
-    kind = "restore" if all(c.kind == "duplicates" for c in chain) else "revert"
+    # Phase 9: restoring compressed files is a restore too (the originals come back).
+    kind = "restore" if all(c.kind in ("duplicates", "compress") for c in chain) else "revert"
     title = (f"Restored: {cs.title}" if kind == "restore" else f"Reverted: {cs.title}")
     if len(chain) > 1:
         title += f" (and {len(chain) - 1} newer)"
@@ -121,7 +122,10 @@ def revert_op(op_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
         raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no such change.")
     if j.status != "done" or j.op not in history.REVERSIBLE_OPS:
         return refused_response(history.HistoryRefused("This step can't be reverted."))
-    if j.media_file_id is not None:
+    if j.unit is not None:  # Phase 9: a compress job's rows (the original and the new file)
+        ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == j.batch, JournalOp.unit == j.unit,
+                                                      JournalOp.status == "done")))
+    elif j.media_file_id is not None:
         ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == j.batch,
                                                       JournalOp.media_file_id == j.media_file_id,
                                                       JournalOp.status == "done")))
@@ -136,7 +140,8 @@ def revert_op(op_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
         return refused_response(exc)
     from pathlib import Path
 
-    name = Path(j.src or j.dst).name
-    kind = "restore" if cs.kind == "duplicates" else "revert"
+    q = next((o for o in ops if o.op == "quarantine"), None)
+    name = Path((q or j).src or j.dst).name
+    kind = "restore" if cs.kind in ("duplicates", "compress") else "revert"
     title = f"Restored {name} from quarantine" if kind == "restore" else f"Put back {name}"
     return _run(db, ops, kind=kind, preview=preview, token=preview_token, title=title)

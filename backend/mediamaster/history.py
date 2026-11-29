@@ -32,14 +32,18 @@ from mediamaster.settings_store import get_setting
 
 log = logging.getLogger(__name__)
 
-KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup")
-REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo")
+KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress")
+# Phase 9: only these take one of the `history_keep` positions. A compress change takes none,
+# so no number of compress runs can push a sort or a duplicate removal out of the window.
+WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo")
+REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress")
 # Journal ops that move, link, copy or remove a file (not folders, not NFO files).
+# Phase 9: swap_in (the compressed file takes the original's name) and its reversal swap_out.
 FILE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "delete", "restore",
-            "uncopy", "unhardlink", "unsymlink")
+            "uncopy", "unhardlink", "unsymlink", "swap_in", "swap_out")
 # File ops a revert can reverse.
 REVERSIBLE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
-                  "unsymlink")
+                  "unsymlink", "swap_in")
 TRASH_DIR = ".mediamaster-trash"
 
 STALE = "Something changed since the preview; preview again"
@@ -51,6 +55,7 @@ PERMANENT = "Deleted permanently, can't be restored"
 ALREADY = "Already reverted"
 NOT_KIND = "This kind of change can't be reverted"
 NOTHING = "Nothing was changed"
+ORIGINALS_GONE = "The originals were cleared from quarantine, so this can't be restored"
 PREVIEW_LIMIT = 1000
 
 
@@ -124,13 +129,15 @@ def _plural(n: int, one: str, many: str) -> str:
 
 WORKING = {"sort": "Sorting files", "sort_auto": "Sorting new files", "duplicates": "Removing duplicates",
            "undo": "Putting files back", "revert": "Reverting a change", "restore": "Restoring files",
-           "cleanup": "Clearing old files from quarantine"}
+           "cleanup": "Clearing old files from quarantine", "compress": "Compressing files"}
 
 
 def counts_of(rows, kind: str) -> dict:
     """Counts for one batch from its journal rows (op, status)."""
     n = dict(moved=0, copied=0, linked=0, quarantined=0, deleted=0, restored=0, put_back=0,
              folders_made=0, folders_removed=0, failed=0, refused=0)
+    if kind == "compress":
+        n["compressed"] = 0  # Phase 9: done swap_in rows
     back = kind in ("undo", "revert", "restore")
     for op, status in rows:
         if status == "failed":
@@ -159,6 +166,8 @@ def counts_of(rows, kind: str) -> dict:
             n["folders_made"] += 1
         elif op == "rmdir":
             n["folders_removed"] += 1
+        elif op == "swap_in" and "compressed" in n:
+            n["compressed"] += 1
     return n
 
 
@@ -198,12 +207,13 @@ class Change:
 
     def journal(self, fid: int | None, op: str, src: str, dst: str, size: int | None = None,
                 mtime: float | None = None, *, hash: str | None = None, undoes: int | None = None,
-                status: str = "pending", error: str | None = None) -> JournalOp:
-        """Write one journal row (committed: journaled before it runs, SPEC §13 rule 5)."""
+                status: str = "pending", error: str | None = None, unit: int | None = None) -> JournalOp:
+        """Write one journal row (committed: journaled before it runs, SPEC §13 rule 5).
+        `unit` (Phase 9) is the compress job the row belongs to."""
         self.ensure()
         j = JournalOp(batch=self.batch, media_file_id=fid, op=op, src=src, dst=dst, size=size,
                       mtime=mtime, status=status, error=error, created_at=utcnow(), hash=hash,
-                      undoes=undoes)
+                      undoes=undoes, unit=unit)
         self.db.add(j)
         self.db.commit()
         return j
@@ -225,6 +235,10 @@ class Change:
 
 
 def default_title(db: Session, batch: str, kind: str, n: dict) -> str:
+    if kind == "compress":
+        from mediamaster.compress.swap import run_title
+
+        return run_title(db, batch)
     fids = set(db.scalars(select(JournalOp.media_file_id).where(
         JournalOp.batch == batch, JournalOp.status.in_(("done", "undone")),
         JournalOp.op.in_(FILE_OPS))))
@@ -270,7 +284,7 @@ def keep(db: Session) -> int:
 
 
 def window_ids(db: Session) -> set[int]:
-    return set(db.scalars(select(ChangeSet.id).where(ChangeSet.kind.in_(REVERTIBLE_KINDS))
+    return set(db.scalars(select(ChangeSet.id).where(ChangeSet.kind.in_(WINDOW_KINDS))
                           .order_by(ChangeSet.id.desc()).limit(keep(db))))
 
 
@@ -286,10 +300,33 @@ def is_permanent(cs: ChangeSet) -> bool:
     return cs.kind == "duplicates" and n.get("deleted", 0) > 0 and n.get("quarantined", 0) == 0
 
 
+def _compress_why_not(cs: ChangeSet) -> str | None:
+    """Phase 9: a compress change takes no window position. It can be restored while at least
+    one of its originals is still in quarantine (a `quarantine` row still done)."""
+    from sqlalchemy.orm import object_session
+
+    if cs.reverted_at is not None:
+        return ALREADY
+    db = object_session(cs)
+    if db is None:
+        return NOTHING
+    statuses = set(db.scalars(select(JournalOp.status).where(JournalOp.batch == cs.batch,
+                                                             JournalOp.op == "quarantine")))
+    if "done" in statuses:
+        return None
+    if not statuses:
+        return NOTHING
+    if statuses & {"purged", "kept"}:
+        return ORIGINALS_GONE
+    return ALREADY
+
+
 def why_not(cs: ChangeSet, window: set[int]) -> str | None:
     """None when the change can be reverted now; otherwise the reason in plain words."""
     if cs.kind not in REVERTIBLE_KINDS:
         return NOT_KIND
+    if cs.kind == "compress":
+        return _compress_why_not(cs)
     if cs.backfilled:
         return BACKFILLED
     if cs.reverted_at is not None:
@@ -311,6 +348,7 @@ def refusal_words(db: Session, reason: str) -> str:
         ALREADY: "This change was already reverted.",
         NOT_KIND: "Reverts, restores and quarantine cleanups can't be reverted.",
         NOTHING: "This change did not change any file, so there is nothing to revert.",
+        ORIGINALS_GONE: ORIGINALS_GONE,
     }.get(reason, reason)
 
 
@@ -413,7 +451,7 @@ def change_json(cs: ChangeSet, window: set[int]) -> dict:
             "reverted_at": _iso(cs.reverted_at), "reverted_by": cs.reverted_by,
             "backfilled": cs.backfilled, "revertible": wn is None, "why_not": wn,
             "permanent": is_permanent(cs),
-            "revert_label": "Restore" if cs.kind == "duplicates" else "Revert"}
+            "revert_label": "Restore" if cs.kind in ("duplicates", "compress") else "Revert"}
 
 
 def list_changes(db: Session, *, kind: str | None = None, revertible: bool | None = None,
@@ -431,7 +469,11 @@ def list_changes(db: Session, *, kind: str | None = None, revertible: bool | Non
         conds.append(or_(ChangeSet.batch.in_(sub), ChangeSet.title.contains(q, autoescape=True)))
     if revertible is not None:
         # The window holds at most 50 rows: decide in Python with the same rule as the rows.
-        ids = [c.id for c in db.scalars(select(ChangeSet).where(ChangeSet.id.in_(window), *conds))
+        # Phase 9: compress changes are outside the window; those with an original still in
+        # quarantine are candidates too.
+        live = select(JournalOp.batch).where(JournalOp.op == "quarantine", JournalOp.status == "done")
+        pool = or_(ChangeSet.id.in_(window), (ChangeSet.kind == "compress") & ChangeSet.batch.in_(live))
+        ids = [c.id for c in db.scalars(select(ChangeSet).where(pool, *conds))
                if why_not(c, window) is None]
         conds.append(ChangeSet.id.in_(ids) if revertible else ChangeSet.id.not_in(ids))
     total = db.scalar(select(func.count()).select_from(ChangeSet).where(*conds)) or 0
@@ -444,7 +486,7 @@ def list_changes(db: Session, *, kind: str | None = None, revertible: bool | Non
 def op_json(j: JournalOp, can: bool, kind: str) -> dict:
     action = None
     if can:
-        action = "Restore this file" if j.op == "quarantine" else (
+        action = "Restore this file" if (j.op == "quarantine" or kind == "compress") else (
             "Sort this file again" if j.undoes else "Put this file back")
     return {"id": j.id, "op": j.op, "src": j.src, "dst": j.dst, "size": j.size, "status": j.status,
             "error": j.error, "file_id": j.media_file_id, "at": _iso(j.created_at),
@@ -471,12 +513,21 @@ def trash_bases(db: Session) -> list[Path]:
     return sorted({Path(r.path).resolve().parent / TRASH_DIR for r in db.scalars(select(LibraryRoot))})
 
 
+def _compress_batches():
+    return select(ChangeSet.batch).where(ChangeSet.kind == "compress")
+
+
 def quarantine_summary(db: Session) -> dict:
+    """Phase 8's quarantine (duplicates) and, apart, Phase 9's compress originals."""
+    base = (JournalOp.op == "quarantine", JournalOp.status == "done")
     files, size = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
-        JournalOp.op == "quarantine", JournalOp.status == "done")).one()
+        *base, JournalOp.batch.not_in(_compress_batches()))).one()
+    cfiles, csize = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
+        *base, JournalOp.batch.in_(_compress_batches()))).one()
     return {"files": files or 0, "bytes": int(size or 0), "folders": [str(p) for p in trash_bases(db)],
             "keep": keep(db), "days": int(get_setting(db, "duplicate_trash_days") or 30),
-            "on": bool(get_setting(db, "duplicate_trash"))}
+            "on": bool(get_setting(db, "duplicate_trash")),
+            "compress": {"files": cfiles or 0, "bytes": int(csize or 0)}}
 
 
 def _purge_candidates(db: Session, now: datetime) -> list[JournalOp]:
@@ -485,7 +536,9 @@ def _purge_candidates(db: Session, now: datetime) -> list[JournalOp]:
     window = window_ids(db)
     out = []
     changes: dict[str, ChangeSet | None] = {}
-    for j in db.scalars(select(JournalOp).where(JournalOp.op == "quarantine", JournalOp.status == "done")
+    # Phase 9: compress originals follow compress_keep_originals_days (compress.swap), never this.
+    for j in db.scalars(select(JournalOp).where(JournalOp.op == "quarantine", JournalOp.status == "done",
+                                                JournalOp.batch.not_in(_compress_batches()))
                         .order_by(JournalOp.id)):
         when = j.created_at
         if when is not None and when.tzinfo is None:
@@ -506,38 +559,53 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
     """Quarantine cleanup (C3): per file, driven by the journal. Removal goes through the
     executor's single deleter; each removal is journaled as `delete` in one `cleanup`
     change. Empty quarantine folders are removed afterwards."""
-    from mediamaster.duplicates import executor
-
     now = now or utcnow()
     cands = _purge_candidates(db, now)
+    return purge_rows(db, cands, preview=preview, token=token, trigger=trigger,
+                      preview_title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine")
+
+
+GONE_WORDS = "The quarantine copy is already gone."
+
+
+def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, token: str | None,
+               trigger: str, preview_title: str, title=None, extra: dict | None = None,
+               ch: Change | None = None, after=None) -> dict:
+    """The shared purge loop (Phase 8's cleanup, Phase 9's compress originals): per quarantine
+    row, only while the file there is still the app's copy; journal `delete` in a `cleanup`
+    change, then `executor.purge_quarantined`. `title(n)` names the change; `ch` joins an
+    existing cleanup change (left open); `after(row)` runs after each removal."""
+    from mediamaster.duplicates import executor
+
     steps = []
-    gone_words = "The quarantine copy is already gone."
     backfilled = {cs.batch for cs in db.scalars(select(ChangeSet).where(
         ChangeSet.batch.in_({j.batch for j in cands}), ChangeSet.backfilled.is_(True)))} if cands else set()
     for j in cands:
         if not os.path.lexists(j.dst):
-            why = gone_words
+            why = GONE_WORDS
         else:  # only while the file there is still the app's copy (size, mtime, hash)
             why = executor.quarantine_copy_problem(j.dst, j.size, j.mtime, j.hash,
                                                    full_hash_ok=j.batch in backfilled)
         steps.append(Step("delete", j.dst, "", j.size, "refused" if why else "ok", why))
     preview = wants_preview(db, preview)
     if preview:
-        return preview_payload(steps, title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine")
+        return preview_payload(steps, title=preview_title, **(extra or {}))
     check_token(db, steps, token)
-    ch = Change(db, uuid.uuid4().hex, "cleanup", trigger)
-    done = failed = 0
+    own = ch is None
+    if own:
+        ch = Change(db, uuid.uuid4().hex, "cleanup", trigger)
+    done = failed = freed = 0
     for j, s in zip(cands, steps):
         if s.will != "ok":
-            if s.reason == gone_words:
+            if s.reason == GONE_WORDS:
                 j.status, j.error = "purged", s.reason
             else:  # something else sits at the quarantine path: reported, left alone, not retried
                 ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash,
-                           status="refused", error=s.reason)
+                           status="refused", error=s.reason, unit=j.unit)
                 j.status, j.error = "kept", s.reason
             db.commit()
             continue
-        d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash)
+        d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit)
         try:
             executor.purge_quarantined(j.dst, j.size, j.mtime, j.hash,
                                        full_hash_ok=j.batch in backfilled)
@@ -550,14 +618,19 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
         j.status = "purged"
         db.commit()
         done += 1
-    if done:
-        for base in trash_bases(db):
-            _remove_empty_quarantine(ch, base)
-    row = ch.finish()
+        freed += j.size or 0
+        if after is not None:
+            after(j)
+    row = None
+    if own:
+        if done:
+            for base in trash_bases(db):
+                _remove_empty_quarantine(ch, base)
+        row = ch.finish(title(done) if callable(title) else title)
     if done:
         log.info("quarantine: cleared %d files", done)
-    return {"preview": False, "deleted": done, "failed": failed,
-            "change_id": row.id if row else None}
+    return {"preview": False, "deleted": done, "failed": failed, "bytes": freed,
+            "change_id": row.id if row else ch.id}
 
 
 def _remove_empty_quarantine(ch: Change, base: Path) -> None:
@@ -612,7 +685,7 @@ def _same_size(a: str, b: str) -> bool:
 def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
     """(status, error) for a row left `pending`, read from the disk. Changes nothing."""
     op, src, dst = j.op, j.src, j.dst
-    if op in ("move", "quarantine", "restore", "rollback"):
+    if op in ("move", "quarantine", "restore", "rollback", "swap_in"):
         at_src, at_dst = _on(src), _on(dst)
         if at_dst and not at_src:
             return "done", None
@@ -629,7 +702,7 @@ def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
         return "failed", UNCLEAR
     if op in ("delete", "unnfo"):
         return ("failed", NOT_RUN) if _on(src) else ("done", None)
-    if op in ("uncopy", "unhardlink", "unsymlink"):
+    if op in ("uncopy", "unhardlink", "unsymlink", "swap_out"):
         return ("failed", NOT_RUN) if _on(dst) else ("done", None)
     if op == "mkdir":
         return ("done", None) if os.path.isdir(dst) else ("failed", NOT_RUN)

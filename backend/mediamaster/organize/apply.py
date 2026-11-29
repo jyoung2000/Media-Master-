@@ -437,6 +437,12 @@ Q_CHANGED = "The file in quarantine changed since it was removed, so it was not 
 Q_OCCUPIED = "Something already sits at the original place; nothing was overwritten."
 DELETED = "It was deleted permanently, so it can't be restored."
 NOT_BACK = "This step can't be reverted."
+# Phase 9 (Compress restore): the compressed file that took the original's name.
+NEW_CHANGED = ("The compressed file was changed after mediaMaster made it, so it was left alone. "
+               "The original stays in quarantine.")
+NEW_OUTSIDE = "The compressed file is outside your folders, so it was left alone."
+NO_ORIGINAL = ("The original was cleared from quarantine, so the compressed file was kept (it is the "
+               "only copy).")
 
 
 class RevertRefused(ApplyError):
@@ -459,26 +465,45 @@ def _unchanged(path: Path, size: int | None, mtime: float | None) -> bool:
 
 
 class _View:
-    """The filesystem as it will be after the groups planned so far ("Revert both")."""
+    """The filesystem as it will be after the groups planned so far ("Revert both").
 
-    def __init__(self) -> None:
+    With a `base`, a group-local overlay (Phase 9): a later row of the same group sees what the
+    group's earlier reversals did (removing the compressed file frees the original's name). It
+    is merged into the base only when the group is not refused."""
+
+    def __init__(self, base: _View | None = None) -> None:
         self.arrived: dict[str, tuple[int | None, float | None]] = {}
         self.left: set[str] = set()
+        self.base = base
 
     def exists(self, p: str) -> bool:
         if p in self.arrived:
             return True
-        return p not in self.left and os.path.lexists(p)
+        if p in self.left:
+            return False
+        return self.base.exists(p) if self.base is not None else os.path.lexists(p)
 
     def unchanged(self, p: str, size: int | None, mtime: float | None) -> bool:
         if p in self.arrived:
             a_size, a_mtime = self.arrived[p]
             return (size is None or a_size is None or a_size == size) and (
                 mtime is None or a_mtime is None or abs(a_mtime - mtime) < 1e-3)
-        return p not in self.left and _unchanged(Path(p), size, mtime)
+        if p in self.left:
+            return False
+        return self.base.unchanged(p, size, mtime) if self.base is not None else _unchanged(Path(p), size, mtime)
 
     def real(self, p: str) -> bool:
-        return p not in self.arrived and p not in self.left
+        if p in self.arrived or p in self.left:
+            return False
+        return self.base.real(p) if self.base is not None else True
+
+    def apply(self, inv: _Inverse) -> None:
+        if inv.leave:
+            self.left.add(inv.leave)
+            self.arrived.pop(inv.leave, None)
+        if inv.arrive:
+            self.arrived[inv.arrive] = (inv.j.size, inv.j.mtime)
+            self.left.discard(inv.arrive)
 
 
 @dataclass
@@ -502,6 +527,7 @@ class _Group:
     refused: str | None = None
     path: str = ""
     first_id: int = 0
+    unit: int | None = None  # Phase 9: the compress job these rows belong to
 
     def steps(self) -> list[Step]:
         will = "refused" if self.refused else "ok"
@@ -565,6 +591,21 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
         if view.exists(j.src):
             return inv, Q_OCCUPIED
         return inv, None
+    if j.op == "swap_in":  # Phase 9: remove the compressed file that took the original's name
+        inv = _Inverse(j, "swap_out", j.dst, "", "swap_out", leave=j.dst)
+        if not libraries.is_allowed(Path(j.dst), allowed):
+            return inv, NEW_OUTSIDE
+        if not view.unchanged(j.dst, j.size, j.mtime):
+            return inv, NEW_CHANGED
+        if j.hash and view.real(j.dst) and not os.path.islink(j.dst):
+            from mediamaster.duplicates.hashing import fingerprint
+
+            try:
+                if fingerprint(Path(j.dst)) != j.hash:
+                    return inv, NEW_CHANGED
+            except OSError:
+                return inv, NEW_CHANGED
+        return inv, None
     if j.op == "delete":
         return _Inverse(j, "", "", j.src, "restore"), DELETED
     return _Inverse(j, "", j.dst, j.src, "putback"), NOT_BACK
@@ -578,7 +619,12 @@ def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = 
     allowed = allowed if allowed is not None else libraries.allowed_roots(db)
     buckets: dict[tuple, list[JournalOp]] = {}
     for j in ops:
-        key = (j.batch, j.media_file_id) if j.media_file_id is not None else (j.batch, "op", j.id)
+        if j.unit is not None:  # Phase 9: one compress job's rows (images have no media file)
+            key = (j.batch, "u", j.unit)
+        elif j.media_file_id is not None:
+            key = (j.batch, j.media_file_id)
+        else:
+            key = (j.batch, "op", j.id)
         buckets.setdefault(key, []).append(j)
     ordered = sorted(buckets.values(), key=lambda js: max(j.id for j in js), reverse=True)
     view = _View()
@@ -589,15 +635,18 @@ def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = 
         batch = js[0].batch
         if batch not in kinds:
             kinds[batch] = kind_of_batch(db, batch)
-        g = _Group(batch, kinds[batch], js[0].media_file_id, first_id=min(j.id for j in js))
+        g = _Group(batch, kinds[batch], js[0].media_file_id, first_id=min(j.id for j in js),
+                   unit=js[0].unit)
         main = None
+        local = _View(view)  # group-local overlay (Phase 9)
         for j in js:
             if j.op == "nfo":
                 g.nfo.append(j)
                 continue
             if j.op in ("mkdir", "rmdir", "unnfo"):
                 continue  # folders follow the files
-            inv, reason = _inverse(j, allowed, view)
+            inv, reason = _inverse(j, allowed, local)
+            local.apply(inv)
             g.inv.append(inv)
             if reason and g.refused is None:
                 g.refused = reason
@@ -609,14 +658,12 @@ def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = 
         if not g.inv:
             continue
         g.path = main.arrive or main.j.src or main.dst
+        if not g.refused and any(i.op == "swap_out" for i in g.inv) and not any(
+                i.op == "restore" for i in g.inv):
+            g.refused = NO_ORIGINAL  # never remove the compressed file without its original
         if not g.refused:
             for inv in g.inv:
-                if inv.leave:
-                    view.left.add(inv.leave)
-                    view.arrived.pop(inv.leave, None)
-                if inv.arrive:
-                    view.arrived[inv.arrive] = (inv.j.size, inv.j.mtime)
-                    view.left.discard(inv.arrive)
+                view.apply(inv)
         groups.append(g)
     return groups
 
@@ -698,6 +745,15 @@ def _remove_left_folders(ch: Change, g: _Group, left: list[str], allowed: list[P
             mk.status, mk.undone_at = "undone", utcnow()
             _restore_prior(db, mk)
         db.commit()
+
+
+def _swap_out(j: JournalOp, g: _Group, allowed: list[Path]) -> None:
+    """Phase 9: reverse a `swap_in`: remove the compressed file, only while it is unchanged and
+    the group's original is still whole in quarantine (executor.remove_compressed_output)."""
+    q = next((i.j for i in g.inv if i.j.op == "quarantine"), None)
+    if q is None:
+        raise ApplyError(NO_ORIGINAL)
+    executor.remove_compressed_output(j.dst, j.size, j.mtime, j.hash, (q.dst, q.size, q.mtime, q.hash), allowed)
 
 
 def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
@@ -829,8 +885,11 @@ def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             db.commit()
             row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore") else j.src,
                              inv.dst if inv.op in ("move", "restore") else j.dst,
-                             j.size, j.mtime, hash=j.hash, undoes=j.id)
-            _undo_step(j, Path(j.src), Path(j.dst), allowed)
+                             j.size, j.mtime, hash=j.hash, undoes=j.id, unit=j.unit)
+            if j.op == "swap_in":
+                _swap_out(j, g, allowed)
+            else:
+                _undo_step(j, Path(j.src), Path(j.dst), allowed)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
             j.status = prev  # nothing was changed by the failed step
             msg = OCCUPIED if isinstance(exc, FileExistsError) else (
@@ -838,7 +897,8 @@ def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             if row is not None:
                 row.status, row.error = "failed", msg
             else:
-                ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, j.size, status="failed", error=msg)
+                ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, j.size, status="failed", error=msg,
+                           unit=j.unit)
             db.commit()
             stuck = _roll_back(ch, g, done, made, allowed)
             raise _GroupFailed(msg, _counts_of_steps(stuck)) from None
@@ -898,6 +958,10 @@ def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
         restored = [i.arrive for i in g.inv if i.op == "restore" and i.arrive]
         executor.after_restore(db, g.batch, restored + [i.arrive for i in g.inv
                                                         if i.op == "move" and i.arrive])
+    elif g.kind == "compress":  # Phase 9: the original is back; rows follow
+        from mediamaster.compress import swap
+
+        swap.after_restore(db, g)
     return _counts_of_steps(g.inv)
 
 
@@ -923,7 +987,7 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
         if g.refused:
             for inv in g.inv:
                 ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, inv.j.size, status="refused",
-                           error=g.refused)
+                           error=g.refused, unit=inv.j.unit)
             continue
         try:
             got = _run_group(ch, g, allowed)

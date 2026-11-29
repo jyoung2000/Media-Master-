@@ -53,6 +53,15 @@ class Me(BaseModel):
     via: str
 
 
+HHMM = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
+
+
+class CompressWindow(BaseModel):
+    always: bool = True
+    start: str = Field(default="01:00", pattern=HHMM)
+    end: str = Field(default="06:00", pattern=HHMM)
+
+
 class PublicSettings(BaseModel):
     dry_run: bool
     hardlink_fallback: str = "fail"
@@ -65,6 +74,14 @@ class PublicSettings(BaseModel):
     duplicate_editions: bool = False
     nfo_write: bool = False
     history_keep: int = 10
+    compress_codec: str = "hevc"
+    compress_preset: str = "transparent"
+    compress_min_saving: int = 10
+    compress_window: CompressWindow = CompressWindow()
+    compress_verify_hashes: bool = True
+    compress_keep_originals_days: int = 7
+    compress_images: bool = True
+    compress_image_min_saving: int = 3
 
 
 class SettingsPatch(BaseModel):
@@ -79,12 +96,23 @@ class SettingsPatch(BaseModel):
     duplicate_editions: bool | None = None
     nfo_write: bool | None = None
     history_keep: int | None = Field(default=None, ge=1, le=50)
+    # Phase 9: Compress
+    compress_codec: Literal["hevc", "av1"] | None = None
+    compress_preset: Literal["transparent", "balanced", "smaller"] | None = None
+    compress_min_saving: int | None = Field(default=None, ge=1, le=90)
+    compress_window: CompressWindow | None = None
+    compress_verify_hashes: bool | None = None
+    compress_keep_originals_days: int | None = Field(default=None, ge=-1, le=365)
+    compress_images: bool | None = None
+    compress_image_min_saving: int | None = Field(default=None, ge=1, le=90)
 
 
 SETTING_FIELDS = ("dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
                   "anime_season_source", "duplicate_trash", "duplicate_trash_days",
                   "duplicate_scan_staging", "duplicate_editions", "nfo_write",
-                  "history_keep")
+                  "history_keep", "compress_codec", "compress_preset", "compress_min_saving",
+                  "compress_window", "compress_verify_hashes", "compress_keep_originals_days",
+                  "compress_images", "compress_image_min_saving")
 
 
 def _public(db) -> PublicSettings:
@@ -181,10 +209,15 @@ def read_settings(_: AuthDep, db: DbDep) -> PublicSettings:
 
 @router.patch("/settings")
 def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSettings:
+    if body.compress_codec == "av1":
+        from mediamaster.compress import probe
+
+        if not probe.capabilities(db)["av1"]["available"]:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "AV1 is not available with this ffmpeg")
     for field in SETTING_FIELDS:
         value = getattr(body, field)
         if value is not None:
-            set_setting(db, field, value)
+            set_setting(db, field, value.model_dump() if isinstance(value, BaseModel) else value)
     db.commit()
     result = _public(db)
     bus.publish("settings", result.model_dump())

@@ -314,6 +314,8 @@ class JournalOp(Base):
     hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Phase 8: in an undo / revert batch, the journal row this row reverses.
     undoes: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # Phase 9: the compress job a row belongs to (groups one file's rows for History).
+    unit: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
 
 class ChangeSet(Base):
@@ -451,3 +453,81 @@ class SpeechDetection(Base):
     detail: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
     engine: Mapped[str] = mapped_column(String(32), nullable=False)
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --- Phase 9: Compress (plan docs/plans/phase9-plan.md §4) ----------------------------------
+
+
+class CompressJob(Base):
+    """One file's compress (video) or optimize (image) job. `id` is also `journal_op.unit`.
+
+    status: queued | running | verifying | swapping | done | failed | skipped | not_worth_it |
+    cancelled | restored. `part_path` is committed before the .part file is created (journal
+    before write) and cleared once it is gone."""
+
+    __tablename__ = "compress_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)  # video | image
+    candidate_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    path: Mapped[str] = mapped_column(Text, index=True, nullable=False)
+    out_path: Mapped[str] = mapped_column(Text, nullable=False)
+    part_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(14), index=True, nullable=False, default="queued")
+    encoder: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    preset: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    codec: Mapped[str | None] = mapped_column(String(8), nullable=True)  # hevc | av1 (asked for)
+    src_codec: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    src_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    out_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    src_mtime: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    progress: Mapped[float | None] = mapped_column(Float, nullable=True)
+    eta_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    batch: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
+    change_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    op_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the quarantine row
+
+
+class CompressCandidate(Base):
+    """One file the Compress scan saw, with its facts and verdict (plan §4.1, §6.5).
+
+    verdict: ready | skipped | unsupported | done. `state` is what the API shows (ready,
+    queued, running, done, skipped, unsupported, not_worth_it, failed, restored), kept in the
+    row so the list can be filtered, sorted and paginated in SQL."""
+
+    __tablename__ = "compress_candidates"
+    __table_args__ = (Index("ix_compress_candidates_kind_state", "kind", "state", "gone"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), index=True, nullable=False)
+    path: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    root_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    mtime: Mapped[float] = mapped_column(Float, nullable=False)
+    container: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    codec: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pix_fmt: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    bitrate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    video_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    facts: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: what the verdict used
+    verdict: Mapped[str] = mapped_column(String(12), index=True, nullable=False)
+    state: Mapped[str] = mapped_column(String(14), nullable=False)
+    reason_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    out_ext: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(14), nullable=True)
+    last_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_mtime: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    test: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON (plan §5.4)
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    gone: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

@@ -4,7 +4,6 @@ settings, pause / resume / cancel, SSE and the run window."""
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
@@ -34,7 +33,7 @@ def _svc():
 # --- capabilities ---------------------------------------------------------------------------
 
 
-def test_capabilities_real_probe_cpu_mode(client, admin):
+def test_capabilities_real_probe_cpu_mode(client, admin, monkeypatch):
     r = client.get("/api/v1/compress/capabilities")
     assert r.status_code == 200, r.text
     caps = r.json()
@@ -50,8 +49,16 @@ def test_capabilities_real_probe_cpu_mode(client, admin):
     assert caps["images"] == {"png": True, "jpeg": True}
     assert [x["rung"] for x in caps["ladder"]][:5] == [1, 2, 3, 4, 5]
     assert all(set(x) >= {"rung", "encoder", "label", "ok", "reason"} for x in caps["ladder"])
+
+    # Re-detect probes again; the encode ladder itself is covered above and by the fake-runner
+    # tests, so the second probe returns this real result (saves a few seconds per run).
+    from mediamaster.compress import probe
+
+    calls = []
+    real_result = {k: v for k, v in probe.current().items() if k != "_key"}
+    monkeypatch.setattr(probe, "run_probe", lambda **kw: (calls.append(kw), dict(real_result))[1])
     r = client.post("/api/v1/compress/capabilities/redetect")
-    assert r.status_code == 200 and r.json()["hevc"]["encoder"] == "libx265"
+    assert r.status_code == 200 and r.json()["hevc"]["encoder"] == "libx265" and len(calls) == 1
 
 
 ENC_LIST = " V....D {name:20s} fake\n"
@@ -83,7 +90,7 @@ ALL = {"hevc_qsv", "hevc_nvenc", "libx265", "av1_qsv", "libsvtav1"}
 def test_ladder_first_rung_wins():
     from mediamaster.compress import probe
 
-    run, calls = _fake(ALL, lambda e, p, a: e == "hevc_qsv")
+    run, calls = _fake(ALL, lambda e, p, a: e in ("hevc_qsv", "av1_qsv"))
     caps = probe.run_probe(runner=run, ffmpeg="ffmpeg")
     assert caps["hevc"]["encoder"] == "hevc_qsv" and caps["hevc"]["rung"] == 1
     assert caps["hevc"]["hardware"] is True and caps["hevc"]["cpu_mode"] is False

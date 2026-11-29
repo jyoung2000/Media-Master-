@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 import compress_util as cu
-from compress_util import say_so, sha
+from compress_util import sha
 
 
 @pytest.fixture
@@ -121,18 +121,20 @@ def test_restart_requeues_and_removes_only_the_recorded_part(config_dir, tmp_pat
         assert not rec.exists() and foreign.exists() and unrecorded.exists() and src.exists()
         q = c.get("/api/v1/compress/status").json()["queues"]["video"]
         assert q["state"] == "paused" and q["paused_reason"] == "restart" and q["words"]
+        assert c.get("/api/v1/compress/status").json()["queues"]["image"]["state"] == "idle"
         scan = c.post("/api/v1/compress/scan?wait=true", json={"kind": "video"}).json()
         assert scan["leftover_parts"] == 1 and unrecorded.exists()
     finally:
         c.__exit__(None, None, None)
 
 
-def _done_job(client, lib, media):  # noqa: D401
-    src = media.copy("mkv2", lib["movie"] / "S")
+def _done_job(client, lib, media):
+    """A finished job to rewind (an image: the swap and its recovery are shared by both queues)."""
+    src = cu.png_with_text(lib["movie"] / "S" / "poster.png", size=64)
     digest = sha(src)
     cu.preview_off(client)
-    cu.scan(client)
-    j = cu.compress(client, [cu.cand(client, src.name)["id"]]).json()["jobs"][0]
+    cu.scan(client, "image")
+    j = cu.compress(client, [cu.cand(client, src.name, "image")["id"]], kind="image").json()["jobs"][0]
     assert j["status"] == "done", j
     return src, digest, j
 
@@ -159,6 +161,7 @@ def _rewind(jid: int, *, undo_second_rename: bool) -> None:
 def test_crash_between_the_two_renames_puts_the_original_back(config_dir, tmp_path, compress_media):
     first, lib = _first(tmp_path)
     src, digest, j = _done_job(first, lib, compress_media)
+    first.patch("/api/v1/settings", json={"dry_run": True})  # the queue comes back paused
     _rewind(j["id"], undo_second_rename=True)
     part = Path(str(src) + ".mm-compress.part")
     assert part.exists() and not src.exists()
@@ -167,6 +170,7 @@ def test_crash_between_the_two_renames_puts_the_original_back(config_dir, tmp_pa
         assert src.exists() and sha(src) == digest and not part.exists()
         row = _job_row(j["id"])
         assert row.status == "queued" and row.part_path is None
+        assert c.get("/api/v1/compress/status").json()["queues"]["image"]["paused_reason"] == "restart"
         assert cu.journal(status="pending") == []
         ops = [(r.op, r.status) for r in cu.journal(unit=j["id"])]
         assert ("rollback", "done") in ops
@@ -395,24 +399,24 @@ def test_source_changed_during_the_encode_is_skipped(client, lib, compress_media
     assert cu.journal(op="quarantine") == []
 
 
-def test_free_space_guard_pauses_and_resume_runs(client, lib, compress_media, monkeypatch):
+def test_free_space_guard_pauses_and_resume_runs(client, lib, monkeypatch):
     import shutil as _shutil
 
     from mediamaster.compress import service
 
-    src = compress_media.copy("mkv2", lib["movie"] / "D")
+    src = cu.png_with_text(lib["movie"] / "D" / "poster.png", size=64)  # the guard is shared by both queues
     real = _shutil.disk_usage
     monkeypatch.setattr(service.shutil, "disk_usage", lambda p: real(p)._replace(free=10))
     cu.preview_off(client)
-    cu.scan(client)
-    r = cu.compress(client, [cu.cand(client, src.name)["id"]])
+    cu.scan(client, "image")
+    r = cu.compress(client, [cu.cand(client, src.name, "image")["id"]], kind="image")
     j = r.json()["jobs"][0]
     assert j["status"] == "queued"
-    q = client.get("/api/v1/compress/status").json()["queues"]["video"]
+    q = client.get("/api/v1/compress/status").json()["queues"]["image"]
     assert q["state"] == "paused" and q["paused_reason"] == "disk_full" and "Not enough free space" in q["words"]
     monkeypatch.setattr(service.shutil, "disk_usage", real)
-    q = client.post("/api/v1/compress/resume", json={"kind": "video"}).json()
-    assert q["video"]["paused_reason"] is None
+    q = client.post("/api/v1/compress/resume", json={"kind": "image"}).json()
+    assert q["image"]["paused_reason"] is None
     cu.wait_for(lambda: cu.job(client, j["id"])["status"] == "done", 60)
 
 

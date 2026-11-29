@@ -56,6 +56,9 @@ class Settings(BaseSettings):
                              "asr-models/sherpa-onnx-whisper-tiny.tar.bz2")
     # Seconds the worker waits after new work before it starts (lets a scan settle).
     speech_start_delay_seconds: float = 30.0
+    # Phase 9: probe ffmpeg's encoders in a background thread at startup (off in tests; the
+    # first call that needs a result probes then).
+    compress_probe_at_start: bool = True
     anime_offline_db_url: str = ("https://github.com/manami-project/anime-offline-database/"
                                  "releases/latest/download/anime-offline-database.jsonl")
     anime_lists_url: str = ("https://raw.githubusercontent.com/Anime-Lists/anime-lists/"
