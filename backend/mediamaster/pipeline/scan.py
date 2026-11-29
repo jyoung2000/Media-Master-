@@ -16,6 +16,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from typing import Any
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -203,8 +204,10 @@ def scan_rule(
     now: float | None = None,
     threshold: int = DEFAULT_ANIME_THRESHOLD,
     title_index: Callable[[str], bool] | None = None,
+    ctx: Any = None,
 ) -> ScanStats:
-    """Scan one watch rule. Raises ScanBusy if that rule is already scanning."""
+    """Scan one watch rule. Raises ScanBusy if that rule is already scanning. `ctx` (a job context,
+    Phase 10) is told how many files the walk has seen and checkpoints between units."""
     lock = _rule_lock(rule_id)
     if not lock.acquire(blocking=False):
         raise ScanBusy(f"watch rule {rule_id} is already scanning")
@@ -226,6 +229,9 @@ def scan_rule(
             seen: set[str] = set()
             if spec.path.is_dir():
                 for unit in walk_rule(spec, time.time() if now is None else now):
+                    if ctx is not None:
+                        ctx.checkpoint()  # a Pause or Stop takes effect between units (plan §3.4)
+                        ctx.seen(stats.files)
                     seen.update(str(m.path) for m in unit.members)
                     batch.add(unit)
             batch.flush()
@@ -234,6 +240,12 @@ def scan_rule(
             if rule is not None:
                 rule.last_scan_at = _now_dt()
             db.commit()
+            if spec.path.is_dir():
+                # Phase 10 (plan §4): the folder's figures are set from what this scan saw.
+                from mediamaster import sizes
+
+                sizes.reconcile_folder(db, str(spec.path))
+                db.commit()
             stats.seconds = round(time.monotonic() - t0, 3)
             return stats
     finally:

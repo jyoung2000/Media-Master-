@@ -57,7 +57,7 @@ class EventBus:
         if isinstance(data, dict):
             data = {**data, "seq": seq, "epoch": self.epoch}
         loop = self._loop
-        if loop is None:
+        if loop is None or loop.is_closed():
             return
         try:
             running = asyncio.get_running_loop()
