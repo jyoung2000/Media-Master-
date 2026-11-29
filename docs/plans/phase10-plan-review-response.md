@@ -55,3 +55,41 @@ Response to `docs/audits/2026-11-29-phase10-plan-review-2.md` (commit `5f24d52`)
 - N-M6: changed. Plan §3.3 rule 6 and P2 `test_registry_has_every_kind` (covers `speech_model`, `dataset_refresh` and `probe` without a fixture job).
 - Found while reading P2 as its builder (not in the report): P2 §B says what a queued job becomes at restart (a queued writer is `paused`, a queued reader is `stopped`), and plan §3.4 says the same; `reconcile(root, walk)` defines `walk`; `sizes` finds a New files folder through `watch_rule.path`; `start()`'s `lock_keys` are derived from the folders of the items; `GET /jobs/{id}/items` takes `outcome` in plan §3.6 and P2 §C (P4 and P5 already used it); P3 line 7 names `lock_keys` and `writer_lock`; P6 Pause wording (2 s reader and copy, 5 s sort, 1 s encode, not offered during the check); UI §2 "Checking a compressed file" note.
 - Left: none. Every Blocker, Important and Minor finding of the second review is changed.
+
+## Third review
+
+Response to `docs/audits/2026-11-29-phase10-plan-review-3.md` (commit `52c7e17`). Each finding was checked against the code first; the line numbers the report gave were right except where noted. "P3" and "P4" are the Part 3 and Part 4 prompts. "UI5" is `phase10-ui-part5.md`. Part 2's prompt and `tools/check_phase10.sh` were not edited.
+
+- A (review 2 slip 1): changed. P4 §I: "thirteen keys", with `stale` listed.
+- A (review 2 slip 2): changed. P4 Read first item 3 ("records the staleness rule"); P4 "Record in session-notes.md" loses the whole-apply 409 clause (plan §12 says no import deviation).
+- B-1: changed. Plan §5.2 `swap_in` row (`src` is the `.mm-compress.part` path; the original's path is the `src` of the `orig-<uid>` row) and §5.3 step 1; P4 §B `swap_in` bullet.
+- B-2: changed. Plan §5.3 step 1 (only the eight step ops; every other op skipped; a `rollback` is a step only when its `undoes` row is a step of the chain; the change's own row is its first step row); P4 §B (the same list, with its reasons); P3 §B (the swap's `rollback` rows carry `orig-<uid>`); plan §5.2 `rollback` row.
+- B-3: changed. Plan §5.2 "Change kinds" (which part adds each kind to `KINDS`, `WINDOW_KINDS`, `REVERTIBLE_KINDS`, `WORKING`; `movedir` in `counts_of`, `_inverse`, `_run_steps`, `REVERSIBLE_OPS`); P3 §F first bullet; P4 §C "History code" (`import` in three lists, `restore` in two).
+- B-4: changed. Plan §8.2 and P3 §F: the hidden name is `.<name>.mm-rename`, no discard function accepts it, kill-and-recovery rules; P3 test `test_case_only_rename_kill_keeps_the_file`.
+- I-1: changed. Plan §8.3 and P3 §G: the trash is `<parent of its library folder>/.mediamaster-trash` through `executor._trash_target`; New files folders use their watch rule folder; `trash_bases` extended.
+- I-2: changed. Plan §5.1 and P3 §B: `G` leaves out done `quarantine` and `delete` rows; `first_seen_at` = scan start time; child rows move to `G.id`; P3 test `test_quarantined_or_deleted_identity_never_merged`.
+- I-3: changed. Plan §5.6 and P4 §D: the purge needs size, mtime and fingerprint equal (`quarantine_copy_problem`); P4 test `test_compress_middle_edit_with_same_fingerprint_keeps_original`.
+- I-4: changed. Plan §5.2 (a reversal row carries the reversed row's uid, except that the `orig-<uid>` reversal carries the file's uid); P3 §B.
+- I-5: changed. Plan §5.2 `movedir` row, §8.2 (locks refuse, prefix rewrite, kill order), §8.3 (`_follow` sets `gone_at` for `remove`); P3 §F (refusals, rewrite, `_settle_pending`, `_follow`), P3 §G; P3 tests `test_folder_rename_*`; P4 §F points to it.
+- I-6: changed. Plan §6.5 step 3 (grouped by size and fingerprint, paired by count, ambiguous otherwise, no walk); P4 §I step 3 with the same rule and a stored fingerprint.
+- I-7: changed. Plan §6.8, §6.9, §11.1 (`POST /backup/import/{plan_job_id}/plan`; `apply` takes `plan_job_id`; the shapes of `rules`, `folder_map`, `choices`; 404 wording); P4 §I, §K and the summary; UI5 (import paragraph); UI_SPEC §8 (import bullets).
+- I-8: changed. Plan §6.8 (`_inverse` and `_run_steps` cases for `setting`, `match`, `lock`; `REVERSIBLE_OPS`; `_settle_pending`); P4 §J (the same, and the `root:<id>:<flag>` keys write `library_root` columns).
+- I-9: changed. Plan §5.2 (`fingerprint` and `hash` written together) and §5.3 step 2 (expected fingerprint is `fingerprint`, else `hash`); P3 §B; P4 §B `prove`.
+- I-10: changed. P3 Check lines (three groups, node ids); P4 Check lines (six groups, including the Part 2 and Part 3 files it depends on); plan §11 (groups, not one call).
+- Minor, `uid` length: changed. Plan §5.2 and P3 §A (`String(40)`).
+- Minor, prefix test: changed. Plan §5.3 and §8.2; P4 §B (`expected == src or startswith(src + "/")`, `LIKE … ESCAPE`); P4 test `test_prefix_test_escapes_underscore`.
+- Minor, same-inode test: changed. P3 Tests (different bytes; the inode reuse is asserted, else `pytest.skip`).
+- Minor, token and mtime: changed. Plan §8.3 and P3 §G (the run re-checks size and mtime).
+- Minor, Phase 8 words for unrecorded files: changed. P3 §H (a directory listing of each `trash_bases` folder, paged; never a library).
+- Minor, default of `lock`: changed. P3 §F (the API default is false; the UI sends `true`, Part 5).
+- Minor, P4 line numbers: changed. P4 Read first item 5 (no `swap.py:526-576` Restore original; `_run_steps`, `_swap_out`, `_roll_back`) and §D (`_in_place` at `:694-707`, `replacement_problem` at `:675-691`).
+- Minor, P4 contradicts itself on restore: changed. P4 §B "Who does what": `plan_restore` finds the places; the executor is `_run_steps` and `_roll_back`; there is no second restore executor.
+
+Found while reading P3 and P4 as their builders (not in the report):
+- Plan §6.5 and P4 §I: with two records and one copy, `choices` needs a `null`; written.
+- P4: the restore and import jobs name their `lock_keys` (P3 intro's rule); written.
+- P4 "Tests": the rewritten Phase 8 and 9 overlap tests are named (four), with the grep that finds any more; written in plan §11 and P4 Check lines.
+- P3 Tests: "restore" in the lock test means the existing quarantine restore, not the Part 4 route; written.
+- P3 Tests: four folder-rename and case-only tests added, and one scan-merge test for quarantined identities, because the corrections need them.
+
+Left: none. Every Blocker, Important and Minor finding of the third review is changed.
