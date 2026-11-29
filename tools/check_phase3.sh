@@ -196,7 +196,9 @@ items = json.load(open(sys.argv[1]))["items"]
 print(json.dumps([p["file_id"] for p in items if "/Movies/" in p["dst"]]))
 PY
 )"
-    c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" >"$WORK/apply.json"
+    # Preview mode is on: preview, then apply with the preview's token (Phase 8).
+    tok="$(c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("preview_token",""))' 2>/dev/null)"
+    c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply?preview=false&preview_token=$tok" >"$WORK/apply.json"
     c "$BASE/api/v1/summary" >"$WORK/summary.json"
     c "$BASE/api/v1/browse/groups?view=left&limit=200" >"$WORK/left.json"
     c "$BASE/api/v1/browse/files?view=sorted&limit=200" >"$WORK/sorted.json"
@@ -258,8 +260,8 @@ need("browse:/?view=sorted", f"{s['sorted']} of {s['total']} sorted", f"{s['left
      f"Sorted {s['sorted']}", f"Movies {s['sorted']}", "Movies/", "Data from")
 need(left, f"Sort all {s['ready']} ready files", "Goes to TV/")
 need(st, "Back to files", "Save changes", "New files folder (optional)", "Used first", "API keys",
-     "calls in the last", "Offline anime lists", "Download the lists now", "Linked ", " from ",
-     "Activity", "About")
+     "calls in the last", "Offline anime lists", "Download the lists now",
+     "Activity", "All changes are on the History page", "About")  # Phase 8: the journal is on /history
 need(f"preview:{sid}", "Undo, put it back", "Change match", "In your library as")
 need(f"preview:{yid}", "Sort this file", "Change match", "Where it will go")
 need(f"preview:{nid}", "Leave it here", "Search for a title")

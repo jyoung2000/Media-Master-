@@ -1,6 +1,6 @@
 # mediaMaster — build spec
 
-Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.5, written 2026-11-28. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9). Version 0.5 applies `UI_SPEC.md` (UI spec v1): the UI moves to that file (§11), the app previews media (stills, browser playback) and ships ffmpeg, the image and `/config` targets grow to 400 MB and 800 MB, the staging folder is called "New files", and phases 2, 3, 5 and 6 build the new screens.
+Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.6, written 2026-11-29. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9). Version 0.5 applies `UI_SPEC.md` (UI spec v1): the UI moves to that file (§11), the app previews media (stills, browser playback) and ships ffmpeg, the image and `/config` targets grow to 400 MB and 800 MB, the staging folder is called "New files", and phases 2, 3, 5 and 6 build the new screens. Version 0.6 (Phase 8) adds the preview mode switch that covers every action that changes files, the History screen with the revert window, and quarantine on by default (§17, `UI_SPEC.md` v2).
 
 A self-hosted media organizer that combines the behavior of MediaMarshal and CineSync in one new program, and adds three things neither has: selectable metadata sources per category, real anime database support, and duplicate detection with reviewed deletion.
 
@@ -162,6 +162,8 @@ Resolve identity → render destination from the template (§6) → collision ch
 - Hard link across devices: configurable fallback (`copy` or `fail`).
 - **Never overwrite.** If the destination exists, hand both files to the duplicate engine (§8) as a candidate pair.
 - Every operation is journaled. Undo reverses an operation while the files are unchanged.
+- Preview mode (§17.1): while it is on, `POST /plans/apply` (Sort this file, Sort all) answers with the exact operations it would run and changes nothing. It sorts only with `preview=false` and the preview's token. That is what "nothing moves until you say so" means from 0.6 on. The watcher never sorts on its own while preview mode is on.
+- Every sort is recorded as one change in History (§17.2). Undo of a file removes the folders the sort made once they are empty.
 
 ### 4.7 Post
 
@@ -469,8 +471,9 @@ Then delete and write a `deletion_audit` row: time, path, size, hash, group, kee
 
 **Safety switches**
 
-- Global **dry-run is ON at first install.** The executor logs what it would delete until the user turns it off.
-- Optional trash mode, default off: move to `/data/.mediamaster-trash/<date>/` and purge after N days.
+- Global **dry-run (preview mode) is ON at first install.** While it is on, the executor only lists what it would do (the exact operations, §17.1) and changes nothing, not even a group's status; it runs only with `preview=false` and the preview's token.
+- **Quarantine, default on** (called trash mode before 0.6): a removed copy is moved to `<data>/.mediamaster-trash/<date>/<path>` instead of deleted, so History can restore it (§17.4). Every removal is journaled first as `quarantine` (or `delete` with quarantine off), with size, mtime and fingerprint. Switching quarantine off asks first; changes made that way are labelled "Deleted permanently, can't be restored".
+- Retention is per file and driven by the journal: a quarantined file is purged only when its change is outside the revert window (§17.3) **and** older than `duplicate_trash_days` (30). The purge goes through the single deleter, is journaled as `delete` and recorded as a `cleanup` change; empty quarantine folders are removed afterwards. It runs nightly while preview mode is off, or from History ("Clear old files from quarantine").
 
 ---
 
@@ -481,7 +484,7 @@ SQLite tables:
 - **Config:** `setting`, `provider_config`, `watch_rule`, `library_root` (category, path, organize_in_place, deletions_allowed), `routing_rule`, `template`, `user`, `session`
 - **Files:** `media_file` (path, dev, inode, size, mtime, fingerprint, full_hash, state), `media_stream` (type, codec, language, channels), `parsed_name`
 - **Identity:** `identity` (category, primary source + id, title, year, external_ids JSON), `episode_ref`, `match` (file → identity, score, method, decided_by), `review_item`, `series_group`, `match_rule`
-- **Operations:** `plan`, `journal_op`, `job`
+- **Operations:** `plan`, `journal_op` (op `move|copy|hardlink|symlink|mkdir|rmdir|nfo|quarantine|delete|restore|uncopy|unhardlink|unsymlink|unnfo`, with `hash` and `undoes`), `change_set` (§17.2), `job`
 - **Duplicates:** `duplicate_group`, `duplicate_member`, `duplicate_exception`, `deletion_audit`
 - **Sources:** `provider_cache`, `provider_budget`, `anime_mapping`, `anime_episode_offset`, `anime_title_index`
 
@@ -502,8 +505,11 @@ REST under `/api/v1`, JSON, session cookie or `X-Api-Key`. Every list endpoint i
 | Titles | `GET /titles` (one row per movie or series, with per-status counts), `GET /titles/{id}` (seasons, episodes, gaps) |
 | Match rules | CRUD `/match-rules` |
 | Review | `GET /review`, `POST /review/{id}/choose`, `POST /review/{id}/search`, `POST /review/{id}/skip` |
-| Operations | `GET /plans`, `POST /plans/apply`, `GET /journal`, `POST /journal/{id}/undo` |
-| Duplicates | `POST /duplicates/scan`, `GET /duplicates`, `PUT /duplicates/{id}/keeper`, `POST /duplicates/{id}/approve`, `POST /duplicates/{id}/dismiss`, `POST /duplicates/execute`, `GET /duplicates/audit` |
+| Operations | `GET /plans`, `POST /plans/apply?preview=&preview_token=`, `GET /journal`, `POST /journal/{id}/undo?whole_batch=&preview=&preview_token=`, `POST /files/{id}/undo?preview=&preview_token=` |
+| History | `GET /history?kind=&revertible=&q=&limit=&offset=`, `GET /history/{id}` (with its operations, paginated: `limit`, `offset`), `POST /history/{id}/revert?preview=&preview_token=&with_newer=`, `POST /history/ops/{op_id}/revert?preview=&preview_token=`, `GET /quarantine/summary`, `POST /quarantine/cleanup?preview=&preview_token=`; SSE event `history` whenever a change is created or updated |
+| Duplicates | `POST /duplicates/scan`, `GET /duplicates`, `PUT /duplicates/{id}/keeper`, `POST /duplicates/{id}/approve`, `POST /duplicates/{id}/dismiss`, `POST /duplicates/execute?preview=&preview_token=`, `GET /duplicates/audit` |
+
+Every endpoint that changes files takes `preview` (true / false; left out = follow the preview mode setting) and `preview_token`. A preview answers `{preview: true, ops: [{op, src, dst, size, will: "ok" | "refused", reason}], count, preview_token, …}` (§17.1). A real run while preview mode is on needs the token; a token that no longer matches the operations built now gets 409 "Something changed since the preview; preview again".
 | Mapping | `GET /mapping/status`, `POST /mapping/refresh` |
 
 ---
@@ -553,7 +559,7 @@ Also ship `unraid/mediamaster.xml` (Community Applications template) and a conta
 1. Never overwrite a file.
 2. Never delete a file outside the executor in §8.5. Removing a folder that a move left empty is the only other removal.
 3. Never touch a path outside configured roots; resolve real paths before every write or delete.
-4. Dry-run is on by default at first install, for both organizing and deleting.
+4. Preview mode (dry-run) is on by default at first install. While it is on, every action that changes files (sorting, duplicate removal, undo, revert, restore, quarantine cleanup) first shows the exact operations and runs only when the user applies that preview; the watcher never acts on its own.
 5. Every write is journaled before it runs.
 6. Development and tests run only on generated fixtures, never on a real library.
 7. No source is called without its limiter, cache and User-Agent.
@@ -566,6 +572,7 @@ Also ship `unraid/mediamaster.xml` (Community Applications template) and a conta
 - **Golden tests** (`tests/golden/*.yaml`): filename → expected parse → expected destination, per preset. Table-driven so cases are easy to add.
 - **Provider tests:** recorded JSON responses replayed with `respx`. No live network in the default run. One opt-in live smoke test per source behind `MEDIAMASTER_LIVE=1`.
 - **Executor tests:** one test per precondition in §8.5 proving that a violation deletes nothing. Write these before the executor.
+- **History tests (0.6):** each file-changing action in preview mode changes nothing on disk and writes no journal or change row; applying with the token runs exactly the previewed operations; a stale token gets 409; each run is one change with correct counts; the revert window (11 changes: the oldest is refused); reverting a sort restores paths, bytes, folders and DB state; restore from quarantine with its refusals; overlap and "Revert both"; purge only outside the window and past the day limit; migration backfill and downgrade (`tests/test_history.py`, `tests/test_preview_mode.py`, `tests/test_migration_0009.py`).
 - Run tests inside the dev container so hard-link, symlink and inode behavior matches Linux.
 - **Accuracy corpus** (`tests/corpus/*.yaml`): at least 500 naming patterns with expected identities. The run prints precision and auto-match rate and fails below the gates in §4.8.
 - **Scale fixture:** one series with 1,000 episodes in 20 seasons, and a 500-series library, all as empty files.
@@ -590,6 +597,7 @@ One Claude Code session per phase. Each ends with a single proving check.
 | 5 | Duplicate scan, ranking, duplicate review in the preview pane's compare view, delete executor, audit | 8, 13; `UI_SPEC.md` 2 | executor precondition tests pass; end-to-end on fixture duplicates in dry-run and live |
 | 6 | Language tokens, routing rules, media-server refresh, webhook, Unraid template; its settings as Settings cards | 3.1, 6.3, 7, 4.7, 12; `UI_SPEC.md` 4 – 6 | fixture run routes by language and by 4K; refresh call is mocked and asserted; footprint check within §3.1; UI acceptance checklist passes |
 | 7 (optional) | Speech-based language detection, NFO writing, OMDb | 7 | detection test on generated speech samples |
+| 8 | Preview mode switch covering every file-changing action, History screen, revert window, restore from quarantine, quarantine on by default | 4.6, 8.5, 10, 13, 17; `UI_SPEC.md` v2 §1, §2, §4, §8 | `tools/check_phase8.sh`: preview changes nothing and the token applies exactly the previewed ops; revert and restore tests; migration backfill; History UI checklist |
 
 ---
 
@@ -608,3 +616,38 @@ Confirm from official documentation before coding each item, record the result i
 - Plex and Jellyfin ID-tag syntax for folder names.
 - guessit license.
 - Fewest-calls endpoints assumed in §5.7: seasons appended per TMDB request, TVmaze embedded episodes, page sizes for TVDB, Kitsu and Jikan, IDs per AniList query.
+
+---
+
+## 17. History
+
+Added in 0.6 (Phase 8). The UI is `UI_SPEC.md` v2 §8.
+
+### 17.1 Preview mode covers every action that changes files
+
+- One setting, `dry_run`, shown as the "Preview mode" switch in the header of every screen and in Settings › Advanced. It is on at first install.
+- Covered: Sort this file, Sort all, carrying out an approved duplicate deletion, Undo, Revert a change, Restore from quarantine, quarantine cleanup.
+- Each action has a plan step and a run step built by the same code (the plan step is never a second implementation). In preview the plan's operations are returned as they are: `{op, src, dst, size, will, reason}`, with `op` one of move, copy, hardlink, symlink, quarantine, delete, restore, putback. Folders made or left empty are not listed. Nothing changes: no file, no journal row, no change row, no DB state.
+- The token is a sha256 of the operation list. Applying (the preview dialog's "Apply these N changes") sends the same request with `preview=false` and the token; the server rebuilds the list and refuses with 409 when it differs. Applying does not turn preview mode off.
+
+### 17.2 Every change is recorded
+
+- `change_set`: id, batch (unique, = `journal_op.batch`), kind (`sort | sort_auto | duplicates | undo | revert | restore | cleanup`), trigger (`user | watcher | maintenance`), title in plain words, counts (JSON: moved, copied, linked, quarantined, deleted, restored, put_back, folders_made, folders_removed, failed, refused), status (`done | partial | failed`), created_at, finished_at, reverted_at, reverted_by (→ change_set.id), backfilled.
+- Every batch the app runs creates exactly one row, before its first journal row, and finishes it after its last.
+- The duplicate executor journals every removal (`quarantine` / `delete`, with size, mtime and fingerprint) before it runs, and every folder it prunes. Restores, reversals (`move` back, `uncopy`, `unhardlink`, `unsymlink`, `unnfo`), folders made again and purges are journaled too; a reversal row points at the row it reverses (`undoes`).
+- Migration 0009 backfills one change per existing batch (`dup-…` = duplicates, else sort) and per deletion-audit group without journal rows, and adds journal rows for past deletions (`quarantine` when the trashed file is still at its computed path, else `delete`). Backfilled changes are never revertible ("Recorded before history existed").
+
+### 17.3 Revert window
+
+- Setting `history_keep` (default 10, 1 to 50): "How many recent changes you can undo".
+- A change can be reverted when it is among the latest `history_keep` changes of kind sort, sort_auto, duplicates or undo, is done or partial, is not reverted, is not backfilled and did not delete permanently. Older changes stay listed, read-only, "Too old to revert". Revert, restore and cleanup changes cannot be reverted.
+- A change cannot be reverted while a newer, un-reverted change touched any of the same files: 409 with the newer change's title; `with_newer=true` reverts them all, newest first, as one preview ("Revert both").
+
+### 17.4 Reverting
+
+- A revert runs as a new `revert` change (`restore` for duplicates), newest operation first, file by file. One refused file never stops the others; the change is then `partial` and lists each refused file with its reason. Refused files can be tried again ("Put this file back" / "Restore this file") while the change is in the window. When every file is refused nothing runs and the answer is 409 with the reasons.
+- move → moved back with `rename_noreplace`; copy, hard link, symlink → the app's own copy removed through the executor, only while the original is in place; quarantine → size, mtime and fingerprint checked, then moved back, missing parent folders made again inside the roots, sidecars and the subtitles moved to the keeper come back too; delete → refused ("deleted permanently").
+- Refused, touching nothing, when the file changed since the change, something already sits at the original path, the path is outside the configured roots, or the quarantine copy is gone.
+- Folders the original change made are removed once empty (also for Undo of one file at a time).
+- DB state follows: a reverted sort puts the file back in its pre-sort state (held, as Undo does); a reverted Undo makes it sorted again and its sort revertible again; a restored duplicate is live again and its group goes back to `open` for review (members still gone leave the group).
+

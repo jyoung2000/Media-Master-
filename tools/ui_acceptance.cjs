@@ -92,7 +92,10 @@ async function main() {
     const bar = await page.locator('[role="progressbar"]').count();
     // Sort one Ready file through the API (not the page): the sentence must change by itself.
     const ready = await first("left");
-    const r = await page.request.post(`${BASE}/api/v1/plans/apply`, { data: { file_ids: [ready.id] } });
+    // Preview mode is on: preview, then apply with the preview's token (Phase 8).
+    const pv = await (await page.request.post(`${BASE}/api/v1/plans/apply`, { data: { file_ids: [ready.id] } })).json();
+    const r = await page.request.post(`${BASE}/api/v1/plans/apply?preview=false&preview_token=${pv.preview_token}`,
+      { data: { file_ids: [ready.id] } });
     if (!r.ok()) return [false, "apply failed"];
     const want = `${Number(m[1]) + 1} of ${m[2]} sorted`;
     await page.waitForFunction((w) => document.querySelector(".progress-text").innerText.startsWith(w), want, { timeout: 15000 });
@@ -111,7 +114,8 @@ async function main() {
   });
   await check("2.4", "pill 'Preview mode: nothing moves until you say so' while dry run is on", async () => {
     const t = await page.locator(".preview-pill").innerText();
-    return [/Preview mode: nothing moves until you say so/.test(t), t];
+    const sw = await page.getByRole("switch", { name: "Preview mode" }).getAttribute("aria-checked");
+    return [/Preview mode: nothing moves until you say so/.test(t) && sw === "true", `${t}; switch on`];
   });
 
   // ---------------- §2 Browse: sidebar ----------------
@@ -205,10 +209,14 @@ async function main() {
     const t1 = await page.locator(".preview h2").innerText();
     const id1 = await page.locator('.file-row[aria-pressed="true"]').getAttribute("id");
     await page.locator('.file-row[aria-pressed="true"]').focus();
+    const where1 = await page.locator(".preview").innerText();
     await page.keyboard.press("ArrowDown");
     await page.waitForFunction((i) => document.querySelector('.file-row[aria-pressed="true"]')?.id !== i, id1);
+    // The pane shows the newly selected file before Enter acts on it.
+    await page.waitForFunction((w) => document.getElementById("mm-primary-action") && document.querySelector(".preview")?.innerText !== w, where1);
     const sorted0 = (await api("/summary")).sorted;
-    await page.keyboard.press("Enter");  // Ready: "Sort this file"
+    await page.keyboard.press("Enter");  // Ready: "Sort this file" → the preview dialog (preview mode on)
+    await page.getByRole("button", { name: /^Apply these \d+ changes?$/ }).click();  // the file and its sidecars
     await page.waitForFunction(async (n) => (await (await fetch("/api/v1/summary")).json()).sorted > n, sorted0);
     await page.locator("body").click({ position: { x: 5, y: 5 } });
     await page.keyboard.press("/");

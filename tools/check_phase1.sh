@@ -48,7 +48,7 @@ check "golden parse tests: ${cases:-?} cases ($result)" $rc
 
 # ---- 2. rest of the pytest suite -------------------------------------------
 # Phase 5's duplicate / executor tests have their own check (check_phase5.sh).
-timeout -s INT -k 10 300 "$PY" -m pytest -p no:cacheprovider --ignore=tests/test_golden_parse.py --ignore=tests/test_audit_5b.py --ignore=tests/test_watch_on.py --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py --ignore=tests/test_phase6.py --ignore=tests/test_phase6_review.py --ignore=tests/test_phase7.py --ignore=tests/test_phase7_review.py --ignore=tests/test_speech_real.py >"$WORK/pytest.log" 2>&1
+timeout -s INT -k 10 300 "$PY" -m pytest -p no:cacheprovider --ignore=tests/test_golden_parse.py --ignore=tests/test_audit_5b.py --ignore=tests/test_watch_on.py --ignore=tests/test_executor.py --ignore=tests/test_duplicate_scan.py --ignore=tests/test_duplicates_e2e.py --ignore=tests/test_single_deleter.py --ignore=tests/test_phase6.py --ignore=tests/test_phase6_review.py --ignore=tests/test_phase7.py --ignore=tests/test_phase7_review.py --ignore=tests/test_history.py --ignore=tests/test_preview_mode.py --ignore=tests/test_migration_0009.py --ignore=tests/test_speech_real.py >"$WORK/pytest.log" 2>&1
 rc=$?
 result="$(grep -Eo '[0-9]+ (passed|failed|error)[^=]*' "$WORK/pytest.log" | tail -n1)"
 check "rest of pytest suite: $result" $rc

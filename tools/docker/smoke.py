@@ -101,6 +101,17 @@ def api(method: str, path: str, body=None, timeout: float = 60):
         return status, raw
 
 
+def say_so(path: str, body=None, timeout: float = 300):
+    """Phase 8: an action previews while preview mode is on; apply it with the token, the way
+    the preview dialog does. With preview mode off the first answer is already the result."""
+    status, res = api("POST", path, body, timeout=timeout)
+    if status == 200 and isinstance(res, dict) and res.get("preview"):
+        sep = "&" if "?" in path else "?"
+        status, res = api("POST", "%s%spreview=false&preview_token=%s" % (path, sep, res["preview_token"]),
+                          body, timeout=timeout)
+    return status, res
+
+
 def wait_health(seconds: float = 60) -> dict | None:
     end = time.time() + seconds
     while time.time() < end:
@@ -368,7 +379,7 @@ def _flow_with_stub() -> None:
     # Sort everything that goes to Movies or TV now; the rest stays "left to sort".
     case_ids = {p["file_id"]: p for p in items if os.path.basename(os.path.dirname(p["dst"])).startswith(("Rocky (", "Rocky II ("))}
     ids = [p["file_id"] for p in items if ("/Movies/" in p["dst"] or "/TV/" in p["dst"]) and p["file_id"] not in case_ids]
-    status, applied = api("POST", "/plans/apply", {"file_ids": ids}, timeout=300)
+    status, applied = say_so("/plans/apply", {"file_ids": ids}, timeout=300)
     ok = status == 200 and applied.get("applied", 0) > 0 and applied.get("failed") == 0
     check(ok, "sort: %s files applied, %s failed, on a '%s' filesystem"
           % ((applied or {}).get("applied"), (applied or {}).get("failed"), fstype(DATA)),
@@ -424,12 +435,14 @@ def _flow_with_stub() -> None:
         if not target:
             say("INFO", "undo of a %s not tried (none in this run)" % action)
             continue
-        status, body = api("POST", "/files/%d/undo" % target["file_id"])
+        status, body = say_so("/files/%d/undo" % target["file_id"])
         back = os.path.exists(target["src"]) and not os.path.exists(target["dst"])
         check(status == 200 and back, "undo of a %s puts things back (HTTP %d)" % (action, status), json.dumps(body)[:300])
         undone.add(target["file_id"])
 
-    for page in ("/", "/settings"):
+    history_step(items, set(ids) | set(case_ids))
+
+    for page in ("/", "/settings", "/history"):
         status, _h, raw = http("GET", page)
         check(status == 200 and b'<div id="root">' in raw, "page %s served" % page)
     status, _h, raw = http("GET", "/")
@@ -447,6 +460,62 @@ def _flow_with_stub() -> None:
     size = sum(f.stat().st_size for f in CONFIG.rglob("*") if f.is_file()) // 1024
     say("INFO", "memory after the run %d MB; /config holds %d KB; logs: %s"
         % (rss, size, ", ".join(sorted(p.name for p in (CONFIG / "logs").glob("*"))) or "none"))
+
+
+def _sha(path: str) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def history_step(items: list, used: set) -> None:
+    """Phase 8: sort a file, revert it from History and check it is back with the same
+    bytes; remove a duplicate (quarantine), restore it from History, check it is back."""
+    left = next((p for p in items if p["file_id"] not in used and os.path.exists(p["src"])), None)
+    if left is None:
+        say("INFO", "history: no file left to sort for the revert test")
+    else:
+        digest = _sha(left["src"])
+        status, res = say_so("/plans/apply", {"file_ids": [left["file_id"]]})
+        status_h, page = api("GET", "/history?limit=1")
+        change = ((page or {}).get("items") or [None])[0]
+        ok = status == 200 and (res or {}).get("applied") == 1 and change and change["kind"] == "sort"
+        check(bool(ok), "history: the sort is recorded as one change (%s)" % ((change or {}).get("title")))
+        if ok:
+            status, res = say_so("/history/%d/revert" % change["id"])
+            back = os.path.exists(left["src"]) and not os.path.lexists(left["dst"]) and _sha(left["src"]) == digest
+            check(status == 200 and back, "history: Revert put the file back with the same bytes (HTTP %d, %s)"
+                  % (status, json.dumps(res)[:200]))
+    api("POST", "/duplicates/scan", timeout=300)
+    status, groups = api("GET", "/duplicates?status=open&members=true&limit=20")
+    group = next((g for g in (groups or {}).get("items", []) if g.get("delete_count")), None)
+    if group is None:
+        say("INFO", "history: no duplicate group to remove and restore in this fixture")
+        return
+    status, libs = api("GET", "/libraries")
+    for lib in (libs or {}).get("libraries", []):
+        api("PATCH", "/libraries/%d" % lib["id"], {"deletions_allowed": True})
+    victims = [m["path"] for m in group.get("members", []) if m.get("action") == "delete"]
+    digests = {v: _sha(v) for v in victims if os.path.exists(v)}
+    api("POST", "/duplicates/%d/approve" % group["id"])
+    status, res = say_so("/duplicates/execute", {"group_ids": [group["id"]]})
+    if not (status == 200 and (res or {}).get("executed") == 1):
+        say("INFO", "history: the duplicate group was not removed (%s)" % json.dumps(res)[:300])
+        return
+    gone = all(not os.path.lexists(v) for v in victims)
+    status, page = api("GET", "/history?kind=duplicates&limit=1")
+    change = ((page or {}).get("items") or [None])[0]
+    check(gone and change is not None and change["counts"].get("quarantined", 0) >= len(victims),
+          "history: removed copies went to quarantine (%d files)" % len(victims))
+    if change:
+        status, res = say_so("/history/%d/revert" % change["id"])
+        back = all(os.path.exists(v) and _sha(v) == d for v, d in digests.items())
+        check(status == 200 and back, "history: Restore brought the removed copies back with the same bytes (HTTP %d, %s)"
+              % (status, json.dumps(res)[:200]))
 
 
 CASE_FILES = ["Rocky (1976)/rocky (1976).mkv",       # only the file name's letter case is off
@@ -477,7 +546,7 @@ def letter_case(case_ids: dict, folders_view: dict) -> None:
             len(case_ids), len(CASE_FILES), [p["dst"] for p in case_ids.values()]))
     if not case_ids:
         return
-    status, res = api("POST", "/plans/apply", {"file_ids": list(case_ids)}, timeout=120)
+    status, res = say_so("/plans/apply", {"file_ids": list(case_ids)}, timeout=120)
     say("INFO", "letter case: sort answered HTTP %s, %s applied, %s failed %s" % (
         status, (res or {}).get("applied"), (res or {}).get("failed"), json.dumps((res or {}).get("errors"))[:300]))
     for fid, p in case_ids.items():

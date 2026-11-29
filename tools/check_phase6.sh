@@ -188,7 +188,9 @@ c -o /dev/null -X POST "$BASE/api/v1/organize/run?wait=true"
 echo "INFO  UI data identified at $((SECONDS - T0)) s"
 c "$BASE/api/v1/plans?status=planned&limit=500" >"$WORK/plans.json"
 ids="$("$PY" -c 'import json,sys; print(json.dumps([p["file_id"] for p in json.load(open(sys.argv[1]))["items"] if "/Movies/" in p["dst"]]))' "$WORK/plans.json" 2>/dev/null)"
-c -o /dev/null -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply"
+# Preview mode is on: preview, then apply with the preview's token (Phase 8).
+tok="$(c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("preview_token",""))' 2>/dev/null)"
+c -o /dev/null -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply?preview=false&preview_token=$tok"
 (cd "$WORK" && timeout -k 5 100 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >"$WORK/ui.log" 2>&1
 rc=$?
 while IFS= read -r line; do
