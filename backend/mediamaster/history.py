@@ -460,7 +460,7 @@ def _counts_now(cs: ChangeSet) -> dict:
 def change_json(cs: ChangeSet, window: set[int]) -> dict:
     wn = why_not(cs, window)
     return {"id": cs.id, "batch": cs.batch, "kind": cs.kind, "trigger": cs.trigger,
-            "title": cs.title, "counts": _counts(cs), "status": cs.status,
+            "title": cs.title, "counts": _counts_now(cs), "status": cs.status,
             "created_at": _iso(cs.created_at), "finished_at": _iso(cs.finished_at),
             "reverted_at": _iso(cs.reverted_at), "reverted_by": cs.reverted_by,
             "backfilled": cs.backfilled, "revertible": wn is None, "why_not": wn,

@@ -698,7 +698,11 @@ quarantine." when the list is empty.
 - `POST /history/{change_id}/revert?…`: the whole run.
 - `GET /history?kind=compress` works; `change_json` for a compress change has `can_revert`
   true while any original is in quarantine, else `why_not: "The originals were cleared from
-  quarantine, so this can't be restored"`. `counts.compressed` is set.
+  quarantine, so this can't be restored"`. `counts.compressed` is set. While a change is still
+  `running` its counts are read from its rows, so a run in progress says what is done so far
+  (second review, B2; before, they were `{}` until the run ended). The title stays the working
+  title ("Compressing videos") until the run ends.
+- A Restore change's rows per file: `aside`, `restore`, `swap_out` (§3.4).
 - `GET /quarantine/summary` gains `"compress": {"files": 12, "bytes": 30100000000}`; its
   `files` / `bytes` no longer include compress originals.
 - `GET /settings` and `PATCH /settings` carry the keys in §4.3.
