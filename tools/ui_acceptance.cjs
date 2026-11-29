@@ -249,9 +249,12 @@ async function main() {
     await page.getByPlaceholder("Search files").fill(file.name);
     const row = page.locator(`#row-${file.id}`);
     await page.waitForSelector(`#row-${file.id}, .group-row`);
-    if (!(await row.count())) {
-      const g = page.locator(".group-row").first();
-      if ((await g.getAttribute("aria-expanded")) !== "true") await g.click();
+    // The list may still show the rows from before the search for a moment: try until the
+    // file's row is there, opening its group when the search result is a group.
+    for (let i = 0; i < 40 && !(await row.count()); i++) {
+      const g = page.locator('.group-row[aria-expanded="false"]').first();
+      if (await g.count()) await g.click({ timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(250);
     }
     await row.click();
     await page.waitForFunction((n) => document.querySelector('.file-row[aria-pressed="true"] .name')?.textContent === n, file.name);

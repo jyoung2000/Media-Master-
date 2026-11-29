@@ -314,7 +314,8 @@ async function focusRings(page, opts = {}) {
   const bad = [];
   let checked = 0;
   const vp = page.viewportSize();
-  for (let i = 0; i < targets; i++) {
+  /* One control: null when it cannot take focus, "" when its ring is whole, else the defect. */
+  const probe = async (i) => {
     const info = await page.evaluate((i) => {
       const el = document.querySelector(`[data-ring-probe="${i}"]`);
       if (!el) return null;
@@ -335,14 +336,22 @@ async function focusRings(page, opts = {}) {
       return { name, has, radius: Math.min(parseFloat(cs.borderTopLeftRadius) || 0, r.width / 2, r.height / 2), width: parseFloat(cs.outlineWidth) || 0, offset: parseFloat(cs.outlineOffset) || 0, color: cs.outlineColor,
         x: r.left, y: r.top, w: r.width, h: r.height };
     }, i);
-    if (!info) continue;
-    checked++;
-    if (!info.has || info.width < 2) { bad.push(`ring: ${info.name} has no 2 px focus outline`); continue; }
+    if (!info) return null;
+    if (!info.has || info.width < 2) return `ring: ${info.name} has no 2 px focus outline`;
     const grow = info.offset + info.width;  // negative offsets draw inside
     const ring = { x: info.x - grow, y: info.y - grow, w: info.w + 2 * grow, h: info.h + 2 * grow };
     const missing = await sidesMissing(page, ring, info.width, info.color, info.radius + Math.max(0, grow));
-    if (missing === null) { bad.push(`ring: ${info.name} is outside the window when focused`); continue; }
-    if (missing.length) bad.push(`ring: ${info.name} focus ring not visible on the ${missing.join(", ")}`);
+    if (missing === null) return `ring: ${info.name} is outside the window when focused`;
+    return missing.length ? `ring: ${info.name} focus ring not visible on the ${missing.join(", ")}` : "";
+  };
+  for (let i = 0; i < targets; i++) {
+    let d = await probe(i);
+    if (d === null) continue;
+    checked++;
+    /* The page may have moved between the measurement and the screenshot (a list that was
+       still loading): a miss is measured once more after the page has settled. */
+    if (d) { await page.waitForTimeout(500); d = await probe(i); }
+    if (d) bad.push(d);
   }
   await page.evaluate(() => document.querySelectorAll("[data-ring-probe]").forEach((e) => e.removeAttribute("data-ring-probe")));
   if (opts.counted) opts.counted.push(checked);
