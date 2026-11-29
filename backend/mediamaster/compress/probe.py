@@ -107,7 +107,7 @@ def _empty(found: bool, version: str | None, words: str) -> dict:
                      "hardware": False, "cpu_mode": False, "label": None},
             "av1": {"available": False, "encoder": None, "label": None},
             "vmaf": False, "images": _images(), "words": words, "ladder": [],
-            "_hevc_variant": None, "_av1_variant": None}
+            "_hevc_variant": None, "_av1_variant": None, "_timing": "vsync"}
 
 
 def run_probe(runner: Runner | None = None, ffmpeg: str | None = "") -> dict:
@@ -128,6 +128,10 @@ def run_probe(runner: Runner | None = None, ffmpeg: str | None = "") -> dict:
     vmaf = "libvmaf" in _names(filt_out)
     res = _empty(True, version, NO_ENCODER)
     res["vmaf"] = vmaf
+    # Passthrough frame timing: -fps_mode where this ffmpeg has it (5.1 and later; 6.1 calls
+    # -vsync deprecated), else -vsync (4.4). Decided from the option list, never from errors.
+    _rc, help_out, _ = run([ffmpeg, "-hide_banner", "-h", "long"], 15)
+    res["_timing"] = "fps_mode" if re.search(r"^-fps_mode\b", help_out or "", re.M) else "vsync"
 
     def tries(variant: str) -> bool:
         enc = commands.VARIANTS[variant][0]
@@ -266,6 +270,18 @@ def saved_or_none(db) -> dict | None:
 
     saved = get_setting(db, "compress_capabilities")
     return saved if isinstance(saved, dict) else None
+
+
+def timing_of(caps: dict | None) -> str:
+    """"fps_mode" or "vsync" (a result saved before this was probed: -vsync, which every
+    version from 4.4 to 7 accepts)."""
+    return "fps_mode" if (caps or {}).get("_timing") == "fps_mode" else "vsync"
+
+
+def out_depth(caps: dict | None, codec: str) -> int | None:
+    """Bit depth of the encoder a job of this codec would use; None before a probe."""
+    v = (caps or {}).get("_av1_variant" if codec == "av1" else "_hevc_variant")
+    return commands.VARIANTS[v][2] if v in commands.VARIANTS else None
 
 
 def video_variant(caps: dict, codec: str) -> tuple[str, str] | None:

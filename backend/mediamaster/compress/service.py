@@ -39,9 +39,11 @@ from mediamaster.compress import (
     images,
     keep_days,
     min_saving,
+    picture,
     plural,
     preset_of,
     probe,
+    quality,
     scan as scanmod,
     swap,
     verify,
@@ -140,7 +142,16 @@ def job_json(j: CompressJob, op_status: str | None = None) -> dict:
             "saved_pct": pct, "progress": 1 if j.status in ("done", "restored") else j.progress,
             "fps": j.fps, "eta_seconds": None if j.eta_seconds is None else int(j.eta_seconds),
             "created_at": _iso(j.created_at), "started_at": _iso(j.started_at), "finished_at": _iso(j.finished_at),
-            "error": j.error, "change_id": j.change_id, "op_id": j.op_id, "original": original}
+            "error": j.error, "change_id": j.change_id, "op_id": j.op_id, "original": original,
+            "quality": _quality_json(j.quality)}
+
+
+def _quality_json(text: str | None) -> dict | None:
+    """The measured picture check of a video job (plan §5.7), null until it ran."""
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
 
 
 def jobs_json(db: Session, jobs: list[CompressJob]) -> list[dict]:
@@ -587,16 +598,21 @@ class CompressService:
             ffmpeg, ffprobe = tool("ffmpeg"), tool("ffprobe")
             if not ffmpeg or not ffprobe:
                 return self._finish(db, job, cand, "failed", probe.NO_FFMPEG)
-            rc, out = verify._run(commands.probe_argv(ffprobe, job.path, chapters=True), 60)
-            try:
-                src_info = json.loads(out or b"{}") if rc == 0 else None
-            except ValueError:
-                src_info = None
+            src_info, src_frame = self._source_picture(ffprobe, job.path)
             if not src_info:
                 return self._finish(db, job, cand, "failed", "ffprobe could not read this file.", remember=True)
             if verify.video_count(src_info) > 1:  # cover art or a second video track (scanned before that rule)
                 return self._finish(db, job, cand, "skipped", scanmod.WORDS["extra_video"], remember=True,
                                     code="extra_video")
+            # What this encoder can't keep (scanned before the rule, or another encoder since).
+            facts = scanmod.facts_of(src_info, job.src_bytes or 0)
+            sv = verify.first_video(src_info) or {}
+            if src_frame.get("pix_fmt"):
+                facts["chroma"] = picture.chroma_of(src_frame["pix_fmt"])
+                facts["depth"] = picture.depth_of(src_frame["pix_fmt"], sv.get("bits_per_raw_sample"))
+            skip = picture.format_skip(facts, commands.VARIANTS[variant][2])
+            if skip:
+                return self._finish(db, job, cand, "skipped", skip[1], remember=True, code=skip[0])
             why = self._create_part(db, job)
             if why:
                 return self._finish(db, job, cand, "failed", why)
@@ -606,8 +622,10 @@ class CompressService:
                 out_ext=Path(job.out_path).suffix.lower(),
                 video_args=commands.video_args(variant, commands.quality(encoder, job.preset or "transparent")),
                 codec=codec, audio=[s for s in streams if s.get("codec_type") == "audio"],
-                subs=[s for s in streams if s.get("codec_type") == "subtitle"])
-            rc = self._encode(db, job, argv, verify.duration_of(src_info))
+                subs=[s for s in streams if s.get("codec_type") == "subtitle"], timing=probe.timing_of(caps),
+                colour=picture.colour_of(sv, src_frame), full=picture.full_range(sv, src_frame))
+            duration = verify.duration_of(src_info)
+            rc = self._encode(db, job, argv, duration)
             if self._stop.is_set():
                 return self._finish(db, job, cand, "queued", None)
             if jid in self._cancel:
@@ -626,13 +644,68 @@ class CompressService:
                 out_bytes = os.lstat(job.part_path).st_size
             except OSError as exc:
                 return self._finish(db, job, cand, "failed", f"The new file could not be read ({exc}).")
+            legacy = Path(job.path).suffix.lower() in commands.LEGACY_EXTS
+            scores: dict = {}
             res = verify.verify_video(ffmpeg, ffprobe, job.path, job.part_path, src_info=src_info, codec=codec,
                                       verify_hashes=bool(get_setting(db, "compress_verify_hashes")),
                                       min_saving=min_saving(db, "video"), src_bytes=job.src_bytes or 0,
-                                      out_bytes=out_bytes)
+                                      out_bytes=out_bytes, src_frame=src_frame, scores=scores,
+                                      compare=lambda fmt, rng: self._compare(
+                                          ffmpeg, job.path, job.part_path, fmt=fmt, rng=rng, caps=caps, name=f"job-{jid}",
+                                          src_input=["-fflags", "+genpts"] if legacy else [], duration=duration))
+            if self._stop.is_set():  # the comparison was stopped: not a verdict
+                return self._finish(db, job, cand, "queued", None)
+            if jid in self._cancel:
+                return self._finish(db, job, cand, "cancelled", CANCELLED)
+            job.quality = json.dumps(scores) if scores else None
+            db.commit()
             if res is not None:
                 return self._finish(db, job, cand, res[0], res[1], remember=True)
             self._swap_and_finish(db, job, cand, codec, sig)
+
+    def _source_picture(self, ffprobe: str, path: str) -> tuple[dict | None, dict]:
+        """The original's ffprobe (streams, format, chapters) and its first decoded frame's
+        pixel format and colour tags (what ffmpeg hands the encoder)."""
+        rc, out = verify._run(commands.probe_argv(ffprobe, path, chapters=True), 60)
+        try:
+            info = json.loads(out or b"{}") if rc == 0 else None
+        except ValueError:
+            info = None
+        frame: dict = {}
+        if info:
+            rc, out = verify._run(commands.first_frame_argv(ffprobe, path), 60)
+            try:
+                frame = ((json.loads(out or b"{}").get("frames") or [{}])[0]) if rc == 0 else {}
+            except (ValueError, AttributeError):
+                frame = {}
+        return info, frame
+
+    def _check_dir(self) -> Path:
+        """The config folder's scratch place for Test samples and VMAF logs (never the media)."""
+        base = (self.settings.config_dir if self.settings else Path("/config")) / "compress-test"
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
+    def _compare(self, ffmpeg: str, src: str, out: str, *, fmt: str, rng: str, caps: dict, name: str,
+                 src_input: list[str], duration: float, out_input: list[str] | None = None) -> quality.Measure:
+        """One comparison run (compress.quality), registered as the video process so Cancel and
+        a stop end it; VMAF's log (only with libvmaf) in the config folder, removed after."""
+        base = self._check_dir()
+        log_path = base / f"{name}-vmaf.json" if caps.get("vmaf") else None
+
+        def register(p) -> None:
+            self._procs["video"] = p
+
+        try:
+            return quality.measure(ffmpeg, src, out, fmt=fmt, rng=rng, src_input=src_input, out_input=out_input,
+                                   vmaf_log=str(log_path) if log_path else None,
+                                   timeout=600 + 4 * max(duration, 1.0), register=register)
+        finally:
+            if log_path is not None and log_path.exists():
+                try:
+                    executor.discard_app_file(log_path, base, (".json",))
+                except (executor.RemovalRefused, OSError):
+                    log.warning("compress: VMAF log %s left in place", log_path)
 
     def _run_image(self, jid: int) -> None:
         with self._sf() as db:
@@ -842,6 +915,10 @@ class CompressService:
         return out
 
     def _test(self, cid: int, preset: str, codec: str) -> dict:
+        """Encode up to three samples into the config folder and compare each with the same
+        stretch of the original (plan §6.7): fps, size estimate and the picture scores the
+        job's check would measure (`quality`, same shape as a job's). Each sample is removed
+        right after its comparison; nothing is written next to the media."""
         from mediamaster.media import _low_priority, tool
 
         with self._sf() as db:
@@ -849,7 +926,7 @@ class CompressService:
             if c is None:
                 return {"status": "failed", "error": "There is no such file."}
             base = {"status": "running", "preset": preset, "codec": codec, "fps": None, "est_out_bytes": None,
-                    "est_saving_pct": None, "eta_seconds": None, "vmaf": None, "samples": 0,
+                    "est_saving_pct": None, "eta_seconds": None, "vmaf": None, "quality": None, "samples": 0,
                     "sample_seconds": None, "error": None, "tested_at": None}
 
             def save(t: dict) -> dict:
@@ -860,8 +937,8 @@ class CompressService:
 
             caps = probe.capabilities(db)
             vv = probe.video_variant(caps, codec)
-            ffmpeg = tool("ffmpeg")
-            if vv is None or not ffmpeg:
+            ffmpeg, ffprobe = tool("ffmpeg"), tool("ffprobe")
+            if vv is None or not ffmpeg or not ffprobe:
                 return save(base | {"status": "failed", "error": probe.NO_ENCODER_409 if codec == "hevc"
                                     else f"{NO_AV1}."})
             dur = c.duration or 0
@@ -869,34 +946,49 @@ class CompressService:
                 return save(base | {"status": "failed", "error": "This file has no length to test."})
             variant, encoder = vv
             va = commands.video_args(variant, commands.quality(encoder, preset))
+            src_info, frame = self._source_picture(ffprobe, c.path)
+            sv = verify.first_video(src_info or {}) or {}
+            colour, full = picture.colour_of(sv, frame), picture.full_range(sv, frame)
+            fmt = {"p010le": "yuv420p10le", "nv12": "yuv420p"}.get(commands.pix_fmt_of(va) or "",
+                                                                   commands.pix_fmt_of(va) or "yuv420p10le")
             length = min(20.0, dur / 3)
             starts = [0.0] if dur < 6 else [dur * 0.10, dur * 0.50, dur * 0.85]
             save(base)
             frames = out_bytes = 0
             wall = 0.0
-            vmafs = []
+            scores = quality.Measure()
+            folder = self._check_dir()
             for n, start in enumerate(starts):
-                argv = commands.sample_argv(ffmpeg, c.path, start, length, va)
+                sample = folder / f"test-{c.id}-{n}.mkv"
+                argv = commands.sample_argv(ffmpeg, c.path, start, length, va, str(sample),
+                                            timing=probe.timing_of(caps), colour=colour, full=full)
                 t0 = time.monotonic()
-                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, preexec_fn=_low_priority)
-                self._procs["video"] = proc
-                err = bytearray()
-                reader = threading.Thread(target=lambda: err.extend(proc.stderr.read()), daemon=True)
-                reader.start()
-                for chunk in iter(lambda: proc.stdout.read(65536), b""):
-                    out_bytes += len(chunk)
-                rc = proc.wait()
-                reader.join(timeout=5)
-                self._procs["video"] = None
-                wall += time.monotonic() - t0
-                if rc != 0 or self._stop.is_set():
-                    return save(base | {"status": "failed", "error": "ffmpeg stopped with an error."})
-                frames += commands.parse_progress(_last_block(err.decode("utf-8", "replace"))).get("frame", 0)
-                if caps.get("vmaf"):
-                    v = self._vmaf(ffmpeg, c, n, start, length, va)
-                    if v is not None:
-                        vmafs.append(v)
+                try:
+                    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.PIPE, preexec_fn=_low_priority)
+                    self._procs["video"] = proc
+                    err = proc.stderr.read()
+                    rc = proc.wait()
+                    self._procs["video"] = None
+                    wall += time.monotonic() - t0
+                    if rc != 0 or self._stop.is_set():
+                        return save(base | {"status": "failed", "error": "ffmpeg stopped with an error."})
+                    frames += commands.parse_progress(_last_block(err.decode("utf-8", "replace"))).get("frame", 0)
+                    out_bytes += sample.stat().st_size
+                    m = self._compare(ffmpeg, c.path, str(sample), fmt=fmt, rng="pc" if full else "tv", caps=caps,
+                                      name=f"test-{c.id}-{n}", src_input=commands.sample_input(start, length),
+                                      duration=length)
+                    if not m.ok:
+                        return save(base | {"status": "failed",
+                                            "error": "The sample could not be compared with the original."})
+                    scores.add(m)
+                finally:
+                    self._procs["video"] = None
+                    if sample.exists():
+                        try:
+                            executor.discard_app_file(sample, folder, (".mkv",))
+                        except (executor.RemovalRefused, OSError):
+                            log.warning("compress: Test sample %s left in place", sample)
             fps = frames / wall if wall > 0 else 0.0
             out_vb = out_bytes * 8 / (length * len(starts))
             src_vb = c.bitrate or (c.size * 8 / dur)
@@ -905,38 +997,13 @@ class CompressService:
                 src_fps = float(json.loads(c.facts or "{}").get("fps") or 0) or 24.0
             except ValueError:
                 src_fps = 24.0
+            q = scores.scores()
             return save(base | {
                 "status": "done", "fps": round(fps, 1), "est_out_bytes": est_out,
                 "est_saving_pct": int(round(100 * (c.size - est_out) / c.size)) if c.size else 0,
                 "eta_seconds": int(dur * src_fps / fps) if fps > 0 else None,
-                "vmaf": round(sum(vmafs) / len(vmafs), 1) if vmafs else None, "samples": len(starts),
+                "vmaf": q["vmaf"], "quality": q, "samples": len(starts),
                 "sample_seconds": round(length, 1), "tested_at": iso_utc(utcnow())})
-
-    def _vmaf(self, ffmpeg: str, c: CompressCandidate, n: int, start: float, length: float, va: list[str]):
-        """Only with libvmaf (unverified: neither machine has it). The sample goes to
-        <config>/compress-test/ and is removed through executor.discard_app_file."""
-        import re
-
-        from mediamaster.media import _low_priority
-
-        base = (self.settings.config_dir if self.settings else Path("/config")) / "compress-test"
-        base.mkdir(parents=True, exist_ok=True)
-        sample = base / f"{c.id}-{n}.mkv"
-        try:
-            subprocess.run(commands.vmaf_sample_argv(ffmpeg, c.path, start, length, va, str(sample)),
-                           capture_output=True, timeout=600, preexec_fn=_low_priority, check=False)
-            cp = subprocess.run(commands.vmaf_argv(ffmpeg, str(sample), c.path, start, length),
-                                capture_output=True, timeout=600, preexec_fn=_low_priority, check=False, text=True,
-                                errors="replace")
-            m = re.search(r"VMAF score[:=]\s*([0-9.]+)", cp.stderr or "")
-            return float(m.group(1)) if m else None
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            return None
-        finally:
-            try:
-                executor.discard_app_file(sample, base, (".mkv",))
-            except (executor.RemovalRefused, OSError):
-                pass
 
     # --- scan ------------------------------------------------------------------------------
 

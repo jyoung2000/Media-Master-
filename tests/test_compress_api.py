@@ -12,7 +12,7 @@ import compress_util as cu
 JOB_KEYS = {"id", "kind", "candidate_id", "path", "name", "out_path", "status", "encoder", "preset",
             "src_codec", "src_bytes", "out_bytes", "saved_bytes", "saved_pct", "progress", "fps",
             "eta_seconds", "created_at", "started_at", "finished_at", "error", "change_id", "op_id",
-            "original"}
+            "original", "quality"}
 CAND_KEYS = {"id", "kind", "path", "name", "out_name", "container_changes", "size", "codec", "width",
              "height", "resolution", "duration", "bitrate", "state", "reason_code", "reason",
              "est_saving_bytes", "est_saving_pct", "test", "job"}

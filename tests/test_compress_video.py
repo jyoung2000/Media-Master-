@@ -307,6 +307,9 @@ def test_verification_failure_discards_the_part(client, lib, compress_media, mon
 X265 = ["-c:v", "libx265", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p10le",
         "-x265-params", "log-level=error"]
 HEAD = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y"]
+# Every frame with its own timestamp, in the input's time base (Jalon's request of
+# 2026-11-29T17:35Z; tests/test_compress_quality.py proves what it is for).
+TIMING = ["-vsync", "passthrough", "-enc_time_base:v", "-1"]
 
 
 def _argv(src_ext, out_ext, codec="hevc", va=X265, audio=None, subs=None):
@@ -356,8 +359,8 @@ def test_encode_argv_matroska():
     subs = [{"disposition": {"default": 0, "forced": 1}}, {"disposition": {"default": 0}}]
     audio = [{"disposition": {"default": 1, "original": 1}}, {"disposition": {"comment": 1}}]
     assert _argv(".mkv", ".mkv", audio=audio, subs=subs) == HEAD + [
-        "-i", "/m/A.mkv", "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
-        "-map_metadata", "0", "-map_chapters", "0", *X265, "-c:a", "copy", "-c:s", "copy", "-c:t", "copy",
+        "-noautorotate", "-i", "/m/A.mkv", "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+        "-map_metadata", "0", "-map_chapters", "0", *X265, *TIMING, "-c:a", "copy", "-c:s", "copy", "-c:t", "copy",
         "-disposition:a:0", "default+original", "-disposition:a:1", "comment",
         "-disposition:s:0", "forced", "-disposition:s:1", "0",
         "-default_mode", "passthrough", "-progress", "pipe:1", "-f", "matroska", "/m/A.mkv.mm-compress.part"]
@@ -366,8 +369,8 @@ def test_encode_argv_matroska():
 def test_encode_argv_mp4_mov_and_legacy():
     mp4 = _argv(".mp4", ".mp4")
     assert mp4 == HEAD + [
-        "-i", "/m/A.mp4", "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?", "-map_metadata", "0",
-        "-map_chapters", "0", *X265, "-tag:v", "hvc1", "-c:a", "copy", "-c:s", "copy",
+        "-noautorotate", "-i", "/m/A.mp4", "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?", "-map_metadata", "0",
+        "-map_chapters", "0", *X265, *TIMING, "-tag:v", "hvc1", "-c:a", "copy", "-c:s", "copy",
         "-disposition:a:0", "default", "-movflags", "+faststart", "-progress", "pipe:1", "-f", "mp4",
         "/m/A.mp4.mm-compress.part"]
     m4v = _argv(".m4v", ".m4v")
@@ -378,7 +381,7 @@ def test_encode_argv_mp4_mov_and_legacy():
     assert "-tag:v" not in av1_mp4 and "hvc1" not in av1_mp4
     for ext in (".avi", ".wmv", ".flv", ".webm"):
         a = _argv(ext, ".mkv")
-        assert a[6:10] == ["-fflags", "+genpts", "-i", f"/m/A{ext}"]
+        assert a[6:11] == ["-fflags", "+genpts", "-noautorotate", "-i", f"/m/A{ext}"]
         assert a[-2:] == ["matroska", "/m/A.mkv.mm-compress.part"] and "-default_mode" in a
         assert "-map" in a and a[a.index("0:t?") - 1] == "-map"
     assert "-fflags" not in _argv(".mkv", ".mkv") and "-fflags" not in mp4

@@ -503,6 +503,9 @@ class CompressJob(Base):
     batch: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
     change_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     op_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the quarantine row
+    # The measured picture check (compress.quality): JSON {ssim, ssim_min, psnr, psnr_min,
+    # vmaf, vmaf_min, frames, passed, needed}; null until the comparison ran (migration 0011).
+    quality: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class CompressCandidate(Base):

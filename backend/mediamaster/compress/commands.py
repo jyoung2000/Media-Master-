@@ -6,13 +6,24 @@ Only forms that work in both ffmpeg 4.4 (Jalon's PC) and 6.1 (the cloud copy) ar
 first track default), an explicit `-disposition` per audio and subtitle stream (ffmpeg ≥ 5
 sets a first-of-type default when the source has none), `0:V:0` (skips cover art), never
 `-map 0` (MP4 chapter / timecode data tracks break the muxer), and never a bitrate target.
+
+Frames and their timing are kept as they are (Jalon's request of 2026-11-29T17:35Z):
+`-vsync passthrough` (`-fps_mode passthrough` where the probe finds it) so ffmpeg never
+duplicates or drops a frame to fit a constant rate (MP4's default did, for variable-rate
+video), and `-enc_time_base:v -1` so the encoder keeps the input's time base (4.4 otherwise
+rounds every timestamp to 1/frame rate). `-noautorotate` keeps the stored picture and its
+rotation tag (by default ffmpeg turns the pixels and drops the tag). The colour tags are
+passed explicitly, and full-range (PC levels) video is converted without a level change.
 """
 
 from __future__ import annotations
 
 from mediamaster.compress import LEGACY_EXTS, PART_SUFFIX
 
-# Quality values (plan §6.2: starting values, not tuned).
+# Quality values per preset (plan §6.2). No preset accepts a visible change: every result,
+# whatever the preset or encoder, must pass the same measured picture check (compress.quality)
+# or it is discarded and the original left as it was. A preset only says how hard the encoder
+# tries to save space; on grainy video "smaller" is refused more often.
 QUALITY = {
     "transparent": {"hevc_qsv": 20, "hevc_nvenc": 22, "libx265": 19, "av1": 24},
     "balanced": {"hevc_qsv": 23, "hevc_nvenc": 24, "libx265": 21, "av1": 27},
@@ -96,20 +107,52 @@ def disposition(stream: dict) -> str:
     return "+".join(flags) if flags else "0"
 
 
+def timing_args(timing: str = "vsync") -> list[str]:
+    """Every frame passed with its own timestamp, in the input's time base (plan §6.3)."""
+    mode = ["-fps_mode", "passthrough"] if timing == "fps_mode" else ["-vsync", "passthrough"]
+    return [*mode, "-enc_time_base:v", "-1"]
+
+
+def pix_fmt_of(video_args: list[str]) -> str | None:
+    return video_args[video_args.index("-pix_fmt") + 1] if "-pix_fmt" in video_args else None
+
+
+def picture_args(video_args: list[str], colour: dict | None, full: bool) -> list[str]:
+    """The colour tags to carry (only values both ffmpeg versions accept), and for full-range
+    video a conversion that keeps PC levels (by default the conversion to the encoder's pixel
+    format squeezed them to TV levels: measured 30.7 dB instead of 42.8 dB on a fixture)."""
+    from mediamaster.compress.picture import COLOUR_OPTION, COLOUR_VALUES
+
+    a: list[str] = []
+    if full:
+        pix = pix_fmt_of(video_args)
+        a += ["-vf", "scale=in_range=pc:out_range=pc" + (f",format={pix}" if pix else "")]
+    for key, opt in COLOUR_OPTION.items():
+        v = (colour or {}).get(key)
+        if key == "color_range" and full:
+            v = "pc"
+        if v in COLOUR_VALUES[key]:
+            a += [opt, v]
+    return a
+
+
 def encode_argv(ffmpeg: str, src: str, part: str, *, src_ext: str, out_ext: str,
-                video_args: list[str], codec: str, audio: list[dict], subs: list[dict]) -> list[str]:
+                video_args: list[str], codec: str, audio: list[dict], subs: list[dict],
+                timing: str = "vsync", colour: dict | None = None, full: bool = False) -> list[str]:
     """The encode command (plan §6.3). `audio` / `subs` are the source's ffprobe streams in
-    order, for their dispositions. `-y` is safe only because the app created `part` itself
-    with O_EXCL under a name it recorded first."""
+    order, for their dispositions. `colour` is picture.colour_of(the source), `full` whether
+    it is full range, `timing` "fps_mode" or "vsync" (probe). `-y` is safe only because the
+    app created `part` itself with O_EXCL under a name it recorded first."""
     fmt = _FORMATS[out_ext.lower()]
     mkv = fmt == "matroska"
     a = [ffmpeg, *BASE, "-y"]
     if src_ext.lower() in LEGACY_EXTS:
         a += ["-fflags", "+genpts"]  # AVI carries no timestamps
-    a += ["-i", src, "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?"]
+    a += ["-noautorotate", "-i", src, "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?"]
     if mkv:
         a += ["-map", "0:t?"]
-    a += ["-map_metadata", "0", "-map_chapters", "0", *video_args]
+    a += ["-map_metadata", "0", "-map_chapters", "0", *picture_args(video_args, colour, full), *video_args,
+          *timing_args(timing)]
     if not mkv and codec == "hevc":
         a += ["-tag:v", "hvc1"]
     a += ["-c:a", "copy", "-c:s", "copy"]
@@ -124,21 +167,25 @@ def encode_argv(ffmpeg: str, src: str, part: str, *, src_ext: str, out_ext: str,
     return a
 
 
-def sample_argv(ffmpeg: str, src: str, start: float, length: float, video_args: list[str]) -> list[str]:
-    """One Test sample, encoded to a pipe (stdout) so nothing is written (plan §6.7)."""
-    return [ffmpeg, *BASE, "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", src, "-map", "0:V:0",
-            *video_args, "-an", "-sn", "-dn", "-progress", "pipe:2", "-f", "matroska", "pipe:1"]
+def sample_input(start: float, length: float) -> list[str]:
+    """The input options of one Test sample; the comparison reads the original with the same
+    ones, so it decodes exactly the frames the sample was made from."""
+    return ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
 
 
-def vmaf_sample_argv(ffmpeg: str, src: str, start: float, length: float, video_args: list[str],
-                     out: str) -> list[str]:
-    return [ffmpeg, *BASE, "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", src, "-map", "0:V:0",
-            *video_args, "-an", "-sn", "-dn", "-f", "matroska", out]
+def sample_argv(ffmpeg: str, src: str, start: float, length: float, video_args: list[str], out: str, *,
+                timing: str = "vsync", colour: dict | None = None, full: bool = False) -> list[str]:
+    """One Test sample, encoded into the config folder (`out`), never next to the media, so it
+    can be compared with the original (plan §6.7); it is removed right after."""
+    return [ffmpeg, *BASE, "-y", *sample_input(start, length), "-noautorotate", "-i", src, "-map", "0:V:0",
+            *picture_args(video_args, colour, full), *video_args, *timing_args(timing), "-an", "-sn", "-dn",
+            "-progress", "pipe:2", "-f", "matroska", out]
 
 
-def vmaf_argv(ffmpeg: str, sample: str, src: str, start: float, length: float) -> list[str]:
-    return [ffmpeg, "-hide_banner", "-nostdin", "-v", "info", "-i", sample, "-ss", f"{start:.3f}",
-            "-t", f"{length:.3f}", "-i", src, "-lavfi", "[0:v][1:v]libvmaf", "-f", "null", "-"]
+def first_frame_argv(ffprobe: str, path: str) -> list[str]:
+    """The first decoded frame's format and colour tags (what ffmpeg hands the encoder)."""
+    return [ffprobe, "-v", "error", "-select_streams", "V:0", "-read_intervals", "%+#1", "-show_entries",
+            "frame=pix_fmt,color_range,color_space,color_primaries,color_transfer", "-of", "json", path]
 
 
 def probe_argv(ffprobe: str, path: str, chapters: bool = False) -> list[str]:
@@ -146,11 +193,6 @@ def probe_argv(ffprobe: str, path: str, chapters: bool = False) -> list[str]:
     if chapters:
         a.append("-show_chapters")
     return a + ["-of", "json", path]
-
-
-def packets_argv(ffprobe: str, path: str) -> list[str]:
-    return [ffprobe, "-v", "error", "-count_packets", "-select_streams", "V:0", "-show_entries",
-            "stream=nb_read_packets", "-of", "csv=p=0", path]
 
 
 def streamhash_argv(ffmpeg: str, path: str) -> list[str]:

@@ -30,8 +30,11 @@ from mediamaster.compress import (
     PART_SUFFIX,
     RECENT_SECONDS,
     VIDEO_EXTS,
+    codec_of,
     commands,
     min_saving,
+    picture,
+    probe as probemod,
 )
 from mediamaster.models import CompressCandidate, CompressJob, utcnow
 from mediamaster.organize import libraries
@@ -133,6 +136,12 @@ def facts_of(data: dict, size: int) -> dict:
         # Video streams besides the main picture: cover art (MP4 attached pictures, Matroska
         # image attachments, which ffprobe lists as video) and second video tracks.
         "extra_video": max(0, sum(1 for s in streams if s.get("codec_type") == "video") - (1 if v else 0)),
+        # What the encoder must keep (picture.format_skip): chroma layout, bits, a transparent
+        # layer, closed captions carried inside the video stream.
+        "chroma": picture.chroma_of((v or {}).get("pix_fmt")),
+        "depth": picture.depth_of((v or {}).get("pix_fmt"), (v or {}).get("bits_per_raw_sample")),
+        "alpha": picture.has_alpha(v or {}),
+        "captions": bool(int((v or {}).get("closed_captions") or 0)),
     }
 
 
@@ -183,8 +192,9 @@ def _strip(s: str | None) -> str:
 
 
 def judge(db: Session, c: CompressCandidate, *, ext: str, is_link: bool, nlink: int, unchanged: bool,
-          now: float, facts: dict | None) -> tuple[str, str | None, str | None]:
-    """(verdict, reason_code, reason), first match wins (plan §6.5)."""
+          now: float, facts: dict | None, out_depth: int | None = None) -> tuple[str, str | None, str | None]:
+    """(verdict, reason_code, reason), first match wins (plan §6.5). `out_depth` is the bit
+    depth of the encoder a job would use (None before the first probe: the job checks)."""
     if c.kind == "video" and ext not in VIDEO_EXTS:
         return "unsupported", "unsupported", WORDS["unsupported"]
     if c.kind == "image":
@@ -219,6 +229,9 @@ def judge(db: Session, c: CompressCandidate, *, ext: str, is_link: bool, nlink: 
         return "skipped", "interlaced", WORDS["interlaced"]
     if f.get("extra_video"):
         return "skipped", "extra_video", WORDS["extra_video"]
+    skip = picture.format_skip(f, out_depth)
+    if skip:
+        return "skipped", skip[0], skip[1]
     out = commands.output_ext(ext, codec)
     if out is None:
         return "unsupported", "unsupported", WORDS["unsupported"]
@@ -287,6 +300,9 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
     last_tick = 0.0
     now = clock()
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="compress-probe") if "video" in kinds else None
+    # The encoder's bit depth, when it is known (a 10-bit file with only an 8-bit encoder is
+    # skipped); the scan never starts a probe itself.
+    depth = probemod.out_depth(probemod.saved_or_none(db), codec_of(db))
     try:
         for root in roots:
             base = Path(root.path)
@@ -307,7 +323,7 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
                     if kind is not None:
                         entries.append((os.path.join(dirpath, name), ext, kind))
                 if entries:
-                    seen += _scan_dir(db, root.id, entries, now, pool, probe, started)
+                    seen += _scan_dir(db, root.id, entries, now, pool, probe, started, depth)
                     if on_progress and time.monotonic() - last_tick >= 1.0:
                         last_tick = time.monotonic()
                         on_progress(seen)
@@ -324,7 +340,7 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
 
 
 def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], now: float,
-              pool, probe, started: datetime) -> int:
+              pool, probe, started: datetime, depth: int | None = None) -> int:
     paths = [e[0] for e in entries]
     rows = {c.path: c for c in db.scalars(select(CompressCandidate).where(CompressCandidate.path.in_(paths)))}
     work = []
@@ -351,7 +367,7 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
     # Videos that need facts: probed two at a time (SPEC §3.1), the rest judged at once.
     need = []
     for c, ext, is_link, nlink, unchanged in work:
-        stale = c.facts is None or '"extra_video"' not in c.facts  # facts from before the cover-art rule
+        stale = c.facts is None or '"chroma"' not in c.facts  # facts from before the picture-format rules
         if c.kind == "video" and ext in VIDEO_EXTS and not is_link and nlink == 1 and stale \
                 and not (unchanged and c.last_status) and now - c.mtime >= RECENT_SECONDS:
             need.append(c)
@@ -369,7 +385,7 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
         if c.kind == "image":
             apply_facts(c, None, ext)
         verdict, code, reason = judge(db, c, ext=ext, is_link=is_link, nlink=nlink, unchanged=unchanged,
-                                      now=now, facts=f)
+                                      now=now, facts=f, out_depth=depth)
         c.verdict, c.reason_code, c.reason = verdict, code, reason
     # The active jobs are read here, per folder, after this folder's rows are written (second
     # review: read once at the start, a job that started or ended during the scan left a stale
