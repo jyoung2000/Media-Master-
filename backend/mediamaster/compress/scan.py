@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import mmap
 import os
 import subprocess
 import time
@@ -57,8 +58,9 @@ WORDS = {
     "extra_video": ("This file has cover art or a second video track, which compressing would drop, so it is "
                     "left alone."),
     "restored": "Restored by you; left alone until the file changes.",
-    "trailing": images.WORDS["trailing"],
 }
+# Pictures the optimizer cannot leave as they are: the reason code and its words (images.problem).
+PICTURE_WORDS = {code: images.WORDS[code] for code in ("trailing", "no_end", "thumbnail", "unreadable")}
 ALREADY = {"hevc": "HEVC", "av1": "AV1", "vp9": "VP9"}
 HDR_TRC = ("smpte2084", "arib-std-b67")
 DOVI_TAGS = ("dvh1", "dvhe", "dva1", "dvav")
@@ -216,8 +218,9 @@ def judge(db: Session, c: CompressCandidate, *, ext: str, is_link: bool, nlink: 
     if now - c.mtime < RECENT_SECONDS:
         return "skipped", "recent", WORDS["recent"]
     if c.kind == "image":
-        if (facts or {}).get("trailing"):  # bytes after the picture's end: the job would drop them
-            return "skipped", "trailing", WORDS["trailing"]
+        problem_code = (facts or {}).get("picture")  # not whole: the job would drop bytes, or cannot tell
+        if problem_code in PICTURE_WORDS:
+            return "skipped", problem_code, PICTURE_WORDS[problem_code]
         return "ready", None, None
     f = facts or {}
     if f.get("error"):
@@ -343,16 +346,21 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
     return {"seen": seen, "leftover_parts": leftover}
 
 
-def _trailing_of(path: str, ext: str) -> int | None:
-    """Bytes after a picture's end (images.trailing_bytes), None when the file cannot be read.
-    Read once per file and kept in its facts, so an unchanged picture is not read again."""
+def _picture_problem(path: str, ext: str) -> str | None:
+    """The reason code of a picture that is not whole (images.problem), None when it is. The
+    headers are read through an mmap, never the whole file; a file that cannot be read is
+    'unreadable'. Kept in the candidate's facts, so an unchanged picture is not read again."""
     if ext not in IMAGE_EXTS:
-        return 0
+        return None
     try:
         with open(path, "rb") as fh:
-            return images.trailing_bytes(fh.read())
-    except OSError:
-        return None
+            if os.fstat(fh.fileno()).st_size == 0:
+                return "unreadable"
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                found = images.problem(mm, ext)
+    except (OSError, ValueError):
+        return "unreadable"
+    return found[0] if found else None
 
 
 def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], now: float,
@@ -388,10 +396,8 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
                 and not (unchanged and c.last_status) and now - c.mtime >= RECENT_SECONDS:
             need.append(c)
     for c, ext, is_link, nlink, unchanged in work:
-        if c.kind == "image" and c.facts is None and not is_link and nlink == 1:
-            trailing = _trailing_of(c.path, ext)
-            if trailing is not None:
-                c.facts = json.dumps({"trailing": trailing})
+        if c.kind == "image" and (c.facts is None or '"picture"' not in c.facts) and not is_link and nlink == 1:
+            c.facts = json.dumps({"picture": _picture_problem(c.path, ext) or "ok"})
     probed = {}
     if need and pool is not None:
         for c, f in zip(need, pool.map(lambda c: probe(c.path, c.size), need)):

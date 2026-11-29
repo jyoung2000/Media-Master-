@@ -1401,7 +1401,7 @@ def test_a_stale_scan_cannot_let_a_jpeg_with_a_trailer_through_the_job(client, l
     p.write_bytes(p.read_bytes() + TRAILER)
     cu.age(p)
     digest = sha(p)
-    monkeypatch.setattr(scan_mod, "_trailing_of", lambda path, ext: None, raising=False)
+    monkeypatch.setattr(scan_mod, "_picture_problem", lambda path, ext: None, raising=False)
     cu.preview_off(client)
     cu.scan(client, "image")
     assert cu.cand(client, p.name, "image")["state"] == "ready"
@@ -1430,7 +1430,7 @@ def test_job_with_the_scan_and_inspect_guards_bypassed_is_still_refused(client, 
     p.write_bytes(p.read_bytes() + TRAILER)
     cu.age(p)
     digest = sha(p)
-    monkeypatch.setattr(scan_mod, "_trailing_of", lambda path, ext: None, raising=False)
+    monkeypatch.setattr(scan_mod, "_picture_problem", lambda path, ext: None, raising=False)
     monkeypatch.setattr(images, "inspect", lambda data, ext: None)
     j = _optimize_one(client, p)
     assert j["status"] == "failed" and "extra data" in (j["error"] or ""), j
@@ -1491,3 +1491,216 @@ def test_a_job_that_lost_a_segment_fails_and_the_original_stays(client, lib, mon
     j = _optimize_one(client, p)
     assert j["status"] == "failed" and "comment" in (j["error"] or ""), j
     assert sha(p) == digest
+
+
+# --- open item A, second fix (review3: 2947f6d / f2865b4 / 7efacb8) -----------------------
+# Each test below failed on the code of f2865b4 for the reason its docstring names.
+
+PNG_SIG_BYTES = b"\x89PNG\r\n\x1a\n"
+
+
+def _stray_after_first_segment(data: bytes) -> bytes:
+    """One byte that is not FF between two header segments: the picture's end cannot be found."""
+    _m, _s, e = _jpeg_segments(data)[0]
+    return data[:e] + b"\x41" + data[e:]
+
+
+def _jpeg_exif_before_jfif(data: bytes) -> bytes:
+    """The same picture with its APP1 (EXIF) written before its APP0 (JFIF)."""
+    (am, a_s, a_e), (xm, x_s, x_e) = _jpeg_segments(data)[0], _jpeg_segments(data)[1]
+    assert am == 0xE0 and xm == 0xE1 and a_e == x_s, (am, xm)
+    return data[:a_s] + data[x_s:x_e] + data[a_s:a_e] + data[x_e:]
+
+
+def _jpeg_with_jfif_thumbnail(data: bytes) -> bytes:
+    """A JFIF APP0 whose thumbnail is 4 x 4 RGB (the optimizer writes its own JFIF, without one)."""
+    m, s, e = _jpeg_segments(data)[0]
+    assert m == 0xE0
+    body = b"JFIF\x00\x01\x02\x01\x00\x48\x00\x48\x04\x04" + bytes(range(48))
+    return data[:s] + _seg(0xE0, body) + data[e:]
+
+
+def _palette_png_with_trns(p: Path) -> Path:
+    from PIL import Image
+
+    p.parent.mkdir(parents=True, exist_ok=True)
+
+    img = Image.new("P", (96, 96))
+    img.putdata([((x // 12) * 3 + (y // 12) * 5) % 7 for y in range(96) for x in range(96)])
+    img.putpalette(bytes(c for i in range(8) for c in (i * 30, 255 - i * 25, (i * 77) % 256)))
+    img.save(p, transparency=3)
+    cu.age(p)
+    return p
+
+
+def test_stray_byte_between_jpeg_segments_is_skipped_at_scan_with_its_own_words(client, lib):
+    """Defect 1: the end cannot be found, so the scan must not call the file ready and must not
+    say 'extra data' (it is not known that there is any)."""
+    p = lib["movie"] / "Photos" / "MVIMG_stray.jpg"
+    p.write_bytes(_stray_after_first_segment(cu.jpeg_with_exif(p).read_bytes()) + TRAILER)
+    cu.age(p)
+    digest = sha(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "no_end", item
+    assert "could not be found" in item["reason"] and "extra data" not in item["reason"], item
+    assert sha(p) == digest
+
+
+def test_stray_byte_job_is_skipped_and_the_video_stays(client, lib, monkeypatch):
+    """A stale scan (it saw nothing wrong) cannot get the file through: the job's own check skips it."""
+    from mediamaster.compress import scan as scan_mod
+
+    p = lib["movie"] / "Photos" / "MVIMG_stray_job.jpg"
+    p.write_bytes(_stray_after_first_segment(cu.jpeg_with_exif(p).read_bytes()) + TRAILER)
+    cu.age(p)
+    digest = sha(p)
+    monkeypatch.setattr(scan_mod, "_picture_problem", lambda path, ext: None)
+    j = _optimize_one(client, p)
+    assert j["status"] == "skipped" and "could not be found" in (j["error"] or ""), j
+    assert sha(p) == digest and TRAILER in p.read_bytes()
+
+
+def test_verification_refuses_when_the_jpeg_end_cannot_be_found(lib):
+    from mediamaster.compress import images
+
+    clean = cu.jpeg_with_exif(lib["movie"] / "Photos" / "MVIMG_v.jpg").read_bytes()
+    src = _stray_after_first_segment(clean) + TRAILER
+    out = images.optimize(clean, ".jpg")
+    why = images.verify(src, out, ".jpg")
+    assert why and "could not be found" in why, why
+
+
+def _garbage(p: Path, tmp: Path) -> None:
+    p.write_bytes(bytes(range(256)) * 2)
+
+
+def _truncated_png(p: Path, tmp: Path) -> None:
+    whole = cu.png_with_text(tmp / "whole.png", size=64).read_bytes()
+    p.write_bytes(whole[:-40])  # cut inside the image data: no IEND
+
+
+def _truncated_jpeg(p: Path, tmp: Path) -> None:
+    p.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+
+
+@pytest.mark.parametrize("make,name,reason", [
+    (_garbage, "garbage.png", "unreadable"),
+    (_truncated_png, "cut.png", "no_end"),
+    (_truncated_jpeg, "cut.jpg", "no_end"),
+])
+def test_a_picture_the_parser_cannot_read_is_skipped_with_words_that_say_so(client, lib, tmp_path, make, name,
+                                                                          reason):
+    p = lib["movie"] / "Art" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    make(p, tmp_path)
+    cu.age(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == reason, item
+    assert "extra data" not in item["reason"], item
+
+
+def test_palette_png_with_transparency_is_optimized_not_failed(client, lib):
+    """Defect 2: oxipng rewrites tRNS when it reorders the palette; the pixels (RGBA, which
+    carry the transparency) are identical, so the job must be done."""
+    p = _palette_png_with_trns(lib["movie"] / "Art" / "logo.png")
+    src = p.read_bytes()
+    assert b"tRNS" in src
+    j = _optimize_one(client, p)
+    assert j["status"] == "done", j
+    assert b"tRNS" in p.read_bytes() and p.read_bytes() != src
+
+
+def test_exif_before_jfif_is_optimized_not_failed(client, lib):
+    """Suspicion 1: the APPn segments are compared as a set, not a sequence. libjpeg writes JFIF first."""
+    src = cu.jpeg_with_exif(lib["movie"] / "Photos" / "exif_src.jpg").read_bytes()
+    p = lib["movie"] / "Photos" / "exif_first.jpg"
+    p.write_bytes(_jpeg_exif_before_jfif(src))
+    cu.age(p)
+    j = _optimize_one(client, p)
+    assert j["status"] == "done", j
+
+
+def test_jfif_thumbnail_is_skipped_for_its_true_reason_not_failed(client, lib):
+    """Suspicion 2: the optimizer writes a JFIF without the thumbnail, so the picture is skipped
+    at scan for that reason (the job is refused, the file stays)."""
+    src = cu.jpeg_with_exif(lib["movie"] / "Photos" / "thumb_src.jpg").read_bytes()
+    p = lib["movie"] / "Photos" / "thumb.jpg"
+    p.write_bytes(_jpeg_with_jfif_thumbnail(src))
+    cu.age(p)
+    digest = sha(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "thumbnail", item
+    assert sha(p) == digest
+
+
+def test_a_comment_after_the_first_scan_must_survive(lib):
+    """Suspicion 3: segments after the first SOS are compared too."""
+    from mediamaster.compress import images
+
+    data = cu.jpeg_with_exif(lib["movie"] / "Photos" / "after_sos.jpg").read_bytes()
+    k = data.rindex(b"\xff\xd9")  # before the end-of-image marker: after the first scan
+    src = data[:k] + _seg(0xFE, COMMENT) + data[k:]
+    out = _drop_jpeg(images.optimize(src, ".jpg"), COM_OF)
+    why = images.verify(src, out, ".jpg")
+    assert why and "comment" in why, why
+
+
+def test_scan_of_a_200_mb_png_reads_its_headers_not_its_bytes(lib):
+    """Defect 4: the scan holds only the headers in memory (tracemalloc; mmap is not counted)."""
+    import tracemalloc
+    from mediamaster.compress import scan as scan_mod
+
+    p = lib["movie"] / "Art" / "huge.png"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    size = 200 * 1024 * 1024
+    ihdr = cu._chunk(b"IHDR", struct.pack(">IIBBBBB", 8192, 8192, 8, 2, 0, 0, 0))
+    with open(p, "wb") as f:
+        f.write(PNG_SIG_BYTES + ihdr + struct.pack(">I", size) + b"IDAT")
+        f.seek(len(PNG_SIG_BYTES) + len(ihdr) + 8 + size)  # a hole: no 200 MB is written
+        f.write(b"\x00\x00\x00\x00" + cu._chunk(b"IEND", b""))
+    cu.age(p)
+
+    def measured(path):
+        tracemalloc.start()
+        try:
+            result = scan_mod._picture_problem(str(path), ".png")
+            _cur, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        return result, peak
+
+    result, peak = measured(p)
+    assert peak < 4 * 1024 * 1024, f"peak {peak} bytes"
+    assert result is None, result
+    with open(p, "ab") as f:
+        f.write(TRAILER)
+    result, peak = measured(p)
+    assert peak < 4 * 1024 * 1024, f"peak {peak} bytes"
+    assert result == "trailing", result
+
+
+def test_photoshop_cmyk_with_its_own_adobe_flags_is_optimized_not_failed(client, lib):
+    """The Adobe APP14 flags (a Photoshop CMYK) differ after the optimizer; the transform is
+    covered by the pixel comparison, so the job is done."""
+    from PIL import Image
+
+    lib["movie"].joinpath("Photos").mkdir(parents=True, exist_ok=True)
+    p = lib["movie"] / "Photos" / "cmyk.jpg"
+    img = Image.new("CMYK", (64, 48), (10, 200, 30, 0))
+    img.save(p, "JPEG", quality=90)
+    data = p.read_bytes()
+    i = data.index(b"\xff\xee")
+    n = struct.unpack(">H", data[i + 2:i + 4])[0]
+    seg = bytearray(data[i:i + 2 + n])
+    seg[-7] = 0x80  # flags0 = 0x8000, as Photoshop writes it
+    p.write_bytes(data[:i] + bytes(seg) + data[i + 2 + n:])
+    cu.age(p)
+    j = _optimize_one(client, p)
+    # 'done', or 'not_worth_it' when a 64 x 48 picture saves too little: never 'failed'
+    assert j["status"] in ("done", "not_worth_it"), j

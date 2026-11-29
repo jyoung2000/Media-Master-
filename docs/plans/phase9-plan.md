@@ -1135,18 +1135,35 @@ same thresholds, so the user sees the quality before compressing. `vmaf` (the av
 - Verify with Pillow: same size in pixels; PNG compared as RGBA bytes (8-bit modes) or in its
   own mode for 16-bit grey (`I;16`); JPEG compared in its own mode; PNG text chunks equal
   (`Image.text`); JPEG EXIF bytes equal (`info["exif"]`) when the source had one.
-- Trailing bytes (audit 2026-11-29, open item A): a JPEG with bytes after its end-of-image marker
-  or a PNG with bytes after its IEND chunk (an Android motion photo keeps its MP4 there) is
-  skipped with the reason "This picture has extra data after its end, such as a motion photo's
-  video; it is left as it is.", at scan (reason `trailing`, read once per file and kept in its
-  facts) and again at job time (`images.inspect`). Verification refuses any result whose source
-  has such bytes, as a second guard that does not depend on the scan.
-- Segments and chunks: every APPn and COM segment of a JPEG source (XMP, ICC, EXIF, comments)
-  must be in the output, byte for byte and in order; every ancillary PNG chunk other than IDAT
-  (tEXt, iCCP, gAMA, ...) must be in the output, in order. An iCCP is compared by its inflated
-  profile, because oxipng recompresses it and may rename the profile. A result that lost one
-  fails with "The JPEG's <name> segment was not kept, so the optimized file was not used." or
-  "The PNG's <chunk> chunk was not kept, …", and the original stays untouched.
+- Whole picture only (audit 2026-11-29, open item A; review 3): the optimizer may touch a picture
+  only when its end is found with certainty and is the last byte of the file. A JPEG is walked
+  segment by segment (a byte that is not FF between segments, a segment past the end of the file
+  or no end-of-image marker = the end cannot be found); a PNG by its chunk headers up to IEND.
+  Only headers are read (seeks, or an mmap for the scan): the scan of a 200 MB PNG holds a few
+  bytes, not the file. Three cases are refused with their words, never with "could not tell, so
+  fine":
+  - a picture whose end cannot be found (a stray byte, a cut file): reason `no_end`, "The end of
+    this picture could not be found, so it is left as it is.";
+  - bytes after the end (a motion photo keeps its MP4 there): reason `trailing`, "This picture has
+    extra data after its end, such as a motion photo's video; it is left as it is.";
+  - a file that is not a PNG or JPEG by its first bytes: reason `unreadable`, "The image could not
+    be read.".
+  A JPEG with a JFIF thumbnail (in its APP0, or a JFXX extension) is skipped with reason
+  `thumbnail` ("This JPEG has a JFIF thumbnail, which the optimizer would drop, so it is left as it
+  is."), because the optimizer writes its own JFIF without it.
+  All of these are decided at scan (the result is kept in the candidate's facts as `picture`, and
+  an old scan without it is read again) and again at job start (`images.inspect`); verification
+  refuses any source that is not whole, as a second guard.
+- Segments and chunks: every APPn and COM segment of a JPEG source (XMP, ICC, EXIF, comments),
+  including those after the first scan, must be in the output, byte for byte (in any order: libjpeg
+  writes JFIF first); every ancillary PNG chunk other than IDAT must be in the output, in order.
+  Left out of the byte comparison because the pixel comparison already covers them: a PNG's tRNS
+  (RGBA carries the transparency; the optimizer rewrites it when it reorders a palette; 16-bit
+  grey is compared as it is) and a JPEG's Adobe APP14 (its colour transform changes the decoded
+  pixels; Photoshop's flags are rewritten). An iCCP is compared by its inflated profile, because
+  oxipng recompresses it and may rename the profile. A result that lost one fails with "The JPEG's
+  <name> segment was not kept, so the optimized file was not used." or "The PNG's <chunk> chunk was
+  not kept, …", and the original stays untouched.
 - Keep only when at least `compress_image_min_saving` % smaller, else `not_worth_it`.
 - Then the same `.part`, swap, quarantine and History path as video. Same name, same format.
 

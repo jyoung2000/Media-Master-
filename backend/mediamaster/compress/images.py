@@ -1,7 +1,11 @@
 """PNG / JPEG optimization with identical pixels (plan §6.8).
 
 The libraries (pyoxipng, mozjpeg-lossless-optimization, Pillow) are imported inside the
-functions that use them, never at startup (idle RAM, SPEC §3.1)."""
+functions that use them, never at startup (idle RAM, SPEC §3.1).
+
+The walkers here read headers only. They take either bytes or an mmap, so a scan of a 200 MB
+picture holds a few chunk headers in memory, not the file (a JPEG's entropy-coded data is
+searched for its next marker, never copied)."""
 
 from __future__ import annotations
 
@@ -16,110 +20,147 @@ PNG_SIG = b"\x89PNG\r\n\x1a\n"
 WORDS = {
     "trailing": ("This picture has extra data after its end, such as a motion photo's video; it is left as "
                  "it is."),
+    "no_end": "The end of this picture could not be found, so it is left as it is.",
+    "thumbnail": ("This JPEG has a JFIF thumbnail, which the optimizer would drop, so it is left as it is."),
+    "unreadable": "The image could not be read.",
     "animated": "Animated PNG: it is left alone.",
     "png16": "16-bit colour PNG: it can't be checked exactly, so it is left alone.",
     "too_big": "More than 50 megapixels: it is left alone.",
-    "unreadable": "The image could not be read.",
 }
 TOOLS_MISSING = "The image tools are not installed, so images can't be optimized."
+_ENTROPY_END = re.compile(rb"\xff(?=[^\x00\xd0-\xd7\xff])")  # a marker after entropy-coded data
 
 
-def _png_chunks(data: bytes):
-    i = 8
-    while i + 8 <= len(data):
-        n = struct.unpack(">I", data[i:i + 4])[0]
-        kind = data[i + 4:i + 8]
-        yield kind, data[i + 8:i + 8 + n]
-        if kind == b"IEND":
-            return
-        i += 12 + n
-
-
-def _be16(data: bytes, i: int) -> int:
+def _be16(data, i: int) -> int:
     return struct.unpack(">H", data[i:i + 2])[0]
 
 
-def content_end(data: bytes) -> int | None:
-    """Offset just past the picture's end: a JPEG's end-of-image marker or a PNG's IEND chunk.
-    None when the picture has no such end (not a PNG or JPEG, or cut short)."""
-    if data.startswith(PNG_SIG):
-        for kind, start, end in _png_spans(data):
-            if kind == b"IEND":
-                return end
-        return None
-    if not data.startswith(b"\xff\xd8"):
-        return None
+def _png_layout(data) -> tuple[list[tuple[bytes, int, int]], int | None]:
+    """(name, start, end) of each chunk up to and including IEND, read from the chunk headers,
+    and the end of IEND (None when the chunks run out or one runs past the file's end)."""
+    chunks: list[tuple[bytes, int, int]] = []
+    if data[:8] != PNG_SIG:
+        return chunks, None
+    n, i = len(data), 8
+    while i + 8 <= n:
+        size = struct.unpack(">I", data[i:i + 4])[0]
+        end = i + 12 + size
+        if end > n:
+            return chunks, None
+        kind = bytes(data[i + 4:i + 8])
+        chunks.append((kind, i, end))
+        if kind == b"IEND":
+            return chunks, end
+        i = end
+    return chunks, None
+
+
+def _jpeg_layout(data) -> tuple[list[tuple[int, int, int]], int | None]:
+    """(marker, start, end) of every marker segment from the start of the file to the
+    end-of-image marker, in order, including any after the first scan; and the end of that
+    marker (None when the file stops, or a byte where a marker should be is not FF, before it).
+    The entropy-coded data after a start of scan is searched for the next marker, not read."""
+    segs: list[tuple[int, int, int]] = []
+    n = len(data)
+    if data[:2] != b"\xff\xd8":
+        return segs, None
     i = 2
-    while i + 2 <= len(data) and data[i] == 0xFF:
+    while True:
+        if i + 2 > n or data[i] != 0xFF:
+            return segs, None  # cannot tell where the picture ends
         marker = data[i + 1]
         if marker == 0xFF:  # fill byte
             i += 1
             continue
         if marker == 0xD9:
-            return i + 2
+            return segs, i + 2
         if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # standalone markers
             i += 2
             continue
-        if i + 4 > len(data):
-            return None
-        n = _be16(data, i + 2)
+        if i + 4 > n:
+            return segs, None
+        size = _be16(data, i + 2)
+        end = i + 2 + size
+        if size < 2 or end > n:
+            return segs, None
+        segs.append((marker, i, end))
         if marker == 0xDA:  # start of scan: entropy-coded data follows, ends at the next marker
-            m = _ENTROPY_END.search(data, i + 2 + n)
+            m = _ENTROPY_END.search(data, end)
             if m is None:
-                return None
+                return segs, None
             i = m.start()
+        else:
+            i = end
+
+
+def _jpeg_has_thumbnail(data, segs) -> bool:
+    """A JFIF thumbnail (in the JFIF APP0 itself) or a JFXX extension (APP0 'JFXX')."""
+    for marker, s, e in segs:
+        if marker != 0xE0:
             continue
-        i += 2 + n
+        body = bytes(data[s + 4:e])
+        if body[:5] == b"JFXX\x00":
+            return True
+        if body[:5] == b"JFIF\x00" and len(body) >= 14 and body[12] * body[13] > 0:
+            return True
+    return False
+
+
+def _problem(code: str) -> tuple[str, str]:
+    return code, WORDS[code]
+
+
+def problem(data, ext: str) -> tuple[str, str] | None:
+    """(reason_code, words) when the picture cannot be left to the optimizer: it is not a PNG
+    or JPEG; its end cannot be found with certainty; bytes come after its end (a motion photo's
+    video, say); or a JPEG has a JFIF thumbnail, which the optimizer drops. None when it is
+    whole. `data` may be bytes or an mmap; only headers and entropy-coded data are searched."""
+    if ext == ".png":
+        if data[:8] != PNG_SIG:
+            return _problem("unreadable")
+        _chunks, end = _png_layout(data)
+    else:
+        if data[:2] != b"\xff\xd8":
+            return _problem("unreadable")
+        segs, end = _jpeg_layout(data)
+    if end is None:
+        return _problem("no_end")
+    if end != len(data):
+        return _problem("trailing")
+    if ext != ".png" and _jpeg_has_thumbnail(data, segs):
+        return _problem("thumbnail")
     return None
 
 
-_ENTROPY_END = re.compile(rb"\xff(?=[^\x00\xd0-\xd7\xff])")
-
-
-def _png_spans(data: bytes):
-    i = 8
-    while i + 8 <= len(data):
-        n = struct.unpack(">I", data[i:i + 4])[0]
-        kind = data[i + 4:i + 8]
-        yield kind, i, i + 12 + n
-        if kind == b"IEND":
-            return
-        i += 12 + n
-
-
-def trailing_bytes(data: bytes) -> int:
-    """How many bytes come after the picture's end (a motion photo's video, say). 0 when none,
-    and when the end cannot be found (the decoder decides that)."""
-    end = content_end(data)
-    return 0 if end is None else len(data) - end
-
-
 def _jpeg_segments(data: bytes) -> list[tuple[int, bytes]]:
-    """(marker, whole segment) of every APPn and COM segment before the image data, in order."""
-    out, i = [], 2
-    while i + 4 <= len(data) and data[i] == 0xFF and data[i + 1] not in (0xDA, 0xD9):
-        marker = data[i + 1]
-        if marker == 0xFF:
-            i += 1
+    """(marker, whole segment) of every APPn and COM segment, in the file's order, except an
+    Adobe APP14: its colour transform changes the pixels, which the pixel comparison covers
+    (the optimizer writes its own flags, as tRNS is left out for PNG)."""
+    segs, _end = _jpeg_layout(data)
+    out = []
+    for m, s, e in segs:
+        if m == 0xEE and bytes(data[s + 4:s + 9]) == b"Adobe":
             continue
-        n = _be16(data, i + 2)
-        if marker == 0xFE or 0xE0 <= marker <= 0xEF:
-            out.append((marker, data[i:i + 2 + n]))
-        i += 2 + n
+        if m == 0xFE or 0xE0 <= m <= 0xEF:
+            out.append((m, bytes(data[s:e])))
     return out
 
 
-def _png_ancillary(data: bytes) -> list[tuple[bytes, bytes]]:
+def _png_ancillary(data: bytes, skip_trns: bool) -> list[tuple[bytes, bytes]]:
     """(name, content) of every ancillary chunk other than the image data, in order, whole
     chunks compared as they are. An iCCP is compared by its inflated profile: the optimizer
-    recompresses it and may rename the profile, which keeps the profile."""
+    recompresses it and may rename the profile, which keeps the profile. A tRNS is left out
+    when the pixel comparison (RGBA, which carries the transparency) already covers it."""
     out = []
-    for kind, start, end in _png_spans(data):
+    chunks, _end = _png_layout(data)
+    for kind, start, end in chunks:
         if not kind[0] & 0x20 or kind == b"IDAT":
             continue
-        content = data[start:end]
+        if skip_trns and kind == b"tRNS":
+            continue
+        content = bytes(data[start:end])
         if kind == b"iCCP":
-            rest = data[start + 8:end - 4].partition(b"\x00")[2]
+            rest = content[8:-4].partition(b"\x00")[2]
             try:
                 content = zlib.decompress(rest[1:])
             except zlib.error:
@@ -153,17 +194,29 @@ def _missing_in_order(wanted: list, got: list):
     return None
 
 
+def _missing_any(wanted: list, got: list):
+    """The first wanted item that `got` lacks, each `got` item matching once; None when all
+    are there. JPEG APPn segments are a set: libjpeg writes JFIF first whatever the source's
+    order, and the bytes of each are compared."""
+    left = list(got)
+    for item in wanted:
+        if item not in left:
+            return item
+        left.remove(item)
+    return None
+
+
 def inspect(data: bytes, ext: str) -> tuple[str, str] | None:
     """(reason_code, words) when the image is left alone, else None. Cheap header checks
     first; then Pillow opens it (headers only) for the pixel count."""
-    if trailing_bytes(data):
-        return "trailing", WORDS["trailing"]
+    found = problem(data, ext)
+    if found:
+        return found
     if ext == ".png":
-        if not data.startswith(PNG_SIG):
-            return "unreadable", WORDS["unreadable"]
-        for kind, body in _png_chunks(data):
-            if kind == b"IHDR" and len(body) >= 10:
-                depth, ctype = body[8], body[9]
+        chunks, _end = _png_layout(data)
+        for kind, start, end in chunks:
+            if kind == b"IHDR" and end - start >= 25:
+                depth, ctype = data[start + 16], data[start + 17]
                 if depth == 16 and ctype in (2, 4, 6):
                     return "png16", WORDS["png16"]
             elif kind == b"acTL":
@@ -210,11 +263,12 @@ def _decoded(data: bytes, png: bool):
 
 def verify(src: bytes, out: bytes, ext: str) -> str | None:
     """None when the optimized image decodes to exactly the same pixels with the same
-    metadata, and keeps every segment or chunk of the source; otherwise the plain words.
-    A source with bytes after its picture's end is refused (a second guard: the scan and the
-    job's own check both skip such files first)."""
-    if trailing_bytes(src):
-        return WORDS["trailing"]
+    metadata, and keeps every APPn / COM segment (JPEG) or ancillary chunk (PNG) of the source;
+    otherwise the plain words. A source that is not whole (see `problem`) is refused: a second
+    guard, since the scan and the job's own check skip such files first."""
+    found = problem(src, ext)
+    if found:
+        return found[1]
     png = ext == ".png"
     try:
         a = _decoded(src, png)
@@ -230,12 +284,13 @@ def verify(src: bytes, out: bytes, ext: str) -> str | None:
     if not png and a[3]["exif"] and a[3]["exif"] != b[3]["exif"]:
         return "The JPEG's EXIF data was not kept."
     if png:
-        lost = _missing_in_order(_png_ancillary(src), _png_ancillary(out))
+        covered = not a[1].startswith("I")  # RGBA pixels carry a tRNS; 16-bit grey does not
+        lost = _missing_in_order(_png_ancillary(src, covered), _png_ancillary(out, covered))
         if lost is not None:
             return (f"The PNG's {lost[0].decode('latin-1')} chunk was not kept, so the optimized file "
                     "was not used.")
     else:
-        lost = _missing_in_order(_jpeg_segments(src), _jpeg_segments(out))
+        lost = _missing_any(_jpeg_segments(src), _jpeg_segments(out))
         if lost is not None:
             return (f"The JPEG's {_jpeg_label(*lost)} segment was not kept, so the optimized file "
                     "was not used.")
