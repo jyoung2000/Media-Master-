@@ -84,7 +84,7 @@ const OP_WORD: Record<string, string> = {
   rollback: "Original put back",
   nfo: "NFO file written", unnfo: "NFO file removed", uncopy: "Sorted copy removed",
   unhardlink: "Sorted link removed", unsymlink: "Sorted link removed",
-  swap_in: "Compressed", swap_out: "Compressed file removed",
+  swap_in: "Compressed", swap_out: "Compressed file removed", aside: "Compressed file set aside",
 };
 
 const RESULT_WORD: Record<string, string> = {

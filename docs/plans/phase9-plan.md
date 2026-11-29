@@ -123,7 +123,11 @@ Order at startup, in the existing `_recover` thread, before workers start:
      and finish the job as `done`. Anything else is unclear: the job fails in plain words and
      nothing is touched; the `quarantine` row is set `done` while the original is provably
      whole in quarantine (so History can restore it), else `failed`. (Fix pass: before, the
-     unclear branch left the row to Phase 8, which marked it failed or left it done.)
+     unclear branch left the row to Phase 8, which marked it failed or left it done.) Second
+     review: nothing in quarantine and the file at the path is the original by the row's size,
+     mtime and fingerprint → the rollback ran and its rows were not written (a second restart,
+     or a database error and the retry): `rolled_back`, its `rollback` row `done`, "back". An
+     unclear job's candidate gets its state from its verdict again (it said "running").
    - A job left `running` or `verifying` (or rolled back above): remove its recorded `.part`
      through `executor.discard_compress_part` (§2.1), set `queued`, clear progress.
    - Candidates left with a running test: test cleared.
@@ -133,9 +137,14 @@ Order at startup, in the existing `_recover` thread, before workers start:
    `swap_in` like `move`, `swap_out` like `uncopy`) and finishes the `running` change with
    " (mediaMaster stopped partway)".
 3. `compress.service.reconcile(db)` (fix pass): a `done` job whose `swap_in` row is no longer
-   done (a Restore stopped after the compressed file was removed and before the original went
+   done (a Restore stopped after the compressed file was set aside and before the original went
    back) becomes `failed` with "The restore stopped partway: …"; its original stays in
-   quarantine, restorable, and is never purged.
+   quarantine, restorable, and is never purged; the file set aside is removed by the next
+   Restore that brings the original back. Second review: a `done` job whose `quarantine` row is
+   `undone` by a `restore` row that is done (stopped right after the original's rename, before
+   its rows followed) is finished as restored (job, candidate and media file follow, the file
+   set aside is removed through `drop_asides`), so the totals lose its saving and the file can
+   be compressed again.
 
 Only `.part` paths recorded in `compress_jobs.part_path` are removed. The app never sweeps
 folders for `*.part`. A `.mm-compress.part` file that the scan meets and no job row records is
@@ -150,9 +159,44 @@ reported in the scan counts as "leftover" and left alone.
 | What is removed | When | Function (all in `duplicates/executor.py`, all end in `_remove_file`) |
 | --- | --- | --- |
 | The app's `.part` | encode failed, verify failed, not worth it, cancel, startup recovery | `discard_compress_part(path, recorded_path, allowed)` (new) |
-| The new (compressed) file | Restore from History | `remove_compressed_output(path, size, mtime, hash, quarantine, allowed)` (new) |
-| A quarantined original | Purge now, nightly purge, keep = 0 | `purge_quarantined(...)` (Phase 8, unchanged) |
+| The new (compressed) file | Restore from History, last (set aside in quarantine first) | `remove_compressed_output(path, size, mtime, hash, original, allowed)` (new) |
+| A quarantined original | Purge now, nightly purge, keep = 0 | `purge_quarantined(...)` (Phase 8) |
 | VMAF test samples in `/config/compress-test` | after a test | `discard_app_file(...)` (existing) |
+
+**One lock for every removal of an original or a compressed file (second review).** The first
+fix pass made each removal check the other file, but a purge and a Restore of the same file
+could still interleave (the purge checked every file first and deleted afterwards; the Restore
+deleted the compressed file before the original was back), and both files were lost. Now
+`executor.QUARANTINE_LOCK` (one re-entrant lock per process) is taken by every code path that
+removes a compress original from quarantine or removes a compressed file, and its precondition
+is checked again under it, immediately before the removal, from the disk and from rows read
+again from the database (`expire_all`, so nothing is trusted from before the wait). The swap,
+its settling and each Restore group hold the same lock while they move those files, and a
+Restore no longer destroys the compressed file before the original is back: it renames it
+aside into quarantine (`<quarantine copy's folder>/<name>.<job>.mm-aside`), brings the
+original back, and removes the file set aside last. A caller commits before it waits for the
+lock, so no thread holds SQLite's write lock while it waits (no deadlock with the 5 s busy
+timeout). Every caller that removes or renames a compress-related file:
+
+| Caller | File and what happens to it | Lock | Re-checked under the lock, right before |
+| --- | --- | --- | --- |
+| `history.purge_rows` ← `swap.purge_originals` (Purge now; nightly with keep N; keep 0 right after a swap) → `executor.purge_quarantined` | original in quarantine: deleted | `QUARANTINE_LOCK` per file (taken again inside `purge_quarantined`) | the `quarantine` row read again is still `done`; `swap.replacement_problem` (job done, `swap_in` done, compressed file at its place, followed through moves, with the size, mtime and fingerprint of the `swap_in` row); `quarantine_copy_problem` (the quarantine file is the app's copy) |
+| `history.purge_rows` ← Phase 8 `purge_quarantine` | duplicate copies in quarantine: deleted (compress originals are never among them, `_purge_candidates`) | same | the row read again is still `done`; `quarantine_copy_problem` |
+| `apply._run_group` for a compress group (Restore of one file or a run) | holds the lock for all the steps below | `QUARANTINE_LOCK` for the whole group | every row the group reverses, read again, is still `done` as planned; otherwise nothing runs ("…restored or cleared by something else while this waited") |
+| `apply._swap_out` (Restore step 1) | compressed file: renamed aside into quarantine, never removed here | the group's | compressed file unchanged since the swap (`executor.compressed_output_problem`); original whole in quarantine (`quarantine_copy_problem`); `rename_noreplace` |
+| `apply._undo_step` for `quarantine` (Restore step 2) | original: renamed from quarantine back to its path | the group's | `rename_noreplace` (never over another file; fails when the copy is gone); a failure rolls step 1 back |
+| `apply._roll_back` for an `aside` row | compressed file: renamed back to its place | the group's | `rename_noreplace`; when that fails too, both files stay in quarantine and the job becomes failed ("The restore stopped partway…"), restorable |
+| `swap.drop_asides` ← end of a Restore group; startup `reconcile` (a Restore stopped after the original's rename) → `executor.remove_compressed_output` | compressed file set aside: deleted (journaled `swap_out`) | `QUARANTINE_LOCK` (held by the group; taken again) | the job's `quarantine` row read again is `undone` (the original back by its rows); the file set aside is the journaled compressed file (regular file, size, mtime, fingerprint); the original is whole at its path (size, mtime, fingerprint); inside a quarantine folder. A refusal keeps it (row `kept`) |
+| `swap.swap` (`_swap_locked`) | original → quarantine; `.part` → final name; on failure the original back | `QUARANTINE_LOCK` across both renames | size, mtime and fingerprint of both files read before; `rename_noreplace` each |
+| `swap.settle` (at once after an error; at startup) | original back from quarantine (`rollback`) | `QUARANTINE_LOCK` | the disk read under the lock (original, quarantine copy, final name, `.part`); `rename_noreplace` |
+| `swap.discard_part` ← `CompressService._discard_part` (failed, not worth it, cancelled, settled "back") and startup `recover` (requeue) → `executor.discard_compress_part` | the job's recorded `.part`: deleted | `QUARANTINE_LOCK` | `swap.part_removable` on rows read again: the job never moved its original, or the original is provably at its path, or provably whole in quarantine with its row `done`; plus the executor's own (name, recorded path, regular file, inside the roots). After an unclear swap the `.part` stays |
+| `executor.discard_app_file` (VMAF sample) | the app's sample in `/config/compress-test` | none | never a user's file: under the app's folder, `.mkv` suffix |
+| `apply._remove_left_folders`, `history._remove_empty_quarantine` | empty folders | none | `os.rmdir` only removes an empty folder |
+
+Nothing else removes or renames a compress-related file: ffmpeg is never asked to delete, and the
+scan never removes anything. `tests/test_phase9_review.py` forces the purge/Restore interleaving
+both ways (purge checked first, for Purge now and the nightly purge; Restore first, Purge now in
+its middle), two Restores of one file at once, and a kill at each Restore step.
 
 - `discard_compress_part` removes only when **all** hold: the name ends with
   `.mm-compress.part`; it is a regular file, not a link; `path == recorded_path` where
@@ -162,9 +206,10 @@ reported in the scan counts as "leftover" and left alone.
   recorded first.
 - `remove_compressed_output` removes the new file only while it is unchanged since the swap
   (size, mtime, fingerprint as journaled in the `swap_in` row), inside `allowed`, not a link,
-  **and** the original's quarantine copy is still the app's copy
-  (`quarantine_copy_problem(...) is None`). So the removal can never leave the user with
-  neither file.
+  **and** the original is whole where it is now (`original`: since the second review the
+  original back at its path, the compressed file set aside in a quarantine folder, which is
+  then `allowed`; `quarantine_copy_problem(...) is None`). So the removal can never leave the
+  user with neither file.
 - `tests/test_single_deleter.py` stays as it is and stays true: no `os.unlink`, `os.remove`,
   `Path.unlink`, `rmtree` or `send2trash` anywhere under `compress/`, and still exactly one
   `os.unlink` in the executor. ffmpeg is never asked to delete anything. New tests cover the
@@ -217,7 +262,9 @@ through later `move` rows still in effect, when a sort moved it) has the size, m
 fingerprint the `swap_in` row recorded. This holds for every purge: nightly, keep = 0 and
 "Purge now". Originals of a failed swap, a Restore stopped partway or an unclear recovery are
 never offered; an original whose compressed file is gone or changed is listed as refused by
-"Purge now" and skipped by the automatic purges, and stays restorable.
+"Purge now" and skipped by the automatic purges, and stays restorable. Second review: the rule
+is checked again under `executor.QUARANTINE_LOCK` right before each deletion, and a Restore
+holds the same lock, so the two can no longer interleave (§2.1).
 
 ---
 
@@ -273,23 +320,38 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
 - `journal_op.unit` (new column, the compress job id) groups a file's rows, because images and
   some videos have no `media_file` row. `plan_revert` buckets by `(batch, "u", unit)` when
   `unit` is set; `/history/ops/{op_id}/revert` gathers the rows with the same batch and unit.
-- Per file, newest row first, all or nothing (Phase 8 `_run_group` with rollback):
-  1. `swap_in` reversed as `swap_out`: `executor.remove_compressed_output` (§2.1). Refused when
-     the new file changed: "The compressed file was changed after mediaMaster made it, so it
-     was left alone. The original stays in quarantine." When the new file is already gone there
-     is nothing to remove and the original comes back (fix pass: refusing left the original in
-     quarantine with no way back).
+- Per file, newest row first, all or nothing (Phase 8 `_run_group` with rollback), under
+  `executor.QUARANTINE_LOCK` for the whole file, and only while every row it reverses is still
+  `done` when read again under the lock (second review: a second Restore of the same file that
+  waited for the first is refused with "This file was restored or cleared by something else
+  while this waited, so nothing was done." and leaves the rows as they are):
+  1. `swap_in` reversed by setting the compressed file aside (journaled `aside`, src = its
+     place, dst = `<quarantine copy's folder>/<name>.<job>.mm-aside`, `undoes` the `swap_in`
+     row): a rename beside the original's quarantine copy, only while the compressed file is
+     unchanged and the original is whole in quarantine. Refused when the new file changed: "The
+     compressed file was changed after mediaMaster made it, so it was left alone. The original
+     stays in quarantine." When the new file is already gone there is nothing to set aside
+     (`aside` with an empty dst) and the original comes back (fix pass).
   2. `quarantine` reversed as `restore` (Phase 8, unchanged): the original goes back to its
-     original path, extension included, with `rename_noreplace`.
+     original path, extension included, with `rename_noreplace`. When this fails, step 1 is
+     rolled back (the compressed file renamed back to its place, journaled `rollback`).
+  3. Last, with the original back: the file set aside is removed (journaled `swap_out`, src =
+     the file set aside) through `executor.remove_compressed_output` (§2.1), which checks again
+     that the original is whole at its path. Before the second review the compressed file was
+     deleted in step 1, so a failure or a purge before step 2 could leave neither file.
 - `plan_revert` change needed: inside one group the `quarantine` check must see that the
   `swap_in` reversal frees the original's path (same-name case). Use a group-local overlay of
   the `_View` that is merged into the view only when the group is not refused. Phase 8 results
   for other kinds must not change (its tests are the proof).
 - Preview steps: `swap_out` (src = new file, dst = "") and `restore` (src = quarantine path,
   dst = original path).
-- A file whose group fails after `swap_out` ran (the original could not go back) is
-  reconciled (fix pass): its job becomes `failed` with "The restore stopped partway: …", the
-  original stays in quarantine (`original: "quarantined"`) and can be restored again.
+- A file whose group fails after step 1 and whose rollback fails too (something took the
+  name) is reconciled (fix pass): its job becomes `failed` with "The restore stopped partway:
+  the original could not be put back where it was. It is whole in quarantine; restore it again
+  from History.", the original stays in quarantine (`original: "quarantined"`) and can be
+  restored again; that later Restore also removes the file set aside.
+- Preview steps are unchanged (`swap_out`, `restore`); the run journals `aside`, `restore`,
+  `swap_out` in that order.
 
 ### 3.5 DB follow-up
 

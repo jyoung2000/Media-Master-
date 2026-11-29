@@ -38,9 +38,10 @@ KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanu
 WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo")
 REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress")
 # Journal ops that move, link, copy or remove a file (not folders, not NFO files).
-# Phase 9: swap_in (the compressed file takes the original's name) and its reversal swap_out.
+# Phase 9: swap_in (the compressed file takes the original's name); a Restore reverses it by
+# `aside` (the compressed file set aside in quarantine) and removes it last as `swap_out`.
 FILE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "delete", "restore",
-            "uncopy", "unhardlink", "unsymlink", "swap_in", "swap_out")
+            "uncopy", "unhardlink", "unsymlink", "swap_in", "swap_out", "aside")
 # File ops a revert can reverse.
 REVERSIBLE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
                   "unsymlink", "swap_in")
@@ -570,13 +571,19 @@ GONE_WORDS = "The quarantine copy is already gone."
 
 def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, token: str | None,
                trigger: str, preview_title: str, title=None, extra: dict | None = None,
-               ch: Change | None = None, after=None, hold: dict[int, str] | None = None) -> dict:
+               ch: Change | None = None, after=None, hold: dict[int, str] | None = None,
+               recheck=None) -> dict:
     """The shared purge loop (Phase 8's cleanup, Phase 9's compress originals): per quarantine
     row, only while the file there is still the app's copy; journal `delete` in a `cleanup`
     change, then `executor.purge_quarantined`. `title(n)` names the change; `ch` joins an
     existing cleanup change (left open); `after(row)` runs after each removal. `hold` (Phase 9
     fix pass): row id → why it must stay; listed as refused in the preview and left exactly
-    as it is by the run (still restorable, tried again later)."""
+    as it is by the run (still restorable, tried again later).
+
+    Phase 9 second review: the checks above are only the preview's. Each removal takes
+    `executor.QUARANTINE_LOCK` and, under it, reads the row again from the database (a Restore
+    may have taken the file back meanwhile) and asks `recheck(row)` (the compress purge rule:
+    the compressed file provably in place); a row that no longer qualifies is left as it is."""
     from mediamaster.duplicates import executor
 
     hold = hold or {}
@@ -612,18 +619,24 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
                 j.status, j.error = "kept", s.reason
             db.commit()
             continue
-        d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit)
-        try:
-            executor.purge_quarantined(j.dst, j.size, j.mtime, j.hash,
-                                       full_hash_ok=j.batch in backfilled)
-        except (OSError, executor.RemovalRefused) as exc:
-            d.status, d.error = "failed", str(exc)
+        db.commit()  # no write transaction is held while waiting for the lock
+        with executor.QUARANTINE_LOCK:
+            db.expire_all()  # read the row (and the job) as they are now, not as at the preview
+            if j.status != "done" or (recheck is not None and recheck(j) is not None):
+                db.commit()
+                continue  # restored or no longer provably replaced meanwhile: left as it is
+            d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit)
+            try:
+                executor.purge_quarantined(j.dst, j.size, j.mtime, j.hash,
+                                           full_hash_ok=j.batch in backfilled)
+            except (OSError, executor.RemovalRefused) as exc:
+                d.status, d.error = "failed", str(exc)
+                db.commit()
+                failed += 1
+                continue
+            d.status = "done"
+            j.status = "purged"
             db.commit()
-            failed += 1
-            continue
-        d.status = "done"
-        j.status = "purged"
-        db.commit()
         done += 1
         freed += j.size or 0
         if after is not None:
@@ -692,7 +705,9 @@ def _same_size(a: str, b: str) -> bool:
 def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
     """(status, error) for a row left `pending`, read from the disk. Changes nothing."""
     op, src, dst = j.op, j.src, j.dst
-    if op in ("move", "quarantine", "restore", "rollback", "swap_in"):
+    if op == "aside" and not dst:
+        return "done", None  # Phase 9: the compressed file was already gone; nothing was set aside
+    if op in ("move", "quarantine", "restore", "rollback", "swap_in", "aside"):
         at_src, at_dst = _on(src), _on(dst)
         if at_dst and not at_src:
             return "done", None
@@ -707,9 +722,9 @@ def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
         if _on(src) and _same_size(src, dst):
             return "done", None
         return "failed", UNCLEAR
-    if op in ("delete", "unnfo"):
+    if op in ("delete", "unnfo", "swap_out"):  # Phase 9: swap_out removes the file set aside (src)
         return ("failed", NOT_RUN) if _on(src) else ("done", None)
-    if op in ("uncopy", "unhardlink", "unsymlink", "swap_out"):
+    if op in ("uncopy", "unhardlink", "unsymlink"):
         return ("failed", NOT_RUN) if _on(dst) else ("done", None)
     if op == "mkdir":
         return ("done", None) if os.path.isdir(dst) else ("failed", NOT_RUN)

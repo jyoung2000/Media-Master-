@@ -515,8 +515,10 @@ class CompressService:
     def _discard_part(self, db: Session, job: CompressJob) -> None:
         if not job.part_path:
             return
-        try:
-            executor.discard_compress_part(job.part_path, job.part_path, libraries.allowed_roots(db))
+        try:  # under QUARANTINE_LOCK, only while it is not the only copy (swap.part_removable)
+            if not swap.discard_part(db, job, libraries.allowed_roots(db)):
+                log.warning("compress: .part of job %s kept: its original is not provably safe", job.id)
+                return
         except (executor.RemovalRefused, OSError) as exc:
             log.warning("compress: .part of job %s left in place: %s", job.id, exc)
         job.part_path = None
@@ -714,6 +716,8 @@ class CompressService:
                                     "was replaced.")
             if outcome == "unclear":
                 job.status, job.error, job.finished_at, job.eta_seconds = "failed", UNCLEAR_NOW, utcnow(), None
+                if cand is not None:  # second review, defect 4: it stayed "running"
+                    cand.state = scanmod.state_of(cand)
                 q.run_failed += 1
                 db.commit()
                 self._publish_job(db, job, force=True)
@@ -1124,12 +1128,16 @@ def recover(db: Session) -> dict:
             swap.after_swap(db, job, db.get(CompressCandidate, job.candidate_id), job.codec or "hevc")
         else:
             job.status, job.error, job.finished_at = "failed", UNCLEAR_SWAP, utcnow()
+            cand = db.get(CompressCandidate, job.candidate_id)
+            if cand is not None:  # second review, defect 4: it stayed "running"
+                cand.state = scanmod.state_of(cand)
             db.commit()
     requeue += list(db.scalars(select(CompressJob).where(CompressJob.status.in_(("running", "verifying")))))
     for job in requeue:
         if job.part_path:
-            try:
-                executor.discard_compress_part(job.part_path, job.part_path, allowed)
+            try:  # under QUARANTINE_LOCK, only while it is not the only copy (swap.part_removable)
+                if not swap.discard_part(db, job, allowed):
+                    log.warning("compress recovery: .part of job %s kept: its original is not provably safe", job.id)
             except (executor.RemovalRefused, OSError) as exc:
                 log.warning("compress recovery: .part of job %s left in place: %s", job.id, exc)
         job.part_path = None

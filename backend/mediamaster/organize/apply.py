@@ -443,6 +443,8 @@ NEW_CHANGED = ("The compressed file was changed after mediaMaster made it, so it
 NEW_OUTSIDE = "The compressed file is outside your folders, so it was left alone."
 NO_ORIGINAL = ("The original was cleared from quarantine, so the compressed file was kept (it is the "
                "only copy).")
+CHANGED_MEANWHILE = ("This file was restored or cleared by something else while this waited, so nothing was "
+                     "done.")
 
 
 class RevertRefused(ApplyError):
@@ -751,15 +753,32 @@ def _remove_left_folders(ch: Change, g: _Group, left: list[str], allowed: list[P
         db.commit()
 
 
-def _swap_out(j: JournalOp, g: _Group, allowed: list[Path]) -> None:
-    """Phase 9: reverse a `swap_in`: remove the compressed file, only while it is unchanged and
-    the group's original is still whole in quarantine (executor.remove_compressed_output)."""
+def _aside_of(g: _Group, j: JournalOp) -> str:
+    """Phase 9: where this Restore sets the compressed file aside ("" when it is already gone)."""
+    from mediamaster.compress import swap
+
+    q = next((i.j for i in g.inv if i.j.op == "quarantine"), None)
+    return swap.aside_path(q, j.dst, j.unit) if q is not None and os.path.lexists(j.dst) else ""
+
+
+def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str) -> None:
+    """Phase 9: reverse a `swap_in` by setting the compressed file aside in quarantine (a
+    rename beside the original's quarantine copy), only while it is unchanged since the swap
+    and the group's original is still whole in quarantine. Nothing is removed here: the file
+    set aside is removed last, once the original is back at its path (swap.drop_asides), and
+    put back if the original cannot come back (_roll_back). The group holds QUARANTINE_LOCK."""
     q = next((i.j for i in g.inv if i.j.op == "quarantine"), None)
     if q is None:
         raise ApplyError(NO_ORIGINAL)
-    if not os.path.lexists(j.dst):
-        return  # already gone (planned that way): nothing to remove
-    executor.remove_compressed_output(j.dst, j.size, j.mtime, j.hash, (q.dst, q.size, q.mtime, q.hash), allowed)
+    if not aside:
+        return  # already gone (planned that way): nothing to set aside
+    if not libraries.is_allowed(Path(j.dst), allowed):
+        raise ApplyError(NEW_OUTSIDE)
+    if executor.compressed_output_problem(j.dst, j.size, j.mtime, j.hash) is not None:
+        raise ApplyError(NEW_CHANGED)
+    if executor.quarantine_copy_problem(q.dst, q.size, q.mtime, q.hash) is not None:
+        raise ApplyError(executor.ORIGINAL_NOT_SAFE)
+    rename_noreplace(Path(j.dst), Path(aside))  # never over another file
 
 
 def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
@@ -809,7 +828,10 @@ def _roll_back(ch: Change, g: _Group, done: list[tuple], made: list[tuple],
     db = ch.db
     stuck: list[_Inverse] = []
     for inv, j, row, made_st in reversed(done):
-        rb_src, rb_dst = (j.dst, "") if inv.op in REDO_OF.values() else (j.src, j.dst)
+        if inv.op == "swap_out":  # Phase 9: the compressed file set aside goes back to its place
+            rb_src, rb_dst = row.dst, row.src
+        else:
+            rb_src, rb_dst = (j.dst, "") if inv.op in REDO_OF.values() else (j.src, j.dst)
         rb = ch.journal(g.fid, "rollback", rb_src, rb_dst, j.size, j.mtime, undoes=row.id)
         try:
             back = Path(j.dst)
@@ -819,7 +841,10 @@ def _roll_back(ch: Change, g: _Group, done: list[tuple], made: list[tuple],
                 ok = libraries.is_allowed(back, allowed)
             if not ok:
                 raise ApplyError("The place it came from is outside your folders.")
-            if inv.op in ("move", "restore"):
+            if inv.op == "swap_out":
+                if row.dst:  # it was set aside (it was not already gone)
+                    rename_noreplace(Path(row.dst), Path(row.src))
+            elif inv.op in ("move", "restore"):
                 rename_noreplace(j.src, j.dst)  # back to where it was; never over another file
             elif inv.op in REMOVE_OF.values():
                 _do(j.op, Path(j.src), Path(j.dst), "fail")  # make the app's copy again
@@ -869,7 +894,23 @@ def _roll_back(ch: Change, g: _Group, done: list[tuple], made: list[tuple],
 
 def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
     """Reverse one file's rows, newest first. All or nothing per file: when a step fails,
-    the steps already done for this file are rolled back (journaled)."""
+    the steps already done for this file are rolled back (journaled).
+
+    Phase 9 (second review): a compress group runs under executor.QUARANTINE_LOCK, so no purge
+    and no other Restore of the file can interleave with it, and starts only while every row
+    it reverses is still done as planned (read again under the lock)."""
+    if g.kind != "compress":
+        return _run_steps(ch, g, allowed)
+    db = ch.db
+    db.commit()  # no write transaction is held while waiting for the lock
+    with executor.QUARANTINE_LOCK:
+        db.expire_all()
+        if any(db.get(JournalOp, inv.j.id).status != "done" for inv in g.inv):
+            raise ApplyError(CHANGED_MEANWHILE)
+        return _run_steps(ch, g, allowed)
+
+
+def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
     db = ch.db
     m = db.get(MediaFile, g.fid) if g.fid is not None else None
     main_inv = min(g.inv, key=lambda i: i.j.id)
@@ -889,12 +930,15 @@ def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             # while the step is in flight, and the new row in this change says what is done.
             j.status = "undoing"
             db.commit()
-            row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore") else j.src,
-                             inv.dst if inv.op in ("move", "restore") else j.dst,
-                             j.size, j.mtime, hash=j.hash, undoes=j.id, unit=j.unit)
-            if j.op == "swap_in":
-                _swap_out(j, g, allowed)
+            if j.op == "swap_in":  # Phase 9: set aside (src = its place, dst = where it waits)
+                aside = _aside_of(g, j)
+                row = ch.journal(g.fid, "aside", j.dst, aside, j.size, j.mtime, hash=j.hash, undoes=j.id,
+                                 unit=j.unit)
+                _swap_out(j, g, allowed, aside)
             else:
+                row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore") else j.src,
+                                 inv.dst if inv.op in ("move", "restore") else j.dst,
+                                 j.size, j.mtime, hash=j.hash, undoes=j.id, unit=j.unit)
                 _undo_step(j, Path(j.src), Path(j.dst), allowed)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
             j.status = prev  # nothing was changed by the failed step
@@ -939,6 +983,10 @@ def _run_group(ch: Change, g: _Group, allowed: list[Path]) -> dict:
     for nj in g.nfo:  # Phase 7: NFO files this app wrote; never fatal to the undo
         if g.kind in ("sort", "sort_auto"):
             _undo_nfo(db, nj, main.dst, allowed, ch)
+    if g.kind == "compress":  # Phase 9: the original is back; the compressed file set aside goes
+        from mediamaster.compress import swap
+
+        swap.drop_asides(db, ch, g.unit)
     _remove_left_folders(ch, g, left, allowed)
     # DB state follows the files.
     if g.kind in ("sort", "sort_auto") and m is not None:

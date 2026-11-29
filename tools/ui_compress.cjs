@@ -39,7 +39,7 @@ const HEVC = "Already Small (2019).mkv";
 const MP4 = "Mövie [1080p] (2020).mp4";
 const W1 = "Wait One (2001).mkv";
 const W2 = "Wait Two (2002).mkv";
-const PARTLY = "The restore stopped partway: the compressed file was removed, but the original could not be put back. It is whole in quarantine; restore it again from History.";
+const PARTLY = "The restore stopped partway: the original could not be put back where it was. It is whole in quarantine; restore it again from History.";
 const VIDEO_LABEL = "Compress video (audio and subtitles untouched)";
 const IMAGE_LABEL = "Optimize images (lossless)";
 
