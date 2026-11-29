@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
 from mediamaster.models import WatchRule
-from mediamaster.pipeline.scan import ScanBusy, ScanStats, scan_rule
+from mediamaster.pipeline.scan import ScanBusy, ScanStats, is_scanning, scan_rule
 
 log = logging.getLogger(__name__)
 
@@ -95,34 +95,64 @@ class WatchService:
 
     # --- scanning --------------------------------------------------------
 
-    def scan_now(self, rule_id: int) -> ScanStats:
-        """Run a scan in the calling thread (raises ScanBusy / LookupError)."""
-        bus.publish("scan", {"rule_id": rule_id, "status": "started"})
+    def start_scan(self, rule_id: int, who: str = "you") -> dict:
+        """Start a scan as a job (Phase 10, plan §3.8: a reader on the folder) and return the job at
+        once. Raises ScanBusy when the folder is already being scanned, LookupError when the rule
+        does not exist."""
+        from mediamaster.activity.runner import JobBusy, runner
+        from mediamaster.models import WatchRule
+
+        if is_scanning(rule_id):
+            raise ScanBusy(f"watch rule {rule_id} is already scanning")
+        with self._sf() as db:
+            rule = db.get(WatchRule, rule_id)
+            if rule is None:
+                raise LookupError(f"watch rule {rule_id} not found")
+            path = rule.path
+        title = f"Scanning {path}"
+
+        def body(ctx) -> dict:
+            from mediamaster.activity.runner import Stopped
+
+            bus.publish("scan", {"rule_id": rule_id, "status": "started"})
+            try:
+                stats = scan_rule(self._sf, rule_id, threshold=self._threshold, ctx=ctx)
+            except Stopped:
+                bus.publish("scan", {"rule_id": rule_id, "status": "stopped"})
+                raise
+            except Exception as exc:
+                bus.publish("scan", {"rule_id": rule_id, "status": "failed"})
+                log.exception("scan of watch rule %s failed: %s", rule_id, exc)
+                raise
+            bus.publish("scan", {"rule_id": rule_id, "status": "finished", **stats.to_dict()})
+            if self.on_scanned is not None:
+                self.on_scanned(rule_id)
+            log.info("scan of watch rule %s: %s", rule_id, stats.to_dict())
+            return stats.to_dict()
+
         try:
-            stats = scan_rule(self._sf, rule_id, threshold=self._threshold)
-        except ScanBusy:
-            raise
-        except Exception as exc:
-            bus.publish("scan", {"rule_id": rule_id, "status": "failed"})
-            log.exception("scan of watch rule %s failed: %s", rule_id, exc)
-            raise
-        bus.publish("scan", {"rule_id": rule_id, "status": "finished", **stats.to_dict()})
-        if self.on_scanned is not None:
-            self.on_scanned(rule_id)
-        log.info("scan of watch rule %s: %s", rule_id, stats.to_dict())
-        return stats
+            return runner.start("scan", title, who, items=None, params={"rule_id": rule_id, "path": path},
+                                run=body, reader_key=f"wr:{rule_id}", busy="refuse")
+        except JobBusy as exc:
+            raise ScanBusy(str(exc)) from None
 
-    def scan_background(self, rule_id: int) -> None:
-        self._on_loop(self._start_background, rule_id)
+    def scan_now(self, rule_id: int, who: str = "you") -> ScanStats:
+        """Run a scan as a job and wait for it (raises ScanBusy / LookupError). A paused scan returns
+        what it has counted so far."""
+        from mediamaster.activity.runner import runner
 
-    def _start_background(self, rule_id: int) -> None:
-        task = asyncio.get_running_loop().create_task(self._scan_quiet(rule_id))
-        self._manual.add(task)
-        task.add_done_callback(self._manual.discard)
+        job = self.start_scan(rule_id, who)
+        done = runner.wait(job["id"])
+        result = done.get("result") or {}
+        return ScanStats(**{k: v for k, v in result.items() if k in ScanStats.__dataclass_fields__})
 
-    async def _scan_quiet(self, rule_id: int) -> ScanStats | None:
+    def scan_background(self, rule_id: int, who: str = "you") -> dict:
+        """Start a scan and answer with its job at once (the route answers 202)."""
+        return self.start_scan(rule_id, who)
+
+    async def _scan_quiet(self, rule_id: int, who: str = "you") -> ScanStats | None:
         try:
-            return await asyncio.to_thread(self.scan_now, rule_id)
+            return await asyncio.to_thread(self.scan_now, rule_id, who)
         except (ScanBusy, LookupError):
             return None
         except Exception:
@@ -133,7 +163,7 @@ class WatchService:
 
     async def _rule_loop(self, rule_id: int) -> None:
         while True:
-            stats = await self._scan_quiet(rule_id)
+            stats = await self._scan_quiet(rule_id, "automatic")
             with self._sf() as db:
                 rule = db.get(WatchRule, rule_id)
                 if rule is None or not rule.enabled:

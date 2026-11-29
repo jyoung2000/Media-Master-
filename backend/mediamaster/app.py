@@ -11,11 +11,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from mediamaster import __version__
+from mediamaster import __version__, sizes
 from mediamaster.api.pipeline_routes import router as pipeline_router
 from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
+from mediamaster.api.activity_routes import router as activity_router
 from mediamaster.api.history_routes import router as history_router
 from mediamaster.api.compress_routes import router as compress_router
 from mediamaster.api.post_routes import router as post_router
@@ -90,14 +91,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_db(settings.db_path)
         bus.bind_loop(asyncio.get_running_loop())
 
-        def _recover() -> None:  # a run the app stopped in the middle of (Phase 8)
+        def _recover() -> None:
+            # Phase 10 (plan §3.4): the start-up order, once. Steps 1 to 4 come first; nothing else
+            # runs before step 4 ends.
+            from mediamaster.activity import recovery
             from mediamaster.compress.service import reconcile as reconcile_compress
-            from mediamaster.compress.service import recover as recover_compress
-            from mediamaster.history import recover_interrupted
 
+            recovery.startup()
             with new_session() as db:
-                recover_compress(db)  # Phase 9: jobs left swapping / running first
-                recover_interrupted(db)
+                sizes.recount_quarantine(db)  # the quarantine figure from the journal (plan §4)
+                db.commit()
                 reconcile_compress(db)  # Phase 9: a Restore stopped partway: its job is not done
 
         await asyncio.to_thread(_recover)
@@ -172,6 +175,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         speech_worker_mod.set_worker(None)
         await watch.stop()
         await processor.stop()
+        # Phase 10: every job is stopped and its thread ended before the database goes away.
+        from mediamaster.activity.runner import runner as activity_runner
+
+        await asyncio.to_thread(activity_runner.shutdown)
         await notifier.stop()
         post.set_notifier(None)
         await scheduler.close()
@@ -195,6 +202,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(post_router)
     app.include_router(extras_router)
     app.include_router(organize_router)
+    app.include_router(activity_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)
     _mount_frontend(app, settings.frontend_dir)

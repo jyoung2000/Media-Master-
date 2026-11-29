@@ -20,6 +20,7 @@ from mediamaster.auth import AuthDep, DbDep, StreamAuthDep
 from mediamaster.config import get_settings
 from mediamaster.db import new_session
 from mediamaster.events import bus
+from mediamaster.pipeline.scan import ScanBusy
 from mediamaster.models import (
     EpisodeRow,
     Identity,
@@ -219,10 +220,16 @@ async def scan_library(lib_id: int, request: Request, _: AuthDep, wait: bool = F
         rid = rule.id
     svc = request.app.state.watch_service
     if wait:
-        stats = await asyncio.to_thread(svc.scan_now, rid)
+        try:
+            stats = await asyncio.to_thread(svc.scan_now, rid)
+        except ScanBusy:
+            raise _bad("This folder is already being scanned", status.HTTP_409_CONFLICT) from None
         return {"status": "finished", "stats": stats.to_dict()}
-    svc.scan_background(rid)
-    return {"status": "started"}
+    try:
+        job = svc.scan_background(rid)
+    except ScanBusy:
+        raise _bad("This folder is already being scanned", status.HTTP_409_CONFLICT) from None
+    return {"status": "started", "job": job}
 
 
 # --- naming (SPEC §6) ------------------------------------------------------------------
@@ -585,32 +592,51 @@ class ApplyBody(BaseModel):
     preview_token: str | None = Field(None, max_length=64)
 
 
+SORT_RESULT_DEFAULTS = {"applied": 0, "failed": 0, "skipped": 0, "batch": None, "errors": [],
+                        "nfo_written": 0, "change_id": None, "preview": False}
+
+
+def job_answer(job: dict, result: dict | None) -> dict:
+    """The old response fields (from the job's result) with the job object added (plan §3.9)."""
+    out = {**SORT_RESULT_DEFAULTS, **(result or {}), "job": job}
+    out["preview"] = False
+    return out
+
+
 @router.post("/plans/apply")
 async def plans_apply(body: ApplyBody, request: Request, _: AuthDep, preview: bool | None = None,
-                      preview_token: str | None = None):
+                      preview_token: str | None = None, async_: bool = Query(False, alias="async")):
     """Sort now. While preview mode is on this answers with the exact operations it would
     run; it sorts only with preview=false and the preview's token (Phase 8, SPEC 0.6:
-    "nothing moves until you say so")."""
+    "nothing moves until you say so"). The sort runs as a job (Phase 10): this answers when the
+    job has ended or paused, with its old fields and `job`; `?async=true` answers with the job."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.organize.apply import start_sort_job
+
     proc = _processor(request)
     await proc.wait_idle()
     token = preview_token or body.preview_token
 
-    def _go() -> dict:
+    def _go():
         with new_session() as db:
             planned = plan_sort(db, body.file_ids)
             steps = sort_steps(planned)
             if history.wants_preview(db, preview):
                 return history.preview_payload(steps, title=f"Sort {len(planned)} files")
             history.check_token(db, steps, token)
-            return apply_plans(db, body.file_ids, planned=planned).to_dict()
+            return start_sort_job(db, planned, file_ids=body.file_ids)
 
     try:
-        result = await asyncio.to_thread(_go)
+        started = await asyncio.to_thread(_go)
     except history.StaleToken as exc:
         return refused_response(exc)
-    if not result["preview"]:
-        bus.publish("files", {"status": "applied", **result})
-    return result
+    if "preview" in started and started.get("preview") is not None and "job" not in started:
+        return started  # the preview answer changes nothing
+    if async_:
+        return JSONResponse(status_code=202, content={"job": started})
+    done = await asyncio.to_thread(runner.wait, started["id"])
+    bus.publish("files", {"status": "applied", "batch": (done.get("result") or {}).get("batch")})
+    return job_answer(done, done.get("result"))
 
 
 @router.get("/journal")

@@ -117,8 +117,17 @@ class Processor:
                 dups = _incremental_duplicates(db)
                 applied = None
                 if get_setting(db, "dry_run") is False:
-                    applied = apply_plans(db, include_held=False, kind="sort_auto",
-                                          trigger="watcher").to_dict()
+                    # Phase 10: the automatic sort is a job too (who = automatic), so the bar shows it.
+                    from mediamaster.activity.runner import runner
+                    from mediamaster.organize.apply import plan_sort, start_sort_job
+
+                    to_sort = plan_sort(db, include_held=False)
+                    if to_sort:
+                        job = start_sort_job(db, to_sort, kind="sort_auto", who="automatic", trigger="watcher")
+                        applied = runner.wait(job["id"]).get("result") or {}
+                    else:
+                        applied = apply_plans(db, include_held=False, kind="sort_auto", trigger="watcher",
+                                              planned=[]).to_dict()
                 return {"planned": planned, "applied": applied, "duplicates": dups}
 
         rest = await asyncio.to_thread(_plan_and_apply)

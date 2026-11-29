@@ -262,7 +262,9 @@ def sort_steps(planned: list[PlannedSort]) -> list[Step]:
 
 def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held: bool = True,
                 batch: str | None = None, kind: str = "sort", trigger: str = "user",
-                planned: list[PlannedSort] | None = None) -> ApplyStats:
+                planned: list[PlannedSort] | None = None, ctx=None) -> ApplyStats:
+    """Run a sort plan. `ctx` (a job context, Phase 10) yields the items one at a time, so Pause and
+    Stop take effect between files; without it the plan runs as one loop, as before."""
     stats = ApplyStats(batch=batch or uuid.uuid4().hex)
     if planned is None:
         planned = plan_sort(db, file_ids, include_held=include_held)
@@ -272,7 +274,7 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
     applied: list[dict] = []
     failed: list[dict] = []
     try:
-        _apply_all(ch, planned, allowed, fallback, stats, applied, failed)
+        _apply_all(ch, planned, allowed, fallback, stats, applied, failed, ctx=ctx)
         if applied:
             # Phase 7: opt-in NFO files, journaled in this batch so Undo removes them.
             from mediamaster.organize import nfo
@@ -296,19 +298,45 @@ def _event(m: MediaFile, plan: PlanRow, reason: str | None = None) -> dict:
     return {"id": m.id, "path": plan.src, "dst": plan.dst, "reason": reason}
 
 
+def _walk_items(planned: list[PlannedSort], ctx):
+    """(job item or None, planned step). With a job context the items are its pending items, in
+    plan order; each one is a checkpoint (Pause and Stop act here)."""
+    if ctx is None:
+        for ps in planned:
+            yield None, ps
+        return
+    for item in ctx.items():
+        yield item, planned[item["seq"]]
+
+
+def _report(ctx, item, state: str, reason: str | None = None) -> None:
+    if ctx is not None and item is not None:
+        ctx.done(item, state, reason)
+
+
 def _apply_all(ch: Change, planned: list[PlannedSort], allowed: list[Path], fallback: str,
-               stats: ApplyStats, applied: list[dict], failed: list[dict]) -> None:
+               stats: ApplyStats, applied: list[dict], failed: list[dict], ctx=None) -> None:
     db = ch.db
-    for ps in planned:
+    for item, ps in _walk_items(planned, ctx):
         plan = db.get(PlanRow, ps.plan.id)
         m = db.get(MediaFile, ps.m.id)
         if plan is None or m is None or m.state != "planned":
             stats.skipped += 1
+            _report(ctx, item, "skipped", "The file is no longer waiting to be sorted.")
             continue
+        claim = _claimed_by_other(ctx, plan.src)
+        if claim is not None:
+            stats.failed += 1
+            stats.errors.append(f"{m.path}: {claim}")
+            _report(ctx, item, "refused", claim)
+            continue
+        if ctx is not None and item is not None:
+            ctx.current(plan.src)
         try:
             _apply_one(ch, plan, m, allowed, fallback, ps.sidecars)
             stats.applied += 1
             applied.append(_event(m, plan))
+            _report(ctx, item, "done")
         except FileExistsError as exc:
             if not os.path.lexists(plan.dst):  # a folder race, not a file at the destination
                 db.rollback()
@@ -318,6 +346,7 @@ def _apply_all(ch: Change, planned: list[PlannedSort], allowed: list[Path], fall
                 stats.failed += 1
                 stats.errors.append(f"{m.path}: {_plain(exc)}")
                 failed.append(_event(m, plan, _plain(exc)))
+                _report(ctx, item, "failed", _plain(exc))
                 continue
             # Something appeared at the destination after planning: never overwrite; both
             # files are kept as a duplicate pair, as the plan stage does (SPEC §13 rule 1).
@@ -328,6 +357,7 @@ def _apply_all(ch: Change, planned: list[PlannedSort], allowed: list[Path], fall
             db.commit()
             stats.failed += 1
             stats.errors.append(f"{m.path}: {EXISTS}")
+            _report(ctx, item, "refused", EXISTS)
         except (OSError, ApplyError) as exc:
             db.rollback()
             msg = _plain(exc)
@@ -337,6 +367,94 @@ def _apply_all(ch: Change, planned: list[PlannedSort], allowed: list[Path], fall
             stats.failed += 1
             stats.errors.append(f"{m.path}: {msg}")
             failed.append(_event(m, plan, msg))
+            _report(ctx, item, "failed", msg)
+
+
+def _claimed_by_other(ctx, path: str) -> str | None:
+    """Phase 10: a path another running job claims cannot be changed (plan §3.4)."""
+    from mediamaster.activity.runner import runner
+
+    if ctx is None:
+        return None
+    other = runner.claimed_by(path, ctx.job_id)
+    if other is None:
+        return None
+    return f"In use by a running job: {other}. Wait or stop it."
+
+
+# --- sort as a job (Phase 10 part 2, plan §3.8) ------------------------------------------------
+
+
+def _sort_items(planned: list[PlannedSort]) -> list[tuple[int | None, str, int]]:
+    out = []
+    for ps in planned:
+        try:
+            size = os.stat(ps.plan.src).st_size
+        except OSError:
+            size = 0
+        out.append((ps.m.id, ps.plan.src, size))
+    return out
+
+
+def start_sort_job(db: Session, planned: list[PlannedSort], *, kind: str = "sort", who: str = "you",
+                   trigger: str = "user", title: str | None = None, file_ids: list[int] | None = None) -> dict:
+    """Start the plan as a job: one item per planned step, locks on the folders it touches. Returns
+    the job object at once (the caller waits or answers 202)."""
+    from mediamaster.activity.keys import keys_for
+    from mediamaster.activity.runner import runner
+
+    plan_ids = [ps.plan.id for ps in planned]
+    keys = keys_for(db, [p for ps in planned for p in (ps.plan.src, ps.plan.dst)])
+    params = {"plan_ids": plan_ids, "kind": kind, "trigger": trigger, "file_ids": file_ids}
+    n = len(planned)
+    label = title or (f"Sorting {n} file" + ("" if n == 1 else "s") if kind == "sort"
+                      else f"Sorting {n} files automatically")
+    return runner.start(kind, label, who, items=_sort_items(planned), params=params, lock_keys=keys,
+                        run=lambda ctx: _run_sort(ctx, plan_ids, kind, trigger))
+
+
+def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str) -> dict:
+    """The job body: rebuild the plan's steps from its plan rows (the same rows the preview showed)
+    and apply them, one item at a time."""
+    from types import SimpleNamespace
+
+    from mediamaster.db import new_session
+
+    with new_session() as db:
+        planned: list[PlannedSort] = []
+        for pid in plan_ids:
+            plan = db.get(PlanRow, pid)
+            m = db.get(MediaFile, plan.media_file_id) if plan is not None else None
+            if plan is None or m is None:
+                planned.append(PlannedSort(SimpleNamespace(id=pid), SimpleNamespace(id=-1), None, []))  # skipped
+                continue
+            planned.append(PlannedSort(plan, m, None, None))
+        stats = apply_plans(db, planned=planned, kind=kind, trigger=trigger, ctx=ctx)
+        return stats.to_dict()
+
+
+def _resume_sort(ctx) -> dict:
+    """After a restart: the same plan, for the items still pending (each one is checked again when
+    it runs: its identity, its target and its lock)."""
+    from mediamaster.db import new_session
+    from mediamaster.models import Job
+
+    with new_session() as db:
+        job = db.get(Job, ctx.job_id)
+        import json as _json
+
+        p = _json.loads(job.params) if job is not None and job.params else {}
+    return _run_sort(ctx, list(p.get("plan_ids", [])), p.get("kind", "sort"), p.get("trigger", "user"))
+
+
+def _register_resumers() -> None:
+    from mediamaster.activity.runner import runner
+
+    runner.resumers["sort"] = _resume_sort
+    runner.resumers["sort_auto"] = _resume_sort
+
+
+_register_resumers()
 
 
 def _plain(exc: Exception) -> str:

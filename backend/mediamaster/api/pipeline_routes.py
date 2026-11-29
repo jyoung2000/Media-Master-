@@ -260,8 +260,11 @@ async def scan_watch_rule(rule_id: int, request: Request, _: AuthDep, wait: bool
         except ScanBusy:
             raise HTTPException(status.HTTP_409_CONFLICT, "This folder is already being scanned") from None
         return {"status": "finished", "stats": stats.to_dict()}
-    svc.scan_background(rule_id)
-    return {"status": "started"}
+    try:
+        job = svc.scan_background(rule_id)
+    except ScanBusy:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This folder is already being scanned") from None
+    return {"status": "started", "job": job}
 
 
 def _file_out(m: MediaFile) -> dict:

@@ -86,7 +86,8 @@ def test_background_scan(client, admin, tmp_path):
     inbox = tmp_path / "inbox"
     _touch(inbox, "Show.S01E02.mkv")
     rid = _create(client, inbox).json()["id"]
-    assert client.post(f"/api/v1/watch-rules/{rid}/scan").json() == {"status": "started"}
+    answer = client.post(f"/api/v1/watch-rules/{rid}/scan").json()  # Phase 10: the answer carries the job
+    assert answer["status"] == "started" and answer["job"]["kind"] == "scan"
     for _ in range(100):
         if client.get(f"/api/v1/watch-rules/{rid}").json()["last_scan_at"]:
             break

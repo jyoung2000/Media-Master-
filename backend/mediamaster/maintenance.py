@@ -44,7 +44,8 @@ def prune(db: Session, now: datetime | None = None) -> dict:
         "changes": n_changes,
         "audit": db.execute(delete(DeletionAudit).where(
             DeletionAudit.at < now - timedelta(days=AUDIT_DAYS))).rowcount,
-        "jobs": db.execute(delete(Job).where(Job.status != "running",
+        # Phase 10: finished jobs only. An unfinished job (paused, queued, running) is never pruned.
+        "jobs": db.execute(delete(Job).where(Job.status.in_(("done", "stopped", "failed")),
                                              Job.created_at < now - timedelta(days=JOB_DAYS))).rowcount,
         "sessions": db.execute(delete(UserSession).where(UserSession.expires_at < now)).rowcount,
     }
