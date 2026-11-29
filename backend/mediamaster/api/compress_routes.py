@@ -17,7 +17,7 @@ from sqlalchemy import case, func, select
 from mediamaster import history
 from mediamaster.api.organize_routes import refused_response
 from mediamaster.auth import AuthDep, DbDep
-from mediamaster.compress import ACTIVE, codec_of, images, preset_of, probe, swap
+from mediamaster.compress import ACTIVE, codec_of, images, keep_days, preset_of, probe, swap
 from mediamaster.compress.scan import est_saving_sql
 from mediamaster.compress.service import Busy, REDETECT_BUSY, candidate_json, get_service, jobs_json
 from mediamaster.models import CompressCandidate, CompressJob
@@ -217,16 +217,28 @@ def queue_jobs(body: JobsBody, _: AuthDep, db: DbDep, preview: bool | None = Non
                                            q=(body.q or "").strip() or None)
     if not steps:
         return _conflict(NONE_OK, refused=refused)
+    # The token also covers what the preview promised beyond the file list: the preset and
+    # codec the files are encoded with, and how long their originals are kept.
+    bound = steps + [history.Step("settings", kind, f"{preset}/{codec}" if kind == "video" else "",
+                                  keep_days(db))]
     if history.wants_preview(db, preview):
-        return history.preview_payload(steps, **swap.preview_extra(db, kind, steps, cands, preset))
+        out = history.preview_payload(steps, **swap.preview_extra(db, kind, steps, cands, preset))
+        out["preview_token"] = history.token_of(bound)
+        return out
     try:
-        history.check_token(db, steps, preview_token)
+        history.check_token(db, bound, preview_token)
     except history.StaleToken as exc:
         return refused_response(exc)
     if all(s.will != "ok" for s in steps):
         return _conflict(NONE_OK, refused=refused)
-    job_ids = swap.create_jobs(db, kind, steps, cands, preset=preset, codec=codec)
+    approved = bool(get_setting(db, "dry_run"))  # queued by the preview's Apply: the user's say-so
+    job_ids, lost = swap.create_jobs(db, kind, steps, cands, preset=preset, codec=codec)
+    refused = refused + lost
+    if not job_ids:
+        return _conflict(NONE_OK, refused=refused)
     svc = get_service()
+    if approved:
+        svc.approve(kind, job_ids)
     out = {"preview": False, "queued": len(job_ids), "job_ids": job_ids, "refused": refused}
     if wait:
         svc.run_now(kind, job_ids)

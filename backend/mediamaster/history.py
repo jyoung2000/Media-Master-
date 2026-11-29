@@ -570,18 +570,23 @@ GONE_WORDS = "The quarantine copy is already gone."
 
 def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, token: str | None,
                trigger: str, preview_title: str, title=None, extra: dict | None = None,
-               ch: Change | None = None, after=None) -> dict:
+               ch: Change | None = None, after=None, hold: dict[int, str] | None = None) -> dict:
     """The shared purge loop (Phase 8's cleanup, Phase 9's compress originals): per quarantine
     row, only while the file there is still the app's copy; journal `delete` in a `cleanup`
     change, then `executor.purge_quarantined`. `title(n)` names the change; `ch` joins an
-    existing cleanup change (left open); `after(row)` runs after each removal."""
+    existing cleanup change (left open); `after(row)` runs after each removal. `hold` (Phase 9
+    fix pass): row id → why it must stay; listed as refused in the preview and left exactly
+    as it is by the run (still restorable, tried again later)."""
     from mediamaster.duplicates import executor
 
+    hold = hold or {}
     steps = []
     backfilled = {cs.batch for cs in db.scalars(select(ChangeSet).where(
         ChangeSet.batch.in_({j.batch for j in cands}), ChangeSet.backfilled.is_(True)))} if cands else set()
     for j in cands:
-        if not os.path.lexists(j.dst):
+        if j.id in hold:
+            why = hold[j.id]
+        elif not os.path.lexists(j.dst):
             why = GONE_WORDS
         else:  # only while the file there is still the app's copy (size, mtime, hash)
             why = executor.quarantine_copy_problem(j.dst, j.size, j.mtime, j.hash,
@@ -597,6 +602,8 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
     done = failed = freed = 0
     for j, s in zip(cands, steps):
         if s.will != "ok":
+            if j.id in hold:
+                continue
             if s.reason == GONE_WORDS:
                 j.status, j.error = "purged", s.reason
             else:  # something else sits at the quarantine path: reported, left alone, not retried

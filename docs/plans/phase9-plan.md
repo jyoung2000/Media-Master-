@@ -115,10 +115,15 @@ space: quarantine is a rename on the same drive.
 Order at startup, in the existing `_recover` thread, before workers start:
 
 1. `compress.service.recover(db)`:
-   - A job left `swapping`: read the disk. Original in quarantine and nothing at the final
-     path: put the original back with `rename_noreplace`, journaled as a `rollback` row in the
-     same batch (the Phase 8 op), then treat it as the next case. New file at the final path
-     and `.part` gone: the swap ran; settle the rows as done and finish the job as `done`.
+   - A job left `swapping`: `swap.settle` reads the disk (only renames, nothing deleted).
+     Original in quarantine and nothing at either name: put the original back with
+     `rename_noreplace`, journaled as a `rollback` row in the same batch (the Phase 8 op), then
+     treat it as the next case. The journaled new file (size, mtime, fingerprint of its
+     `swap_in` row) at the final path and `.part` gone: the swap ran; settle the rows as done
+     and finish the job as `done`. Anything else is unclear: the job fails in plain words and
+     nothing is touched; the `quarantine` row is set `done` while the original is provably
+     whole in quarantine (so History can restore it), else `failed`. (Fix pass: before, the
+     unclear branch left the row to Phase 8, which marked it failed or left it done.)
    - A job left `running` or `verifying` (or rolled back above): remove its recorded `.part`
      through `executor.discard_compress_part` (§2.1), set `queued`, clear progress.
    - Candidates left with a running test: test cleared.
@@ -127,6 +132,10 @@ Order at startup, in the existing `_recover` thread, before workers start:
 2. `history.recover_interrupted(db)` (Phase 8) settles any row still `pending` (it learns
    `swap_in` like `move`, `swap_out` like `uncopy`) and finishes the `running` change with
    " (mediaMaster stopped partway)".
+3. `compress.service.reconcile(db)` (fix pass): a `done` job whose `swap_in` row is no longer
+   done (a Restore stopped after the compressed file was removed and before the original went
+   back) becomes `failed` with "The restore stopped partway: …"; its original stays in
+   quarantine, restorable, and is never purged.
 
 Only `.part` paths recorded in `compress_jobs.part_path` are removed. The app never sweeps
 folders for `*.part`. A `.mm-compress.part` file that the scan meets and no job row records is
@@ -171,8 +180,11 @@ reported in the scan counts as "leftover" and left alone.
 - **Inside the roots** (§13.3): source, `.part`, final path and quarantine path are resolved
   and checked before each write. Symlinked files are skipped at scan.
 - **Unchanged source**: at job start and again right before the swap, the source's size and
-  mtime must equal the candidate's. Otherwise the job is `skipped` ("The file changed while it
-  was being compressed; scan again") and the `.part` is discarded.
+  mtime must equal the candidate's, and right before the swap the source must still be exactly
+  as the job started on it: device, inode, size, mtime, ctime and fingerprint (fix pass: a
+  rewrite that keeps the size and puts the mtime back still changes the ctime). Otherwise the
+  job is `skipped` ("The file changed while it was being compressed; scan again") and the
+  `.part` is discarded.
 - **Hard links**: a file with `st_nlink > 1` is skipped ("Another name shares this file's data
   (a hard link), so compressing it would not free space and would split the two").
 
@@ -187,10 +199,25 @@ After verification passed, job status `swapping`:
    `rename_noreplace(.part, final path)` → row `done`.
 3. DB follow-up (§3.5), job `done`.
 
-If step 1 fails: nothing moved; job `failed`, `.part` discarded. If step 2 fails (something
-appeared at the final path): the original is put back (`rename_noreplace`, journaled
-`rollback`), job `failed`, `.part` discarded. A crash between 1 and 2 is handled by §1.8.
-At no instant is the original gone: it is at its path or in quarantine, whole.
+The size, mtime and fingerprint of both files are read before step 1, so an I/O error there
+moves nothing. If step 1 fails: nothing moved; job `failed`, `.part` discarded. If step 2
+fails (something appeared at the final path): the original is put back (`rename_noreplace`,
+journaled `rollback`), job `failed`, `.part` discarded. Any other error after step 1 (a
+database error, an unexpected exception) is settled from the disk at once by the same
+`swap.settle` the startup recovery uses (§1.8): the original is put back, or the swap is
+finished, or (unclear) nothing more is touched; never a deletion. When even that fails, the job
+stays `swapping` for the startup recovery and the queue pauses with words. A crash between 1
+and 2 is handled by §1.8. At no instant is the original gone: it is at its path or in
+quarantine, whole.
+
+**The purge rule (fix pass, the invariant):** an original leaves quarantine for good only when
+the compressed file that replaces it is provably in place and the job is done: the job is
+`done`, its `swap_in` row (same job, same batch) is `done`, and the file there (followed
+through later `move` rows still in effect, when a sort moved it) has the size, mtime and
+fingerprint the `swap_in` row recorded. This holds for every purge: nightly, keep = 0 and
+"Purge now". Originals of a failed swap, a Restore stopped partway or an unclear recovery are
+never offered; an original whose compressed file is gone or changed is listed as refused by
+"Purge now" and skipped by the automatic purges, and stays restorable.
 
 ---
 
@@ -227,8 +254,8 @@ in the job list only.
   otherwise purge them by `duplicate_trash_days` because they are never in the window).
   `quarantine_summary` excludes them too and gains `compress: {files, bytes}`.
 - `swap.purge_originals(db, *, preview, token, job_ids=None, now=None, trigger)` is the compress
-  purge: candidates are compress `quarantine` rows still `done`; for the automatic paths only
-  those older than `compress_keep_originals_days`. Same shape as `history.purge_quarantine`
+  purge: candidates are compress `quarantine` rows still `done` that the purge rule (§2.3)
+  allows; for the automatic paths only those older than `compress_keep_originals_days`. Same shape as `history.purge_quarantine`
   (share its loop; do not copy it): per file `quarantine_copy_problem`, journal `delete` in a
   `cleanup` change (title "Cleared N compressed originals from quarantine"), then
   `executor.purge_quarantined`. The quarantine row becomes `purged`; the job gets `purged_at`.
@@ -248,8 +275,10 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
   `unit` is set; `/history/ops/{op_id}/revert` gathers the rows with the same batch and unit.
 - Per file, newest row first, all or nothing (Phase 8 `_run_group` with rollback):
   1. `swap_in` reversed as `swap_out`: `executor.remove_compressed_output` (§2.1). Refused when
-     the new file changed or is gone: "The compressed file was changed after mediaMaster made
-     it, so it was left alone. The original stays in quarantine."
+     the new file changed: "The compressed file was changed after mediaMaster made it, so it
+     was left alone. The original stays in quarantine." When the new file is already gone there
+     is nothing to remove and the original comes back (fix pass: refusing left the original in
+     quarantine with no way back).
   2. `quarantine` reversed as `restore` (Phase 8, unchanged): the original goes back to its
      original path, extension included, with `rename_noreplace`.
 - `plan_revert` change needed: inside one group the `quarantine` check must see that the
@@ -258,6 +287,9 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
   for other kinds must not change (its tests are the proof).
 - Preview steps: `swap_out` (src = new file, dst = "") and `restore` (src = quarantine path,
   dst = original path).
+- A file whose group fails after `swap_out` ran (the original could not go back) is
+  reconciled (fix pass): its job becomes `failed` with "The restore stopped partway: …", the
+  original stays in quarantine (`original: "quarantined"`) and can be restored again.
 
 ### 3.5 DB follow-up
 
@@ -315,7 +347,7 @@ Through the existing endpoints: `POST /history/{id}/revert` (whole run) and
 | verdict | String(12), index | `ready` \| `skipped` \| `unsupported` |
 | reason_code | String(20) | §6.5 |
 | reason | Text | plain words |
-| out_ext | String(8) | `.mkv` when the container changes, else the source's |
+| out_ext | String(8) | `.mkv` when the container changes, else the source's own extension, case kept (`IMG_0001.JPG` stays `.JPG`) |
 | last_status | String(14), nullable | `done`, `not_worth_it`, `failed`, `restored` |
 | last_size, last_mtime | Integer, Float | the file's stat when `last_status` was set |
 | last_error | Text | |
@@ -484,7 +516,13 @@ Preview answer (Phase 8 shape):
 (changed since the scan, already queued, not ready) is listed with `will: "refused"` and the
 reason. Run answer: `{"preview": false, "queued": 2, "job_ids": [5, 6], "refused": []}`.
 409 `{"detail": "None of these files can be compressed.", "refused": [...]}` when every file
-is refused. 409 when no video encoder works. `?wait=true` (tests and the check only) runs the
+is refused, also when another request queued the same files a moment earlier (each file is
+claimed with a conditional update, so one file never has two active jobs; the loser's reason
+is "Already in the queue.").
+
+The `preview_token` also covers the `preset`, the `codec` and `keep_originals_days` (fix
+pass): the apply must send the same `preset` / `codec` as the preview (or leave both out in
+both calls); a different one answers 409 "Something changed since the preview; preview again". 409 when no video encoder works. `?wait=true` (tests and the check only) runs the
 queued jobs to the end before answering and adds `"jobs": [<5.7 objects>]`.
 
 Queuing changes no media file by itself, but it is the user's say-so for everything the
@@ -512,7 +550,9 @@ first when no status is given.
 ```
 
 `original` (for `done` jobs): `"quarantined"` (restore possible; `op_id` is what
-`POST /history/ops/{op_id}/revert` takes), `"purged"` or `"restored"`. `error` holds the plain
+`POST /history/ops/{op_id}/revert` takes), `"purged"` or `"restored"`. Fix pass: a `failed` job
+whose original waits in quarantine (a swap whose rollback failed, a Restore stopped partway,
+an unclear recovery) also says `"quarantined"`, and the same restore works for it. `error` holds the plain
 words for failed, skipped, not_worth_it and cancelled.
 
 ### 5.8 `POST /pause`, `POST /resume`, `POST /cancel`
@@ -520,7 +560,8 @@ words for failed, skipped, not_worth_it and cancelled.
 Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `queues`.
 
 - Pause: no new job starts; the file in progress finishes ("Pausing after this file").
-- Resume: also clears a `disk_full` pause (the guard runs again).
+- Resume: also clears a `disk_full` pause (the guard runs again), and is the user's say-so for
+  the files already queued: they may run while preview mode is on (fix pass).
 - Cancel: body may carry `"job_ids": [5]` to cancel those only; without it, the file in
   progress is stopped (ffmpeg terminated, `.part` discarded, original untouched) and every
   queued job of that kind becomes `cancelled`. Answer adds `"cancelled": N`.
@@ -553,9 +594,17 @@ Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `qu
 ```
 
 - `queues.*.state`: `idle` | `running` | `pausing` | `paused` | `waiting` (run window closed).
-  `paused_reason`: `user` | `disk_full` | `window` | `restart` | null. `words`: plain sentence
-  for disk_full, window ("Waits until 01:00") and restart ("Paused after a restart; press
-  Resume").
+  `paused_reason`: `user` | `disk_full` | `window` | `restart` | `preview` | null. `words`:
+  plain sentence for disk_full, window ("Waits until 01:00"), restart ("Paused after a restart;
+  press Resume") and preview ("Preview mode is on, so 2 queued files wait for your say-so.
+  Press Resume to let them run, or Cancel.").
+- `preview` (fix pass, COMPRESS_PROMPT §5.7 read the safer way): while preview mode is on, a
+  queued file starts, and is swapped, only with the user's say-so: queued by the preview's
+  Apply, or already queued when the user pressed Resume. Files queued with preview mode off
+  wait when it is switched on (a file whose check ends after the switch goes back to the queue,
+  its `.part` removed); the queue goes on by itself when preview mode is switched off. After a
+  restart with preview mode on the reason stays `restart`. A swap that could not be settled
+  after an error (§2.3) also pauses with reason `restart` and its own words.
 - `saved_bytes`: Σ (source − output) over done jobs not restored.
 - `reclaimable_*`: originals still in quarantine (their full size: what "Purge now" frees).
 - `reclaimed_*`: originals already purged (their full size).
@@ -565,7 +614,10 @@ Body `{"kind": "video" | "image"}` (optional; omitted = both). Answer: 5.9's `qu
 
 Body `{"kind": "video" | "image"}` (optional) or `{"job_ids": [5, 6]}`. Ignores the day limit.
 Preview answer: Phase 8 shape with `op: "delete"` per quarantined original (`src` = quarantine
-path, `dst` = "", refused ones with the reason), `title: "Delete 12 originals from
+path, `dst` = "", refused ones with the reason; fix pass: an original whose compressed file is
+gone or changed is refused with "The compressed file that replaced it is gone, …" / "… was
+changed since the swap, …" and left in quarantine, still restorable; originals no compressed
+file replaced are not listed), `title: "Delete 12 originals from
 quarantine"`, plus `"bytes": 30100000000`. Run answer: `{"preview": false, "deleted": 12,
 "failed": 0, "bytes": 30100000000, "change_id": 77}`. 409 "There are no originals in
 quarantine." when the list is empty.
@@ -726,6 +778,7 @@ Verdict, first match wins:
 | `already` | skipped | codec `hevc`, `av1`, `vp9` | "Already HEVC" / "Already AV1" / "Already VP9: already efficient." |
 | `hdr` | skipped | `color_transfer` in `smpte2084`, `arib-std-b67`, or Dolby Vision (§6.4) | "HDR or Dolby Vision video is left alone in this version." |
 | `interlaced` | skipped | `field_order` not in (`progressive`, `unknown`, missing) | "Interlaced video is left alone." |
+| `extra_video` | skipped | more than one video stream: cover art (MP4 attached picture, Matroska image attachment, which ffprobe lists as video) or a second video track; the encode maps `0:V:0` only and would drop them (fix pass) | "This file has cover art or a second video track, which compressing would drop, so it is left alone." |
 | `name_taken` | skipped | container changes and `<stem>.mkv` exists | "A file named X.mkv is already there." |
 | `not_worth_it` | skipped | `last_status = not_worth_it` and size + mtime unchanged | "Tried before: the result was not at least N% smaller." |
 | `failed_before` | skipped | `last_status = failed`, unchanged | "Failed before: <last_error>. It is tried again when the file changes." |
@@ -749,8 +802,14 @@ Commands: ffprobe JSON of source and `.part` (`-show_format -show_streams -show_
 2. Same layout: the ordered list of audio, subtitle and attachment streams, each as (type,
    codec, channels, language, default, forced); attachments also by `filename` tag. A missing
    language, "" and `und` are equal. Data streams (MP4 chapter and timecode tracks) are ignored.
+   Same number of video streams, cover art included (fix pass: "The cover art or a second video
+   track would be lost …"); the scan already skips such files, and a job re-checks the source
+   before encoding.
 3. Same chapter count. Duration within max(2 s, 1 %). Video packet count within 1 %.
-4. Stream hashes equal (when `compress_verify_hashes` is on).
+4. Stream hashes equal (when `compress_verify_hashes` is on). Skipped when the source has no
+   audio and no subtitle stream (fix pass: `-map 0:a? -map 0:s?` then matches nothing and
+   ffmpeg hashed the video instead, so every such file failed); check 2 has proven the output
+   has none either.
 5. Output at least `compress_min_saving` % smaller → else `not_worth_it`.
 
 Failure words name the check: "The audio or subtitle tracks came out different (track 2:
@@ -987,6 +1046,13 @@ New test files: `tests/compress_util.py` (fixture builders, helpers),
 | 21 | Docs: SPEC 0.7 has §15 row 9; `docs/dependencies.md` has the three packages; Dockerfile / Unraid notes mention `/dev/dri` | — | 2 | runs |
 | 22 | Browser checklist `tools/ui_compress.cjs` (§7.9) | — | 2 | SKIP (no browser); runs in the cloud. Step 2 leaves the slot printing SKIP "tools/ui_compress.cjs not written yet" |
 
+Fix pass (after the independent review): `tests/test_phase9_review.py` runs in part 1 as its
+own pytest call, with one line per review defect (R1 to R7), the suspicions found real (S2 a
+same-size rewrite during the job, S3 preview mode switched on with files queued, S4 the
+recovery's unclear branch) and the fixture check (B: every video fixture asserts its packet
+count and length after it is built; no `-shortest`, an explicit output `-t`). It joins the
+`--ignore` lists of the earlier checks like the other Phase 9 test files.
+
 ---
 
 ## 9. Unverified list (for session-notes.md)
@@ -1070,3 +1136,12 @@ contract mismatch, which it may fix with a test.
     resolved.
 16. **AV1 in `.mov`**: MOV output is always HEVC.
 17. **Rung 6** (8-bit libx265) added so an ffmpeg without 10-bit x265 still works.
+18. **Preview mode switched on while files are queued** (fix pass): §5.7 of the prompt read the
+    safer way. No queued file starts and no swap or purge happens without the user's say-so;
+    the queue pauses with reason `preview` and words (§5.9). Resume counts as the say-so for
+    what is already queued, as after a restart.
+19. **Cover art and second video tracks** (fix pass): skipped at scan (`extra_video`), not
+    carried over: copying attached pictures into MP4 / Matroska could not be checked on
+    ffmpeg 4.4 here. Open question for a later version.
+20. **The purge rule** (fix pass): §2.3. It also covers "Purge now" (an explicit request), so
+    an original whose compressed file is gone or changed stays until it is restored.

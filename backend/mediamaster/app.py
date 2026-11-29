@@ -91,12 +91,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         bus.bind_loop(asyncio.get_running_loop())
 
         def _recover() -> None:  # a run the app stopped in the middle of (Phase 8)
+            from mediamaster.compress.service import reconcile as reconcile_compress
             from mediamaster.compress.service import recover as recover_compress
             from mediamaster.history import recover_interrupted
 
             with new_session() as db:
                 recover_compress(db)  # Phase 9: jobs left swapping / running first
                 recover_interrupted(db)
+                reconcile_compress(db)  # Phase 9: a Restore stopped partway: its job is not done
 
         await asyncio.to_thread(_recover)
         watch = WatchService(

@@ -6,27 +6,42 @@ Swap order, the original recoverable at every instant:
 1. journal `quarantine` → rename_noreplace(original, quarantine path) → row done;
 2. journal `swap_in` (size, mtime, fingerprint of the new file) → rename_noreplace(.part,
    final path) → row done.
-If step 2 fails, the original is put back (journaled `rollback`). A crash between the two
-is handled at startup (compress.service.recover)."""
+If step 2 fails, the original is put back (journaled `rollback`). Any other error after
+step 1, and a crash between the two, are settled from the disk (`settle`): at once by the
+service, or at startup by compress.service.recover.
+
+The rule that keeps a user's original safe (fix pass after the Phase 9 review): an original
+leaves quarantine for good only when the compressed file that replaces it is provably in
+place (its `swap_in` row done, the file there unchanged since the swap) and the job is done
+(`originals`, `replacement_problem`). Until then it stays in quarantine, restorable."""
 
 from __future__ import annotations
 
 import json
 import os
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import exists, func, select, update
+from sqlalchemy.orm import Session, aliased
 
 from mediamaster.compress import ACTIVE, PART_SUFFIX, human, keep_days, plural
 from mediamaster.duplicates import executor
-from mediamaster.history import Change, Step
+from mediamaster.history import NOT_RUN, UNCLEAR, Change, Step
 from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, LibraryRoot, MediaFile, utcnow
 from mediamaster.organize import libraries
 from mediamaster.organize.apply import ApplyError, rename_noreplace
 
 ROLLED_BACK = "Put back as it was, because the new file could not take its place."
+ALREADY_QUEUED = "Already in the queue."
+NOT_REPLACED = "No compressed file took its place, so the original stays in quarantine."
+NEW_GONE = ("The compressed file that replaced it is gone, so the original stays in quarantine (restore it "
+            "from History).")
+NEW_CHANGED = ("The compressed file that replaced it was changed since the swap, so the original stays in "
+               "quarantine.")
+PARTLY_RESTORED = ("The restore stopped partway: the compressed file was removed, but the original could not be "
+                   "put back. It is whole in quarantine; restore it again from History.")
 
 
 class SwapFailed(Exception):
@@ -36,9 +51,17 @@ class SwapFailed(Exception):
 # --- the plan step (preview and run) --------------------------------------------------------
 
 
+def out_ext_of(c: CompressCandidate) -> str:
+    """The output extension; the source's own spelling when only its case differs (a file
+    named IMG_0001.JPG or Movie.MKV keeps its name)."""
+    real = Path(c.path).suffix
+    ext = c.out_ext or real
+    return real if ext.lower() == real.lower() else ext
+
+
 def out_path_of(c: CompressCandidate) -> str:
     p = Path(c.path)
-    return str(p.with_name(p.stem + (c.out_ext or p.suffix)))
+    return str(p.with_name(p.stem + out_ext_of(c)))
 
 
 def _active_ids(db: Session) -> set[int]:
@@ -107,21 +130,32 @@ def preview_extra(db: Session, kind: str, steps: list[Step], cands: list, preset
             "keep_originals_days": keep_days(db)}
 
 
-def create_jobs(db: Session, kind: str, steps: list[Step], cands: list, *, preset: str, codec: str) -> list[int]:
-    out = []
+def create_jobs(db: Session, kind: str, steps: list[Step], cands: list, *, preset: str,
+                codec: str) -> tuple[list[int], list[dict]]:
+    """Queue the files the plan step found ready: (job ids, refused). One file has at most
+    one active job: each file is claimed with a conditional update (ready → queued) in the
+    same transaction as its job, so a second request for the same file finds it claimed."""
+    out, refused = [], []
     now = utcnow()
+    db.commit()  # end any read, so each claim below sees the latest committed state
     for s, c in zip(steps, cands):
         if s.will != "ok" or c is None:
+            continue
+        won = db.execute(update(CompressCandidate).where(CompressCandidate.id == c.id,
+                                                         CompressCandidate.state == "ready")
+                         .values(state="queued")).rowcount
+        if not won:
+            db.rollback()
+            refused.append({"id": c.id, "reason": ALREADY_QUEUED})
             continue
         j = CompressJob(kind=kind, candidate_id=c.id, path=c.path, out_path=s.dst, status="queued",
                         preset=preset if kind == "video" else None, codec=codec if kind == "video" else None,
                         src_codec=c.codec, src_bytes=c.size, src_mtime=c.mtime, created_at=now)
         db.add(j)
-        c.state = "queued"
         db.flush()
         out.append(j.id)
-    db.commit()
-    return out
+        db.commit()
+    return out, refused
 
 
 # --- the swap ----------------------------------------------------------------------------------
@@ -143,7 +177,11 @@ def _fid(db: Session, path: str) -> int | None:
 
 def swap(db: Session, ch: Change, job: CompressJob) -> tuple[JournalOp, JournalOp]:
     """Original to quarantine, then the new file takes the final name. Raises SwapFailed with
-    the plain words (nothing lost: the original is at its path or whole in quarantine)."""
+    the plain words (nothing lost: the original is at its path or whole in quarantine).
+
+    Everything that can fail without moving a file (stat and fingerprint of both files) runs
+    before step 1. Any other error after step 1 (a database error, an unexpected exception)
+    propagates; the caller settles the job from the disk (`settle`), never by deleting."""
     from mediamaster.duplicates.hashing import fingerprint
 
     src, part, final = Path(job.path), Path(job.part_path or ""), Path(job.out_path)
@@ -160,8 +198,18 @@ def swap(db: Session, ch: Change, job: CompressJob) -> tuple[JournalOp, JournalO
     target = executor._trash_target(src, root, today)
     if not libraries.inside_roots(target.parent.parent):
         raise SwapFailed("The quarantine folder would be outside the folders mediaMaster may use.")
-    st = os.lstat(src)
-    fp = fingerprint(src)
+    try:
+        st = os.lstat(src)
+        fp = fingerprint(src)
+    except OSError as exc:
+        raise SwapFailed(f"The original could not be read ({exc.strerror or exc}); nothing was moved.") from None
+    try:  # before anything moves (review defect 1: this used to run after step 1)
+        pst = os.lstat(part)
+        if not stat.S_ISREG(pst.st_mode):
+            raise SwapFailed("The new file is not a regular file, so nothing was moved.")
+        pfp = fingerprint(part)
+    except OSError as exc:
+        raise SwapFailed(f"The new file could not be read ({exc.strerror or exc}); nothing was moved.") from None
     fid = _fid(db, str(src))
     job.status = "swapping"
     db.commit()
@@ -179,8 +227,8 @@ def swap(db: Session, ch: Change, job: CompressJob) -> tuple[JournalOp, JournalO
         raise SwapFailed(f"The original could not be moved to quarantine ({exc}).") from None
     q.status = "done"
     db.commit()
-    pst = os.lstat(part)
-    pfp = fingerprint(part)
+    # From here the original is in quarantine: an error that is not handled below is settled
+    # from the disk by the caller (settle), which puts the original back or finishes the swap.
     s = ch.journal(fid, "swap_in", str(part), str(final), pst.st_size, pst.st_mtime, hash=pfp, unit=job.id)
     try:
         rename_noreplace(part, final)
@@ -205,6 +253,120 @@ def swap(db: Session, ch: Change, job: CompressJob) -> tuple[JournalOp, JournalO
     s.status = "done"
     db.commit()
     return q, s
+
+
+def _rows_of(db: Session, job: CompressJob) -> tuple[JournalOp | None, JournalOp | None]:
+    """The job's latest `quarantine` and `swap_in` rows (of its own batch when it has one)."""
+    rows = list(db.scalars(select(JournalOp).where(JournalOp.unit == job.id).order_by(JournalOp.id)))
+    q = db.get(JournalOp, job.op_id) if job.op_id else None
+    if q is None or q.unit != job.id:
+        q = next((r for r in reversed(rows) if r.op == "quarantine"), None)
+    s = next((r for r in reversed(rows) if r.op == "swap_in" and (q is None or r.batch == q.batch)), None)
+    return q, s
+
+
+def _is_journaled(path: str, j: JournalOp | None) -> bool:
+    """The file at `path` is the one row `j` recorded (size, mtime, fingerprint)."""
+    return j is not None and os.path.lexists(path) and \
+        executor.quarantine_copy_problem(path, j.size, j.mtime, j.hash) is None
+
+
+def settle(db: Session, job: CompressJob) -> str:
+    """Settle a job left `swapping` (mediaMaster stopped, or an error between the renames)
+    from the disk. Only renames; nothing is deleted. Returns:
+
+    - "back": the original is at its path (it never left, or it was put back now, journaled
+      `rollback`). The job can be queued again or failed; its .part may still be there.
+    - "done": both renames ran and the file at the final path is the journaled new file; the
+      rows are settled and the caller finishes the job as done.
+    - "unclear": the disk does not say; nothing is touched. While the original is whole in
+      quarantine its row is `done`, so History can restore it (and the purge never takes it:
+      the job is not done)."""
+    q, s = _rows_of(db, job)
+    if q is None or q.status in ("failed", "rolled_back"):
+        return "back"
+    src, target, final, part = q.src, q.dst, job.out_path, job.part_path
+    at_src, at_q, at_final = os.path.lexists(src), os.path.lexists(target), os.path.lexists(final)
+    at_part = bool(part) and os.path.lexists(part)
+    cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == q.batch))
+    ch = Change(db, q.batch, "compress")
+    ch.id = cs.id if cs else None
+
+    def not_run(r: JournalOp | None) -> None:
+        if r is not None and r.status == "pending":
+            r.status, r.error = "failed", NOT_RUN
+
+    if at_q and not at_src and not at_final:
+        # The original is in quarantine and nothing took its name: put it back.
+        rb = ch.journal(q.media_file_id, "rollback", target, src, q.size, q.mtime, hash=q.hash, undoes=q.id,
+                        unit=job.id)
+        try:
+            rename_noreplace(target, src)
+        except (OSError, ApplyError) as exc:
+            rb.status, rb.error = "failed", f"{exc}. The original stays whole in quarantine at {target}."
+            q.status, q.error = "done", None
+            not_run(s)
+            db.commit()
+            return "unclear"
+        rb.status = "done"
+        q.status, q.error = "rolled_back", ROLLED_BACK
+        not_run(s)
+        db.commit()
+        return "back"
+    if at_q and not at_part and _is_journaled(final, s):
+        # Both renames ran: the journaled new file is at the final path.
+        for r in (q, s):
+            if r.status == "pending":
+                r.status, r.error = "done", None
+        db.commit()
+        return "done"
+    if not at_q and at_src and q.status == "pending":
+        not_run(q)  # step 1 never ran: the original is where it was
+        not_run(s)
+        db.commit()
+        return "back"
+    # Unclear. The original stays restorable while it is provably whole in quarantine.
+    if at_q and executor.quarantine_copy_problem(target, q.size, q.mtime, q.hash) is None:
+        q.status, q.error = "done", None
+    elif q.status == "pending":
+        q.status, q.error = "failed", UNCLEAR
+    if s is not None and s.status == "pending":
+        s.status, s.error = "failed", UNCLEAR
+    db.commit()
+    return "unclear"
+
+
+def reconcile(db: Session, job_id: int | None) -> None:
+    """A done job whose compressed file is, by its rows, no longer in place (a Restore that
+    stopped partway: `swap_out` ran, the original did not go back) is not done any more. It
+    becomes failed in plain words; its original stays in quarantine, restorable from History,
+    and the purge never takes it."""
+    job = db.get(CompressJob, job_id) if job_id is not None else None
+    if job is None or job.status != "done":
+        return
+    q, s = _rows_of(db, job)
+    if q is None or (s is not None and s.status == "done") or q.status != "done":
+        return
+    job.status, job.error, job.finished_at = "failed", PARTLY_RESTORED, utcnow()
+    cand = db.get(CompressCandidate, job.candidate_id)
+    if cand is not None:
+        cand.verdict, cand.state, cand.reason_code, cand.reason = "skipped", "failed", "failed_before", PARTLY_RESTORED
+    db.commit()
+    from mediamaster.events import bus
+
+    bus.publish("compress", {"type": "totals"})
+
+
+def reconcile_all(db: Session) -> int:
+    """At startup, after Phase 8's recovery: reconcile every done job whose swap_in row is not
+    done (`reconcile`)."""
+    S = aliased(JournalOp)
+    ids = list(db.scalars(select(CompressJob.id).where(
+        CompressJob.status == "done", CompressJob.op_id.is_not(None),
+        ~exists().where(S.unit == CompressJob.id, S.op == "swap_in", S.status == "done"))))
+    for jid in ids:
+        reconcile(db, jid)
+    return len(ids)
 
 
 def after_swap(db: Session, job: CompressJob, cand: CompressCandidate | None, codec: str) -> None:
@@ -232,7 +394,7 @@ def after_swap(db: Session, job: CompressJob, cand: CompressCandidate | None, co
             cand.path = final
         cand.size, cand.mtime = st.st_size, st.st_mtime
         cand.codec = codec
-        cand.out_ext = Path(final).suffix.lower()
+        cand.out_ext = Path(final).suffix
         cand.verdict, cand.state, cand.reason_code, cand.reason = "done", "done", "done", None
         cand.last_status, cand.last_size, cand.last_mtime, cand.last_error = "done", st.st_size, st.st_mtime, None
         cand.test = None
@@ -279,8 +441,9 @@ def after_restore(db: Session, g) -> None:
 
             cand.size, cand.mtime = st.st_size, st.st_mtime
             cand.codec = job.src_codec or cand.codec
-            ext = Path(original).suffix.lower()
-            cand.out_ext = commands.output_ext(ext, cand.codec) if cand.kind == "video" else ext
+            ext = Path(original).suffix
+            out = commands.output_ext(ext, cand.codec) if cand.kind == "video" else ext
+            cand.out_ext = ext if out is None or out.lower() == ext.lower() else out
             cand.verdict, cand.state, cand.reason_code = "skipped", "restored", "restored"
             cand.reason = WORDS["restored"]
             cand.last_status, cand.last_size, cand.last_mtime, cand.last_error = "restored", st.st_size, st.st_mtime, None
@@ -320,11 +483,25 @@ def purge_title(n: int) -> str:
 # --- purge of compress originals (plan §3.3) ----------------------------------------------------
 
 
+def _purgeable():
+    """Compress `quarantine` rows still done whose job is done and whose `swap_in` row (same
+    job, same batch) is done: by the journal, a compressed file replaced the original."""
+    S = aliased(JournalOp)
+    return (select(JournalOp).join(ChangeSet, ChangeSet.batch == JournalOp.batch)
+            .join(CompressJob, CompressJob.id == JournalOp.unit)
+            .where(ChangeSet.kind == "compress", JournalOp.op == "quarantine", JournalOp.status == "done",
+                   CompressJob.status == "done", CompressJob.op_id == JournalOp.id,
+                   exists().where(S.unit == JournalOp.unit, S.batch == JournalOp.batch, S.op == "swap_in",
+                                  S.status == "done")))
+
+
 def originals(db: Session, *, job_ids: list[int] | None = None, kind: str | None = None,
               older_than: datetime | None = None) -> list[JournalOp]:
-    """Compress `quarantine` rows still done (the original still in quarantine)."""
-    q = (select(JournalOp).join(ChangeSet, ChangeSet.batch == JournalOp.batch)
-         .where(ChangeSet.kind == "compress", JournalOp.op == "quarantine", JournalOp.status == "done"))
+    """The originals a purge may consider: in quarantine, and by the journal replaced by a
+    compressed file of a done job (`_purgeable`). The disk is checked per file at the purge
+    (`replacement_problem`). Originals of a failed swap, a Restore that stopped partway or an
+    unclear recovery are never among them: they stay in quarantine, restorable."""
+    q = _purgeable()
     if job_ids is not None:
         q = q.where(JournalOp.unit.in_(job_ids))
     if kind:
@@ -340,6 +517,41 @@ def originals(db: Session, *, job_ids: list[int] | None = None, kind: str | None
                 out.append(j)
         rows = out
     return rows
+
+
+def _current_path(db: Session, s: JournalOp) -> str:
+    """Where the compressed file is now: its swap_in destination, followed through later
+    `move` rows still in effect (a sort that moved it)."""
+    path, after = s.dst, s.id
+    if os.path.lexists(path):
+        return path  # the usual case: no journal query
+    for _ in range(20):
+        m = db.scalar(select(JournalOp).where(JournalOp.op == "move", JournalOp.src == path,
+                                              JournalOp.status == "done", JournalOp.id > after)
+                      .order_by(JournalOp.id))
+        if m is None:
+            break
+        path, after = m.dst, m.id
+    return path
+
+
+def replacement_problem(db: Session, q: JournalOp) -> str | None:
+    """None when the compressed file that replaced this original is provably in place: the
+    job is done, its swap_in row is done, and the file (where it is now) is unchanged since
+    the swap (size, mtime, fingerprint). Otherwise why the original stays in quarantine."""
+    job = db.get(CompressJob, q.unit) if q.unit is not None else None
+    if job is None or job.status != "done":
+        return NOT_REPLACED
+    s = db.scalar(select(JournalOp).where(JournalOp.unit == q.unit, JournalOp.batch == q.batch,
+                                          JournalOp.op == "swap_in").order_by(JournalOp.id.desc()))
+    if s is None or s.status != "done":
+        return NOT_REPLACED
+    path = _current_path(db, s)
+    if not os.path.lexists(path):
+        return NEW_GONE
+    if executor.quarantine_copy_problem(path, s.size, s.mtime, s.hash) is not None:
+        return NEW_CHANGED
+    return None
 
 
 def _mark_purged(db: Session):
@@ -367,13 +579,17 @@ def purge_originals(db: Session, *, preview: bool | None, token: str | None, job
             return {"preview": False, "deleted": 0, "failed": 0, "bytes": 0, "change_id": None}
         older = now - timedelta(days=days)
     cands = originals(db, job_ids=job_ids, kind=kind, older_than=older)
-    if automatic and not cands:
-        return {"preview": False, "deleted": 0, "failed": 0, "bytes": 0, "change_id": None}
-    n = len(cands)
-    size = sum(j.size or 0 for j in cands)
+    # Per file: only while the compressed file that replaced it is there, unchanged.
+    hold = {j.id: why for j in cands if (why := replacement_problem(db, j)) is not None}
+    if automatic:
+        cands = [j for j in cands if j.id not in hold]  # skipped quietly; tried again next night
+        if not cands:
+            return {"preview": False, "deleted": 0, "failed": 0, "bytes": 0, "change_id": None}
+    n = len(cands) - len(hold) if not automatic else len(cands)
+    size = sum(j.size or 0 for j in cands if j.id not in hold)
     out = purge_rows(db, cands, preview=preview, token=token, trigger=trigger,
                      preview_title=f"Delete {plural(n, 'original', 'originals')} from quarantine",
-                     title=purge_title, extra={"bytes": size}, ch=ch, after=_mark_purged(db))
+                     title=purge_title, extra={"bytes": size}, ch=ch, after=_mark_purged(db), hold=hold)
     if not out.get("preview"):
         from mediamaster.events import bus
 
@@ -389,8 +605,8 @@ def next_purge_at(db: Session, run_at: tuple[int, int] = (3, 30)) -> str | None:
     days = keep_days(db)
     if days < 0 or get_setting(db, "dry_run"):
         return None
-    oldest = db.scalar(select(func.min(JournalOp.created_at)).join(ChangeSet, ChangeSet.batch == JournalOp.batch)
-                       .where(ChangeSet.kind == "compress", JournalOp.op == "quarantine", JournalOp.status == "done"))
+    oldest = db.scalar(select(func.min(JournalOp.created_at)).where(JournalOp.id.in_(
+        _purgeable().with_only_columns(JournalOp.id))))
     if oldest is None:
         return None
     if oldest.tzinfo is None:

@@ -6,8 +6,13 @@ None (passed) or (status, plain words), status `failed` or `not_worth_it`.
 2. Same layout: the ordered audio, subtitle and attachment streams, each as (type, codec,
    channels, language, default, forced, attachment file name). A missing language, "" and
    "und" are equal. Data streams (MP4 chapter and timecode tracks) are ignored.
+   Same number of video streams, cover art (attached pictures) included: the encode maps
+   the main picture only, so a dropped cover or second video track fails here (the scan
+   skips such files; this catches one scanned before that rule).
 3. Same chapter count; duration within max(2 s, 1 %); video packet count within 1 %.
-4. Audio and subtitle stream hashes equal (setting compress_verify_hashes).
+4. Audio and subtitle stream hashes equal (setting compress_verify_hashes). A source with no
+   audio and no subtitle stream has nothing to hash (and ffmpeg would hash the video
+   instead); the layout check has already proven the output has none either.
 5. At least the minimum saving."""
 
 from __future__ import annotations
@@ -61,6 +66,16 @@ def compare_layout(src: dict, out: dict) -> str | None:
     return None
 
 
+def video_count(info: dict) -> int:
+    """Video streams, cover art (attached pictures) included."""
+    return sum(1 for s in info.get("streams") or [] if s.get("codec_type") == "video")
+
+
+def has_copied_streams(info: dict) -> bool:
+    """True when the source has an audio or subtitle stream (what the stream hash covers)."""
+    return any(s.get("codec_type") in ("audio", "subtitle") for s in info.get("streams") or [])
+
+
 def first_video(info: dict) -> dict | None:
     return next((s for s in info.get("streams") or [] if s.get("codec_type") == "video"
                  and not (s.get("disposition") or {}).get("attached_pic")), None)
@@ -99,6 +114,10 @@ def verify_video(ffmpeg: str, ffprobe: str, src: str, part: str, *, src_info: di
     v = first_video(out_info)
     if v is None or v.get("codec_name") != codec:
         return "failed", f"The new file's picture is not {CODEC_NAMES.get(codec, codec)}."
+    va, vb = video_count(src_info), video_count(out_info)
+    if va != vb:
+        return "failed", (f"The cover art or a second video track would be lost ({vb} video streams instead "
+                          f"of {va}).")
     why = compare_layout(src_info, out_info)
     if why:
         return "failed", why
@@ -113,7 +132,7 @@ def verify_video(ffmpeg: str, ffprobe: str, src: str, part: str, *, src_info: di
         return "failed", "ffprobe could not count the frames."
     if abs(pa - pb) > pa * 0.01:
         return "failed", f"The new file has a different number of frames ({pb} instead of {pa})."
-    if verify_hashes:
+    if verify_hashes and has_copied_streams(src_info):
         ra, ha = run(commands.streamhash_argv(ffmpeg, src), timeout)
         rb, hb = run(commands.streamhash_argv(ffmpeg, part), timeout)
         if ra != 0 or rb != 0:

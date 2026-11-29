@@ -39,6 +39,7 @@ from mediamaster.compress import (
     images,
     keep_days,
     min_saving,
+    plural,
     preset_of,
     probe,
     scan as scanmod,
@@ -47,7 +48,7 @@ from mediamaster.compress import (
 )
 from mediamaster.duplicates import executor
 from mediamaster.events import bus
-from mediamaster.history import NOT_RUN, Change
+from mediamaster.history import Change
 from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
@@ -65,6 +66,17 @@ CANCELLED = "Cancelled; the original was left as it was."
 STOPPED = "mediaMaster stopped while this file was being compressed; it is queued again."
 UNCLEAR_SWAP = ("mediaMaster stopped during the swap and it is not clear what happened, so nothing was "
                 "touched. Check the file and its original in quarantine.")
+UNCLEAR_NOW = ("The swap stopped with an error and it is not clear what happened, so nothing more was touched. "
+               "Check the file; its original is in quarantine.")
+STUCK_WORDS = ("A file could not be finished after an error. Restart mediaMaster to settle it; its original is "
+               "safe in quarantine.")
+
+
+def preview_words(n: int) -> str:
+    """Why a queue waits while preview mode is on (COMPRESS_PROMPT §5.7, the safer reading)."""
+    files = plural(n, "queued file waits", "queued files wait")
+    return (f"Preview mode is on, so {files} for your say-so. Press Resume to let "
+            f"{'it' if n == 1 else 'them'} run, or Cancel.")
 
 
 class Busy(Exception):
@@ -88,8 +100,12 @@ class _Queue:
         self.kind = kind
         self.event = threading.Event()
         self.lock = threading.Lock()
-        self.paused: str | None = None  # user | disk_full | restart
+        self.paused: str | None = None  # user | disk_full | restart | preview
         self.words: str | None = None
+        # Jobs the user said yes to while preview mode is on: queued by the preview's Apply,
+        # or already queued when the user pressed Resume. Only these start (and are swapped)
+        # while preview mode is on. In memory: after a restart the queue comes back paused.
+        self.approved: set[int] = set()
         self.busy = 0
         self.current: list[int] = []
         self.run: _Run | None = None
@@ -112,8 +128,10 @@ def job_json(j: CompressJob, op_status: str | None = None) -> dict:
     original = None
     if j.status == "restored":
         original = "restored"
-    elif j.status == "done":
-        original = "purged" if j.purged_at else ("quarantined" if op_status == "done" else None)
+    elif j.purged_at:
+        original = "purged"
+    elif op_status == "done" and j.status in ("done", "failed"):
+        original = "quarantined"  # also a failed swap or restore whose original waits in quarantine
     return {"id": j.id, "kind": j.kind, "candidate_id": j.candidate_id, "path": j.path, "name": Path(j.path).name,
             "out_path": j.out_path, "status": j.status, "encoder": j.encoder, "preset": j.preset,
             "src_codec": j.src_codec, "src_bytes": j.src_bytes, "out_bytes": j.out_bytes, "saved_bytes": saved,
@@ -133,7 +151,7 @@ def candidate_json(c: CompressCandidate, preset: str, job: dict | None) -> dict:
     from mediamaster.media import resolution_label
 
     p = Path(c.path)
-    out_ext = c.out_ext or p.suffix
+    out_ext = swap.out_ext_of(c)
     est = scanmod.est_saving(c, preset)
     quiet = c.state in ("ready", "queued", "running", "done")
     return {"id": c.id, "kind": c.kind, "path": c.path, "name": p.name, "out_name": p.stem + out_ext,
@@ -264,6 +282,8 @@ class CompressService:
                     if db.scalar(select(func.count()).select_from(CompressJob).where(
                             CompressJob.kind == kind, CompressJob.status == "queued")):
                         timeout = self._seconds_until_open(db)
+                        if q.paused == "preview":
+                            timeout = 5.0  # goes on by itself once preview mode is off
             except Exception:  # noqa: BLE001
                 timeout = 60
             q.event.wait(timeout)
@@ -282,21 +302,35 @@ class CompressService:
         q = self.queues[kind]
         if self._stop.is_set():
             return False
-        if q.paused:
+        if q.paused and q.paused != "preview":
             self._end_run(kind)
             return False
         with self._sf() as db:
+            preview = bool(get_setting(db, "dry_run"))
+            if q.paused == "preview" and not preview:
+                q.paused = q.words = None  # preview mode is off again: the queue goes on
+                self._publish_queue(db, kind)
             if not self.window_open(db):
                 self._end_run(kind)
                 self._publish_queue(db, kind)
                 return False
-            sel = select(CompressJob).where(CompressJob.kind == kind, CompressJob.status == "queued")
+            base = select(CompressJob).where(CompressJob.kind == kind, CompressJob.status == "queued")
             if only is not None:
-                sel = sel.where(CompressJob.id.in_(only))
+                base = base.where(CompressJob.id.in_(only))
+            sel = base.where(CompressJob.id.in_(list(q.approved) or [-1])) if preview else base
             job = db.scalar(sel.order_by(CompressJob.id).limit(1))
             if job is None:
+                waiting = db.scalar(select(func.count()).select_from(base.subquery())) if preview else 0
+                if waiting:  # queued without the user's say-so while preview mode is on
+                    q.paused, q.words = "preview", preview_words(waiting)
+                    self._publish_queue(db, kind)
+                elif q.paused == "preview":  # nothing waits any more (cancelled)
+                    q.paused = q.words = None
+                    self._publish_queue(db, kind)
                 self._end_run(kind)
                 return False
+            if q.paused == "preview":
+                q.paused = q.words = None
             try:
                 free = shutil.disk_usage(Path(job.path).parent).free
             except OSError:
@@ -342,7 +376,15 @@ class CompressService:
                 if jid in q.current:
                     q.current.remove(jid)
             self._cancel.discard(jid)
+            with self._sf() as db:
+                j = db.get(CompressJob, jid)
+                if j is None or j.status != "queued":
+                    q.approved.discard(jid)
         return True
+
+    def approve(self, kind: str, job_ids: list[int]) -> None:
+        """The preview's Apply queued these jobs: they may run while preview mode is on."""
+        self.queues[kind].approved.update(job_ids)
 
     def run_now(self, kind: str, job_ids: list[int]) -> None:
         """?wait=true: run these jobs in the calling thread until none can run now."""
@@ -432,6 +474,19 @@ class CompressService:
             return False
         return st.st_size == job.src_bytes and abs(st.st_mtime - (job.src_mtime or 0)) < 1e-3
 
+    @staticmethod
+    def _signature(path: str) -> tuple | None:
+        """The source as the job started on it: device, inode, size, mtime, ctime (any write,
+        and putting the mtime back, changes the ctime) and the fingerprint. Compared right
+        before the swap, so a rewrite that keeps the size and restores the mtime is caught."""
+        from mediamaster.duplicates.hashing import fingerprint
+
+        try:
+            st = os.lstat(path)
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, fingerprint(path))
+        except OSError:
+            return None
+
     def _create_part(self, db: Session, job: CompressJob, data: bytes | None = None) -> str | None:
         """Record the .part path first (journal before write), then create it with O_EXCL."""
         part = Path(job.out_path + PART_SUFFIX)
@@ -517,6 +572,7 @@ class CompressService:
             why = self._precheck(db, job)
             if why:
                 return self._finish(db, job, cand, "skipped", why)
+            sig = self._signature(job.path)
             ffmpeg, ffprobe = tool("ffmpeg"), tool("ffprobe")
             if not ffmpeg or not ffprobe:
                 return self._finish(db, job, cand, "failed", probe.NO_FFMPEG)
@@ -527,6 +583,9 @@ class CompressService:
                 src_info = None
             if not src_info:
                 return self._finish(db, job, cand, "failed", "ffprobe could not read this file.", remember=True)
+            if verify.video_count(src_info) > 1:  # cover art or a second video track (scanned before that rule)
+                return self._finish(db, job, cand, "skipped", scanmod.WORDS["extra_video"], remember=True,
+                                    code="extra_video")
             why = self._create_part(db, job)
             if why:
                 return self._finish(db, job, cand, "failed", why)
@@ -562,7 +621,7 @@ class CompressService:
                                       out_bytes=out_bytes)
             if res is not None:
                 return self._finish(db, job, cand, res[0], res[1], remember=True)
-            self._swap_and_finish(db, job, cand, codec)
+            self._swap_and_finish(db, job, cand, codec, sig)
 
     def _run_image(self, jid: int) -> None:
         with self._sf() as db:
@@ -578,6 +637,7 @@ class CompressService:
             why = self._precheck(db, job)
             if why:
                 return self._finish(db, job, cand, "skipped", why)
+            sig = self._signature(job.path)
             data = Path(job.path).read_bytes()
             skip = images.inspect(data, ext)
             if skip:
@@ -599,24 +659,66 @@ class CompressService:
             if why:
                 return self._finish(db, job, cand, "failed", why)
             job.progress = 1.0
-            self._swap_and_finish(db, job, cand, cand.codec if cand else None)
+            self._swap_and_finish(db, job, cand, cand.codec if cand else None, sig)
 
-    def _swap_and_finish(self, db: Session, job: CompressJob, cand: CompressCandidate | None, codec: str | None) -> None:
+    def _settle_now(self, db: Session, jid: int) -> str | None:
+        """An error after the swap began: settle the job from the disk now (swap.settle), a
+        few tries for a database that is busy for a moment. None when even that failed: the
+        job stays `swapping` and the startup recovery settles it."""
+        for attempt in range(3):
+            try:
+                db.rollback()
+                job = db.get(CompressJob, jid)
+                if job.op_id is None:  # nothing was moved
+                    return "nothing"
+                return swap.settle(db, job)
+            except Exception:  # noqa: BLE001
+                log.exception("compress: settling job %s after an error (try %d)", jid, attempt + 1)
+                time.sleep(1)
+        return None
+
+    def _swap_and_finish(self, db: Session, job: CompressJob, cand: CompressCandidate | None, codec: str | None,
+                         sig: tuple | None = None) -> None:
         if job.id in self._cancel:
             return self._finish(db, job, cand, "cancelled", CANCELLED)
-        if not self._unchanged(job):  # right before the swap (plan §2.2)
+        # Right before the swap (plan §2.2): size and mtime as scanned, and the source exactly
+        # as the job started on it (a same-size rewrite with the mtime put back included).
+        if not self._unchanged(job) or (sig is not None and self._signature(job.path) != sig):
             return self._finish(db, job, cand, "skipped", CHANGED)
+        q = self.queues[job.kind]
+        if get_setting(db, "dry_run") and job.id not in q.approved:
+            # Preview mode was switched on after this file was queued: no swap without the
+            # user's say-so. Back to the queue (its .part removed); the queue says why it waits.
+            self._finish(db, job, cand, "queued", None)
+            return
         ch = self._change(db, job.kind)
         try:
             swap.swap(db, ch, job)
         except swap.SwapFailed as exc:
             job = db.get(CompressJob, job.id)
             return self._finish(db, job, cand, "failed", str(exc))
-        except OSError as exc:  # stat / fingerprint of the files failed before anything moved
-            job = db.get(CompressJob, job.id)
-            if job.status == "swapping" and job.op_id is None:
-                job.status = "verifying"
-            return self._finish(db, job, cand, "failed", f"The swap could not start ({exc}).")
+        except Exception as exc:  # noqa: BLE001 - never a deletion: settled from the disk
+            log.exception("compress: swap of job %s", job.id)
+            jid = job.id
+            outcome = self._settle_now(db, jid)
+            if outcome is None:
+                q.paused, q.words = "restart", STUCK_WORDS
+                return
+            job = db.get(CompressJob, jid)
+            cand = db.get(CompressCandidate, job.candidate_id)
+            if outcome == "nothing":
+                return self._finish(db, job, cand, "failed", f"The swap could not start ({exc}); nothing was moved.")
+            if outcome == "back":
+                return self._finish(db, job, cand, "failed",
+                                    f"The swap could not finish ({exc}); the original was put back and nothing "
+                                    "was replaced.")
+            if outcome == "unclear":
+                job.status, job.error, job.finished_at, job.eta_seconds = "failed", UNCLEAR_NOW, utcnow(), None
+                q.run_failed += 1
+                db.commit()
+                self._publish_job(db, job, force=True)
+                return
+            # "done": both renames ran; finish as usual
         job.part_path = None
         job.status, job.finished_at, job.progress, job.eta_seconds = "done", utcnow(), 1.0, 0
         db.commit()
@@ -890,6 +992,12 @@ class CompressService:
         self.kick(kind)  # an idle worker ends its run
 
     def resume(self, kind: str | None) -> None:
+        """Resume is also the user's say-so for the files already queued (they may run while
+        preview mode is on)."""
+        with self._sf() as db:
+            for k in ([kind] if kind else KINDS):
+                self.queues[k].approved.update(db.scalars(select(CompressJob.id).where(
+                    CompressJob.kind == k, CompressJob.status == "queued")))
         for k in ([kind] if kind else KINDS):
             self.queues[k].paused, self.queues[k].words = None, None
         self.kick(kind)
@@ -927,6 +1035,9 @@ class CompressService:
                         threading.Timer(5.0, lambda p=proc: p.poll() is None and p.kill()).start()
             for k in kinds:
                 self._publish_queue(db, k)
+        for k in kinds:
+            if self.queues[k].paused == "preview":
+                self.kick(k)  # its words follow what is still queued
         return n
 
     # --- status ------------------------------------------------------------------------------
@@ -990,62 +1101,27 @@ def _last_block(text: str) -> str:
 
 
 def recover(db: Session) -> dict:
-    """Before Phase 8's recover_interrupted: settle jobs left `swapping` from the disk, put
-    jobs left `running` / `verifying` back in the queue and remove their recorded `.part`
-    (only that path; folders are never swept), clear Tests that were running."""
-    from mediamaster.organize.apply import ApplyError, rename_noreplace
-
+    """Before Phase 8's recover_interrupted: settle jobs left `swapping` from the disk
+    (swap.settle: only renames, nothing deleted), put jobs left `running` / `verifying` back
+    in the queue and remove their recorded `.part` (only that path; folders are never swept),
+    clear Tests that were running. An unclear swap fails its job and touches nothing; its
+    original stays restorable while it is whole in quarantine, and is never purged."""
     out = {"swapping": 0, "requeued": 0, "tests": 0}
     allowed = libraries.allowed_roots(db)
     requeue: list[CompressJob] = []
     for job in list(db.scalars(select(CompressJob).where(CompressJob.status == "swapping"))):
         out["swapping"] += 1
-        rows = list(db.scalars(select(JournalOp).where(JournalOp.unit == job.id).order_by(JournalOp.id)))
-        if job.batch:
-            rows = [r for r in rows if r.batch == job.batch] or rows
-        q = next((r for r in reversed(rows) if r.op == "quarantine"), None)
-        s = next((r for r in reversed(rows) if r.op == "swap_in"), None)
-        if q is None or q.status in ("failed", "rolled_back"):
+        outcome = swap.settle(db, job)
+        if outcome == "back":
             requeue.append(job)
-            continue
-        src, target, final, part = q.src, q.dst, job.out_path, job.part_path
-        at_src, at_q, at_final = os.path.lexists(src), os.path.lexists(target), os.path.lexists(final)
-        at_part = bool(part) and os.path.lexists(part)
-        cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == q.batch))
-        if at_q and not at_final and (final != src or not at_src) and not (final != src and at_src):
-            # The original is in quarantine and nothing took its name: put it back.
-            ch = Change(db, q.batch, "compress")
-            ch.id = cs.id if cs else None
-            rb = ch.journal(q.media_file_id, "rollback", target, src, q.size, q.mtime, hash=q.hash, undoes=q.id,
-                            unit=job.id)
-            try:
-                rename_noreplace(target, src)
-            except (OSError, ApplyError) as exc:
-                rb.status, rb.error = "failed", str(exc)
-                job.status, job.error, job.finished_at = "failed", UNCLEAR_SWAP, utcnow()
-                db.commit()
-                continue
-            rb.status = "done"
-            q.status, q.error = "rolled_back", swap.ROLLED_BACK
-            if s is not None and s.status == "pending":
-                s.status, s.error = "failed", NOT_RUN
-            db.commit()
-            requeue.append(job)
-        elif at_final and at_q and not at_part:
-            # Both renames ran: settle the rows and finish the job.
-            for r in (q, s):
-                if r is not None and r.status == "pending":
-                    r.status = "done"
+        elif outcome == "done":
+            q, _s = swap._rows_of(db, job)
+            cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == q.batch)) if q is not None else None
             job.part_path = None
             job.status, job.finished_at, job.progress = "done", utcnow(), 1.0
             job.change_id = cs.id if cs else job.change_id
             db.commit()
             swap.after_swap(db, job, db.get(CompressCandidate, job.candidate_id), job.codec or "hevc")
-        elif at_src and not at_q:
-            if q.status == "pending":
-                q.status, q.error = "failed", NOT_RUN
-            db.commit()
-            requeue.append(job)
         else:
             job.status, job.error, job.finished_at = "failed", UNCLEAR_SWAP, utcnow()
             db.commit()
@@ -1091,5 +1167,15 @@ def get_service() -> CompressService:
     return _service
 
 
+def reconcile(db: Session) -> int:
+    """At startup, after Phase 8's recover_interrupted: a done job whose compressed file is,
+    by its rows, no longer in place (a Restore that mediaMaster stopped partway) is failed in
+    plain words; its original stays in quarantine, restorable, and is never purged."""
+    n = swap.reconcile_all(db)
+    if n:
+        log.warning("compress: %d jobs left partly restored; their originals stay in quarantine", n)
+    return n
+
+
 __all__ = ["Busy", "CompressService", "candidate_json", "codec_of", "get_service", "job_json", "jobs_json",
-           "preset_of", "recover", "set_service"]
+           "preset_of", "reconcile", "recover", "set_service"]

@@ -50,6 +50,8 @@ WORDS = {
     "no_video": "No real video track.",
     "hdr": "HDR or Dolby Vision video is left alone in this version.",
     "interlaced": "Interlaced video is left alone.",
+    "extra_video": ("This file has cover art or a second video track, which compressing would drop, so it is "
+                    "left alone."),
     "restored": "Restored by you; left alone until the file changes.",
 }
 ALREADY = {"hevc": "HEVC", "av1": "AV1", "vp9": "VP9"}
@@ -128,6 +130,9 @@ def facts_of(data: dict, size: int) -> dict:
         "color_transfer": (v or {}).get("color_transfer"),
         "field_order": (v or {}).get("field_order"),
         "dovi": dovi,
+        # Video streams besides the main picture: cover art (MP4 attached pictures, Matroska
+        # image attachments, which ffprobe lists as video) and second video tracks.
+        "extra_video": max(0, sum(1 for s in streams if s.get("codec_type") == "video") - (1 if v else 0)),
     }
 
 
@@ -212,6 +217,8 @@ def judge(db: Session, c: CompressCandidate, *, ext: str, is_link: bool, nlink: 
         return "skipped", "hdr", WORDS["hdr"]
     if (f.get("field_order") or "unknown") not in ("progressive", "unknown"):
         return "skipped", "interlaced", WORDS["interlaced"]
+    if f.get("extra_video"):
+        return "skipped", "extra_video", WORDS["extra_video"]
     out = commands.output_ext(ext, codec)
     if out is None:
         return "unsupported", "unsupported", WORDS["unsupported"]
@@ -241,16 +248,20 @@ def remembered(db: Session, c: CompressCandidate) -> tuple[str | None, str | Non
 
 
 def apply_facts(c: CompressCandidate, f: dict | None, ext: str) -> None:
+    """`ext` is the lower-cased extension; `out_ext` keeps the source's own spelling unless the
+    container changes (IMG_0001.JPG stays IMG_0001.JPG, Movie.AVI becomes Movie.mkv)."""
+    real = Path(c.path).suffix
     if c.kind == "image":
         c.codec = "png" if ext == ".png" else "jpeg" if ext in (".jpg", ".jpeg") else ext.lstrip(".")
-        c.container, c.out_ext = c.codec, ext
+        c.container, c.out_ext = c.codec, real
         return
     f = f or {}
     c.container, c.codec, c.pix_fmt = f.get("container"), f.get("codec"), f.get("pix_fmt")
     c.width, c.height, c.duration = f.get("width"), f.get("height"), f.get("duration") or None
     c.bitrate = f.get("bitrate")
     c.video_bytes = min(c.size, int((c.bitrate or 0) * (c.duration or 0) / 8)) if c.bitrate else None
-    c.out_ext = commands.output_ext(ext, c.codec) or ext.lower()
+    out = commands.output_ext(ext, c.codec)
+    c.out_ext = real if out is None or out == real.lower() else out
 
 
 # --- the walk ---------------------------------------------------------------------------------
@@ -342,7 +353,8 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], ac
     # Videos that need facts: probed two at a time (SPEC §3.1), the rest judged at once.
     need = []
     for c, ext, is_link, nlink, unchanged in work:
-        if c.kind == "video" and ext in VIDEO_EXTS and not is_link and nlink == 1 and c.facts is None \
+        stale = c.facts is None or '"extra_video"' not in c.facts  # facts from before the cover-art rule
+        if c.kind == "video" and ext in VIDEO_EXTS and not is_link and nlink == 1 and stale \
                 and not (unchanged and c.last_status) and now - c.mtime >= RECENT_SECONDS:
             need.append(c)
     probed = {}

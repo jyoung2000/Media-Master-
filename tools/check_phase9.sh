@@ -120,6 +120,36 @@ n_p="$(grep -cE '^PASSED ' "$L")"; n_f="$(grep -cE '^(FAILED|ERROR) ' "$L")"; n_
 [ "$n_f" -eq 0 ] && [ "$n_p" -ge 60 ]
 check "Phase 9 test files: $n_p passed, $n_f failed, $n_s skipped" $?
 [ "$n_f" -gt 0 ] && grep -E '^(FAILED|ERROR) ' "$L" | head -n 10
+
+# ---- fix pass after the independent review (tests/test_phase9_review.py) ----------------------
+offline_pytest 240 tests/test_phase9_review.py -rA -p no:warnings >"$WORK/p9r.log" 2>&1
+rc=$?
+if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "Phase 9 review fixes (TIMED OUT)"; fi
+R="$WORK/p9r.log"
+t "$R" "test_io_error_on_the_new_file_leaves_the_original|test_unexpected_error_after_the_original_moved"
+check "R1. an error after the original went to quarantine never deletes the verified new file: an I/O error reading it moves nothing, any other error puts the original back (settled from the disk)" $?
+t "$R" "test_database_error_between_the_renames|test_failed_swap_whose_rollback_fails|test_failed_restore_keeps_the_original|test_kill_during_restore_keeps|test_purge_now_keeps_an_original|test_purge_follows_the_compressed_file"
+check "R2. purge rule: an original leaves quarantine only when its compressed file is provably in place and the job is done; a database error between the renames, a failed swap and rollback, a failed or killed Restore, a compressed file gone or changed: the original stays, restorable; a sort that moved the file is followed" $?
+t "$R" "test_cover_art_and_a_second_video_track|test_verification_counts_every_video_stream"
+check "R3. cover art (MP4 attached picture, Matroska image attachment) and a second video track: skipped at scan with the reason; verification counts every video stream" $?
+t "$R" "test_video_without_audio_or_subtitles_is_compressed"
+check "R4. a video with no audio and no subtitles is compressed (nothing to hash) instead of failing" $?
+t "$R" "test_upper_case_extensions_keep_their_name"
+check "R5. upper-case extensions keep their name (IMG_0001.JPG, Movie.MKV) through preview, swap and restore; Movie.AVI still becomes .mkv" $?
+t "$R" "test_two_requests_for_one_file_make_one_job"
+check "R6. two requests for one file make one job; the other answers 409 'Already in the queue.'" $?
+t "$R" "test_preview_token_covers_preset_and_codec"
+check "R7. the preview token covers preset and codec: an apply with another one answers 409" $?
+t "$R" "test_source_rewritten_in_place_during_the_job"
+check "S2. a source rewritten during the job with its size kept and its mtime put back is not swapped" $?
+t "$R" "test_preview_mode_switched_on_holds_the_queue|test_preview_mode_switched_on_during_a_job"
+check "S3. preview mode switched on with files queued: nothing starts or is swapped without the user's say-so (Apply or Resume); the queue says why it waits" $?
+t "$R" "test_unclear_swap_at_startup_keeps"
+check "S4. the startup recovery's unclear branch keeps the original restorable and never purged" $?
+t "$R" "test_fixtures_are_whole"
+check "B. every video fixture has the packets and length it was meant to have (explicit -t, no -shortest, checked after each build)" $?
+r_f="$(grep -cE '^(FAILED|ERROR) tests/' "$R")"
+[ "$r_f" -gt 0 ] && grep -E '^(FAILED|ERROR) tests/' "$R" | head -n 10
 T1=$((SECONDS - P1))
 fi
 

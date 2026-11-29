@@ -61,6 +61,9 @@ END=2000
 title=Two
 """
 
+# name → (seconds, video packets) when not the usual 2 s at 24 fps (48 packets)
+FIXTURE_LENGTH = {"long": (8, 192)}
+
 # name → (file name, needed encoders)
 FIXTURES = {
     "mp4": ("Mövie [1080p] (2020).mp4", ["libx264", "aac", "ac3", "mov_text"]),
@@ -131,7 +134,7 @@ def build_one(name: str, out: Path, work: Path) -> Path:
                 *H264, "-c:a:0", "aac", "-b:a:0", "96k", "-c:a:1", "ac3", "-b:a:1", "192k", "-c:s", "mov_text",
                 "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
                 "-metadata:s:s:0", "language=fra", "-disposition:a:0", "default", "-disposition:a:1", "0",
-                "-disposition:s:0", "0", "-shortest", str(tmp)]
+                "-disposition:s:0", "0", str(tmp)]
     elif name in ("mkv", "mkv2"):
         subs = ["-i", "a.ass", "-i", "b.srt"] if name == "mkv" else ["-i", "a.srt", "-i", "b.srt"]
         args = [*_video(), *_sine(440), *subs, "-i", "ch.txt",
@@ -144,42 +147,56 @@ def build_one(name: str, out: Path, work: Path) -> Path:
         if name == "mkv":
             args += ["-attach", "font.ttf", "-metadata:s:t", "mimetype=application/x-truetype-font",
                      "-metadata:s:t", "filename=font.ttf"]
-        args += ["-default_mode", "passthrough", "-shortest", str(tmp)]
+        args += ["-default_mode", "passthrough", str(tmp)]
     elif name == "avi":
         args = [*_video(), *_sine(440), "-c:v", "mpeg4", "-q:v", "2", "-c:a", "mp2", "-b:a", "128k",
-                "-shortest", str(tmp)]
+                str(tmp)]
     elif name == "wmv":
         args = [*_video(), *_sine(440), "-c:v", "wmv2", "-q:v", "2", "-c:a", "wmav2", "-b:a", "128k",
-                "-shortest", str(tmp)]
+                str(tmp)]
     elif name == "flv":
         args = [*_video(), *_sine(440), "-c:v", "flv", "-q:v", "2", "-c:a", "aac", "-b:a", "96k",
-                "-shortest", str(tmp)]
+                str(tmp)]
     elif name == "webm8":
         args = [*_video(), *_sine(440), "-i", "a.vtt", "-map", "0:v", "-map", "1:a", "-map", "2:s",
                 "-c:v", "libvpx", "-b:v", "3M", "-c:a", "libvorbis", "-c:s", "webvtt",
-                "-metadata:s:s:0", "language=eng", "-shortest", str(tmp)]
+                "-metadata:s:s:0", "language=eng", str(tmp)]
     elif name == "webm9":
         args = [*_video(), *_sine(440), "-c:v", "libvpx-vp9", "-b:v", "1M", "-deadline", "realtime",
-                "-cpu-used", "8", "-c:a", "libvorbis", "-shortest", str(tmp)]
+                "-cpu-used", "8", "-c:a", "libvorbis", str(tmp)]
     elif name == "mov":
         args = [*_video(), *_sine(440), *H264, "-c:a", "pcm_s16le", "-timecode", "01:00:00:00",
-                "-shortest", str(tmp)]
+                str(tmp)]
     elif name == "hevc":
         args = [*_video(), *_sine(440), "-c:v", "libx265", "-preset", "ultrafast", "-crf", "30",
-                "-x265-params", "log-level=error", "-c:a", "aac", "-shortest", str(tmp)]
+                "-x265-params", "log-level=error", "-c:a", "aac", str(tmp)]
     elif name == "hdr":
         args = [*_video(), *_sine(440), *H264, "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-                "-colorspace", "bt2020nc", "-c:a", "aac", "-shortest", str(tmp)]
+                "-colorspace", "bt2020nc", "-c:a", "aac", str(tmp)]
     elif name == "interlaced":
         args = [*_video(), *_sine(440), *H264, "-flags", "+ilme+ildct", "-top", "1", "-c:a", "ac3",
-                "-shortest", str(tmp)]
+                str(tmp)]
     elif name == "long":
-        args = [*_video(8, "640x480"), *_sine(440, 8), *H264, "-c:a", "ac3", "-shortest", str(tmp)]
+        args = [*_video(8, "640x480"), *_sine(440, 8), *H264, "-c:a", "ac3", str(tmp)]
     else:
         raise KeyError(name)
-    _ff(args, work)
+    seconds, frames = FIXTURE_LENGTH.get(name, (2, 48))
+    # An explicit output length, never -shortest: ffmpeg 4.4 counts the (sparse) subtitle
+    # streams in -shortest and cut the subtitle fixtures to 6 or 26 frames.
+    _ff([*args[:-1], "-t", str(seconds), args[-1]], work)
+    check_whole(tmp, seconds, frames, name)
     shutil.copy2(tmp, dst)
     return dst
+
+
+def check_whole(path: Path, seconds: float, frames: int, name: str = "") -> None:
+    """A generated video must have the packets and the length it was meant to have, so a
+    fixture an ffmpeg version builds short fails here, loudly, instead of passing quietly."""
+    n = packets(path)
+    d = float(ffprobe(path)["format"].get("duration") or 0)
+    if n != frames or abs(d - seconds) >= 0.2:
+        raise AssertionError(f"the {name or path.name} fixture came out degenerate on this ffmpeg: {n} video "
+                             f"packets (meant {frames}), {d:.2f} s (meant {seconds} s)")
 
 
 class Media:

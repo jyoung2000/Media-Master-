@@ -595,6 +595,10 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
         inv = _Inverse(j, "swap_out", j.dst, "", "swap_out", leave=j.dst)
         if not libraries.is_allowed(Path(j.dst), allowed):
             return inv, NEW_OUTSIDE
+        if not view.exists(j.dst):
+            # Already gone: nothing to remove, and the original can come back (Phase 9 fix
+            # pass; refusing here left the original in quarantine with no way back).
+            return inv, None
         if not view.unchanged(j.dst, j.size, j.mtime):
             return inv, NEW_CHANGED
         if j.hash and view.real(j.dst) and not os.path.islink(j.dst):
@@ -753,6 +757,8 @@ def _swap_out(j: JournalOp, g: _Group, allowed: list[Path]) -> None:
     q = next((i.j for i in g.inv if i.j.op == "quarantine"), None)
     if q is None:
         raise ApplyError(NO_ORIGINAL)
+    if not os.path.lexists(j.dst):
+        return  # already gone (planned that way): nothing to remove
     executor.remove_compressed_output(j.dst, j.size, j.mtime, j.hash, (q.dst, q.size, q.mtime, q.hash), allowed)
 
 
@@ -995,6 +1001,10 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
             db.rollback()
             refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
             got = getattr(exc, "got", None) or {}
+            if g.kind == "compress":  # Phase 9: a Restore that stopped partway is not "done"
+                from mediamaster.compress import swap
+
+                swap.reconcile(db, g.unit)
         for k, v in got.items():
             out[k] += v
     row = ch.finish(title)
