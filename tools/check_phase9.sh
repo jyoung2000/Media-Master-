@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Phase 9 check (docs/plans/phase9-plan.md §8, COMPRESS_PROMPT.md §8): Compress video
 # (audio and subtitles untouched) and Optimize images (lossless). Every job is verified
-# (layout, chapters, duration, packet count, stream hashes, saving) before the swap; the
+# (layout, chapters, frames and their timing, picture format, stream hashes, saving, and a
+# measured SSIM / PSNR check: Jalon's request of 2026-11-29T17:35Z) before the swap; the
 # original waits in quarantine and History restores it byte for byte; preview mode changes
 # nothing; a killed ffmpeg, a restart and a crash mid-swap lose nothing; the single deleter
 # holds; compress changes never push a sort out of the revert window; retention and Purge
@@ -67,9 +68,9 @@ fi
 # ================================ part 1: the tests ===========================================
 if [ "$PART" = "all" ] || [ "$PART" = "1" ]; then
 P1=$SECONDS
-offline_pytest 240 tests/test_compress_video.py tests/test_compress_images.py tests/test_compress_safety.py \
+offline_pytest 300 tests/test_compress_video.py tests/test_compress_images.py tests/test_compress_safety.py \
   tests/test_compress_history.py tests/test_compress_api.py tests/test_migration_0010.py \
-  tests/test_single_deleter.py -rA -p no:warnings >"$WORK/p9.log" 2>&1
+  tests/test_single_deleter.py tests/test_compress_quality.py -rA -p no:warnings >"$WORK/p9.log" 2>&1
 rc=$?
 if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "Phase 9 tests (TIMED OUT)"; fi
 L="$WORK/p9.log"
@@ -116,6 +117,18 @@ t "$L" "test_verification_failure_discards_the_part|test_test_endpoint_reports_a
 check "verification failures (an audio track dropped, fewer frames) fail the job in plain words and discard the .part; Test reports fps and saving and writes nothing; one History change per run, a new one after a pause" $?
 t "$L" "test_status_and_candidates_shapes|test_jobs_shape_filters_and_totals|test_auth_required_and_no_folders|test_scan_already_running|test_settings_defaults_validation|test_pause_resume_and_cancel_by_id|test_cancel_stops_the_file_in_progress|test_sse_compress_job_event|test_run_window_waits_then_runs|test_no_heavy_imports_at_idle"
 check "API (plan §5): shapes, pagination, filters, 422 / 409 words, auth; settings; pause / resume / cancel; SSE compress events; run window; image libraries not imported at idle" $?
+# ---- Jalon's request of 2026-11-29T17:35Z: no lost frames, frame rate or picture quality ------------
+# (tests/test_compress_quality.py; it replaces the prompt's 1 % frame tolerance and its "Smaller" wording)
+t "$L" "test_rule1_"
+check "Q1. frames and timing: passthrough timing in the input's time base; an encode that drops one frame of 120, duplicates one, or changes 24 fps to 25 fps (same frame count) fails with its words and the original untouched; a variable-rate MP4 (24 then 30 fps) keeps every timestamp; frames are counted decoded (an AVI with an N-VOP placeholder: 49 packets, 48 frames, compressed)" $?
+t "$L" "test_rule2_"
+check "Q2. picture format: a scaled picture, dropped colour tags and 10-bit made 8-bit fail with their words, original untouched; full range (PC levels), rotation and colour tags are kept; 4:2:2 and a 10-bit file with only an 8-bit encoder are skipped at scan with the reason" $?
+t "$L" "test_rule3_|test_quality_gate_thresholds_and_words"
+check "Q3. measured check on every file (SSIM >= 0.91 avg / 0.89 worst frame, PSNR >= 35 / 33 dB, one ffmpeg run decoding both files once): a blur, a half-size-and-back and CRF 45 fail with 'The picture would change visibly (...); the original was left as it was.', .part discarded, not retried until changed; Transparent passes on every fixture; scores in GET /compress/jobs" $?
+t "$L" "test_rule4_"
+check "Q4. every preset meets the same check (the smaller preset is refused on a noisy clip, scores stored); Test reports the sample's SSIM and PSNR and writes nothing in the library" $?
+t "$L" "test_encode_keeps_frames_timing_rotation_and_colour|test_probe_picks_fps_mode_or_vsync|test_picture_format_helpers|test_migration_0011_adds_the_quality_column|test_rule1_to_3_words_reach_the_jobs_list"
+check "Q5. command forms and data: -noautorotate, -vsync passthrough (or -fps_mode where the probe finds it) with -enc_time_base:v -1, colour tags and a level-keeping conversion for full range; migration 0011 adds compress_jobs.quality and drops it on downgrade" $?
 n_p="$(grep -cE '^PASSED ' "$L")"; n_f="$(grep -cE '^(FAILED|ERROR) ' "$L")"; n_s="$(grep -cE '^SKIPPED ' "$L")"
 [ "$n_f" -eq 0 ] && [ "$n_p" -ge 60 ]
 check "Phase 9 test files: $n_p passed, $n_f failed, $n_s skipped" $?

@@ -100,8 +100,11 @@ st, cands = call("GET", "/compress/candidates?kind=video&state=ready")
 ids = {i["name"]: i["id"] for i in cands["items"]}
 st, t = call("POST", "/compress/test?wait=true", {"candidate_ids": [ids[mkv.name]]})
 tt = (t.get("results") or [{}])[0].get("test") or {}
-line(st == 200 and tt.get("status") == "done" and tt.get("fps", 0) > 0 and cu.tree(lib) == before,
-     f"live: Test measured {tt.get('fps')} fps and about {tt.get('est_saving_pct')} % smaller; wrote nothing")
+tq = tt.get("quality") or {}
+line(st == 200 and tt.get("status") == "done" and tt.get("fps", 0) > 0 and cu.tree(lib) == before
+     and tq.get("ssim") is not None and tq.get("psnr") is not None,
+     f"live: Test measured {tt.get('fps')} fps and about {tt.get('est_saving_pct')} % smaller, sample SSIM "
+     f"{tq.get('ssim')} / PSNR {tq.get('psnr')} dB; wrote nothing")
 
 st, pv = call("POST", "/compress/jobs", {"kind": "video", "candidate_ids": list(ids.values())})
 ok_prev = st == 200 and pv.get("preview") is True and pv.get("count") == 2 and cu.tree(lib) == before
@@ -112,6 +115,13 @@ line(ok_prev and st == 200 and all(j["status"] == "done" for j in jobs.values())
      and avi.with_suffix(".mkv").exists() and not avi.exists(),
      f"live: Compress previews ({pv.get('title')}, {pv.get('container_changes')} container change), then runs "
      f"with the token: {[(n, j['status'], j.get('saved_pct')) for n, j in jobs.items()]}")
+qs = {n: (j.get("quality") or {}) for n, j in jobs.items()}
+line(len(qs) == 2 and all(q.get("passed") is True and q.get("frames") for q in qs.values()),
+     "live: measured picture check of both jobs (needed SSIM {ssim} / worst {ssim_min}, PSNR {psnr} / worst "
+     "{psnr_min} dB): ".format(**(next(iter(qs.values()), {}).get("needed") or {"ssim": "?", "ssim_min": "?",
+                                                                              "psnr": "?", "psnr_min": "?"}))
+     + "; ".join(f"{n}: SSIM {q.get('ssim')} (worst {q.get('ssim_min')}), PSNR {q.get('psnr')} dB (worst "
+                 f"{q.get('psnr_min')} dB), {q.get('frames')} frames" for n, q in qs.items()))
 st, ic = call("GET", "/compress/candidates?kind=image&state=ready")
 st, ir = say_so("/compress/jobs?wait=true", {"kind": "image", "candidate_ids": [i["id"] for i in ic["items"]]})
 line(st == 200 and all(j["status"] == "done" for j in ir.get("jobs") or []) and len(ir.get("jobs") or []) == 2,
