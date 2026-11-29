@@ -184,6 +184,8 @@ t "$R" "test_jobs_list_in_queue_order"
 check "2.B3. GET /compress/jobs?order=oldest lists the queue in run order; newest stays the default; another order is 422" $?
 t "$R" "test_totals_count_held_originals_apart|test_refused_files_are_named"
 check "2.U. totals: reclaimable only what a purge clears now, held originals counted apart (they add up to the quarantine summary); a refused file is named in the 409" $?
+t "$R" "test_motion_photo_jpeg|test_png_with_data_after_iend|test_a_stale_scan|test_verification_refuses|test_job_with_the_scan|test_jpeg_segments_all|test_png_ancillary|test_a_job_that_lost"
+check "O1. open item A (audit 2026-11-29): a JPEG with bytes after its end marker and a PNG with bytes after IEND (a motion photo's video) are skipped at scan with the reason and stay as they are; a stale scan or a bypassed skip is refused by verification; every APPn and COM segment of a JPEG and every ancillary PNG chunk survives, or the result fails with its words and the original stays" $?
 r_f="$(grep -cE '^(FAILED|ERROR) tests/' "$R")"
 [ "$r_f" -gt 0 ] && grep -E '^(FAILED|ERROR) tests/' "$R" | head -n 10
 T1=$((SECONDS - P1))

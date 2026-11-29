@@ -1135,6 +1135,18 @@ same thresholds, so the user sees the quality before compressing. `vmaf` (the av
 - Verify with Pillow: same size in pixels; PNG compared as RGBA bytes (8-bit modes) or in its
   own mode for 16-bit grey (`I;16`); JPEG compared in its own mode; PNG text chunks equal
   (`Image.text`); JPEG EXIF bytes equal (`info["exif"]`) when the source had one.
+- Trailing bytes (audit 2026-11-29, open item A): a JPEG with bytes after its end-of-image marker
+  or a PNG with bytes after its IEND chunk (an Android motion photo keeps its MP4 there) is
+  skipped with the reason "This picture has extra data after its end, such as a motion photo's
+  video; it is left as it is.", at scan (reason `trailing`, read once per file and kept in its
+  facts) and again at job time (`images.inspect`). Verification refuses any result whose source
+  has such bytes, as a second guard that does not depend on the scan.
+- Segments and chunks: every APPn and COM segment of a JPEG source (XMP, ICC, EXIF, comments)
+  must be in the output, byte for byte and in order; every ancillary PNG chunk other than IDAT
+  (tEXt, iCCP, gAMA, ...) must be in the output, in order. An iCCP is compared by its inflated
+  profile, because oxipng recompresses it and may rename the profile. A result that lost one
+  fails with "The JPEG's <name> segment was not kept, so the optimized file was not used." or
+  "The PNG's <chunk> chunk was not kept, …", and the original stays untouched.
 - Keep only when at least `compress_image_min_saving` % smaller, else `not_worth_it`.
 - Then the same `.part`, swap, quarantine and History path as video. Same name, same format.
 
