@@ -283,8 +283,6 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
         raise ScanRefused("Add your folders in Settings first.")
     started = utcnow()
     recorded = {p for p in db.scalars(select(CompressJob.part_path).where(CompressJob.part_path.is_not(None)))}
-    active = dict(db.execute(select(CompressJob.candidate_id, CompressJob.status)
-                             .where(CompressJob.status.in_(ACTIVE))).all())
     seen = leftover = 0
     last_tick = 0.0
     now = clock()
@@ -309,7 +307,7 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
                     if kind is not None:
                         entries.append((os.path.join(dirpath, name), ext, kind))
                 if entries:
-                    seen += _scan_dir(db, root.id, entries, active, now, pool, probe, started)
+                    seen += _scan_dir(db, root.id, entries, now, pool, probe, started)
                     if on_progress and time.monotonic() - last_tick >= 1.0:
                         last_tick = time.monotonic()
                         on_progress(seen)
@@ -325,7 +323,7 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
     return {"seen": seen, "leftover_parts": leftover}
 
 
-def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], active: dict, now: float,
+def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], now: float,
               pool, probe, started: datetime) -> int:
     paths = [e[0] for e in entries]
     rows = {c.path: c for c in db.scalars(select(CompressCandidate).where(CompressCandidate.path.in_(paths)))}
@@ -373,7 +371,16 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], ac
         verdict, code, reason = judge(db, c, ext=ext, is_link=is_link, nlink=nlink, unchanged=unchanged,
                                       now=now, facts=f)
         c.verdict, c.reason_code, c.reason = verdict, code, reason
-        c.state = state_of(c, active.get(c.id) if c.id else None)
+    # The active jobs are read here, per folder, after this folder's rows are written (second
+    # review: read once at the start, a job that started or ended during the scan left a stale
+    # state). The flush holds SQLite's write lock until the commit, so a worker's own state
+    # change commits after this one and wins.
+    db.flush()
+    ids = [c.id for c, *_rest in work]
+    active = dict(db.execute(select(CompressJob.candidate_id, CompressJob.status).where(
+        CompressJob.status.in_(ACTIVE), CompressJob.candidate_id.in_(ids))).all()) if ids else {}
+    for c, *_rest in work:
+        c.state = state_of(c, active.get(c.id))
     db.commit()
     return len(work)
 
