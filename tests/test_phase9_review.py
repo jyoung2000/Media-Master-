@@ -1252,3 +1252,242 @@ def test_fixtures_are_whole(compress_media):
         assert abs(float(cu.ffprobe(p)["format"]["duration"]) - d) < 0.2, name
         built += 1
     assert built >= 8
+
+
+# --- open item A (audit 2026-11-29, finding 3): bytes after a picture's end, and the segments ----
+# A motion photo keeps its MP4 after the JPEG end-of-image marker; a PNG can carry bytes after
+# IEND. The optimizer rewrites only the picture, so those bytes must make the file skipped at scan
+# (with the reason) and, as a second guard, verification must refuse a result when the source had
+# them. Every APPn and COM segment of a JPEG, and every ancillary chunk of a PNG, must survive.
+# The walkers and builders below are the test's own, not the code's.
+
+import struct  # noqa: E402
+import zlib  # noqa: E402
+
+TRAILER = b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 400  # the audit's motion-photo tail
+XMP = (b"http://ns.adobe.com/xap/1.0/\x00"
+       b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>'
+       b"</x:xmpmeta>")
+COMMENT = b"mediaMaster test comment"
+
+
+def _icc() -> bytes:
+    from PIL import ImageCms
+
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
+def _seg(marker: int, payload: bytes) -> bytes:
+    return bytes([0xFF, marker]) + struct.pack(">H", len(payload) + 2) + payload
+
+
+def _jpeg_segments(data: bytes) -> list[tuple[int, int, int]]:
+    """(marker, start, end) of each header segment before the image data."""
+    out, i = [], 2
+    while data[i] == 0xFF and data[i + 1] not in (0xDA, 0xD9):
+        n = struct.unpack(">H", data[i + 2:i + 4])[0]
+        out.append((data[i + 1], i, i + 2 + n))
+        i += 2 + n
+    return out
+
+
+def _kept_jpeg_segments(data: bytes) -> list[bytes]:
+    """Every APPn and COM segment, whole (marker and length included), in order."""
+    return [data[s:e] for m, s, e in _jpeg_segments(data) if m == 0xFE or 0xE0 <= m <= 0xEF]
+
+
+def _png_chunks(data: bytes) -> list[tuple[bytes, int, int]]:
+    out, i = [], 8
+    while i + 8 <= len(data):
+        n = struct.unpack(">I", data[i:i + 4])[0]
+        kind = data[i + 4:i + 8]
+        out.append((kind, i, i + 12 + n))
+        if kind == b"IEND":
+            break
+        i += 12 + n
+    return out
+
+
+def _kept_png_chunks(data: bytes) -> list[bytes]:
+    """Every ancillary chunk (first letter lower case) other than IDAT, in order. An iCCP is
+    compared by its inflated profile: the optimizer recompresses it and renames the profile
+    (mm-profile -> icc), which keeps the profile."""
+    out = []
+    for k, s, e in _png_chunks(data):
+        if not (k[0] & 0x20) or k == b"IDAT":
+            continue
+        body = data[s:e]
+        if k == b"iCCP":
+            _name, _, rest = data[s + 8:e - 4].partition(b"\x00")
+            body = k + zlib.decompress(rest[1:])
+        out.append(body)
+    return out
+
+
+def _jpeg_full(p: Path) -> Path:
+    """A JPEG with JFIF, EXIF (APP0, APP1), an XMP packet (APP1), an ICC profile (APP2) and a comment."""
+    cu.jpeg_with_exif(p)
+    data = p.read_bytes()
+    keep = [e for m, _s, e in _jpeg_segments(data) if m == 0xFE or 0xE0 <= m <= 0xEF]
+    at = max(keep)
+    extra = _seg(0xE1, XMP) + _seg(0xE2, b"ICC_PROFILE\x00\x01\x01" + _icc()) + _seg(0xFE, COMMENT)
+    p.write_bytes(data[:at] + extra + data[at:])
+    cu.age(p)
+    return p
+
+
+def _png_full(p: Path) -> Path:
+    """A PNG with tEXt (from Pillow), gAMA and iCCP, the ancillary chunks before IDAT."""
+    cu.png_with_text(p, size=96)
+    data = p.read_bytes()
+    at = next(s for k, s, _e in _png_chunks(data) if k == b"IDAT")
+    extra = cu._chunk(b"gAMA", struct.pack(">I", 45455)) + \
+        cu._chunk(b"iCCP", b"mm-profile\x00\x00" + zlib.compress(_icc()))
+    p.write_bytes(data[:at] + extra + data[at:])
+    cu.age(p)
+    return p
+
+
+def _drop_jpeg(data: bytes, pred) -> bytes:
+    for m, s, e in _jpeg_segments(data):
+        if m in (0xFE,) or 0xE0 <= m <= 0xEF:
+            if pred(m, data[s + 4:e]):
+                return data[:s] + data[e:]
+    raise AssertionError("no such segment")
+
+
+def _drop_png(data: bytes, kind: bytes) -> bytes:
+    for k, s, e in _png_chunks(data):
+        if k == kind:
+            return data[:s] + data[e:]
+    raise AssertionError(kind)
+
+
+XMP_OF = lambda m, body: body.startswith(b"http://ns.adobe.com/xap/")  # noqa: E731
+ICC_OF = lambda m, body: body.startswith(b"ICC_PROFILE")  # noqa: E731
+COM_OF = lambda m, body: m == 0xFE  # noqa: E731
+
+
+def test_motion_photo_jpeg_is_skipped_at_scan_and_its_video_is_kept(client, lib):
+    p = cu.jpeg_with_exif(lib["movie"] / "Photos" / "MVIMG_20240101.jpg")
+    p.write_bytes(p.read_bytes() + TRAILER)
+    cu.age(p)
+    digest = sha(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "trailing", item
+    assert "extra data" in item["reason"] and "left as it is" in item["reason"], item
+    assert sha(p) == digest and TRAILER in p.read_bytes()
+
+
+def test_png_with_data_after_iend_is_skipped_at_scan_and_kept(client, lib):
+    p = cu.png_with_text(lib["movie"] / "Art" / "poster.png", size=96)
+    p.write_bytes(p.read_bytes() + TRAILER)
+    cu.age(p)
+    digest = sha(p)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    item = cu.cand(client, p.name, "image")
+    assert item["state"] == "skipped" and item["reason_code"] == "trailing", item
+    assert sha(p) == digest and TRAILER in p.read_bytes()
+
+
+def test_a_stale_scan_cannot_let_a_jpeg_with_a_trailer_through_the_job(client, lib, monkeypatch):
+    """The scan saw no trailer (it was judged ready); the job reads the file and skips it."""
+    from mediamaster.compress import scan as scan_mod
+
+    p = cu.jpeg_with_exif(lib["movie"] / "Photos" / "MVIMG_1.jpg")
+    p.write_bytes(p.read_bytes() + TRAILER)
+    cu.age(p)
+    digest = sha(p)
+    monkeypatch.setattr(scan_mod, "_trailing_of", lambda path, ext: None, raising=False)
+    cu.preview_off(client)
+    cu.scan(client, "image")
+    assert cu.cand(client, p.name, "image")["state"] == "ready"
+    j = _optimize_one(client, p)
+    assert j["status"] == "skipped" and "extra data" in (j["error"] or ""), j
+    assert sha(p) == digest
+
+
+def test_verification_refuses_a_result_when_the_source_had_trailing_bytes(client, lib, monkeypatch):
+    """The second guard, without the scan and without the job's own check: verify refuses."""
+    from mediamaster.compress import images
+
+    src = cu.jpeg_with_exif(lib["movie"] / "Photos" / "MVIMG_2.jpg").read_bytes() + TRAILER
+    clean = images.optimize(src[:-len(TRAILER)], ".jpg")
+    why = images.verify(src, clean, ".jpg")
+    assert why and "extra data" in why, why
+    png = cu.png_with_text(lib["movie"] / "Art" / "p.png", size=64).read_bytes() + TRAILER
+    why = images.verify(png, images.optimize(png[:-len(TRAILER)], ".png"), ".png")
+    assert why and "extra data" in why, why
+
+
+def test_job_with_the_scan_and_inspect_guards_bypassed_is_still_refused(client, lib, monkeypatch):
+    from mediamaster.compress import images, scan as scan_mod
+
+    p = cu.png_with_text(lib["movie"] / "Art" / "poster.png", size=96)
+    p.write_bytes(p.read_bytes() + TRAILER)
+    cu.age(p)
+    digest = sha(p)
+    monkeypatch.setattr(scan_mod, "_trailing_of", lambda path, ext: None, raising=False)
+    monkeypatch.setattr(images, "inspect", lambda data, ext: None)
+    j = _optimize_one(client, p)
+    assert j["status"] == "failed" and "extra data" in (j["error"] or ""), j
+    assert sha(p) == digest and TRAILER in p.read_bytes()
+
+
+def test_jpeg_segments_all_survive_the_optimizer(client, lib):
+    p = _jpeg_full(lib["movie"] / "Photos" / "full.jpg")
+    src = p.read_bytes()
+    digest = sha(p)
+    j = _optimize_one(client, p)
+    assert j["status"] == "done", j
+    out = p.read_bytes()
+    assert out != src
+    assert _kept_jpeg_segments(out) == _kept_jpeg_segments(src)
+    assert [c for c in _kept_jpeg_segments(out) if c.startswith(b"\xff\xe1")] and len(_kept_jpeg_segments(src)) == 5
+    assert _kept_jpeg_segments(src)[-1] == _seg(0xFE, COMMENT)
+    assert digest != sha(p)
+
+
+def test_png_ancillary_chunks_all_survive_the_optimizer(client, lib):
+    p = _png_full(lib["movie"] / "Art" / "full.png")
+    src = p.read_bytes()
+    j = _optimize_one(client, p)
+    assert j["status"] == "done", j
+    kinds = [k for k, _s, _e in _png_chunks(p.read_bytes())]
+    assert b"gAMA" in kinds and b"iCCP" in kinds and b"tEXt" in kinds, kinds
+    assert _kept_png_chunks(p.read_bytes()) == _kept_png_chunks(src)
+
+
+@pytest.mark.parametrize("pred,words", [(XMP_OF, "XMP"), (ICC_OF, "ICC"), (COM_OF, "comment")])
+def test_verification_refuses_a_jpeg_that_lost_a_segment(lib, pred, words):
+    from mediamaster.compress import images
+
+    src = _jpeg_full(lib["movie"] / "Photos" / "lost.jpg").read_bytes()
+    out = _drop_jpeg(images.optimize(src, ".jpg"), pred)
+    why = images.verify(src, out, ".jpg")
+    assert why and words in why and "was not kept" in why, why
+
+
+@pytest.mark.parametrize("kind,words", [(b"gAMA", "gAMA"), (b"iCCP", "iCCP"), (b"tEXt", "text")])
+def test_verification_refuses_a_png_that_lost_a_chunk(lib, kind, words):
+    from mediamaster.compress import images
+
+    src = _png_full(lib["movie"] / "Art" / "lost.png").read_bytes()
+    out = _drop_png(images.optimize(src, ".png"), kind)
+    why = images.verify(src, out, ".png")
+    assert why and words in why and "was not kept" in why, why
+
+
+def test_a_job_that_lost_a_segment_fails_and_the_original_stays(client, lib, monkeypatch):
+    from mediamaster.compress import images
+
+    p = _jpeg_full(lib["movie"] / "Photos" / "lost-job.jpg")
+    digest = sha(p)
+    real = images.optimize
+    monkeypatch.setattr(images, "optimize", lambda d, e: _drop_jpeg(real(d, e), COM_OF))
+    j = _optimize_one(client, p)
+    assert j["status"] == "failed" and "comment" in (j["error"] or ""), j
+    assert sha(p) == digest
