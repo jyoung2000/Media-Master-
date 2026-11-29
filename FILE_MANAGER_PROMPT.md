@@ -1,10 +1,10 @@
-# Claude Code prompt: Phase 10, three tabs (Files, History, Settings): all work from the right-click menu in Files, a sub-header with live sizes, an activity bar for progress with Pause / Resume / Stop, History that can restore a file wherever it has gone, file manager
+# Claude Code prompt: Phase 10, three tabs (Files, History, Settings): all work from the right-click menu in Files, a sub-header with live sizes, an activity bar for progress with Pause / Resume / Stop, History that can restore a file wherever it has gone, export and import of a backup of how the content is organized, file manager
 
 You are working in the mediaMaster repo: FastAPI + SQLAlchemy/Alembic backend in `backend/mediamaster`, React 19 + Vite + TanStack Query frontend in `frontend/src`. SPEC.md and UI_SPEC.md are the source of truth; this prompt amends them. The phase records its result as SPEC 0.8 and UI_SPEC v4 (or the next free versions, if Phase 9 took those).
 
-Read in this order before changing anything: `session-notes.md` (its Build environment section overrides this prompt, including where things run and which model builds what; its newest Decisions lines override this prompt where they are later than 2026-11-29T18:13Z), then this whole prompt, then the files named in §3.
+Read in this order before changing anything: `session-notes.md` (its Build environment section overrides this prompt, including where things run and which model builds what; its newest Decisions lines override this prompt where they are later than 2026-11-29T18:24Z), then this whole prompt, then the files named in §3.
 
-Written 2026-11-29 from Jalon's 08:30Z request; revised the same day for his 17:56Z request, and again for his 18:13Z message, which answers the open question of the first revision and adds requirements. Phase 10 has not started. It builds on Phase 8 (History, quarantine, preview mode) and Phase 9 (Compress, including the "no lost frames or picture quality" gate and the polish pass over existing screens, both still being built when this was written).
+Written 2026-11-29 from Jalon's 08:30Z request; revised the same day for his 17:56Z request, and again for his 18:13Z message, which answers the open question of the first revision and adds requirements, and again for his 18:24Z message, which says what "import and export data" means. Phase 10 has not started. It builds on Phase 8 (History, quarantine, preview mode) and Phase 9 (Compress, including the "no lost frames or picture quality" gate and the polish pass over existing screens, both still being built when this was written).
 
 ## 1. Goal, in Jalon's words
 
@@ -16,7 +16,13 @@ At 18:13Z, after being asked where the History and Quarantine lists should live,
 
 > "rename scan, sort, de-duplicates, filter and compress can all be in the context menu when right clicking folders or multiple file not in the activity bar, the activity bar should be for the progress bar. Also in a sub header give amount of data in each mediaFolder media master looks at like TV, Movies, Anime, and quartine all have numbers that indicate how much data is in them. Also history should be its own seperate tab where users can see history changes to files and folders and import and export data. Ensure media master can still restore file changes and location changes even after a file has been moved and even renamed or resorted into different folders."
 
-**Where the two differ, the 18:13Z message wins.** The one place they differ: at 17:56Z everything was to be in the Files tab; at 18:13Z History is its own tab. Everything else in the 17:56Z message stands (Compress is not a tab; compression, History and Quarantine settings are in Settings; the polish rule; live data; the progress bar with Pause, Resume and Stop).
+At 18:24Z, asked what "import and export data" covers, he wrote:
+
+> "users should be able to import and export backups of how their content was organized then re upload back to mediaMaster to rename, resort, and refilter their content from how they had it in the backup"
+
+So an export is a backup of how the library is organized, and importing that backup lets mediaMaster put the content back the way it was in it (§9.2). This settles what the second revision listed as choice C1.
+
+**Where the 17:56Z and 18:13Z messages differ, the 18:13Z message wins.** The one place they differ: at 17:56Z everything was to be in the Files tab; at 18:13Z History is its own tab. Everything else in the 17:56Z message stands (Compress is not a tab; compression, History and Quarantine settings are in Settings; the polish rule; live data; the progress bar with Pause, Resume and Stop).
 
 At 17:35Z he also wrote: "Ensure compression doesnt lose fps or video quality". Phase 9 builds that (a verification gate in the backend). Phase 10 keeps it intact and shows its results.
 
@@ -26,6 +32,7 @@ What he is asking for, and why. Use this to decide wherever the prompt is silent
 - **Always see what the app is doing, and be able to stop it.** mediaMaster moves, deletes and re-encodes a media library. The user should never wonder whether it is busy, on what, or for how long, and should be able to pause, resume or stop it at any moment without harming a file. The activity bar is for that and for nothing else: it starts no work.
 - **Numbers that can be trusted.** Sizes, counts and progress change on screen as things happen, and they are right. A bar that guesses is worse than no bar.
 - **A change can always be taken back.** If mediaMaster recorded where a file was and what it was called, it can put it back there, whatever has happened to the file since, as long as the file still exists. It never overwrites anything to do so, and when it cannot find the file it says so plainly.
+- **The organization itself can be kept and brought back.** A user who has their library the way they want it can save that arrangement as a backup, and later hand the backup back to mediaMaster to get the same names, folders and matches again, even after files were renamed or moved in between. The backup is a record, not a copy of the media, and bringing it back is as careful as every other change: shown first, never overwriting, revertible.
 - **A finished look.** Every button reads on one line and every border closes.
 
 The eleven requirements this phase delivers:
@@ -34,7 +41,7 @@ The eleven requirements this phase delivers:
 2. **All work is done in Files, from the right-click menu.** Rename, scan, sort, de-duplicate, filter and compress are offered when right-clicking a folder or a selection of several files, and a single file where they apply (§8.5). The same menu opens from the keyboard and by touch. There is no row of action buttons anywhere else.
 3. **The activity bar shows progress and nothing else**: what mediaMaster is doing, exactly how much is left, and Pause, Resume and Stop for the current job. It has no buttons that start work. Behind it is new backend architecture: one activity model that every worker reports to.
 4. **A sub-header with live sizes.** Under the header, one line shows how much data is in each media folder mediaMaster looks at (TV, Movies, Anime) and in Quarantine, live (§7.2).
-5. **The History tab** shows the changes made to files and folders, reverts and restores them, and can export and import the history (§9.2).
+5. **The History tab** shows the changes made to files and folders, reverts and restores them, and exports and imports a backup of how the content is organized: an import renames, re-sorts and re-filters the files to how they were in the backup (§9.2).
 6. **Restore follows the file.** mediaMaster can restore a file's earlier name and location even after the file has since been moved, renamed or re-sorted into another folder, by the app or outside it (§9.1). This is new backend architecture too.
 7. **Quarantine is a view in Files** (and a figure in the sub-header), where a removed file can be restored (§8.7).
 8. **Settings holds every setting**: compression, History (how many changes can be reverted) and Quarantine (how long files are kept, clearing), as cards in the Settings page's style.
@@ -46,17 +53,20 @@ The eleven requirements this phase delivers:
 
 **Settled by the 18:13Z message. Do not reopen these:** History is its own tab. The six actions live in the right-click menu. The activity bar carries progress and its three controls only. The sub-header shows the sizes. Quarantine is listed beside the media folders in his own sentence, so it is a view in the Files sidebar, below the folders, the way Trash sits in a file browser's sidebar, and its figure in the sub-header opens it.
 
-**Choices made here that are his to change.** Each has the safer reading built by default. Before the plan (Part 1) and again before the part that builds each one, look in `session-notes.md` (Decisions and Open questions, lines after 18:13Z) for his answer and follow it. If there is none, build the default and record under Open questions that it is waiting for him. Each is written in one place in this prompt, so that flipping it is an edit of that place only.
+**Settled by the 18:24Z message. Do not reopen this:** "import and export data" is the export and import of a backup of how the content is organized, and an import puts the content back the way the backup has it (§9.2). This was choice C1 of the second revision. It is no longer a choice, and its old default (an export of the History record, whose import only added records and moved nothing) is not built. The other choices keep their numbers, so C1 is not reused.
+
+**Choices made here that are his to change.** Each has the safer reading built by default. Before the plan (Part 1) and again before the part that builds each one, look in `session-notes.md` (Decisions and Open questions, lines after 18:24Z) for his answer and follow it. If there is none, build the default and record under Open questions that it is waiting for him. Each is written in one place in this prompt, so that flipping it is an edit of that place only.
 
 | # | Choice | Built by default | The other reading |
 | --- | --- | --- | --- |
-| C1 | What "import and export data" in History means (§9.2) | Export writes the history (the record of changes, with what is needed to restore from it) to one file; import reads such a file back, for a backup or a move to another install. An import only adds records: it never moves, renames or deletes a file, and never overwrites or replaces a record that is already there | (a) also a spreadsheet (CSV) of the list for reading; (b) a backup of all of mediaMaster's data (settings, matches, locks), which is a bigger feature and not built here |
 | C2 | Whether "restore even after…" also lifts the limit on how old a change may be (§9.1) | No. The "How many recent changes you can undo" setting still decides which changes can be reverted. What changes is that a later move, rename or re-sort no longer blocks one that is inside the limit. Files in quarantine stay restorable for as long as they are there, as now | Any recorded change can be restored for as long as its record is kept (180 days) |
 | C3 | Restoring an older change of a file without touching the newer ones (§9.1) | Allowed: the file goes straight from where it is now to the earlier place, as one new change. The newer changes of that file are marked "superseded by a restore", not silently reverted, and other files in those changes are not touched | Keep today's "Revert it first, or revert both, newest first" |
 | C4 | "Rename" on several files or a folder (§8.5) | Two items. "Rename" (F2) types a new name for one item. "Rename to the naming pattern" renames every selected file, or every file in the folder, to mediaMaster's naming pattern where it is (the existing tidy in place), with a preview | Only the one-item rename |
 | C5 | Where else the six actions may appear | Only in the menu. The pane and the list header have one "Actions" button that opens the same menu for the selection, and each row has "More actions" (⋯). No action buttons in the list header, the pane or the activity bar | Keep the main action as a visible button in the pane as well |
 | C6 | What the activity bar shows besides the current job (§7.6) | Opened, it lists the jobs waiting and the jobs just finished, as progress information. Each waiting or running job has only Pause, Resume and Stop (Stop on a waiting job takes it out of the queue). Nothing there starts work | The bar shows the current job only, with no list |
 | C7 | Which figures the sub-header shows (§7.2) | TV, Movies, Anime, then New files when a New files folder is set, then Quarantine | Only the four he named |
+| C8 | Whether an import also puts back the rules in the backup (naming, routing, filters, locks), or only the files (§9.2) | Both. The preview shows every rule that differs as its own section, ticked, and the user can untick it. Left unticked while the naming pattern differs, the preview says that the next tidy may rename the files again | An import moves and renames files only and never changes a setting |
+| C9 | What "refilter" covers (§9.2) | The backup keeps, and an import puts back, the rules that decide which files go where or are left alone (routing-rule conditions, what each watched folder takes in, locks), and the Files filters and column order in use when the backup was made | Only one of the two |
 
 Three readings carried over from the 17:56Z revision, also his to change: "sort" covers both the Sort action and putting the list in order by a column (§7.2); clearing quarantine and Purge now are settings-side actions and live in Settings (§7.5); Pause is expected to act within seconds, also on a video encode (§6.1).
 
@@ -136,7 +146,7 @@ Phase 10 is large, so it is built in six ordered parts. Each part ends in commit
 | 1 | Plan, UI_SPEC v4 draft, implementation prompts | Fable 5.2 | §5's files are committed; no code changed; the plan records Jalon's answers to §2's choices, or that each default stands |
 | 2 | Backend: the activity model, Pause / Resume / Stop, live sizes, the event stream | Opus 5.5 from the plan's prompt | §6's tests pass; part 2 check lines pass; every earlier check still passes |
 | 3 | Backend: file manager (several folders, locks, selection, rename, rename to the pattern, delete, quarantine list and restore, download, source links, the list API for ordering, filters and compress facts). Every journal row it writes carries the file identity of §9.1 | Opus 5.5 from the plan's prompt | §8's backend tests pass; part 3 check lines pass |
-| 4 | Backend: History that follows files (§9.1), and history export and import (§9.2) | Opus 5.5 from the plan's prompt | §9's tests pass, including the move-and-rename-several-times tests; Phase 8's and Phase 9's revert and restore tests still pass; part 4 check lines pass |
+| 4 | Backend: History that follows files (§9.1), and export and import of a backup of how the content is organized (§9.2) | Opus 5.5 from the plan's prompt | §9's tests pass, including the move-and-rename-several-times tests and the backup round trip (export, rename and move everything, import, the tree is as it was); Phase 8's and Phase 9's revert and restore tests still pass; part 4 check lines pass |
 | 5 | The three screens: Files (sub-header, activity bar, menu), the History tab, the Settings cards | Fable 5.2 | §7 and the UI of §8 and §9 are built; typecheck and build clean; first-load JS within budget |
 | 6 | Browser checklist, earlier checklists updated, SPEC and UI_SPEC, session notes | Fable 5.2 for the checklist and UI_SPEC; Opus 5.5 for the rest | §10 and §13 hold |
 
@@ -156,7 +166,7 @@ The plan is where the hard decisions are made. It must contain:
 - **A table with one row per kind of job** that answers, in plain words the UI can show: what Pause does and how fast; what Stop does; what is left on disk and in the database after each; what happens to it at a restart; where its totals come from; whether it may run beside other jobs.
 - **Live sizes** (§6.3): what is counted, where the totals are kept, which code paths change them, how they are reconciled, and how the Quarantine figure is kept the same way.
 - **Restore that follows the file** (§9.1): how a file is identified across changes; what each journal row records; how the file's current place is found, first from the journal and then by identity; what happens to the newer changes of a file that is restored past them; what replaces the overlap rule and what stays of it; how Phase 9's compress restore fits; what is done for rows written before this phase; every case that ends in "cannot be found" or "cannot be told apart", with its words.
-- **History export and import** (§9.2): the file format and its version, what an import checks, how records are matched to ones already present, and what an imported record can and cannot do.
+- **The organization backup** (§9.2): the file format and its version; exactly what is recorded for a file and which rules are included; what an import checks before it trusts the file; how each file in the backup is recognised among the files on disk, and when that counts as proven; how the import plan is built, previewed and applied through §9.1's code; how the backup's folders are mapped to this install's folders; how the rules are put back and how that is reverted; every outcome a file can have in the preview, with its words.
 - **The three screens** (§7): layout at 1280 px and 390 px; the sub-header; where the activity bar sits; the sidebar; the menu with its items for a folder, several files, one file, a sidebar entry and a quarantine row; the filters and columns; where each piece of today's Compress screen goes (start from §7.3); the History tab.
 - **How compress facts reach a Files row**, and how images that can be optimized are reached from Files, given that candidates are keyed by path and images are not in the list today.
 - **Which requests become jobs**, and how the earlier tests and check scripts, which call those endpoints and read the result from the response, keep passing.
@@ -202,7 +212,7 @@ Each job reports at least:
 - Scans, the processor (identify, plan, automatic sort), duplicate scans and removals, and the speech worker gain real progress and safe points between files or groups.
 - The compress queues keep their behaviour and their self-pauses (disk nearly full, preview mode, restart, the run window) and report through the model. The `compress` event and `GET /compress/status` may stay for compatibility, but the UI reads one model.
 - Automatic and nightly work appears in the bar too. It must not look like something the user started.
-- History export and import (§9.2) are jobs as well.
+- Exporting a backup, planning an import and applying an import (§9.2) are jobs as well. Applying an import changes files, so it follows every rule above for such jobs: Stop leaves the files already put back where they are, in History, and the rest untouched.
 
 **Footprint (SPEC §3.1).** No polling and no timers while idle. Progress events at most once per second per job. No thread per job beyond what exists. A test asserts idle RAM and idle CPU are where they were.
 
@@ -273,7 +283,10 @@ The pane shows facts about what is selected (one item, or "N items selected"), t
 - Everything UI_SPEC §8 specifies stays: one row per change (to files and to folders: sorts, renames, deletes, removed duplicates, compress runs, restores, reverts, cleanups), filters, search, the pane per change with its steps, Revert / Restore with their confirmations, preview dialog and result summaries, the compress entries. It uses the same list, selection, menu and keyboard behaviour as the Files list, and the sub-header and activity bar sit above it as everywhere.
 - **Restore that follows the file** (§9.1) is shown honestly. For each file in a change the pane says where the file is now when that differs from where the change left it ("Now at …/Season 02/Show - S02E03.mkv, renamed by you on 29 Nov"), and the preview lists each step as from where it is now, to where it goes back. A file that cannot be found says so with the reason and what would help ("Scan Movies, then try again"). A file that cannot be told apart from another says that and lists the candidates. Nothing is ever shown as restorable when the plan step would refuse it.
 - **One file's or one folder's history.** A filter by file or folder shows every change that touched it, oldest to newest, following it through its renames and moves, with "Restore this name and place" on each earlier state. "Show history" in the Files menu opens the tab with this filter.
-- **Export and Import** (§9.2): two buttons in the tab's header. They are this tab's own controls, not Files actions.
+- **Export backup and Import backup** (§9.2): two buttons in the tab's header. They are this tab's own controls, not Files actions.
+  - Export asks nothing but a confirmation that says what the backup holds ("How your content is organized: names, folders, matches and rules. No media."), runs as a job, and ends in a download.
+  - Import takes a backup file, then shows the plan in the preview dialog before anything changes: how many files will be renamed, moved, or both ("From (where it is now) → To (where the backup has it)"); how many are already as in the backup; the files in the backup that were not found; the files on disk the backup does not know; the files that cannot be told apart; the rules that differ (C8). The lists are paged; the counts are exact. Apply runs it as a job in the activity bar, and the result links to its change in History.
+  - An import is a row in the History list like any other change ("Imported a backup from 12 Nov: 1,204 files renamed or moved"), with Revert.
 - Its banner keeps the sentence about how many changes can be reverted and has no setting controls: the number and the quarantine clearing are in Settings, one link away.
 
 ### 7.5 Settings holds every setting
@@ -402,9 +415,9 @@ Rename of a folder, Rename to the naming pattern, Delete, Restore and Lock on a 
 - Menu on quarantine rows: Restore, Restore to…, Watch, Download, Show history. No Rename, Lock or Delete there, and no permanent delete.
 - **API.** `GET /quarantine?why=&q=&limit=&offset=` (each item: journal op id, name, original path, quarantine path, size, removed_at, why, purge_after), `POST /quarantine/restore {selection | op_ids, mode: "original" | "renamed" | "to_folder", folder?, preview, preview_token}`, plus the existing summary and cleanup.
 
-## 9. Parts 4 and 5: History that follows the file, and history export and import
+## 9. Parts 4 and 5: History that follows the file, and the backup of how the content is organized
 
-Part 4 builds the backend of this section, Part 5 its UI (§7.4). This is the 18:13Z requirement "Ensure media master can still restore file changes and location changes even after a file has been moved and even renamed or resorted into different folders", and "import and export data".
+Part 4 builds the backend of this section, Part 5 its UI (§7.4). This is the 18:13Z requirement "Ensure media master can still restore file changes and location changes even after a file has been moved and even renamed or resorted into different folders", and "import and export data" as the 18:24Z message defines it.
 
 ### 9.1 Restore follows the file
 
@@ -427,20 +440,39 @@ Today it cannot do this, for the two reasons marked "gives up" in §3: the overl
 - **Cost.** Following a file costs journal lookups and at most one fingerprint per file, when a restore is planned. Nothing is fingerprinted or walked while idle, and listing History reads no media file. The plan gives the indexes needed so that a restore of a 5,000-file change plans in seconds.
 - **Data.** New columns and tables by migration with the next free Alembic numbers, with a tested downgrade. `journal_op.op` is String(10) and `change_set.kind` String(12): check every new word fits or widen the column.
 
-### 9.2 Export and import the history (C1)
+### 9.2 Export and import a backup of how the content is organized
 
-Jalon asked that History can "import and export data" and did not say which data. Built by default, as the safer reading:
+Jalon, 18:24Z: "users should be able to import and export backups of how their content was organized then re upload back to mediaMaster to rename, resort, and refilter their content from how they had it in the backup".
 
-- **Export** writes the history to one file for download: every change and its steps, with the file identities of §9.1, in a documented, versioned, plain format (the plan chooses; JSON lines, compressed, is the obvious one). It can be limited by the History tab's current filters and dates. It contains paths and file names and no media, no passwords, keys or session data. It is a job with real progress.
-- **Import** reads such a file. It is for getting the record back after a reinstall, or bringing it to another install.
-  - It only adds records. It never moves, renames, deletes or restores a file by itself.
-  - It never overwrites: a change already present (matched by its batch id and content) is skipped, and when the two differ the record already in the database is kept and the difference is reported. It never replaces a newer record with an older one.
-  - The file is untrusted input: its version and every field are validated, sizes are bounded, and nothing in it is executed or used as a path to write to. A file that fails validation is refused whole, with the reason, and changes nothing.
-  - It shows a summary first, as the preview dialog does: how many changes would be added, how many skipped as already there, how many refused and why. Nothing is written until that is confirmed.
-  - Imported changes are listed in History marked "Imported", with their original dates, and do not push the user's own recent changes out of the revert limit.
-  - A restore from an imported record goes through §9.1 like any other: the file must be found and proven by identity, the target must be inside this install's configured folders, and it runs only after its own preview. On another machine with other paths, a record whose paths are outside the configured folders is readable and offers "Restore to…" only.
-- **Ask.** Before Part 1 and again before Part 4, look in `session-notes.md` for Jalon's answer to C1. If he meant the other readings in §2, build what he said. If there is no answer, build the above and record it as waiting for him.
-- **API.** `POST /history/export {filters}` (a job; the result is a download), `POST /history/import` (upload; `preview` then confirm with its token).
+**Outcome.** Export produces one file that records how the library is organized now. Importing such a file, later or after everything has been renamed and moved, lets mediaMaster put the content back the way the backup has it: each file gets the name, the folder and library, and the match it had, and the rules that shaped the library are put back with it. Files are recognised by what they are, not by where they are, so it works after files were moved or renamed, in the app or outside it.
+
+- **What a backup holds.** The record only. No media, no thumbnails, no passwords, keys, source credentials or session data, and not the History list.
+  - **For every file** mediaMaster tracks in the configured folders (videos, and the sidecars that travel with them): its name; its place, as the library (Movies, TV, Anime, New files), the library folder and the path below that folder; its match (source, IDs, title, year, season and episode, the other known IDs); its status; and what is needed to recognise the same file later: size, modified time and fingerprint (§9.1's identity), with device and inode as a hint that is trusted only on the install that wrote it. Files in quarantine are not part of a backup.
+  - **The rules that shaped it:** the naming pattern and preset; the folder lists per library with their "New titles go here" marks (§8.1); the routing rules; the filters (C9); the locks on files and folders (§8.5).
+  - **Format.** One documented, versioned, plain file (the plan chooses; compressed JSON lines is the obvious one), with a header that says the version, when and by which mediaMaster version it was made, and the counts, so an import can say what it was given before reading it all.
+- **Export.**
+  - It is a job with real progress (§6.1). A file that has no fingerprint yet gets one during the export (at most 2 MiB read per file); the job's total is known from the database before it starts, and nothing is walked.
+  - It records what the database knows. The confirmation says when each library was last checked against the disk and offers "Scan" first, because a file moved by another program since then is recorded where mediaMaster last saw it.
+  - It changes no file and no setting, so preview mode does not apply and it is not a History change. The result is a download named with the date.
+- **Import is a plan the user sees first, then applies.** Nothing on disk and no setting changes until Apply.
+  - **The file is untrusted input.** Its version and every field are validated and sizes are bounded; nothing in it is executed. A path in it is never written to as given: every target is rebuilt from a configured folder of this install plus a relative path whose every part passes §8.5's name rules, and must resolve inside the configured folders. A truncated file, an unknown version, an oversized field or a path that climbs out (`..`) refuses the whole file with the reason, and changes nothing.
+  - **Recognising files.** Each file in the backup is looked for among the files mediaMaster knows from its scans, by identity as in §9.1: device and inode first on the same install, then size plus fingerprint; and for a file the app itself changed since the backup (compressed in place), by following the journal's chain to what it became. It never walks a library to search. When a folder has not been checked since the backup was made, the preview says so and offers "Scan" first. A guess is never acted on.
+  - **Each file in the backup gets one of these outcomes**, each counted and listed in the preview:
+    - Already as in the backup: nothing to do.
+    - Will be renamed, moved, or both: one move from where it is now to where the backup has it, built by §9.1's restore step (parent folders made again inside the configured folders, sidecars following, folders left empty removed).
+    - Match will be put back: the file's match differs from the backup's. This changes the database only and is part of the same change.
+    - Not found: "This file is in the backup but mediaMaster can't find it." Listed, nothing done.
+    - In Quarantine now: listed with a link to the Quarantine view, where it can be restored (§8.7); the import does not take files out of quarantine.
+    - Cannot be told apart: several files have the same identity. When the backup has as many places for them as there are copies, any pairing gives the same result and the plan takes the one with the fewest moves. Otherwise the candidates are listed and the user picks; nothing is picked for them.
+    - Refused, touching nothing: something else sits at the target (never overwritten; listed with what is there); the file or the target is locked now; the file is in use by a running job; the target would be on another filesystem than a move allows.
+  - **Files on disk the backup does not know** (added since it was made) are counted and listed, and are left exactly as they are.
+  - **Folders that are not the same here.** The backup's library folders are matched to this install's by path. One that is not configured here is asked about in the preview ("The backup's TV folder /mnt/media/TV is not one of your folders. Use which folder?"), with only the configured folders of that library to choose from, or "Leave these files out". The import never adds, removes or changes a library folder.
+  - **The rules** (C8). Every rule in the backup that differs from the one in force is shown as "Now → In the backup" and put back with Apply unless unticked. Locks in the backup are put back on the files and folders they belonged to, found by identity. Rules are written before any file moves, so that tidy and routing agree with the result and do not undo it.
+  - **Apply** runs as a job in the activity bar with Pause, Resume and Stop (§6.1), through the same executor as a restore, not a second implementation: journal before each step with the file's identity, `rename_noreplace` for every move, locks checked again at run time, one refused file never stops the others. The preview token covers the current paths and the rules, so anything that changed between preview and Apply makes it stale for that file.
+  - **It is one change in History**, of its own kind (check the word fits `change_set.kind`), listing every file step and the rules it changed. It can be reverted like a sort, through §9.1: the files go back to where they were before the import, and the rules and matches go back with them. It takes its place in the revert limit like any other change of the user's (C2).
+  - **Importing the same backup twice** finds everything already as in the backup and offers nothing to apply.
+- **Cost.** Planning an import costs database lookups and at most one fingerprint per file that has none. A 50,000-file backup plans without walking any folder, as a job with an exact total, and the preview pages its lists from the server.
+- **API.** `POST /backup/export` (a job; the result is a download), `POST /backup/import` (upload; returns the plan as a job result with its `preview_token`), `POST /backup/import/apply {preview_token, rules, folder_map, choices}` (a job).
 
 ## 10. Part 6: checks, earlier checklists, docs
 
@@ -467,7 +499,22 @@ Jalon asked that History can "import and export data" and did not say which data
   - A scan that finds a file moved outside the app keeps its `media_file` row, match and lock.
   - Kill between journal and move at each step: recovery settles it and a second restore works.
   - Phase 8's and Phase 9's revert, restore and overlap tests still pass, or each one that asserted the old refusal is rewritten to the new rule and listed in `session-notes.md` with its old and new wording.
-- History export and import (§9.2): export then import into an empty database gives the same changes and steps; importing twice adds nothing; a record that differs from one already present leaves the present one unchanged and is reported; an import changes no file (tree snapshot); a truncated file, a wrong version, an oversized field and a path with `..` are each refused whole; an imported change restores a file only through its own preview and only when identity proves it; imported changes take no place in the revert limit.
+- **The organization backup** (§9.2), each on generated fixtures with the tree, the settings and the journal compared before and after, and bytes equal by sha256:
+  - Round trip: export; then rename files by hand, re-sort some into another library folder, rename a folder, change the naming pattern and tidy, and move and rename one file outside the app (then scan); import the backup. The preview lists exactly the moves that then run, and afterwards every file has the name, folder, library and match the backup recorded, with its sidecars.
+  - The export changes no file and no setting, contains no media bytes, no credential, key or session value, and its counts equal the database's. Its progress follows §6.1's accuracy sequence.
+  - The preview step changes nothing (tree, settings and journal snapshots), and without Apply nothing ever does. In preview mode and out of it the import is shown first.
+  - A file in the backup that was deleted since is reported as not found; a file added since is reported as not in the backup; neither is touched, and the other files are still put back.
+  - Something sits at a target path: that file is refused, nothing is overwritten, the others are put back.
+  - Two byte-identical files with two places in the backup are both placed; three copies for two places move nothing until the user picks.
+  - A file compressed since the backup is recognised through the journal and put back under its name and place. A file in quarantine is reported and stays there.
+  - A locked file is refused; a file locked or moved between preview and Apply is refused as stale.
+  - The rules: with the section ticked, naming, routing, filters and locks equal the backup's after Apply, and a tidy that follows renames nothing; unticked, no setting changes (C8).
+  - A backup whose TV folder is not configured here asks for the folder; with one chosen, files are placed under it; with "Leave these files out", none of them moves.
+  - The import is one History change; reverting it puts every file, match and rule back as they were before the import. Stop halfway leaves the files already placed in History and the rest untouched, and a second import finishes the rest.
+  - Importing the same backup again reports everything as already there and changes nothing.
+  - A truncated file, a wrong version, an oversized field, an absolute path and a path with `..` are each refused whole, changing nothing.
+  - Kill between journal and move during Apply: recovery settles it and a second import works.
+  - Planning an import of the scale fixture lists no directory.
 - Selection: a view query with filters and exceptions resolves to the same ids as listing that view; Compress, Look for duplicates and Delete on a selection act on exactly those files.
 - List API: ordering and each filter, against the scale fixture, paginated.
 - Download: headers (attachment, `filename*`), Range gives 206, unknown id gives 404, a path outside the folders is refused. Source links: each source's URL builder; a non-http value is never returned.
@@ -480,7 +527,7 @@ Jalon asked that History can "import and export data" and did not say which data
 - The menu: right-clicking a folder, a selection of several files and a single file each shows the items that apply, with Scan, Sort, Rename or Rename to the naming pattern, Look for duplicates, Filter and Compress among them; the same menu opens with Shift+F10, from the row's "More actions" button and from "Actions"; at 390 px from a long press and from "More". Escape returns focus to where it was opened.
 - No button that starts work exists in the activity bar, the list header or the pane (count the buttons there: the bar has only Pause or Resume and Stop, and its open / close control).
 - Starting from the menu and never leaving Files: scan a folder; filter to what can be made smaller; compress one video; look for duplicates and remove an approved one; rename a file; rename a folder's files to the pattern; delete a file and restore it from the Quarantine view.
-- In the History tab: the rename, the sort and the delete just made are listed; after a file is sorted, renamed and re-sorted through the UI, restoring its first change shows a preview "from where it is now, to where it was" and puts it back; "Show history" on a file opens the tab filtered to it; Export downloads a file and Import of that file reports everything as already there.
+- In the History tab: the rename, the sort and the delete just made are listed; after a file is sorted, renamed and re-sorted through the UI, restoring its first change shows a preview "from where it is now, to where it was" and puts it back; "Show history" on a file opens the tab filtered to it; Export backup downloads a file, and Import backup of that file at once reports everything as already there; after a file is renamed and another is re-sorted into a different folder through the UI, Import backup of the same file shows a preview with exactly those two files "from where it is now, to where the backup has it", changes nothing until Apply, then puts both back as a job in the activity bar and appears as one change in the History list, whose Revert undoes it.
 - The activity bar during a real job on fixtures: "Counting…" with no percentage first; then the percentage never decreases across samples and ends at 100 % with state done; files left and bytes left reach 0; Pause changes the state within the stated time and the numbers stop; Resume continues; Stop asks where it should, then leaves the stated result and a fixture tree with no partial file. After a page reload mid-job the bar shows the same job and numbers. It is in the same place on all three tabs.
 - A folder's size in the sidebar equals its figure's share of the sub-header and the size of the fixture folder on disk.
 - Counts, row states and the History list change without a reload when another client makes a change through the API, and an open menu stays open.
@@ -493,8 +540,8 @@ Jalon asked that History can "import and export data" and did not say which data
 
 **Docs.**
 
-- SPEC.md, next version: §3.1 (the activity model's place in the process and footprint rules); §4.9 (several folders per category, where new titles go); §8.5 (user Delete is a move to quarantine; retention unchanged); §9 (`lock`, the new `library_root` columns, the job and size tables, the identity columns); §10 (new and changed endpoints, which requests are jobs); §13 (locks; Pause and Stop never leave a partial file); §14; §17 rewritten where it changes (17.2 the new kinds and what a row records; 17.3 the overlap rule replaced; 17.4 restore that follows the file, superseded steps, every refusal and its words; a new 17.5 export and import); §18 where Compress is reached from Files and where its restore follows a renamed file; a Phase 10 row in §15; a new "Files" section (rename, lock, download, delete, the Quarantine view) and a new "Activity" section (the model, the per-job table, sizes).
-- UI_SPEC.md v4: §1 (three screens, the redirects); §2 rewritten as the Files screen (sub-header, activity bar, sidebar with sizes, ordering, filters, selection, row colours, the menu as the place for actions, Matched-to block, player dialog, the Quarantine view); §4 (Folders card lists; Compress, History and Quarantine cards); §5 (the polish rule; nothing polls; the menu's keyboard and touch access; the selection box has keyboard equivalents); §6 tokens; §8 the History tab (following, superseded, one file's history, export and import); §10 reduced to what still holds and pointing to §2, with nothing a build could mistake for a separate Compress screen.
+- SPEC.md, next version: §3.1 (the activity model's place in the process and footprint rules); §4.9 (several folders per category, where new titles go); §8.5 (user Delete is a move to quarantine; retention unchanged); §9 (`lock`, the new `library_root` columns, the job and size tables, the identity columns); §10 (new and changed endpoints, the backup endpoints among them, which requests are jobs); §13 (locks; Pause and Stop never leave a partial file); §14; §17 rewritten where it changes (17.2 the new kinds and what a row records; 17.3 the overlap rule replaced; 17.4 restore that follows the file, superseded steps, every refusal and its words; a new 17.5 the organization backup: what it holds, the format and version, the import plan and its outcomes, the rules, its change in History); §18 where Compress is reached from Files and where its restore follows a renamed file; a Phase 10 row in §15; a new "Files" section (rename, lock, download, delete, the Quarantine view) and a new "Activity" section (the model, the per-job table, sizes).
+- UI_SPEC.md v4: §1 (three screens, the redirects); §2 rewritten as the Files screen (sub-header, activity bar, sidebar with sizes, ordering, filters, selection, row colours, the menu as the place for actions, Matched-to block, player dialog, the Quarantine view); §4 (Folders card lists; Compress, History and Quarantine cards); §5 (the polish rule; nothing polls; the menu's keyboard and touch access; the selection box has keyboard equivalents); §6 tokens; §8 the History tab (following, superseded, one file's history, Export backup and Import backup with the import preview and every outcome's words); §10 reduced to what still holds and pointing to §2, with nothing a build could mistake for a separate Compress screen.
 - `session-notes.md`: files, decisions, deviations, the checklist items and tests rewritten, which of §2's choices were built by default and still wait for Jalon, what is unverified (§12). Leave the Phase log rows alone.
 
 ## 11. Rules (SPEC §13 still applies)
@@ -504,7 +551,7 @@ Jalon asked that History can "import and export data" and did not say which data
 - Resolve real paths and check they are inside the configured folders before every write. A new name is one path component.
 - Journal before every write, with the file's identity.
 - A file is restored only when it is proven to be the file the record is about. A guess is never acted on: no proof means "cannot be found", and more than one candidate means the user chooses.
-- An import of history changes no file and replaces no record.
+- A backup holds the record of how the content is organized and never media. Importing one changes nothing until its preview is applied, never overwrites a file, moves a file only when it is proven to be the file the backup means, leaves alone every file the backup does not know, and is one revertible change in History.
 - Preview mode is on by default and is not weakened: every file-changing action has a plan step and a run step built by the same code and honors the token (SPEC §17.1). Pause, Resume and Stop change no media file beyond discarding the app's own partial output, so they need no preview.
 - Every planner checks locks when it plans and when it runs.
 - Phase 9's verification gate (no lost frames, picture measured against the original before the swap) is not relaxed, bypassed or made optional by anything here, including Pause, Stop, restart recovery and restore.
@@ -514,19 +561,31 @@ Jalon asked that History can "import and export data" and did not say which data
 
 ## 12. Record as not verified
 
-In `session-notes.md`, say plainly what was not proven. Expect at least: browsers other than headless Chromium, a real phone (long press and the menu sheet), a dark theme; a 50,000-file library (sizes, the bar and restore planning were proven on the scale fixture only, unless `measure.sh --50k` was run); Pause by suspending the encoder with a hardware encoder (Quick Sync, NVIDIA), and on Unraid's shares; a real kill or power loss mid-job (forced in tests, not real); folder sizes against changes made by other programs between scans; finding a file moved outside the app on real shares (Unraid's user shares and network mounts can change device and inode numbers; only size plus fingerprint was proven, on a local filesystem); fingerprints of real media that differ only in the middle of the file (the fingerprint reads the first and last 1 MiB); history import between two real installs with different paths; time-left figures on real media; the source link templates for sites the build could not reach; Docker; and anything the plan's per-job table marks as decided without a test.
+In `session-notes.md`, say plainly what was not proven. Expect at least: browsers other than headless Chromium, a real phone (long press and the menu sheet), a dark theme; a 50,000-file library (sizes, the bar and restore planning were proven on the scale fixture only, unless `measure.sh --50k` was run); Pause by suspending the encoder with a hardware encoder (Quick Sync, NVIDIA), and on Unraid's shares; a real kill or power loss mid-job (forced in tests, not real); folder sizes against changes made by other programs between scans; finding a file moved outside the app on real shares (Unraid's user shares and network mounts can change device and inode numbers; only size plus fingerprint was proven, on a local filesystem); fingerprints of real media that differ only in the middle of the file (the fingerprint reads the first and last 1 MiB); a backup imported on a second real install with different folder paths, and a backup of a 50,000-file library (export time, import planning time, the paged preview); time-left figures on real media; the source link templates for sites the build could not reach; Docker; and anything the plan's per-job table marks as decided without a test.
 
 ## 13. Done when
 
 - Every part's tests pass on Linux and the full suite is green (report the counts).
 - `tools/check_phase10.sh` has no FAIL and no "not built yet" line, and every earlier check passes (report their SUMMARY lines).
 - Frontend typecheck and build are clean, and first-load JavaScript is within 300 KB gzipped.
-- SPEC.md and UI_SPEC.md are updated, and `session-notes.md` records, for each choice C1 to C7 of §2, Jalon's answer or that the default was built and waits for him.
-- The final message (under 200 words) lists the changed files, the test and check result lines, anything unverified, and what users will notice: three tabs; every action in the right-click menu in Files; the sub-header with live sizes; the activity bar with progress and Pause, Resume and Stop only; several folders per library; drag-to-select; Delete always going to quarantine; Quarantine as a view; History restoring a file even after it was moved or renamed, and exporting and importing its record.
+- SPEC.md and UI_SPEC.md are updated, and `session-notes.md` records, for each choice C2 to C9 of §2, Jalon's answer or that the default was built and waits for him.
+- The final message (under 200 words) lists the changed files, the test and check result lines, anything unverified, and what users will notice: three tabs; every action in the right-click menu in Files; the sub-header with live sizes; the activity bar with progress and Pause, Resume and Stop only; several folders per library; drag-to-select; Delete always going to quarantine; Quarantine as a view; History restoring a file even after it was moved or renamed, and Export backup and Import backup there, which save how the content is organized and put it back that way.
 
 ## 14. Conflicts with earlier versions of this prompt, and how each was resolved
 
-Jalon's newest words win in each case: the 18:13Z message over the 17:56Z one, and both over the 08:30Z first version. Do not build the left-hand side.
+Jalon's newest words win in each case: the 18:24Z message over the 18:13Z one, that over the 17:56Z one, and all three over the 08:30Z first version. Do not build the left-hand side.
+
+**Changed by the 18:24Z message (against the second revision, commit `f99b848`):**
+
+| The second revision said | Now |
+| --- | --- |
+| C1 is an open choice: what "import and export data" means | Settled: a backup of how the content is organized (§2, §9.2) |
+| Export writes the History record (changes and their steps) | Export writes how the library is organized now: every file's name, place, match and identity, and the rules (naming, routing, filters, locks). The History list is not exported |
+| An import only adds records and never moves, renames or restores a file | An import puts the content back the way the backup has it: it renames and moves files, after its preview, as a job, never overwriting |
+| Imported changes are listed as "Imported" and take no place in the revert limit | An import is itself one change in History and can be reverted like any other |
+| A record that differs from one already present is skipped and reported | Not applicable. What is reported instead: files in the backup that are not found, and files on disk the backup does not know |
+| `POST /history/export`, `POST /history/import` | `POST /backup/export`, `POST /backup/import`, `POST /backup/import/apply` |
+| Choices C1 to C7 | C2 to C7, and two new ones the 18:24Z words raise: C8 (rules put back with the files) and C9 (what "refilter" covers) |
 
 **Changed by the 18:13Z message (against the 17:56Z revision, commit `7e6e08c`):**
 
@@ -542,7 +601,7 @@ Jalon's newest words win in each case: the 18:13Z message over the 17:56Z one, a
 | Live sizes are shown in the sidebar | A sub-header on every tab shows them per library and for Quarantine; the sidebar repeats them (§7.2) |
 | Rename is for one item at a time | Also "Rename to the naming pattern" for several files or a folder (§8.5, C4) |
 | Revert and Restore as Phase 8 built them, moved into a view | Restore follows a file through later moves and renames; the overlap refusal is replaced (§9.1) |
-| Nothing about exporting history | Export and import of the history (§9.2, C1) |
+| Nothing about exporting or importing | Export and import in the History tab (what they cover was settled at 18:24Z, below) |
 | Five parts | Six parts; Part 4 is History that follows files (§4) |
 
 **Changed by the 17:56Z message (against the first version), and still in force:**
@@ -560,4 +619,4 @@ Jalon's newest words win in each case: the 18:13Z message over the 17:56Z one, a
 | One `check_phase10.sh` run | Runnable per part, each under 180 s |
 | Quarantine row menu and Restore know duplicates and deleted files | Also the originals of compressed files, restored by Phase 9's rules (§8.7) |
 
-The readings of Jalon's words that this prompt makes, and that are his to change, are the table of choices C1 to C7 and the three carried-over readings in §2.
+The readings of Jalon's words that this prompt makes, and that are his to change, are the table of choices C2 to C9 and the three carried-over readings in §2.
