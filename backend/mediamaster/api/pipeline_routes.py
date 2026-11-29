@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.config import get_settings
 from mediamaster.db import new_session
-from mediamaster.models import MediaFile, WatchRule
+from mediamaster.models import MediaFile, WatchRule, iso_utc
 from mediamaster.pipeline.media_types import DEFAULT_IGNORE_PATTERNS, VIDEO_EXTENSIONS
 from mediamaster.pipeline.scan import ScanBusy, is_scanning
 
@@ -97,7 +97,7 @@ class WatchRulePatch(BaseModel):
 class WatchRuleOut(WatchRuleFields):
     id: int
     path: str
-    last_scan_at: datetime | None
+    last_scan_at: str | None  # UTC with Z (models.iso_utc)
     scanning: bool
 
 
@@ -169,7 +169,7 @@ def _out(r: WatchRule) -> WatchRuleOut:
         stability_seconds=r.stability_seconds,
         rescan_minutes=r.rescan_minutes,
         enabled=r.enabled,
-        last_scan_at=r.last_scan_at,
+        last_scan_at=iso_utc(r.last_scan_at),
         scanning=is_scanning(r.id),
     )
 

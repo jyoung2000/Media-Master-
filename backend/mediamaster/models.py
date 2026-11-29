@@ -10,6 +10,17 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def iso_utc(d: datetime | None) -> str | None:
+    """Every timestamp the API sends: UTC with a `Z` (milliseconds, the form every browser's
+    Date parses). SQLite hands DateTime columns back without a zone; they are UTC (`utcnow`).
+    A naive time sent as it was is read by a browser as local time (second review, B1)."""
+    if d is None:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=UTC)
+    return d.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 class Base(DeclarativeBase):
     pass
 

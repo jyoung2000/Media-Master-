@@ -50,6 +50,7 @@ from mediamaster.models import (
     DuplicateMember,
     LibraryRoot,
     MediaFile,
+    iso_utc,
     utcnow,
 )
 from mediamaster.pipeline.media_types import (
@@ -958,7 +959,7 @@ def after_restore(db: Session, batch: str, restored: list[str]) -> None:
 
 
 def audit_json(row: DeletionAudit) -> dict:
-    return {"id": row.id, "at": row.at.isoformat() if row.at else None, "path": row.path,
+    return {"id": row.id, "at": iso_utc(row.at), "path": row.path,
             "size": row.size, "hash": row.hash, "group_id": row.group_id,
             "keeper_path": row.keeper_path, "mode": row.mode, "kind": row.kind, "freed": row.freed}
 

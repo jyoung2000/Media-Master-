@@ -29,7 +29,7 @@ from sqlalchemy import Integer, String, and_, cast, exists, func, not_, or_, sel
 from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
-from mediamaster.models import MediaFile, SpeechDetection, utcnow
+from mediamaster.models import MediaFile, SpeechDetection, iso_utc, utcnow
 from mediamaster.settings_store import get_setting, set_setting
 from mediamaster.speech import MIN_CONFIDENCE, SETTING, packages_missing
 from mediamaster.speech import model as model_mod
@@ -325,7 +325,7 @@ class SpeechWorker:
                 row.engine, row.detected_at = getattr(detector, "engine", "unknown"), utcnow()
             db.commit()
         self.processed += 1
-        self.last = {"file_id": fid, "at": datetime.now(UTC).isoformat(),
+        self.last = {"file_id": fid, "at": iso_utc(datetime.now(UTC)),
                      "tracks": [{"track": t, "status": s, "language": lang,
                                  "confidence": round(c, 3)} for t, s, lang, c, _d in results]}
         self._publish()

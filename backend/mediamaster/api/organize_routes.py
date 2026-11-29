@@ -33,6 +33,7 @@ from mediamaster.models import (
     ReviewItem,
     SeriesGroup,
     WatchRule,
+    iso_utc,
 )
 from mediamaster.organize import libraries, naming, views
 from mediamaster import history
@@ -619,8 +620,7 @@ def journal(_: AuthDep, db: DbDep, limit: int = Query(50, ge=1, le=200), offset:
     rows = db.scalars(select(JournalOp).where(*conds).order_by(JournalOp.id.desc()).limit(limit).offset(offset))
     return {"items": [{"id": j.id, "batch": j.batch, "file_id": j.media_file_id, "op": j.op,
                        "src": j.src, "dst": j.dst, "status": j.status, "error": j.error,
-                       "at": j.created_at.isoformat() if j.created_at else None,
-                       "undone_at": j.undone_at.isoformat() if j.undone_at else None} for j in rows],
+                       "at": iso_utc(j.created_at), "undone_at": iso_utc(j.undone_at)} for j in rows],
             "total": total, "limit": limit, "offset": offset}
 
 

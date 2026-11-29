@@ -49,7 +49,7 @@ from mediamaster.compress import (
 from mediamaster.duplicates import executor
 from mediamaster.events import bus
 from mediamaster.history import Change
-from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, utcnow
+from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, iso_utc, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
 
@@ -119,7 +119,7 @@ class _Queue:
 
 
 def _iso(d: datetime | None) -> str | None:
-    return d.isoformat() if d else None
+    return iso_utc(d)
 
 
 def job_json(j: CompressJob, op_status: str | None = None) -> dict:
@@ -910,7 +910,7 @@ class CompressService:
                 "est_saving_pct": int(round(100 * (c.size - est_out) / c.size)) if c.size else 0,
                 "eta_seconds": int(dur * src_fps / fps) if fps > 0 else None,
                 "vmaf": round(sum(vmafs) / len(vmafs), 1) if vmafs else None, "samples": len(starts),
-                "sample_seconds": round(length, 1), "tested_at": utcnow().isoformat()})
+                "sample_seconds": round(length, 1), "tested_at": iso_utc(utcnow())})
 
     def _vmaf(self, ffmpeg: str, c: CompressCandidate, n: int, start: float, length: float, va: list[str]):
         """Only with libvmaf (unverified: neither machine has it). The sample goes to
@@ -942,7 +942,7 @@ class CompressService:
 
     def _scan(self, kinds: set[str], label: str) -> dict:
         st = self.scan_state
-        st.update(scanning=True, kind=label, started_at=utcnow().isoformat(), finished_at=None, seen=0,
+        st.update(scanning=True, kind=label, started_at=iso_utc(utcnow()), finished_at=None, seen=0,
                   leftover_parts=0)
         bus.publish("compress", {"type": "scan", "state": "started", "seen": 0, "kind": label})
 
@@ -954,7 +954,7 @@ class CompressService:
             with self._sf() as db:
                 res = scanmod.scan(db, kinds, on_progress=tick)
                 st.update(seen=res["seen"], leftover_parts=res["leftover_parts"])
-                st.update(scanning=False, finished_at=utcnow().isoformat())
+                st.update(scanning=False, finished_at=iso_utc(utcnow()))
                 from mediamaster.settings_store import set_setting
 
                 set_setting(db, "compress_last_scan", {k: v for k, v in st.items() if k != "scanning"})

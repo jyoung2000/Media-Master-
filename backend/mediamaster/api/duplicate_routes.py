@@ -19,6 +19,7 @@ from mediamaster.models import (
     DuplicateException,
     DuplicateGroup,
     DuplicateMember,
+    iso_utc,
     utcnow,
 )
 from mediamaster.settings_store import get_setting
@@ -40,7 +41,7 @@ def _group_out(db, g: DuplicateGroup, with_members: bool = True) -> dict:
            "reclaimable": g.reclaimable, "resolution_differs": g.resolution_differs,
            "reason": g.reason, "files": len(ms),
            "delete_count": sum(m.action == "delete" for m in ms),
-           "updated_at": g.updated_at.isoformat() if g.updated_at else None}
+           "updated_at": iso_utc(g.updated_at)}
     if with_members:
         out["members"] = [{
             "media_file_id": m.media_file_id, "path": m.path, "size": m.size, "rank": m.rank,

@@ -27,7 +27,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
-from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, utcnow
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, iso_utc, utcnow
 from mediamaster.settings_store import get_setting
 
 log = logging.getLogger(__name__)
@@ -441,7 +441,20 @@ def mark_reverted(db: Session, batches, by: int | None) -> None:
 
 
 def _iso(d: datetime | None) -> str | None:
-    return d.isoformat() if d else None
+    return iso_utc(d)
+
+
+def _counts_now(cs: ChangeSet) -> dict:
+    """The change's counts; while it is still running, what is done so far, read from its rows
+    (second review, B2: a compress run said 0 until it ended)."""
+    if cs.status == "running":
+        from sqlalchemy.orm import object_session
+
+        db = object_session(cs)
+        if db is not None:
+            rows = db.execute(select(JournalOp.op, JournalOp.status).where(JournalOp.batch == cs.batch)).all()
+            return counts_of(rows, cs.kind)
+    return _counts(cs)
 
 
 def change_json(cs: ChangeSet, window: set[int]) -> dict:

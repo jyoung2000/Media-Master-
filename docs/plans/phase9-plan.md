@@ -454,6 +454,10 @@ All under `/api/v1/compress` (the prompt's `/api/compress`; every API in this ap
 `/api/v1`). Auth as everywhere. Errors are `{"detail": "<plain words>"}` unless shown.
 Wrong body types: 422.
 
+Timestamps (second review, B1; for the whole API, History and the journal included): UTC with
+`Z`, `2026-11-29T15:27:37.159Z` (milliseconds; `models.iso_utc`). Before, times read from the
+database were sent without a zone and a browser read them as local time.
+
 Preview mode follows Phase 8 exactly: `preview` (bool, optional) and `preview_token` (string,
 optional) as query parameters. `preview` omitted = follow the setting. With preview mode on,
 `preview=false` without a token → 409 "Preview mode is on: preview these changes first, …";

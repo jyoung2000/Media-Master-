@@ -636,7 +636,8 @@ Added in 0.6 (Phase 8). The UI is `UI_SPEC.md` v2 §8.
 ### 17.2 Every change is recorded
 
 - `change_set`: id, batch (unique, = `journal_op.batch`), kind (`sort | sort_auto | duplicates | undo | revert | restore | cleanup | compress`), trigger (`user | watcher | maintenance`), title in plain words, counts (JSON: moved, copied, linked, quarantined, deleted, restored, put_back, folders_made, folders_removed, failed, refused; `compressed` for compress changes), status (`done | partial | failed`), created_at, finished_at, reverted_at, reverted_by (→ change_set.id), backfilled.
-- Every batch the app runs creates exactly one row, before its first journal row, and finishes it after its last.
+- Every batch the app runs creates exactly one row, before its first journal row, and finishes it after its last. While a change is running, its counts in the API are read from its rows (what is done so far).
+- Every time the API sends is UTC with `Z` (`2026-11-29T15:27:37.159Z`); before 0.7's second review, times read from the database were sent without a zone and a browser read them as local time.
 - The duplicate executor journals every removal (`quarantine` / `delete`, with size, mtime and fingerprint) before it runs, and every folder it prunes. Restores, reversals (`move` back, `uncopy`, `unhardlink`, `unsymlink`, `unnfo`), folders made again and purges are journaled too; a reversal row points at the row it reverses (`undoes`).
 - Migration 0009 backfills one change per existing batch (`dup-…` = duplicates, else sort) and per deletion-audit group without journal rows, and adds journal rows for past deletions (`quarantine` when the trashed file is still at its computed path, else `delete`). Backfilled changes are never revertible ("Recorded before history existed").
 
