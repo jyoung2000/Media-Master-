@@ -523,6 +523,8 @@ def _current_path(db: Session, s: JournalOp) -> str:
     """Where the compressed file is now: its swap_in destination, followed through later
     `move` rows still in effect (a sort that moved it)."""
     path, after = s.dst, s.id
+    if os.path.lexists(path):
+        return path  # the usual case: no journal query
     for _ in range(20):
         m = db.scalar(select(JournalOp).where(JournalOp.op == "move", JournalOp.src == path,
                                               JournalOp.status == "done", JournalOp.id > after)

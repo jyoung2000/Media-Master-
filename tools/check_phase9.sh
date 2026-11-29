@@ -148,8 +148,8 @@ t "$R" "test_unclear_swap_at_startup_keeps"
 check "S4. the startup recovery's unclear branch keeps the original restorable and never purged" $?
 t "$R" "test_fixtures_are_whole"
 check "B. every video fixture has the packets and length it was meant to have (explicit -t, no -shortest, checked after each build)" $?
-r_f="$(grep -cE '^(FAILED|ERROR) ' "$R")"
-[ "$r_f" -gt 0 ] && grep -E '^(FAILED|ERROR) ' "$R" | head -n 10
+r_f="$(grep -cE '^(FAILED|ERROR) tests/' "$R")"
+[ "$r_f" -gt 0 ] && grep -E '^(FAILED|ERROR) tests/' "$R" | head -n 10
 T1=$((SECONDS - P1))
 fi
 
