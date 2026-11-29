@@ -312,13 +312,18 @@ HEAD = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y"]
 TIMING = ["-vsync", "passthrough", "-enc_time_base:v", "-1"]
 
 
-def _argv(src_ext, out_ext, codec="hevc", va=X265, audio=None, subs=None):
+# A constant-rate source into MP4 / MOV: that rate (ffmpeg 4.4's MOV muxer wrote a bogus last
+# duration under passthrough: 1.849 fps instead of 24 measured on the PC).
+CFR = ["-vsync", "cfr", "-r", "24/1"]
+
+
+def _argv(src_ext, out_ext, codec="hevc", va=X265, audio=None, subs=None, rate=None):
     from mediamaster.compress import commands as cm
 
     return cm.encode_argv("ffmpeg", f"/m/A{src_ext}", f"/m/A{out_ext}.mm-compress.part", src_ext=src_ext,
                           out_ext=out_ext, video_args=va, codec=codec,
                           audio=audio if audio is not None else [{"disposition": {"default": 1}}],
-                          subs=subs if subs is not None else [])
+                          subs=subs if subs is not None else [], rate=rate)
 
 
 def test_video_args_per_encoder():
@@ -385,6 +390,15 @@ def test_encode_argv_mp4_mov_and_legacy():
         assert a[-2:] == ["matroska", "/m/A.mkv.mm-compress.part"] and "-default_mode" in a
         assert "-map" in a and a[a.index("0:t?") - 1] == "-map"
     assert "-fflags" not in _argv(".mkv", ".mkv") and "-fflags" not in mp4
+    mov24 = _argv(".mov", ".mov", audio=[], rate="24/1")
+    assert mov24 == HEAD + [
+        "-noautorotate", "-i", "/m/A.mov", "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?", "-map_metadata", "0",
+        "-map_chapters", "0", *X265, *CFR, "-tag:v", "hvc1", "-c:a", "copy", "-c:s", "copy",
+        "-movflags", "+faststart", "-progress", "pipe:1", "-f", "mov", "/m/A.mov.mm-compress.part"]
+    assert _argv(".mp4", ".mp4", rate="24/1") == [*mp4[:mp4.index("-vsync")], *CFR,
+                                                  *mp4[mp4.index("-vsync") + len(TIMING):]]
+    for src in (".mkv", ".avi"):  # Matroska output keeps passthrough whatever the source's rate
+        assert _argv(src, ".mkv", rate="24/1") == _argv(src, ".mkv")
 
 
 def test_encode_argv_never_maps_everything_or_sets_a_bitrate():

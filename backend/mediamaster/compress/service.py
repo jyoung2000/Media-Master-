@@ -617,6 +617,8 @@ class CompressService:
             if why:
                 return self._finish(db, job, cand, "failed", why)
             streams = src_info.get("streams") or []
+            rate = self._constant_rate(ffprobe, job.path, sv) if commands.constant_rate_output(
+                Path(job.out_path).suffix) else None
             argv = commands.encode_argv(
                 ffmpeg, job.path, job.part_path, src_ext=Path(job.path).suffix.lower(),
                 out_ext=Path(job.out_path).suffix.lower(),
@@ -624,7 +626,7 @@ class CompressService:
                                                fps=picture.encoder_fps(sv)),
                 codec=codec, audio=[s for s in streams if s.get("codec_type") == "audio"],
                 subs=[s for s in streams if s.get("codec_type") == "subtitle"], timing=probe.timing_of(caps),
-                colour=picture.colour_of(sv, src_frame), full=picture.full_range(sv, src_frame))
+                colour=picture.colour_of(sv, src_frame), full=picture.full_range(sv, src_frame), rate=rate)
             duration = verify.duration_of(src_info)
             rc = self._encode(db, job, argv, duration)
             if self._stop.is_set():
@@ -680,6 +682,16 @@ class CompressService:
             except (ValueError, AttributeError):
                 frame = {}
         return info, frame
+
+    def _constant_rate(self, ffprobe: str, path: str, sv: dict) -> str | None:
+        """The source's rate when it is constant: r_frame_rate equals avg_frame_rate and every
+        packet timestamp agrees (plan §6.3); else None (the encode keeps passthrough)."""
+        rate = picture.constant_rate(sv)
+        if not rate:
+            return None
+        rc, out = verify._run(commands.packet_pts_argv(ffprobe, path), 900)
+        ok = rc == 0 and picture.steady(out.decode("ascii", "replace"), sv.get("time_base"), rate)
+        return rate if ok else None
 
     def _check_dir(self) -> Path:
         """The config folder's scratch place for Test samples and VMAF logs (never the media)."""

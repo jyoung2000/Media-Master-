@@ -11,7 +11,11 @@ Frames and their timing are kept as they are (Jalon's request of 2026-11-29T17:3
 `-vsync passthrough` (`-fps_mode passthrough` where the probe finds it) so ffmpeg never
 duplicates or drops a frame to fit a constant rate (MP4's default did, for variable-rate
 video), and `-enc_time_base:v -1` so the encoder keeps the input's time base (4.4 otherwise
-rounds every timestamp to 1/frame rate). `-noautorotate` keeps the stored picture and its
+rounds every timestamp to 1/frame rate). Exception: an MP4 / MOV output of a source whose
+rate is constant (picture.constant_rate) is encoded at that rate, `-vsync cfr -r <rate>`
+(4.4's MOV muxer gets no duration for the last packet under passthrough and wrote a bogus
+one: avg 1.849 fps instead of 24 measured on the PC). Verification still compares every
+frame and timestamp, so a frame the constant rate would drop or duplicate fails the job. `-noautorotate` keeps the stored picture and its
 rotation tag (by default ffmpeg turns the pixels and drops the tag). The colour tags are
 passed explicitly, and full-range (PC levels) video is converted without a level change.
 """
@@ -111,10 +115,25 @@ def disposition(stream: dict) -> str:
     return "+".join(flags) if flags else "0"
 
 
-def timing_args(timing: str = "vsync") -> list[str]:
-    """Every frame passed with its own timestamp, in the input's time base (plan §6.3)."""
-    mode = ["-fps_mode", "passthrough"] if timing == "fps_mode" else ["-vsync", "passthrough"]
-    return [*mode, "-enc_time_base:v", "-1"]
+def timing_args(timing: str = "vsync", rate: str | None = None) -> list[str]:
+    """Every frame passed with its own timestamp, in the input's time base (plan §6.3); with
+    `rate` (a constant-rate source into MP4 / MOV) every frame at that constant rate, in the
+    encoder's default time base 1/rate (the input's would make cfr duplicate every frame)."""
+    opt = "-fps_mode" if timing == "fps_mode" else "-vsync"
+    if rate:
+        return [opt, "cfr", "-r", rate]
+    return [opt, "passthrough", "-enc_time_base:v", "-1"]
+
+
+def packet_pts_argv(ffprobe: str, path: str) -> list[str]:
+    """Every video packet's timestamp (demux only, no decoding), for picture.steady."""
+    return [ffprobe, "-v", "error", "-select_streams", "V:0", "-show_entries", "packet=pts", "-of", "csv=p=0",
+            path]
+
+
+def constant_rate_output(out_ext: str) -> bool:
+    """MP4 / MOV: the outputs whose muxer needs the last frame's duration (plan §6.3)."""
+    return _FORMATS.get(out_ext.lower()) in ("mp4", "mov")
 
 
 def pix_fmt_of(video_args: list[str]) -> str | None:
@@ -142,10 +161,12 @@ def picture_args(video_args: list[str], colour: dict | None, full: bool) -> list
 
 def encode_argv(ffmpeg: str, src: str, part: str, *, src_ext: str, out_ext: str,
                 video_args: list[str], codec: str, audio: list[dict], subs: list[dict],
-                timing: str = "vsync", colour: dict | None = None, full: bool = False) -> list[str]:
+                timing: str = "vsync", colour: dict | None = None, full: bool = False,
+                rate: str | None = None) -> list[str]:
     """The encode command (plan §6.3). `audio` / `subs` are the source's ffprobe streams in
     order, for their dispositions. `colour` is picture.colour_of(the source), `full` whether
-    it is full range, `timing` "fps_mode" or "vsync" (probe). `-y` is safe only because the
+    it is full range, `timing` "fps_mode" or "vsync" (probe), `rate` the source's constant
+    rate (picture.constant_rate; used only for an MP4 / MOV output). `-y` is safe only because the
     app created `part` itself with O_EXCL under a name it recorded first."""
     fmt = _FORMATS[out_ext.lower()]
     mkv = fmt == "matroska"
@@ -156,7 +177,7 @@ def encode_argv(ffmpeg: str, src: str, part: str, *, src_ext: str, out_ext: str,
     if mkv:
         a += ["-map", "0:t?"]
     a += ["-map_metadata", "0", "-map_chapters", "0", *picture_args(video_args, colour, full), *video_args,
-          *timing_args(timing)]
+          *timing_args(timing, None if mkv else rate)]
     if not mkv and codec == "hevc":
         a += ["-tag:v", "hvc1"]
     a += ["-c:a", "copy", "-c:s", "copy"]
