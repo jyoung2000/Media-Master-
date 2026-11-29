@@ -12,9 +12,9 @@ const FIELDS = [
 ] as const;
 
 const PRESETS: { id: CompressPreset; label: string }[] = [
-  { id: "transparent", label: "Transparent: looks the same as the original" },
-  { id: "balanced", label: "Balanced: hard to tell apart" },
-  { id: "smaller", label: "Smaller: small losses in fine detail" },
+  { id: "transparent", label: "Transparent: best quality, largest files" },
+  { id: "balanced", label: "Balanced: smaller files, same quality check" },
+  { id: "smaller", label: "Smaller: smallest files; grainy videos are refused more often" },
 ];
 
 const clamp = (v: string, lo: number, hi: number, fallback: number) => {
@@ -90,7 +90,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
 
       <div className="mm-key">
         <label htmlFor="cmp-preset" className="mm-label">Quality</label>
-        <div className="mm-help">The starting choice on the Compress screen; you can pick another one there for each run.</div>
+        <div className="mm-help">The starting choice on the Compress screen; you can pick another one there for each run. It only sets how hard the encoder tries to save space: every result is compared with its original and must pass the same picture check, or it is discarded.</div>
         <select id="cmp-preset" className="mm-select" value={form.compress_preset ?? "transparent"}
           onChange={(e) => set({ compress_preset: e.target.value as CompressPreset })}>
           {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}

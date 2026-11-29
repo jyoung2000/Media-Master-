@@ -589,6 +589,23 @@ export interface Capabilities {
   words: string;
 }
 
+/** The measured picture check (plan §5.7): a job's new file, or a Test's samples, compared
+ * with the original frame by frame. Scores are rounded down by the server. */
+export interface CompressQuality {
+  /** Averages over every frame; `*_min` is the worst single frame. */
+  ssim: number | null;
+  ssim_min: number | null;
+  psnr: number | null;
+  psnr_min: number | null;
+  /** Only with libvmaf; reported, never used to decide. */
+  vmaf: number | null;
+  vmaf_min: number | null;
+  frames: number;
+  /** The gate's verdict against `needed`. */
+  passed: boolean;
+  needed: { ssim: number; ssim_min: number; psnr: number; psnr_min: number };
+}
+
 export interface CompressTest {
   status: "queued" | "running" | "done" | "failed";
   preset: CompressPreset;
@@ -598,7 +615,12 @@ export interface CompressTest {
   est_saving_pct: number | null;
   eta_seconds: number | null;
   vmaf: number | null;
+  /** What the job's check would measure, over all samples; null until the Test is done. */
+  quality?: CompressQuality | null;
+  samples?: number;
+  sample_seconds?: number | null;
   error: string | null;
+  tested_at?: string | null;
 }
 
 export interface CompressJob {
@@ -609,6 +631,9 @@ export interface CompressJob {
   name: string;
   out_path: string;
   status: "queued" | "running" | "verifying" | "swapping" | "done" | "failed" | "skipped" | "not_worth_it" | "cancelled" | "restored";
+  encoder?: string | null;
+  preset?: CompressPreset | null;
+  src_codec?: string | null;
   src_bytes: number;
   out_bytes: number | null;
   saved_bytes: number | null;
@@ -620,6 +645,9 @@ export interface CompressJob {
   change_id: number | null;
   op_id: number | null;
   original: "quarantined" | "purged" | "restored" | null;
+  /** Null until the comparison ran (images; jobs that failed or were skipped before it). A job
+   * the check refused keeps its scores and says why in `error`. */
+  quality?: CompressQuality | null;
 }
 
 export type CandidateState =

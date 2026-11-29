@@ -8,11 +8,13 @@ import {
   type Change,
   type ChangeDetail,
   type ChangeOp,
+  type CompressJob,
+  type CompressQuality,
   type HistoryPage,
   type QuarantineSummary,
   type RevertResult,
 } from "../lib/api";
-import { exactTime, formatSize, midTrim, relativeTime } from "../lib/format";
+import { exactTime, formatSize, midTrim, qualityDetail, qualityKept, relativeTime } from "../lib/format";
 import { Brand } from "../components/Brand";
 import { VirtualList } from "../components/VirtualList";
 import { HeaderLinks, PreviewSwitch } from "../components/PreviewSwitch";
@@ -277,6 +279,23 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
     queryKey: [...keys.change(id), offset],
     queryFn: () => api<ChangeDetail>(`/history/${id}?limit=${limit}&offset=${offset}`),
   });
+  // Phase 9 quality: what the check measured before each swap. The history rows do not carry
+  // it; the compress jobs do (plan §5.7), and a job's `op_id` is its file's row here. Looks
+  // through the newest 2000 jobs; an older run shows its files without the scores.
+  const isCompress = detail.data?.kind === "compress";
+  const checks = useQuery({
+    queryKey: [...keys.history, "checks", id],
+    enabled: isCompress,
+    queryFn: async () => {
+      const by = new Map<number, CompressQuality>();
+      for (let off = 0; off < 2000; off += 500) {
+        const p = await api<{ total: number; items: CompressJob[] }>(`/compress/jobs?kind=video&limit=500&offset=${off}`);
+        for (const j of p.items) if (j.change_id === id && j.op_id != null && j.quality) by.set(j.op_id, j.quality);
+        if (p.items.length === 0 || off + p.items.length >= p.total) break;
+      }
+      return by;
+    },
+  });
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<RevertResult | null>(null);
@@ -379,7 +398,7 @@ function ChangePane({ id, onClose }: { id: number; onClose: () => void }) {
       {result && <ResultSummary r={result} />}
       <h3 className="ops-head">Files in this change ({compress ? n || shown.length : c.ops_total})</h3>
       <ul className="change-ops">
-        {shown.map((o) => <OpRow key={o.id} o={o} onRun={(p) => go(p)} busy={busy} ask={compress} />)}
+        {shown.map((o) => <OpRow key={o.id} o={o} onRun={(p) => go(p)} busy={busy} ask={compress} quality={compress ? checks.data?.get(o.id) : undefined} />)}
       </ul>
       {c.ops_total > limit && (
         <div className="actions">
@@ -446,7 +465,9 @@ export function compressRows(ops: ChangeOp[]): ChangeOp[] {
   return out;
 }
 
-function OpRow({ o, onRun, busy, ask }: { o: ChangeOp & { newSize?: number | null }; onRun: (path: string) => void; busy: boolean; ask?: boolean }) {
+function OpRow({ o, onRun, busy, ask, quality }: {
+  o: ChangeOp & { newSize?: number | null }; onRun: (path: string) => void; busy: boolean; ask?: boolean; quality?: CompressQuality;
+}) {
   const from = o.src;
   const to = o.dst;
   const [asking, setAsking] = useState(false);
@@ -465,6 +486,9 @@ function OpRow({ o, onRun, busy, ask }: { o: ChangeOp & { newSize?: number | nul
           {to && <> <span aria-hidden="true">→</span><span className="sr-only">to</span> <span title={to}>{to.split("/").pop()}</span></>}
           {o.size != null && <span className="op-size"> · {formatSize(o.size)}{o.newSize != null ? <> <span aria-hidden="true">→</span><span className="sr-only">to</span> {formatSize(o.newSize)}</> : null}</span>}
         </div>
+        {quality && quality.passed && o.status === "done" && (
+          <div className="op-check small" title={`Checked before the swap: ${qualityDetail(quality)}`}>{qualityKept(quality)}</div>
+        )}
         {held && (
           <div className="op-held small">
             This file was not finished, and its original is not lost: it is whole in quarantine.

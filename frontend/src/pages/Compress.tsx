@@ -19,7 +19,7 @@ import {
   type PublicSettings,
   type RevertResult,
 } from "../lib/api";
-import { formatBitrate, formatEta, formatSize, plural } from "../lib/format";
+import { formatBitrate, formatEta, formatSize, plural, qualityDetail, qualityKept, qualityScores, qualityShortfall } from "../lib/format";
 import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { HeaderLinks, PreviewSwitch } from "../components/PreviewSwitch";
@@ -39,9 +39,9 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "skipped", label: "Skipped" }, { id: "all", label: "All" },
 ];
 export const PRESETS: { id: CompressPreset; label: string; line: string }[] = [
-  { id: "transparent", label: "Transparent", line: "Looks the same as the original" },
-  { id: "balanced", label: "Balanced", line: "Hard to tell apart" },
-  { id: "smaller", label: "Smaller", line: "Smaller, small losses in fine detail" },
+  { id: "transparent", label: "Transparent", line: "Best quality, largest files" },
+  { id: "balanced", label: "Balanced", line: "Smaller files, same quality check" },
+  { id: "smaller", label: "Smaller", line: "Smallest files; grainy videos are refused more often" },
 ];
 const SORTS = [
   { id: "size:desc", label: "Largest first" },
@@ -157,8 +157,10 @@ export default function Compress() {
               <>
                 <h1>Compress video (audio and subtitles untouched)</h1>
                 <p className="muted">
-                  Re-encodes the picture to HEVC at near-transparent quality. Audio, subtitles, attachments and chapters are
-                  copied bit for bit and checked. Originals wait in quarantine, so you can restore them.
+                  Re-encodes the picture to HEVC. Every file is compared with its original, frame by frame, before it
+                  replaces it: one that would drop a frame, change the frame rate or look visibly different is discarded and
+                  the original stays as it was. Audio, subtitles, attachments and chapters are copied bit for bit and
+                  checked. Originals wait in quarantine, so you can restore them.
                 </p>
               </>
             ) : (
@@ -277,6 +279,38 @@ function stateChip(r: CompressCandidate): { cls: string; word: string } {
 const originalName = (r: CompressCandidate) => r.job?.name ?? r.name;
 
 const hasReason = (r: CompressCandidate) => !["ready", "queued", "running", "done"].includes(r.state) && !!r.reason;
+
+/** The line under a file's name that says what was measured or why it was left alone, in the
+ * server's words where it has them (plan §5.7, §6.5, §6.6). It may take two lines, so it gets
+ * the width of the row. Null for rows that show their folder there. */
+function resultLine(r: CompressCandidate, narrow = false): { text: string; title: string; shows: "scores" | "reason" } | null {
+  if (heldOriginal(r)) return null;
+  if (hasReason(r)) {
+    // A file the check refused: the server says why; that nothing happened to the original
+    // is said once, here, when the server's sentence does not say it already. A phone row has
+    // three short lines, so it gives the job's own reason without "Failed before: … It is
+    // tried again when the file changes." around it (the chip says Failed).
+    const failed = r.state === "failed";
+    const why = narrow && failed && r.job?.status === "failed" && r.job.error ? r.job.error : r.reason!;
+    const untouched = failed && !/left as it was/.test(why) ? " The original was left as it was." : "";
+    const text = `${why}${untouched}`;
+    const q = r.state === "failed" ? r.job?.quality : null;
+    return { text, title: q ? `${text} Measured: ${qualityDetail(q)}` : text, shows: "reason" };
+  }
+  const q = r.job?.quality;
+  if (r.state === "done" && q && q.passed) return { text: qualityKept(q), title: `Checked before the swap: ${qualityDetail(q)}`, shows: "scores" };
+  const t = r.test;
+  if (r.state !== "done" && t?.status === "done" && t.quality) {
+    const becomes = r.container_changes ? `becomes ${r.out_name.slice(r.out_name.lastIndexOf("."))} · ` : "";
+    const on = t.samples ? `Test on ${plural(t.samples, "sample", "samples")}` : "Test";
+    const short = qualityShortfall(t.quality);
+    const text = t.quality.passed || !short
+      ? `${becomes}${on} · picture checked: ${qualityScores(t.quality)}`
+      : `${becomes}${on} · the picture would change visibly (${short}), so this quality would be refused for this file`;
+    return { text, title: `Measured on short samples, as the check before the swap measures the whole file: ${qualityDetail(t.quality)}`, shows: "scores" };
+  }
+  return null;
+}
 
 function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFolders }: {
   kind: CompressKind; caps: Capabilities | undefined; status: CompressStatus | undefined;
@@ -576,6 +610,11 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
   const blocked = noFolders || imagesOff || noImageTools;
 
   const rowH = narrow ? 72 : 56;
+  // The thresholds of the check, from the first row that shows scores (the server's numbers).
+  const needed = useMemo(() => {
+    const r = rows.find((x) => resultLine(x)?.shows === "scores");
+    return r ? (r.state === "done" ? r.job?.quality : r.test?.quality)?.needed ?? null : null;
+  }, [rows]);
   const vmaf = video && !!caps?.vmaf;
   const tooMany = allMode || chosen.length > TEST_MAX;
   const runDisabled = nPicked === 0 || busy !== "" || (video && noEncoder);
@@ -700,6 +739,13 @@ function Candidates({ kind, caps, status, settings, noEncoder, previewOn, noFold
           <p className="muted small cmp-count" role="status">
             {total === rows.length ? plural(total, "file", "files") : `${rows.length} of ${total} files loaded; scroll for more`}
           </p>
+          {needed && (
+            <p className="muted small cmp-legend">
+              SSIM says how alike the new picture and the original are, from 0 to 1 (1 is identical). A file replaces its
+              original only with every frame in place and at least {needed.ssim} on average and {needed.ssim_min} on its
+              worst frame.
+            </p>
+          )}
         </>
       )}
 
@@ -809,7 +855,24 @@ function Row({ r, index, narrow, vmaf, picked, busy, onToggle, onRestore }: {
     id: `cmp-row-${r.id}`, role: "row", tabIndex: 0, "data-index": index, "aria-selected": r.state === "ready" ? picked : undefined,
     "aria-rowindex": index + 2,
   } as const;
+  const result = resultLine(r, narrow);
   if (narrow) {
+    if (result) {
+      return (
+        // Without a Restore button the sentence also takes the width under the chip.
+        <div {...common} className={`cmp-row narrow wide${restore ? "" : " full"}${picked ? " picked" : ""}`}>
+          {check}
+          <span role="cell" className="row-name">
+            <span className="name" title={r.path}>{r.name}</span>
+            <span className="sub cmp-result" title={result.title}>{saved && video ? `${saved} · ` : ""}{result.text}</span>
+          </span>
+          <span role="cell" className="cmp-state">
+            <span className={`chip chip-${chip.cls}`}>{chip.word}</span>
+            {restore}
+          </span>
+        </div>
+      );
+    }
     const line2 = held ? heldLine : hasReason(r) ? r.reason! : [...facts, r.state === "done" ? (video ? saved : "") : est.text].filter(Boolean).join(" · ");
     return (
       <div {...common} className={picked ? "cmp-row narrow picked" : "cmp-row narrow"}>
@@ -829,12 +892,12 @@ function Row({ r, index, narrow, vmaf, picked, busy, onToggle, onRestore }: {
     );
   }
   return (
-    <div {...common} className={picked ? "cmp-row picked" : "cmp-row"}>
+    <div {...common} className={`cmp-row${picked ? " picked" : ""}${result ? " wide" : ""}`}>
       {check}
       <span role="cell" className="row-name">
         <span className="name" title={r.path}>{r.name}</span>
         {held ? <span className="sub cmp-held" title={r.reason ?? undefined}>{heldLine}</span> :
-          hasReason(r) ? <span className="sub" title={r.reason!}>{r.reason}</span> : (
+          result ? <span className="sub cmp-result" title={result.title}>{result.text}</span> : (
           <span className="sub cmp-path" title={r.path}>
             {becomes && <span className="cmp-becomes">{becomes} ·&nbsp;</span>}
             <span className="cmp-path-head">{folder.slice(0, cut)}</span>
