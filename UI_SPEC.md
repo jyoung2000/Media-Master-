@@ -1,60 +1,109 @@
-# mediaMaster UI spec v3
+# mediaMaster UI spec v4
 
-Replaces SPEC.md section 11. Written 2026-11-28; v2 (2026-11-29, Phase 8) adds the History screen, the header preview mode switch and the shared preview dialog (§1, §2, §4, §8, §9). v3 (2026-11-29, Phase 9) adds the Compress screen (§10), the Settings › Compress card (§4) and the compress entries in History and the preview dialog (§1, §8, §9).
+Replaces UI_SPEC.md v3 where they differ. Written 2026-11-29 (Phase 10, Part 1). v4 makes the file manager the whole app: three tabs (Files, History, Settings), every action in a right-click menu in Files, a sub-header with live sizes, an activity bar that shows progress and nothing else, the History tab with export and import of a backup of the organization, and the Quarantine view. It follows Jalon's messages of 2026-11-29 at 17:56Z, 18:13Z and 18:24Z (`FILE_MANAGER_PROMPT.md` §1). Where v3 and v4 differ, v4 wins. Sections of v3 that v4 keeps are copied in unchanged and marked "(v3, kept)".
 
-Source: the design canvas "mediaMaster UI" (https://claude.ai/artifact/CwREQ74FKJdUXknUPf5yG1), artboards Main and Settings. When `design/Main.dc.html` and `design/Settings.dc.html` are present in the project, treat them as reference markup: match their structure, spacing, colors and wording. The titles and drawn thumbnails in them are stand-ins for real data.
+The design canvas (`design/Main.dc.html`, `design/Settings.dc.html`, when present) is still reference markup for structure, spacing, colour and wording. Its stand-in titles and thumbnails are not data.
+
+Build contract: `docs/plans/phase10-plan.md` decides the behaviour behind every screen here (the activity model §3, sizes §4, restore §5, backup §6, the file manager §8). This file decides what the screens look like and say.
 
 ## 1. Screens
 
-Four screens: **Browse** (`/`), **Compress** (`/compress`, §10), **History** (`/history`) and **Settings** (`/settings`). Login and the first-run wizard stay; the wizard reuses the Folders, Sources and API keys cards from Settings.
+Three tabs: **Files** (`/`), **History** (`/history`) and **Settings** (`/settings`). The header links are exactly Files · History · Settings, the current one marked, and nothing else. Login and the first-run wizard stay; the wizard uses the Folders card of §4.
 
-The earlier five destinations collapse into Browse, History and Settings. Sorted and Duplicates become status views in the Browse sidebar. Activity becomes the History screen (§8); `/activity` redirects to `/history`. Every header has the links Files · Compress · History · Settings, with the current screen marked (Browse leaves out Files; its sidebar also has History and Compress buttons).
+Redirects: `/compress` → Files with the compress views (`/?compress=…`); `/quarantine` → Files with the Quarantine view (`/?view=quarantine`); `/activity` → `/history`; `/sorted` and `/duplicates` as before. The view, folder, filters, column order and search are in the URL, so a reload or a shared link shows the same thing.
 
-## 2. Browse screen
+Every tab has, from the top: the header (§9 of the plan has its layout), the **sub-header** (§2.1), the **activity bar** (§2.2). Below them: the tab's content.
 
-A file-manager layout: header on top, then three columns (sidebar, file list, preview pane) that stack on narrow screens.
+## 2. Files screen
 
-**Header**
+Files is the one working screen. Three columns at 1280 px: sidebar (240 px), list (flexible), pane (360 px). At 390 px the columns stack: the sidebar becomes a "Views" sheet opened from the header, the pane a sheet from the bottom.
 
-- App name.
-- Progress sentence with a bar: "N of M sorted · X left to sort · Y need you". Live over SSE.
-- Search box (file name and matched title).
-- A labelled switch "Preview mode" (On / Off), on Browse, History and Settings. Flipping it saves `dry_run` at once (no Save button) and every open tab follows over SSE. While it is on, the pill "Preview mode: nothing moves until you say so" shows beside it. Turning it off asks inline: "Turn off preview mode? Sorting and deletions will change files on disk." (Turn off / Keep it on). Turning it on needs no question.
-- Links to Compress, History and Settings.
+### 2.1 Sub-header (every tab)
 
-**Sidebar**
+- One line directly under the header: for each library its name and total size, then "New files" when a New files folder is set, then "Quarantine". Example: "TV 1.84 TB · Movies 3.20 TB · Anime 612 GB · New files 48.1 GB · Quarantine 12.4 GB".
+- Each library figure is the sum of all its folders (plan §4). Each figure is a real button. It opens the library, or the Quarantine view, in Files. Its hover and screen-reader text add the file count, each folder's size and when it was last checked.
+- Until a library has been checked once it says "Not checked yet". Never 0 for an unknown figure.
+- At 390 px the line wraps onto a second line or scrolls inside itself. The page never scrolls sideways and no figure is cut in half.
+- Unit rule everywhere: three significant digits, binary units as the app already uses.
+- Figures update live over the event stream (`sizes`) with no reload.
 
-- Status views with live counts: All files, Left to sort (Ready + Waiting), Needs you, Sorted, Duplicates, Problems. Default view: Left to sort.
-- Folders with live counts: New files (only when configured), Movies, TV, Anime.
-- Buttons to History, Compress and Settings.
+### 2.2 Activity bar (every tab)
 
-**File list**
+- Under the sub-header, the same place on every tab, visible without scrolling at 1280 px and at 390 px.
+- **Quiet:** one line, "Nothing is running", muted. Its silence means something.
+- **Active:** the job's title ("Sorting 120 files into TV"), the file it is on (cut in the middle, full path on hover), a bar (`role="progressbar"`, `aria-valuemin="0"`, `aria-valuemax="100"`, `aria-valuenow`), the words "40 of 120 files · 31.2 of 96.0 GB · 80 files and 64.8 GB left · about 12 min left", and the controls **Pause** or **Resume**, and **Stop**. The rate and time left appear only when the server gives them, worded "about".
+- **Counting:** "Counting… 12,400 files seen" or "Counting… 40 files so far", with no bar percentage and no value for `aria-valuenow`; the bar is indeterminate.
+- **Paused:** the reason in the server's words ("Paused: the app restarted. Resume continues."), what Resume will do, and Resume.
+- **Stopping / pausing:** the words "Stopping after this file…" / "Pausing after this file…" with the controls disabled until the state settles.
+- **Opened** (a "Jobs" control at the right of the bar; C6): the waiting jobs in order, the other running jobs, and the recently finished ones with their result ("Stopped. 40 of 120 files sorted; the other 80 were not touched.") and a link to their History change. Each waiting or running job has its own Pause, Resume and Stop and nothing more. A waiting job's Stop removes it from the queue.
+- The bar has **no button that starts work**, no filters and no selection actions. Work is started from the menu (§2.6), from Settings, or by the app itself.
+- The bar's three controls are real buttons, at least 44 px high on touch, labelled on one line with their icon. Keyboard: `Alt+J` opens or closes the jobs list, `Alt+P` pauses or resumes the current job, `Alt+S` asks to stop it. The shortcuts are listed in the Jobs list's footer.
+- A live region (`aria-live="polite"`) repeats progress at most every 10 seconds, and announces state changes at once.
 
-- View title, file count, and a "Sort all N ready files" button when any file is Ready.
-- Columns: thumbnail, name with one line under it, status, size.
-- The line under the name: Ready → "Goes to <destination path>". Sorted → its path. Duplicate → "Second copy of <season and episode>". Anything else → the reason in plain words.
-- Folder views browse like a file manager: breadcrumb, folders first (series, then seasons) each showing "sorted / total", then files.
-- Status views group files under a collapsible title row ("Series name · 366 files · 340 sorted"), so a long series is one row until opened.
-- Virtualized and paginated on the server.
-- Selecting a row opens it in the preview pane. Keyboard: arrows move, Enter runs the primary action, `/` focuses search.
+### 2.3 Sidebar
 
-**Statuses** (word plus color, never color alone): Sorted, Ready, Waiting, Needs you, Duplicate, Problem. Internal states map as in the old section 11.2. A file in an open duplicate group shows Duplicate. Skipped shows as Problem with its reason.
+- **Views**, with live counts: All files, Left to sort, Needs you, Sorted, Duplicates, Problems, Locked. Then **Pictures to optimize** when images can be optimized (the compress view for images).
+- **Folders:** a heading per library (Movies, TV, Anime, New files) with the library's total size; under it each folder as its last two path parts (full path on hover), with its live file count and size, and "Checked 3 hours ago" or "Not checked yet". A folder's figure and its sub-header share are the same number (plan §4).
+- A grand total line under the folders.
+- **Quarantine** below the folders, with its live count and size. Its figure in the sub-header opens it.
+- Sidebar folders, library headings and Quarantine have the right-click menu (§2.6).
+- Under the folders, when the folder has unchecked figures: one line "Some folders have not been checked yet. Scan" with Scan.
 
-**Preview pane** (the selected file; for a group row, its first file plus the group's counts)
+### 2.4 List
 
-- Player area (16:9) with a poster frame and play button, then four stills: start, 25%, 50%, 75%.
-- Status chip, matched title, and "Season · Episode · Title" or "Movie".
-- A note box when something needs explaining: an absolute number converted to a season, a file found in the wrong folder, why it waits, why it failed.
-- Facts: quality, length, size, audio languages, subtitle languages, matched by (source and confidence).
-- "Where it is now" and, for Ready, "Where it will go".
-- Actions by status:
-  - Ready: Sort this file, Change match.
-  - Sorted: Undo (while the file is unchanged), Change match.
-  - Needs you: pick from up to five candidates or search for a title, or Leave it here. The answer applies to the whole series group and is remembered (SPEC 4.8).
-  - Duplicate: Compare the two copies. Side-by-side specs, keeper preselected, approve or keep both. The rules of SPEC 8.4 and 8.5 are unchanged.
-  - Problem: Try again.
+- **Header:** the view title and count; the search box; the chips of active filters (each with a remove control); when something is selected, "N selected" and one **Actions** button, which opens the menu for the selection. No other action buttons in the list header.
+- **Columns:** name (with a lock icon and the word "Locked" beside it when locked; "Locked by folder <name>" for an item inside a locked folder), status chip, size, date changed, and in the compress views the compress state and estimated saving. Column headers are buttons that set the order: name, size, date changed, status, saving. The ordered column shows an arrow and `aria-sort`.
+- **Filters** are chosen from the menu's Filter submenu (§2.6): status, kind of file, library, locked, and compress (can be made smaller, in the queue, compressed, skipped with the reason). A filter with no match says "No file matches these filters." with "Clear filters".
+- **Row colours:** a sorted file row has background `#F3F9F5`; an unsorted row stays `#FFFFFF`. A folder whose files are all sorted gets the tint. Selection and hover win over it. The status word stays, so colour is never the only signal.
+- **Selection** (Explorer model, plan §8.2): click, Ctrl/Cmd-click, Shift-click, Ctrl+Shift-click; the selection box (1 px `#1F5FD1` border, fill `rgba(31, 95, 209, 0.15)`, starts after 4 px of movement, auto-scrolls within 40 px of the top or bottom edge); clicking empty space below the rows clears the selection. Keyboard: arrows move and select; Shift+arrows extend; Ctrl+arrows move focus without selecting; Ctrl+Space toggles; Home and End; Ctrl+A selects everything in the view, including rows not loaded yet; Escape clears; Enter opens a folder or runs a single file's primary action (Watch); F2 renames; Delete deletes (with its dialog); Shift+F10 or the Menu key opens the menu; `/` focuses search.
+- **Touch and phone width:** a long press on a row starts selection mode: a checkbox on every row, tap to toggle, and a bar that sticks to the bottom with "N selected" and one **More** button that opens the menu as a sheet. The selection box is for mouse and pen only.
+- **Selected row** `#DCE7FA` (text 14:1, muted text 4.95:1); hover `#F0F4FA`; keyboard focus a 2 px accent outline. The list is `role="grid"` (or `listbox`) with `aria-multiselectable="true"` and `aria-selected` on rows.
+- **Each row** has **More actions** (⋯) at its end: visible on hover and focus, always on touch. It opens the same menu.
+- Selection survives scrolling, live updates and page loads; it clears when the view or folder changes; rows that disappear leave it. Live updates never move the scroll position, drop the selection, or close the menu or a dialog.
+- Virtualized (rows 56 px) and paginated on the server.
 
-## 3. Thumbnails and preview
+### 2.5 Pane
+
+- **One file:** the player area (16:9, poster and play button; plays only when the browser reports it can play the format, otherwise the four stills and "This format cannot play in the browser"); the status chip; the **Matched to** block (§2.7); "Where it is now" and, when it differs, "Where it was" (for an item in History only); facts (quality, length, size, audio and subtitle languages, matched by source and confidence); for a compressed file "Checked and measured" with the facts Phase 9's result stored (SSIM, PSNR, frames kept, the reason for a refusal); and the compare view for a duplicate.
+- **Several items:** "N items selected", total size, counts by status, how many are locked, and the **Actions** button.
+- **No other action buttons in the pane** (the one **Actions** button opens the menu for the selection; a file's Watch is a row action and a menu item).
+- For a folder: its files count and sizes, "Checked …", the Scan button is in the menu, not the pane.
+
+### 2.6 The menu (the only place to act)
+
+- **Opens:** on a folder row, a file row, a selection of several items, a sidebar folder, a library heading, a quarantine row, a History row. Right-click; Shift+F10 or the Menu key; **Actions** (list header or pane); **More actions** on each row; a long press or **More** on touch. On touch the menu is a bottom sheet with the same items. The browser's own menu is suppressed only where this menu opens.
+- **Explorer rule:** right-clicking a row outside the selection selects that row alone first; right-clicking inside the selection keeps it, and the menu acts on every selected item.
+- **Groups and items** (shortcut shown at the right; only items that apply to this kind of selection are shown; applies-but-not-now items are shown disabled with the reason):
+  - **What mediaMaster does:** Scan; Sort (Sort this file, Sort the N ready files, Change match, Undo); Rename (F2) and Rename to the naming pattern; Look for duplicates, Remove the approved duplicates; Filter ▸; Compress ▸ (Check what can be made smaller, Test compression, Compress video (audio and subtitles untouched), Optimize images (lossless), Restore original).
+  - **Files:** Watch (one file); Lock or Unlock (Lock when any selected item is unlocked, otherwise Unlock); Download (one file); Show history; Delete (Del).
+- Disabled items and their words: "Rename one item at a time, or use Rename to the naming pattern", "Download one file at a time", "Folders can't be downloaded; open the folder and pick a file", "Locked: unlock it first", "This is one of your library folders; change it in Settings", and the server's words for Compress.
+- **Behaviour:** `role="menu"`, `menuitem`s, real submenus (Right opens, Left closes), Home and End, Enter, first-letter jump. Escape closes and returns focus to where it was opened from. The menu stays inside the window (flips up or left near the edges). It closes on an outside click, a scroll, a resize or a change of view, but not on a live update. Items are 44 px tall on touch.
+
+### 2.7 Matched to
+
+- Shown when the file is identified: TV and anime: series title (year), "Season N" (or "Specials"), "Episode N" (or the range for a multi-episode file), the episode title, the air date when known; anime also the absolute episode number and how it was converted when a mapping was used. Movie: title (year). A selected series or season folder shows its series' block with "N of M episodes here" when known.
+- Not identified: "Not identified yet" with the reason, and no links.
+- **Links:** "View on TMDB", "View on TVmaze", "View on AniList" and so on, the episode's page where the source has one, else the series or movie page. Below them, the other IDs known (IMDb, TVDB, TMDB, AniDB, MyAnimeList, Kitsu, AniList) as links. All open in a new tab (`target="_blank" rel="noopener noreferrer"`), and their text says where they go. The URLs come from `GET /files/{id}` (`links`), built on the server.
+
+### 2.8 Quarantine view
+
+- In the Files list area, reached from the sidebar or the sub-header figure. Its header line: how many files and how much data are in quarantine, where each quarantine folder is, when files leave it (the retention rule in plain words), and a link to Settings › Quarantine.
+- Newest first, paginated, virtualized, with §2.4's selection. Each row: name; original location (long paths cut in the middle, full path on hover); size; when removed; why ("Removed duplicate", "Deleted by you", "Original kept after compressing"); "Leaves quarantine on <date>" or "Kept while it's among your last N changes".
+- Filters: why; search by name or path (from the menu, and the search box).
+- Empty state: "Quarantine is empty. Files you delete and removed duplicates wait here before they're gone for good."
+- Menu on rows: Restore, Restore to…, Watch, Download, Show history. No Rename, Lock or Delete there.
+- Files in a `.mediamaster-trash` folder with no record are listed read-only: "No record of where this came from", and cannot be restored from here.
+- A restore that is refused shows the reason and the fix offered where there is one (plan §8.4).
+
+### 2.9 Empty and error states
+
+- Never scanned: "Nothing scanned yet. Scan looks through your Movies, TV and Anime folders. It changes nothing." with Scan.
+- No folders: "Add your folders in Settings first." with a link.
+- Nothing ready: "Nothing to sort here. Everything is already in place, or was skipped; see Problems for the reasons."
+- A request that fails shows the server's sentence in an alert line beside the control.
+
+## 3. Thumbnails and preview (v3, kept)
+
 
 - Every video row shows a real frame from its file. A file that cannot be read shows "No preview".
 - Poster: one frame at 10% of the runtime, 320 px wide, made the first time a row is shown by a single low-priority ffmpeg worker, cached under `/config/thumbs`.
@@ -63,7 +112,20 @@ A file-manager layout: header on top, then three columns (sidebar, file list, pr
 - Playback: stream the original file with HTTP Range. No transcoding. Show the play button only when the browser reports it can play the format; otherwise show the stills with "This format cannot play in the browser".
 - API: `GET /files/{id}/thumb`, `GET /files/{id}/frames/{n}`, `GET /files/{id}/stream`.
 
+
 ## 4. Settings screen
+
+v4 changes the page's cards as follows (where a v3 card below differs, v4 wins):
+
+- **Folders** (v4): four lists instead of one path each: Movies, TV, Anime, New files. Each row: path box, Browse (the folder browser, SPEC §4.9), Remove (asks first: "Stop using this folder? Files in it stay where they are. mediaMaster stops watching and sorting it."). Under each list: "Add another Movies folder" (TV, Anime, New files likewise). Movies, TV and Anime need at least one; New files zero or more. One folder per category is marked "New titles go here" (a radio, the first by default), with the help line "New movies go to this folder. Movies already in another of your Movies folders stay where they are." (TV and Anime likewise). Validation messages name both folders.
+- **Compress** (v4): everything in the v3 Compress card below, plus "Saved so far" (size and number of files) and **Purge now** with what it would free (its confirmation and preview as v3 §10 says). The Totals card of the old screen lives here.
+- **History** (v4, new card): "How many recent changes you can undo", a number from 1 to 100 with the help line "A later move or rename of a file does not stop an earlier change from being restored." (Its former place: the Advanced card.)
+- **Quarantine** (v4, new card): "Removed duplicates and deleted files wait here before they're gone for good." Switch: quarantine on or off, with the question when turning it off: "Deletions will be permanent and can't be restored from History." Keep for N days (duplicates and deleted files; originals of compressed files). What is there now: count and size. **Clear old files from quarantine**, with its confirmation and preview; it runs as a job.
+- **Advanced** (v4): loses the History number and the Quarantine controls. The **Activity** card goes: its link is the History tab.
+- Save: the page's one **Save changes** at the bottom (as before). Cards, help lines and the status sentence as before.
+
+### Settings cards of v3 §4 (kept; where a card above differs, the card above wins)
+
 
 One scrolling page of cards. "Back to files" in the header. "Save changes" at the bottom, with the status "No changes yet", "You have unsaved changes" or "All changes saved".
 
@@ -82,50 +144,91 @@ One scrolling page of cards. "Back to files" in the header. "Save changes" at th
   - "Video encoder on this machine": what was detected, in words, with "Re-detect".
 - **More cards in the same style**, not drawn in the design: Naming, Rules, Advanced (preview mode, bound to the header switch; deletions allowed; anime layout; **Quarantine**: "Removed duplicates go to quarantine first, so you can restore them.", switching it off asks first: "Deletions will be permanent and can't be restored from History."; days to keep quarantined copies; "How many recent changes you can undo", 1 to 50, default 10), Activity (one line: "All changes are on the History page", with a link), About (source credits). The UI never says "trash"; the folder keeps its name `.mediamaster-trash`.
 
-## 5. Rules for every screen
+
+## 5. Rules for every screen (v3 §5, kept, plus v4)
 
 - Lists are virtualized and paginated on the server.
-- Plain words over jargon; technical terms get a one-line explanation in place.
-- Destructive actions state what will happen and to how many files.
-- Empty states say what to do next.
-- Columns stack at phone width.
-- Every control is a real button, link or input with a label. Text contrast at least 4.5:1. Touch targets at least 44 px.
-- Buttons and their text are inline: a label is one line, centred in its button with its icon on that line; controls that share a row share its top and height; nothing wraps, clips or overflows from 390 px up (where a label cannot fit, the row stacks or the label is the shorter one, never two lines).
-- Borders are complete: every bordered thing (button, input, card, table, row, tab, chip, dialog, selected and focused state) is closed on all four sides at every corner, with no side cut by a parent's overflow, no square corner over a rounded one, no doubled or missing line where two meet, and focus rings visible on all four sides.
+- **Live, no reload:** lists, counts, statuses, sizes, progress and the menu's disabled reasons update over the event stream. The client keeps one `EventSource` per tab; on connect, reconnect, a `resync` event or a changed epoch it fetches the snapshot (`GET /activity`) and the lists it shows. **Nothing polls.** A live update never moves the scroll position, drops the selection, or closes a menu or dialog.
+- **Plain words over jargon;** technical terms get a one-line explanation in place.
+- **Destructive actions** state what will happen and to how many files, and offer a safe default focus.
+- **Empty states** say what to do next. Columns stack at phone width.
+- **Accessibility:** every control is a real button, link or input with a label; text contrast at least 4.5:1; touch targets at least 44 px; every control is reachable without a mouse (the menu, the bar, the selection, the sub-header figures).
+- **The polish rule** (prompt §7.7): a button's label is on one line, centred, inline with its icon, and the button lines up with the controls beside it (same height, same centre line). Every border is closed on all four sides and at every corner, and nothing is clipped by its container. This covers the sub-header figures, the menu and its submenus, the bar's three buttons, the chips and the selection box. The shared rules live in `frontend/src/styles.css`, not control by control.
+- **Buttons and their text are inline:** a label is one line; controls that share a row share its top and height; nothing wraps, clips or overflows from 390 px up. Where a label cannot fit, the row stacks or the label is the shorter one, never two lines.
+- **Borders are complete:** every bordered thing (button, input, card, table, row, tab, chip, dialog, selected and focused state) is closed on all four sides, with no side cut by a parent's overflow, no square corner over a rounded one, no doubled or missing line where two meet, and focus rings visible on all four sides.
+- Phone width (390 px): a 16 px side gutter, no horizontal page scroll.
 
-## 6. Visual tokens
+
+## 6. Visual tokens (v3 §6, kept, plus v4)
+
+Added in v4:
+
+- Sorted row tint `#F3F9F5` (text 16.4:1, muted text 5.78:1, accent 5.44:1 on it). Unsorted row `#FFFFFF`.
+- Selected row `#DCE7FA` (text 14:1, muted 4.95:1). Hover row `#F0F4FA`. Selection box: border `#1F5FD1` 1 px, fill `rgba(31, 95, 209, 0.15)`.
+- Locked chip: a lock icon and the word "Locked", on Waiting colours (`#ECEEF1` / `#434A54`). A lock is not a status.
+- Activity bar: background `#F0F4FA`, border `#DDE1E6`, the progress track `#DDE1E6` with fill `#1F5FD1`, the state word in text colour, and the Paused and Stopping states on the Needs-you colours (`#FFEFD0` / `#734600`).
+- Sub-header: the ground colour, figures in text colour, the links underlined on hover and focus.
+
+Tokens of v3 §6 (kept):
+
 
 - Font: Inter with system-ui fallback, 14 px base.
 - Ground `#F6F7F9`, surface `#FFFFFF`, border `#DDE1E6`, text `#161A20`, muted text `#5A626E`, accent `#1F5FD1` with white text.
 - Status chips (background / text): Sorted `#E3F3E8` / `#1B6337`; Ready `#E3EDFB` / `#17499C`; Waiting `#ECEEF1` / `#434A54`; Needs you `#FFEFD0` / `#734600`; Duplicate `#EFE6FA` / `#57279A`; Problem `#FCE5E2` / `#93190F`.
 - Radius 8 to 10 px. Rows 56 px high. Thumbnails 72 × 40 px.
 
-## 7. Changes this makes to SPEC.md (apply as version 0.5)
 
-- Section 1: in "Does not", replace "play" with "transcode or act as a media player". Add to "Does": previews media (stills for every file, playback where the browser supports the format).
-- Sections 3 and 3.1: the image ships ffmpeg as well as ffprobe (static build). Image size target becomes 400 MB. `/config` target becomes 800 MB, which includes the 300 MB thumbnail cache.
-- Section 10: add the three endpoints from section 3 above.
-- Section 11: replaced by this file. Keep the old 11.2 state mapping.
-- Section 4.9 and wherever the UI names it: the optional staging folder is called "New files", not "Inbox".
-- Section 14, UI acceptance: check against sections 2 to 5 of this file.
-- Section 15: Phase 2 builds the Sources and API keys cards in this layout. Phase 3 rebuilds the Phase 0 shell into the Browse and Settings screens and adds thumbnails, stills and playback. Phase 5 puts duplicate review in the preview pane's compare view. Phase 6 adds its settings as cards.
+## 7. Changes this makes to SPEC.md (apply as version 0.8)
 
-## 8. History screen (v2)
+- §3.1 and §3.2: the activity model's place in the process; the footprint rules (no timers or polls while idle).
+- §4.9 and §8.1 of the prompt: several folders per category; "New titles go here".
+- §8.5: a user Delete is a move to quarantine; retention unchanged.
+- §9: `lock`, `library_root` columns, `job` and `job_item`, `size_total`, the identity columns on `media_file` and `journal_op`.
+- §10: the endpoints of plan §3.6, §3.9, §6.9, §8.4 and §8.5; the requests that become jobs.
+- §13: locks; Pause and Stop never leave a partial file.
+- §14 and §17: §17.2 new kinds and what a row records; §17.3 the overlap rule replaced by the window (C2) and the superseded steps (C3); §17.4 restore that follows the file, with every refusal and its words; a new §17.5 the organization backup.
+- §18: where Compress is reached from Files, and that its restore follows a renamed file.
+- A Phase 10 row in §15, a "Files" section and an "Activity" section.
 
-`/history`: every change the app has made, newest first. The last N (Settings › Advanced, default 10) can be reverted: sorted files put back, removed duplicates restored from quarantine.
+The changes that UI_SPEC v4 makes are listed in `docs/plans/phase10-plan.md` §9.
 
-**Banner** above the list: "You can revert your last N changes. Removed duplicates wait in quarantine until then." with the quarantine's file count, total size and folder, when files leave quarantine, and "Clear old files from quarantine". With quarantine off it says removed duplicates are deleted permanently.
 
-**List** (paginated on the server, virtualized, rows 76 px)
+## 8. History tab (v4; v2 and v3 text in §8 below stays where it still holds)
 
-- Each row: title in plain words ("Sorted 12 files into TV"), when (relative, exact time on hover), trigger (You / Automatic / Nightly), counts, status chip (word plus color: Done, Partly done, Failed, Reverted, Too old to revert, Deleted permanently, and v3: Originals cleared), and a Revert or Restore button while the change can be reverted.
-- Filters: kind (v3: also "Compress"; the choice is in the URL, `/history?kind=compress`), "Can be reverted", search by file name or path.
-- Empty state: "Nothing has changed yet. Sorted files and removed duplicates will show up here." With filters: "No change matches these filters."
-- Keyboard: Tab reaches the rows, arrows move the selection.
+`/history`: every change the app has made, newest first: sorts, renames, deletions to quarantine, removed duplicates, compress runs, restores, reverts, cleanups, undo, and imports of a backup. The last N (Settings › History, default 10) can be reverted.
 
-**Expanding a change** (the pane beside the list; below it on a phone) lists its files: name, From → To (long paths cut in the middle, full path in a tooltip), size, result, error, and "Put this file back" / "Restore this file" while that file can be reverted. Paginated.
+**Header.** The title "History". Two buttons, **Export backup** and **Import backup**, are this tab's own controls and not Files actions.
 
-**Revert / Restore**: first a confirmation that says what will happen and to how many files (§5); then, in preview mode, the preview dialog (§9); otherwise, and after applying, a result summary: put back N, restored N, refused N with each reason. A change blocked by a newer one shows the newer change's title and offers "Revert both, newest first".
+- **Export backup:** a confirmation: "Export a backup of how your content is organized? It holds names, folders, matches and rules. No media." (Buttons "Export backup" and "Cancel".) It runs as a job in the activity bar and ends in a download named with the date. Before it starts it says when each library was last checked, and offers "Scan first".
+- **Import backup:** a file picker for a backup file. Then the **import preview** (the preview dialog, §9 below, with the import's sections):
+  - a title "Import a backup from 12 Nov: N files will change" with the counts exact;
+  - the lists by outcome, paged, each with its words (plan §6.7): "Will be moved: <from> → <to>" (From is "where it is now", To is "where the backup has it"); "Already as in the backup"; "Match will be put back"; "This file is in the backup but mediaMaster can't find it."; "In Quarantine now" with a link to the Quarantine view; "Several files match this one. Choose which one"; "Something else is at <target>, so this file is not moved. It is not overwritten."; "Locked: unlock it first"; "In use by a running job"; "Not in the backup. Left as it is."; "This folder has not been checked since the backup was made. Scan first.";
+  - the rules that differ, each its own section with a tick (C8): "Now → In the backup"; the naming pattern unticked shows "The next tidy may rename the files again.";
+  - each backup folder that is not one of this install's folders: "The backup's TV folder /mnt/media/TV is not one of your folders. Use which folder?" with the folders of that library to choose from, or "Leave these files out";
+  - the buttons **Apply these N changes** (its count is the moves and the rules ticked) and **Close**; Escape closes.
+  - Nothing changes until Apply. Apply runs as a job in the activity bar. The result links to the change in this list.
+- The import is one row of the list: "Imported a backup from 12 Nov: 1,204 files renamed or moved", with **Revert**.
+
+**Banner** above the list: "You can revert your last N changes." (N from Settings), the quarantine's count, size and folder, and "Clear old files from quarantine" as a link to Settings › Quarantine. No setting controls here.
+
+**List** (paginated on the server, virtualized, rows 76 px):
+
+- Each row: title in plain words, when (relative; exact on hover), trigger (You, Automatic, Nightly), counts, status chip (Done, Partly done, Failed, Reverted, Too old to revert, Superseded, Deleted permanently, Originals cleared), and Revert or Restore while the change can be reverted.
+- Filters: kind (Sorts, Renames, Removals, Restores, Compress, Imports, and All; kept in the URL as `?kind=`), "Can be reverted", and a file or folder filter (`?file=` / `?folder=`, set by "Show history"); search by file name or path.
+- A file's or folder's history (`?file=…`): every change that touched it, oldest to newest, following it through its renames and moves, with "Restore this name and place" on each earlier state.
+- Empty state: "Nothing has changed yet. Sorted files, renames and removed duplicates will show up here." With a filter: "No change matches these filters."
+- Keyboard: Tab reaches the rows; arrows move the selection; the menu (Shift+F10) offers Revert, Restore, Show history.
+
+**Expanding a change** (the pane beside the list, below it on a phone) lists its files: name; From → To (long paths cut in the middle, full path on hover); size; result; error; and "Put this file back" or "Restore this file" while that file can be reverted. Paginated.
+
+- For each file the pane says where it is now when that differs from where the change left it: "Now at …/Season 02/Show - S02E03.mkv, renamed by you on 29 Nov".
+- A file that cannot be found says so with the reason and what would help: "mediaMaster can't find this file yet. Scan Movies, then try again." A file that cannot be told apart says that and lists the candidates. Nothing is shown as restorable when its plan step would refuse it.
+- A superseded step: "Superseded: this file was restored to an earlier place on <date>." Not offered as a way back.
+
+**Revert / Restore:** a confirmation that says what will happen and to how many files (§5); then, in preview mode, the preview dialog (§9); then the result as a job in the activity bar and a summary: put back N, restored N, refused N, each with its reason. A change blocked by a newer one no longer exists (C3): the newer change is listed as superseded for that file, with a link to it.
+
+
+### 8.1 Compress changes (v3 §8, kept)
 
 **Compress changes (v3)**
 
@@ -137,7 +240,7 @@ One scrolling page of cards. "Back to files" in the header. "Save changes" at th
 - The banner's count ("In quarantine: N files, X") is of removed duplicates only, so one sentence follows it: "Originals of compressed videos and optimized images are not in this count: they are counted on the Compress screen (N originals, X now)." with "Compress screen" a link to `/compress`.
 - Empty state with the Compress filter: "Nothing has been compressed yet. Compressed videos and optimized images will show up here."
 
-## 9. The preview dialog (v2)
+## 9. The preview dialog (v2; v4 addendum below)
 
 One dialog for every action that changes files (Sort this file, Sort all, removing approved duplicates, Undo, Revert, Restore, quarantine cleanup, and v3: Compress, Optimize, Purge now, restoring a compressed file) while preview mode is on.
 
@@ -145,7 +248,9 @@ One dialog for every action that changes files (Sort this file, Sort all, removi
 - Buttons "Apply these N changes" and "Close". Escape closes. Apply is the explicit say-so: the same request with `preview=false` and the preview's token. If something changed since the preview, the server refuses and the dialog offers "Preview again". Applying does not turn preview mode off.
 - v3: when the dialog closes, focus goes back to the control that started the action.
 
-## 10. Compress screen (v3)
+v4 adds the import preview to this dialog (UI_SPEC v4 §8, Import backup): the same token, the same Apply, and the import's sections: moves, rules, folder questions. Apply runs as a job in the activity bar.
+
+## 10. Compress facts, results and confirmations (v3, kept; the Compress screen is gone)
 
 `/compress` (its own lazy chunk; the tab is in the URL, `?tab=images`). It makes files smaller: video is re-encoded to HEVC with audio and subtitles copied bit for bit; PNG and JPEG are rewritten with identical pixels. Every file is checked before it takes the original's place, and the original waits in quarantine.
 
