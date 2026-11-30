@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import select
@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from mediamaster.filemgr.identity import fingerprint as file_fingerprint
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.history import TRASH_DIR, Change, Step, token_of
-from mediamaster.models import JournalOp, MediaFile, utcnow
+from mediamaster.models import JournalOp, MediaFile, WatchRule, utcnow
 
 ORIG = "orig-"
 DONE_LIKE = ("done", "undone", "undoing", "superseded", "purged", "kept")
@@ -49,6 +49,8 @@ QUARANTINE_BAD = "The copy in quarantine is missing or changed, so it can't be r
 DELETED = "This was deleted permanently and can't be restored."
 REMOVED = "mediaMaster removed this copy; the original is still at {src}."
 OCCUPIED = "Something else is at the original place, so this file is not restored."
+UNCHECKED = "mediaMaster can't find this file yet. Scan {folder}, then try again."
+ORIGINAL_GONE = "The original is gone, so the sorted file is the only copy; it was left in place."
 LOCKED = "Locked: unlock it first."
 BUSY = "In use by a running job: {title}. Wait or stop it."
 OUTSIDE = "The original folder is not one of your folders. Restore to…"
@@ -215,7 +217,8 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
         state = proves(place, m.path)
         if state == "ok":
             return m.path, "ok", []
-        return None, state, []
+        if state != "missing":  # a file that is there but changed: not a search (a moved file is missing)
+            return None, state, []
     from mediamaster.organize import libraries
 
     allowed = libraries.allowed_roots(db)
@@ -232,11 +235,29 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
         if proves(place, m.path) == "ok":
             proven.append(m)
     if not proven:
+        folder = _unchecked_folder(db, place, since)
+        if folder is not None:
+            return None, "unchecked", [folder]
         return None, "missing", []
     if len(proven) > 1:
         ranked = sorted(proven, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
         return None, "ambiguous", [m.path for m in ranked]
     return proven[0].path, "ok", []
+
+
+def _ts(d: datetime) -> float:
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _unchecked_folder(db: Session, place: Place, since: datetime | None) -> str | None:
+    """§5.3 step 3: the watch folder that holds the file's last place, when that folder has not been
+    scanned since the file was last journaled there. Only then can a scan find the file."""
+    for r in db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True))):
+        if not under(place.path, r.path):
+            continue
+        if r.last_scan_at is None or (since is not None and _ts(r.last_scan_at) < _ts(since)):
+            return r.path
+    return None
 
 
 def original_place(db: Session, start: JournalOp) -> str:
@@ -360,6 +381,8 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                     if fstate == "ambiguous":
                         fr.candidates = cands
                         fr.reason = AMBIGUOUS.format(list=", ".join(cands))
+                    elif fstate == "unchecked":
+                        fr.reason = UNCHECKED.format(folder=cands[0])
                     elif fstate == "changed" and not confirm_changed:
                         fr.reason = CHANGED
                     elif fstate == "quarantine":
@@ -372,6 +395,24 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                         continue
                 place_path = found
                 fr.place = found
+        if s.op in COPY_OPS:
+            # a copy or link the sort made (case 13): the restore removes it, and moves nothing. The
+            # removal runs only while the original is in place (remove_own_copy checks it again).
+            from mediamaster.organize.apply import REMOVE_OF
+
+            fr.op, fr.target, fr.place = REMOVE_OF[s.op], s.src, place_path
+            if not os.path.lexists(s.src):
+                fr.reason = ORIGINAL_GONE
+                continue
+            if is_locked(place_path, db) is not None:
+                fr.reason = LOCKED
+                continue
+            busy = runner.claimed_by(place_path)
+            if busy:
+                fr.reason = BUSY.format(title=busy)
+                continue
+            fr.state, fr.reason = "ok", None
+            continue
         fr.op = "restore" if "/" + TRASH_DIR + "/" in place_path.replace(os.sep, "/") else "move"
         original = original_place(db, s)
         if mode == "renamed":
@@ -470,13 +511,27 @@ def move_row(db: Session, ch, *, fid: int | None, op: str, place: str, target: s
     return row, True
 
 
+def _reopen_duplicates(db: Session, fid: int | None) -> None:
+    """SPEC §17.4: a restored duplicate re-opens the duplicate group its removal finished."""
+    from mediamaster.models import DuplicateGroup, DuplicateMember
+
+    if fid is None:
+        return
+    groups = db.scalars(select(DuplicateGroup).join(DuplicateMember, DuplicateMember.group_id == DuplicateGroup.id)
+                        .where(DuplicateMember.media_file_id == fid, DuplicateGroup.status == "executed")).all()
+    for g in groups:
+        g.status, g.executed_at = "open", None
+    if groups:
+        db.commit()
+
+
 def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "user",
         batch: str | None = None) -> dict:
     """The restore as one change of kind `restore`. Each move goes through `move_row`, journaled first."""
     import uuid
 
     from mediamaster.organize import libraries
-    from mediamaster.organize.apply import _remove_empty_dirs
+    from mediamaster.organize.apply import REMOVE_OF, _remove_empty_dirs
 
     batch = batch or uuid.uuid4().hex
     ch = Change(db, batch, "restore", trigger, title)
@@ -488,6 +543,24 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
             continue
         s = fr.start
         place = fr.place
+        if fr.op in REMOVE_OF.values():  # case 13: the copy the sort made is removed (its original stays)
+            from mediamaster.duplicates import executor
+
+            row = ch.journal(s.media_file_id, fr.op, s.src, place, fr.size, fr.mtime, uid=fr.uid,
+                             undoes=s.id if s.status == "done" else None, status="pending")
+            try:
+                executor.remove_own_copy(s.op, s.src, place, fr.size, fr.mtime, allowed)
+            except executor.RemovalRefused as exc:
+                row.status, row.error = "failed", str(exc)
+                db.commit()
+                failed += 1
+                continue
+            row.status = "done"
+            _supersede(db, s, batch)
+            db.commit()
+            _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)
+            done += 1
+            continue
         ok = os.path.lexists(place) and not os.path.lexists(fr.target)
         if not ok:
             ch.journal(s.media_file_id, fr.op, place, fr.target, fr.size, fr.mtime, status="refused",
@@ -505,6 +578,7 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
             failed += 1
             continue
         _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)  # folders left empty (§5.4)
+        _reopen_duplicates(db, s.media_file_id)
         done += 1
     row = ch.finish(title)
     return {"done": done, "failed": failed, "change_id": row.id if row else None, "batch": batch}
