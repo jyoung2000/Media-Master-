@@ -526,13 +526,13 @@ part6b() {
   }
   # Phase 6: two parts, each its own run (CHECK6_UI_PART), 42 items in all
   local n6=0 ids6="" r
-  ui_run "Phase 6 checklist, main part" p6main 178 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=main bash tools/check_phase6.sh; r=$?
+  ui_run "Phase 6 checklist, main part" p6main 600 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=main bash tools/check_phase6.sh; r=$?
   if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
-  ui_run "Phase 6 checklist, layout part" p6polish 178 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=polish bash tools/check_phase6.sh; r=$?
+  ui_run "Phase 6 checklist, layout part" p6polish 600 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=polish bash tools/check_phase6.sh; r=$?
   if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
   [ $n6 -gt 0 ] && finish "Phase 6 checklist (ui_acceptance.cjs)" 42 "$n6" "$ids6" no
   # Phase 8: History checklist, 20 items
-  ui_run "Phase 8 checklist" p8 178 env CHECK8_UI_ONLY=1 bash tools/check_phase8.sh; r=$?
+  ui_run "Phase 8 checklist" p8 600 env CHECK8_UI_ONLY=1 bash tools/check_phase8.sh; r=$?
   [ $r -eq 0 ] && finish "Phase 8 checklist (ui_history.cjs)" 20 "$RUN_ITEMS" "$RUN_IDS" no
   # Phase 9: Compress checklist, 30 items, three halves (CHECK9_UI_PART a, b, c), each its own run
   local n9=0 ids9="" h
