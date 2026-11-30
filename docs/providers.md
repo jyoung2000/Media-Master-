@@ -327,3 +327,25 @@ What mediaMaster writes (`organize/nfo.py`): the declaration, a marker comment, 
 - Whisper tiny, multilingual, exported to ONNX (with int8 weights) by k2-fsa/sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2 (116,204,861 bytes, sha256 c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1, downloaded 2026-11-28). Only `tiny-encoder.int8.onnx` and `tiny-decoder.int8.onnx` are kept; their sha256 are pinned in `speech/model.py`. The model metadata (language tokens, `sot`, `no_speech`) is read from the encoder file.
 - The model is used for Whisper's own language identification step only (first decoder step after the start token); no transcription.
 - faster-whisper (named in SPEC §7) loads CTranslate2 models from huggingface.co, which neither build machine can reach, so it was not used (see session-notes, Deviations).
+
+## Source links (Phase 10 part 3, `filemgr/links.py`)
+
+The file page's links to each source (plan §8.8, SPEC 0.8 §19). Each template is built on the server from one stored ID of the file's match, only as `https`; an ID is checked against a pattern (digits of at most 12 places; `tt` plus digits for IMDb) before it goes into a URL, and a value read from a response or a file is never passed through. The templates are in `backend/mediamaster/filemgr/links.py`; `tests/test_p10_download_links.py` checks the strings only.
+
+**Status of every template: not live-verified.** The Part 3 build made no request to any of these sites; the check is that the strings are the ones written here, not that the sites accept them.
+
+| Source | Template | ID check | Status |
+| --- | --- | --- | --- |
+| TMDB movie | `https://www.themoviedb.org/movie/{id}` | digits | not live-verified |
+| TMDB series | `https://www.themoviedb.org/tv/{id}` | digits | not live-verified |
+| TMDB episode | `https://www.themoviedb.org/tv/{id}/season/{season}/episode/{episode}` | digits; season and episode are integers of 0 or more | not live-verified |
+| TVmaze series | `https://www.tvmaze.com/shows/{id}` | digits | not live-verified |
+| TVmaze episode | `https://www.tvmaze.com/episodes/{id}` | digits | not live-verified |
+| TVDB series | `https://thetvdb.com/dereferrer/series/{id}` | digits | not live-verified |
+| IMDb title | `https://www.imdb.com/title/{tt-id}/` | `tt` plus digits | not live-verified |
+| AniList anime | `https://anilist.co/anime/{id}` | digits | not live-verified |
+| AniDB anime | `https://anidb.net/anime/{id}` | digits | not live-verified |
+| MyAnimeList anime | `https://myanimelist.net/anime/{id}` | digits | not live-verified |
+| Kitsu anime | `https://kitsu.app/anime/{id}` | digits | not live-verified |
+
+Eleven templates; eleven "not live-verified".
