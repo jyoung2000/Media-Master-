@@ -226,28 +226,76 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
                       .order_by(JournalOp.id.desc()))
     if since is None:  # no journaled place to compare with: no candidate can be shown to be the file
         return None, "missing", []
-    # §5.3 step 3: a candidate is a row this scan created or merged after the file's last place. The
-    # scan sets first_seen_at to its start time on a new row and on a merged one (updated_at is set by
-    # every scan, so it cannot tell a new sighting from an old one: P4-B1).
-    q = select(MediaFile).where(MediaFile.gone_at.is_(None), MediaFile.size == place.size,
-                                MediaFile.uid != uid, MediaFile.first_seen_at >= since)
-    proven = []
-    for m in db.scalars(q):
-        if not libraries.is_allowed(Path(m.path), allowed):
-            continue
-        if _has_history(db, m.uid):  # a row with its own journal history is another file's identity
-            continue
-        if proves(place, m.path) == "ok":
-            proven.append(m)
-    if not proven:
+    # §5.3 step 3 (R2-B1). T is every row of another uid with the record's content, live or gone. A row
+    # that is not the file is never picked: a row that was not inserted after the file's last place is
+    # another file's identity, not a candidate (first_seen_at is the insert time, see merge.py).
+    rows = same_content_rows(db, uid, place)
+    if rows is None:  # more than SAME_SIZE_CAP rows have this size: nothing is read
+        return _ambiguous_or_missing(db, uid, place, None)
+    if not rows:
         folder = _unchecked_folder(db, place, since)
         if folder is not None:
             return None, "unchecked", [folder]
         return None, "missing", []
-    if len(proven) > 1:
-        ranked = sorted(proven, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
-        return None, "ambiguous", [m.path for m in ranked]
-    return proven[0].path, "ok", []
+    if len(rows) == 1:
+        m = rows[0]
+        if _is_the_file(db, m, place, since, allowed):
+            return m.path, "ok", []
+        return None, "missing", []  # one row, and it is another file's identity: nothing moves
+    return _ambiguous_or_missing(db, uid, place, rows)
+
+
+SAME_SIZE_CAP = 50
+
+
+def same_content_rows(db: Session, uid: str, place: Place) -> list[MediaFile] | None:
+    """Every row of another uid whose content may be the record's: the size is equal, and the stored
+    fingerprint (or one computed now for a live row without one, at most 2 MiB) is equal. A gone row
+    without a fingerprint, or a row that cannot be read, counts as matching: it cannot be shown to
+    differ. None when more than SAME_SIZE_CAP rows have the size (nothing is read then)."""
+    if place.size is None:
+        return None
+    cands = list(db.scalars(select(MediaFile).where(MediaFile.size == place.size, MediaFile.uid != uid)))
+    if len(cands) > SAME_SIZE_CAP:
+        return None
+    out = []
+    for m in cands:
+        if place.fingerprint is None:  # the record has no fingerprint: its size is all that is compared
+            out.append(m)
+            continue
+        fp = m.fingerprint
+        if fp is None and m.gone_at is None:
+            fp = file_fingerprint(m.path)  # None when the file cannot be read
+        if fp is None or fp == place.fingerprint:
+            out.append(m)
+    return out
+
+
+def _is_the_file(db: Session, m: MediaFile, place: Place, since: datetime, allowed) -> bool:
+    """The only row of T may be the file only when it is live, inside the roots, was inserted after the
+    file's last place, has no journal history of its own, and proves the place (§5.3 step 2)."""
+    from mediamaster.organize import libraries
+
+    if m.gone_at is not None or m.first_seen_at is None or _ts(m.first_seen_at) < _ts(since):
+        return False
+    if not libraries.is_allowed(Path(m.path), allowed):
+        return False
+    if _has_history(db, m.uid):  # a row with its own journal history is another file's identity
+        return False
+    return proves(place, m.path) == "ok"
+
+
+def _ambiguous_or_missing(db: Session, uid: str, place: Place,
+                          rows: list[MediaFile] | None) -> tuple[None, str, list[str]]:
+    """Two or more matches (or too many same-size rows, listed without reading them): "ambiguous" with
+    the live paths, ranked by dev and inode. With no live path there is nothing to choose from: "missing"."""
+    if rows is None:
+        rows = list(db.scalars(select(MediaFile).where(MediaFile.size == place.size, MediaFile.uid != uid)))
+    live = [m for m in rows if m.gone_at is None]
+    if not live:
+        return None, "missing", []
+    ranked = sorted(live, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
+    return None, "ambiguous", [m.path for m in ranked]
 
 
 def _in_trash(path: str) -> bool:

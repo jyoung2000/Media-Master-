@@ -139,7 +139,7 @@ def test_p4_b2_missing_quarantine_copy_never_falls_back_to_the_keeper(db, lib):
 def test_p4_b1_variant_three_identical_old_files_move_nothing(db, lib):
     """Variation of P4-B1: two identical files were there before X (own uids, own history, not
     touched by a sighting). No candidate was created after X's last place, so nothing is proven and
-    nothing moves: "can't be found", not a guess among the three."""
+    nothing moves: "cannot be told apart", not a guess among the three."""
     with db() as s:
         _live(s)
         for name in ("Old/a.mkv", "Old/b.mkv"):
@@ -157,7 +157,9 @@ def test_p4_b1_variant_three_identical_old_files_move_nothing(db, lib):
         before = tree_hashes(lib)
         plans = F.plan(s, [row])
         assert tree_hashes(lib) == before
-        assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
+        # R2-B1: two rows with X's content are "cannot be told apart" (§5.3 step 3), not "not found"
+        assert plans[0].state == "refused"
+        assert plans[0].reason.startswith("More than one file matches this one:")
 
 
 def test_p4_b1_variant_identical_file_first_seen_after_the_move_is_a_candidate(db, lib):

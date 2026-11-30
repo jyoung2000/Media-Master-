@@ -9,7 +9,6 @@ Real scans (`scan_rule`) are used wherever the finding depends on what the scan 
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from pathlib import Path
 
@@ -21,7 +20,7 @@ from mediamaster.organize.apply import rename_noreplace
 from mediamaster.pipeline.media_types import DEFAULT_IGNORE_PATTERNS, VIDEO_EXTENSIONS
 from mediamaster.pipeline.scan import scan_rule
 from mediamaster.restore import follow as F
-from p10_fixtures import make_file, tree_hashes
+from p10_fixtures import make_file
 from sqlalchemy import select
 
 
@@ -89,62 +88,7 @@ def _restore(s, row: JournalOp, **kw):
 # --- P4-B1 variants: an identical file of another identity is moved into X's place ----------------
 
 
-@pytest.mark.xfail(strict=True, reason="R2-B1")
-def test_r2_b1_a_twin_moved_by_hand_and_merged_later_is_never_restored_as_x(db, lib):
-    """Y is an identical copy that was in the library before X was sorted (its own uid). The user
-    moves Y by hand; the scan merges Y's new path into Y's row (unique key), and fix pass C sets the
-    merged row's first_seen_at to that scan. Then X is deleted outside the app. The restore of X's
-    sort takes Y as "a row merged after X's last place", proves it by size and fingerprint, and moves
-    Y to X's original place. Y was proven to be Y by the merge; it is not X. Nothing may move."""
-    rid = _watch(db, lib)
-    make_file(lib / "incoming" / "x.mkv", 900, 3)
-    make_file(lib / "Other" / "y.mkv", 900, 3)
-    scan_rule(db, rid)
-    with db() as s:
-        _live(s)
-        y_uid = _row(s, lib / "Other" / "y.mkv").uid
-        row = _move(s, "sort", _row(s, lib / "incoming" / "x.mkv"), lib / "X (2001)" / "x.mkv")
-    (lib / "Moved").mkdir()
-    os.rename(lib / "Other" / "y.mkv", lib / "Moved" / "y.mkv")  # Y moved by hand
-    scan_rule(db, rid)
-    with db() as s:
-        assert _row(s, lib / "Moved" / "y.mkv").uid == y_uid  # the merge kept Y's identity
-    os.remove(lib / "X (2001)" / "x.mkv")  # X deleted outside the app
-    scan_rule(db, rid)
-    before = tree_hashes(lib)
-    with db() as s:
-        _live(s)
-        fr = _restore(s, row)
-        assert (lib / "Moved" / "y.mkv").exists(), f"Y (uid {y_uid}) was moved to {fr.target}"
-        assert tree_hashes(lib) == before
-        assert fr.state == "refused"
-
-
-@pytest.mark.xfail(strict=True, reason="R2-B1")
-def test_r2_b1_a_twin_the_scan_could_not_tell_apart_is_never_restored_as_x(db, lib):
-    """X is deleted outside the app and its identical twin Y is moved by hand before the same scan.
-    The scan cannot tell whether the new path is X or Y (two gone rows prove it: §5.1 rule 3, no
-    merge, "the restore later reports cannot be told apart"), so the new path gets a new uid. The
-    restore of X's sort then takes that new row as the one proven candidate and moves it (Y) to X's
-    original place."""
-    rid = _watch(db, lib)
-    make_file(lib / "incoming" / "x.mkv", 900, 4)
-    make_file(lib / "Other" / "y.mkv", 900, 4)
-    scan_rule(db, rid)
-    with db() as s:
-        _live(s)
-        row = _move(s, "sort", _row(s, lib / "incoming" / "x.mkv"), lib / "X (2001)" / "x.mkv")
-    os.remove(lib / "X (2001)" / "x.mkv")
-    (lib / "Moved").mkdir()
-    os.rename(lib / "Other" / "y.mkv", lib / "Moved" / "y.mkv")
-    scan_rule(db, rid)
-    before = tree_hashes(lib)
-    with db() as s:
-        _live(s)
-        fr = _restore(s, row)
-        assert (lib / "Moved" / "y.mkv").exists(), f"the twin was moved to {fr.target}"
-        assert tree_hashes(lib) == before
-        assert fr.state == "refused"
+# R2-B1 (the two reproductions) moved to tests/test_p10_follow.py, where they pass.
 
 
 # --- P4-M2, the half fix pass C left: a revert leaves the newer rows of the file in effect ----------

@@ -1287,3 +1287,232 @@ def test_broken_chain_with_no_live_row_is_not_found(db, lib):
         plans = F.plan(s, [row])
         assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
         assert tree_hashes(lib) == before
+
+
+# --- R2-B1: a restore never moves a different, identical file (review 2, plan §5.3 step 3) ----------
+
+
+def _watch_rule(sf, path: Path) -> int:
+    with sf() as s:
+        r = WatchRule(path=str(path), include_extensions=json.dumps(sorted(VIDEO_EXTENSIONS)),
+                      ignore_patterns=json.dumps(list(DEFAULT_IGNORE_PATTERNS)), stability_seconds=0)
+        s.add(r)
+        s.commit()
+        return r.id
+
+
+def _row_at(s, path: Path) -> MediaFile:
+    m = s.scalar(select(MediaFile).where(MediaFile.path == str(path)))
+    assert m is not None, path
+    return m
+
+
+def _restore_first(s, row: JournalOp):
+    plans = F.plan(s, [s.get(JournalOp, row.id)])
+    if plans[0].state == "ok":
+        F.run(s, plans, title="Restored test", batch=uuid.uuid4().hex)
+    return plans[0]
+
+
+def test_r2_b1_a_twin_moved_by_hand_and_merged_later_is_never_restored_as_x(db, lib):
+    """Y is an identical copy that was in the library before X was sorted (its own uid). The user moves
+    Y by hand; the scan merges Y's new path into Y's row, which keeps its first_seen_at (the time it was
+    inserted, before X's sort). Then X is deleted outside the app. Y is not a candidate for X: the only
+    row with X's content is Y's, and it was not inserted after X's last place. Nothing moves."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 900, 3)
+    make_file(lib / "Other" / "y.mkv", 900, 3)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        y_uid = _row_at(s, lib / "Other" / "y.mkv").uid
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+    (lib / "Moved").mkdir()
+    os.rename(lib / "Other" / "y.mkv", lib / "Moved" / "y.mkv")  # Y moved by hand
+    scan_rule(db, rid)
+    with db() as s:
+        assert _row_at(s, lib / "Moved" / "y.mkv").uid == y_uid  # the merge kept Y's identity
+    os.remove(lib / "X (2001)" / "x.mkv")  # X deleted outside the app
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert (lib / "Moved" / "y.mkv").exists(), f"Y (uid {y_uid}) was moved to {fr.target}"
+        assert tree_hashes(lib) == before
+        assert fr.state == "refused"
+        assert fr.reason.startswith("mediaMaster can't find this file")
+
+
+def test_r2_b1_a_twin_the_scan_could_not_tell_apart_is_never_restored_as_x(db, lib):
+    """X is deleted outside the app and its identical twin Y is moved by hand before the same scan. The
+    scan cannot tell whether the new path is X or Y (two gone rows prove it: no merge, §5.1 rule 3). The
+    restore of X's sort finds two rows with X's content, the gone row of Y and the new row, and answers
+    "More than one file matches this one" (§5.8). Nothing moves."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 900, 4)
+    make_file(lib / "Other" / "y.mkv", 900, 4)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+    os.remove(lib / "X (2001)" / "x.mkv")
+    (lib / "Moved").mkdir()
+    os.rename(lib / "Other" / "y.mkv", lib / "Moved" / "y.mkv")
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert (lib / "Moved" / "y.mkv").exists(), f"the twin was moved to {fr.target}"
+        assert tree_hashes(lib) == before
+        assert fr.state == "refused"
+        assert fr.reason.startswith("More than one file matches this one:")
+        assert fr.reason.endswith("Choose which to restore.")
+
+
+def test_r2_b1_three_identical_files_none_is_moved_for_the_record(db, lib):
+    """X is sorted, then deleted outside the app; two identical files Y and Z were in the library all
+    along. T holds Y and Z, so the answer is "cannot be told apart", listing both, and nothing moves."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 800, 6)
+    make_file(lib / "Other" / "y.mkv", 800, 6)
+    make_file(lib / "Other2" / "z.mkv", 800, 6)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+    os.remove(lib / "X (2001)" / "x.mkv")
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert tree_hashes(lib) == before
+        assert fr.state == "refused"
+        assert fr.reason.startswith("More than one file matches this one:")
+        assert "y.mkv" in fr.reason and "z.mkv" in fr.reason
+
+
+def test_r2_b1_a_copy_made_after_the_sort_is_the_file_and_is_restored(db, lib):
+    """X is sorted. Outside the app a copy of its content is written after the sort, and the original is
+    deleted outside the app. The record's own row has X's uid, so the copy is the only row with X's
+    content, it was inserted after X's last place, and it proves the place: the copy is restored (the
+    file X was copied, the one that exists now). Nothing else moves."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 900, 7)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+    content = (lib / "X (2001)" / "x.mkv").read_bytes()
+    os.remove(lib / "X (2001)" / "x.mkv")
+    (lib / "copy").mkdir()
+    (lib / "copy" / "x.mkv").write_bytes(content)  # a copy made outside the app, a new identity
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert fr.state == "ok", fr.reason
+        assert (lib / "incoming" / "x.mkv").read_bytes() == content
+        assert not (lib / "copy" / "x.mkv").exists()
+
+
+def test_r2_b1_a_hard_link_made_outside_the_app_is_the_same_file(db, lib):
+    """A hard link shares the inode and the content of the file. The original is deleted outside the
+    app; the scan sees the link at a new path with the same inode and mtime, so it merges into the
+    record's row. The restore moves the link back to the place: it is the file (the same inode)."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 700, 8)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+    ino = os.stat(lib / "X (2001)" / "x.mkv").st_ino
+    (lib / "link").mkdir()
+    os.link(lib / "X (2001)" / "x.mkv", lib / "link" / "x.mkv")
+    os.remove(lib / "X (2001)" / "x.mkv")
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert fr.state == "ok", fr.reason
+        assert os.stat(lib / "incoming" / "x.mkv").st_ino == ino
+        assert not (lib / "link" / "x.mkv").exists()
+
+
+def test_r2_b1_a_folder_renamed_outside_the_app_never_moves_the_twin(db, lib):
+    """X is sorted into X (2001), and an identical twin Y stays in Other, from before the sort. The
+    folder is renamed outside the app and scanned. Whatever the restore answers, the twin is never
+    moved, and nothing else moves."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 600, 9)
+    make_file(lib / "Other" / "y.mkv", 600, 9)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+    os.rename(lib / "X (2001)", lib / "X (2002)")
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert (lib / "Other" / "y.mkv").exists()
+        assert fr.target is None or fr.target != str(lib / "Other" / "y.mkv")
+        if fr.state != "ok":
+            assert tree_hashes(lib) == before
+
+
+def test_r2_b1_fifty_one_rows_of_that_size_are_not_read(db, lib):
+    """More than 50 rows have the record's size: the answer is "cannot be told apart" without reading any
+    of them, and nothing moves."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 500, 10)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+    os.remove(lib / "X (2001)" / "x.mkv")
+    for i in range(51):
+        make_file(lib / "many" / f"f{i:02d}.mkv", 500, 100 + i)
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert tree_hashes(lib) == before
+        assert fr.state == "refused"
+        assert fr.reason.startswith("More than one file matches this one:")
+
+
+def test_r2_b1_scan_one_gone_row_proving_two_new_paths_merges_neither(db, lib):
+    """One gone row (X's) is proven by two new paths (two copies made outside the app). The scan does not
+    merge either copy into X: each new row keeps its own uid, and X's row stays gone (§5.1 rule 3)."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", 400, 11)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        x_uid = _row_at(s, lib / "incoming" / "x.mkv").uid
+        _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+              lib / "X (2001)" / "x.mkv")
+    content = (lib / "X (2001)" / "x.mkv").read_bytes()
+    os.remove(lib / "X (2001)" / "x.mkv")
+    (lib / "c1").mkdir()
+    (lib / "c2").mkdir()
+    (lib / "c1" / "x.mkv").write_bytes(content)
+    (lib / "c2" / "x.mkv").write_bytes(content)
+    scan_rule(db, rid)
+    with db() as s:
+        x_row = s.scalar(select(MediaFile).where(MediaFile.uid == x_uid))
+        assert x_row is not None and x_row.gone_at is not None
+        assert s.scalar(select(MediaFile).where(MediaFile.path == str(lib / "c1" / "x.mkv"))).uid != x_uid
+        assert s.scalar(select(MediaFile).where(MediaFile.path == str(lib / "c2" / "x.mkv"))).uid != x_uid
