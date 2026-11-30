@@ -52,6 +52,9 @@ DELETED = "This was deleted permanently and can't be restored."
 REMOVED = "mediaMaster removed this copy; the original is still at {src}."
 OCCUPIED = "Something else is at the original place, so this file is not restored."
 UNCHECKED = "mediaMaster can't find this file yet. Scan {folder}, then try again."
+UNCHECKED_AGAIN = ("mediaMaster can't find this file yet. Scan {folder} again (a scan that was already running "
+                   "does not count), then try again.")
+TOO_MANY = "More than 50 files have this size, and none of the first 50 checked matches this one."
 ORIGINAL_GONE = "The original is gone, so the sorted file is the only copy; it was left in place."
 LOCKED = "Locked: unlock it first."
 BUSY = "In use by a running job: {title}. Wait or stop it."
@@ -61,10 +64,6 @@ ALREADY = "It is already at this name and place. Nothing to do."
 LEGACY = ("This change was made before mediaMaster recorded file identities. It can be restored only "
           "while the file is still where the change left it.")
 SET_ASIDE = "Restore original is the way back for this compressed file."
-
-
-def _like_escape(s: str) -> str:
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def under(path: str, prefix: str) -> bool:
@@ -246,11 +245,12 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
     ref = gone if gone is not None and _ts(gone) > _ts(since) else since  # the later of the gone mark and the place
     stale = _unscanned_rules(db, ref)
     if stale:
-        return None, "unchecked", stale
+        again = any(r.last_scan_at is not None and _ts(r.last_scan_at) >= _ts(ref) for r in stale)
+        return None, ("unchecked_again" if again else "unchecked"), [r.path for r in stale]
     allowed = libraries.allowed_roots(db)
-    cands = _candidates(db, uid, place, folders, allowed)
+    cands, truncated = _candidates(db, uid, place, folders, allowed)
     if not cands:
-        return None, "missing", []
+        return None, ("toomany" if truncated else "missing"), []
     return None, "ambiguous", cands
 
 
@@ -276,31 +276,48 @@ def _folder_of(db: Session, path: str) -> str:
     return best or os.path.dirname(path)
 
 
-def _unscanned_rules(db: Session, since: datetime) -> list[str]:
+def _unscanned_rules(db: Session, since: datetime) -> list[WatchRule]:
     """Fix pass F (R4-I2): the enabled watch folders whose last *started* completed scan is before `since`. A scan
-    that started earlier may have walked past the file. A switched-off folder is never required (R4-M1)."""
+    that started earlier may have walked past the file. A switched-off folder is never required (R4-M1). A folder
+    whose scan failed (fix pass G rule I2) has no new start time, so it is named here."""
     t = _ts(since)
-    return sorted(r.path for r in db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True)))
-                  if r.last_scan_started_at is None or _ts(r.last_scan_started_at) < t)
+    return sorted((r for r in db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True)))
+                   if r.last_scan_started_at is None or _ts(r.last_scan_started_at) < t), key=lambda r: r.path)
 
 
 SAME_SIZE_CAP = 50
 
 
-def _candidates(db: Session, uid: str, place: Place, folders: list[str], allowed) -> list[str]:
-    """Fix pass F rule 2: the live rows of other uids inside the library (an enabled watch folder, an allowed
-    root) that have no journal history of their own and prove the place (`proves` ok). Locked rows are listed
-    too (plan refuses the pick, with the lock's words). Above SAME_SIZE_CAP same-size rows nothing is read: the
-    first SAME_SIZE_CAP are listed unverified, and a pick still has to prove."""
+def _proves_now(place: Place, path: str) -> bool:
+    """Fix pass G rule I3: a candidate proves with what is on disk now. Its size must equal the record's; when the
+    record has a fingerprint, the fingerprint of the file computed now must equal it (the candidate's stored
+    fingerprint is never read, R5-I2); when the record has none, the file's mtime must equal the record's."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not os.path.isfile(path) or place.size is None or st.st_size != place.size:
+        return False
+    if place.fingerprint:
+        return file_fingerprint(path) == place.fingerprint
+    return place.mtime is not None and abs(st.st_mtime - place.mtime) < 1e-3
+
+
+def _candidates(db: Session, uid: str, place: Place, folders: list[str], allowed) -> tuple[list[str], bool]:
+    """Fix pass G rule I3: the candidates are the live rows of other uids inside an enabled, currently configured
+    watch folder (a row of a removed or switched-off folder is never one: R5-I4; the folders are the enabled rules'
+    paths, so a removed rule's rows are outside them), inside an allowed root, with no
+    journal history of their own, whose file proves the place now (`_proves_now`). Locked rows are listed too (plan
+    refuses the pick, with the lock's words). Above SAME_SIZE_CAP same-size rows only the first SAME_SIZE_CAP are
+    checked; the flag says so. Nothing is moved by this; a pick must be one of these paths."""
     from mediamaster.organize import libraries
 
     rows = [m for m in db.scalars(select(MediaFile).where(
         MediaFile.size == place.size, MediaFile.uid != uid, MediaFile.gone_at.is_(None)).order_by(MediaFile.path))
         if _in_folders(m.path, folders) and libraries.is_allowed(Path(m.path), allowed)
         and not _has_history(db, m.uid)]
-    if len(rows) > SAME_SIZE_CAP:
-        return [m.path for m in rows[:SAME_SIZE_CAP]]
-    return [m.path for m in rows if proves(place, m.path) == "ok"]
+    truncated = len(rows) > SAME_SIZE_CAP
+    return [m.path for m in rows[:SAME_SIZE_CAP] if _proves_now(place, m.path)], truncated
 
 
 def _lock_words(db: Session, paths: list[str]) -> str:
@@ -453,7 +470,7 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                     if chosen not in cands:
                         fr.candidates, fr.reason = cands or ([found] if found else []), PICK_NOT_A_MATCH
                         continue
-                    if proves(place, chosen) != "ok":
+                    if not _proves_now(place, chosen):
                         fr.candidates, fr.reason = cands, PICK_NOT_PROVEN
                         continue
                     found, fstate = chosen, "ok"
@@ -462,8 +479,11 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                         fr.candidates = cands
                         fr.reason = " ".join(x for x in (AMBIGUOUS.format(list=", ".join(cands)),
                                                          _lock_words(db, cands)) if x)
-                    elif fstate == "unchecked":
-                        fr.reason = UNCHECKED.format(folder=", ".join(cands))
+                    elif fstate in ("unchecked", "unchecked_again"):
+                        words = UNCHECKED_AGAIN if fstate == "unchecked_again" else UNCHECKED
+                        fr.reason = words.format(folder=", ".join(cands))
+                    elif fstate == "toomany":
+                        fr.reason = TOO_MANY
                     elif fstate == "changed" and not confirm_changed:
                         fr.reason = CHANGED
                     elif fstate == "quarantine":
@@ -592,10 +612,17 @@ def follow_rows(db: Session, uid: str | None, place: str, target: str) -> None:
                 other.gone_at = utcnow()  # no live or gone row of the record to take it: the next scan marks it gone
                 continue
             _absorb(db, rec, other)
+    try:
+        st = os.lstat(target)  # R5-M4: the record's row takes the stat of the file it now stands for
+    except OSError:
+        st = None
     for m in recs:
         m.path, m.gone_at = target, None
         if m.unit_path == place:
             m.unit_path = target
+        if st is not None and (m.dev, m.inode, m.size, m.mtime) != (st.st_dev, st.st_ino, st.st_size, st.st_mtime):
+            m.dev, m.inode, m.size, m.mtime = st.st_dev, st.st_ino, st.st_size, st.st_mtime
+            m.fingerprint = m.full_hash = m.fingerprint_key = None
 
 
 def _absorb(db: Session, rec: MediaFile, other: MediaFile) -> None:
