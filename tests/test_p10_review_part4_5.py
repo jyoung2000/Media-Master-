@@ -1,7 +1,7 @@
 """Phase 10 part 4, fifth independent review (fix pass F, one identity rule): reproduction tests.
 
-Each test is a strict xfail: it asserts what the rule (or the brief) asks for, and it fails today on the
-assertion its docstring names. Generated fixtures in tmp_path only; real scans (`scan_rule`) and real files.
+Fix pass G (review 5) made these tests pass: each one asserts what the rules now require (the xfail markers were
+removed). Its docstring names the assertion that failed before fix pass G ("Failed before fix pass G on"). Generated fixtures in tmp_path only; real scans (`scan_rule`) and real files.
 Where a test simulates another filesystem it rewrites the stored dev and inode of the old row before the scan,
 as fix pass F's own tests do (`_other_filesystem`), and says so.
 Report: docs/audits/2026-11-30-phase10-part4-review-5.md.
@@ -171,7 +171,7 @@ def test_r5_b1_a_file_whose_folder_was_offline_keeps_its_uid_and_lock(db, lib, t
     `last_scan_started_at`. The second round of scans then counts as "the whole library scanned since", the backup
     copy is the one fresh row of X's content, and it is merged into X's row: it takes X's uid, history, match and
     lock. When the disk comes back, X's own path has no row any more, so X gets a new uid and no lock.
-    Fails on: `the backup copy took X's uid while X's disk was offline` (and, past it, X comes back unlocked)."""
+    Failed before fix pass G on: `the backup copy took X's uid while X's disk was offline` (and, past it, X comes back unlocked)."""
     r1, _r2, _row_, x, uid, copy, copy_uid, offline = _offline_world(db, lib, tmp_path)
     assert _uid(db, copy) == copy_uid, "the backup copy took X's uid while X's disk was offline"
     os.rename(offline, lib)  # the disk comes back
@@ -187,7 +187,7 @@ def test_r5_b1_after_the_disk_comes_back_the_restore_does_not_move_the_backup_co
     live at the backup copy, the copy proves (same size and mtime), and the copy is moved from the backup disk to
     X's original place, while X sits in the library. (Without the hand rename the chain's place proves and X itself
     is restored; with the lock, the copy carries X's lock and the restore answers "Locked" until it is unlocked.)
-    Fails on: `the restore moved the backup copy`."""
+    Failed before fix pass G on: `the restore moved the backup copy`."""
     r1, _r2, row, _x, _uid_x, _copy, _copy_uid, offline = _offline_world(db, lib, tmp_path, lock=False, renamed=True)
     os.rename(offline, lib)
     scan_rule(db, r1)
@@ -205,7 +205,7 @@ def test_r5_b2_a_hand_swap_keeps_the_lock_and_the_uid_on_the_files(db, tmp_path)
     takes the other file's stat (`_upsert`, path first), the lock (keyed by path) now covers B, and A is unlocked
     at B's old path. A sort, rename, compress or duplicate removal may now act on A. The same happens when A is
     moved away and another file is put at A's path (a re-download with the same name).
-    Fails on: `A is unlocked after the swap`."""
+    Failed before fix pass G on: `A is unlocked after the swap`."""
     w = tmp_path / "W"
     r = _watch(db, w)
     a = make_file(w / "a.mkv", 700, 81)
@@ -232,7 +232,7 @@ def test_r5_i1_unlock_of_a_may_be_copy_survives_the_next_scan(db, tmp_path):
     lock with the note "This may be the locked file …. Unlock it if it is not." The user unlocks the copy, as the
     note asks. Unlock writes no journal row, so the copy is fresh again; the next scan's rule 1B sees C = two rows
     again and `_lock_fresh` locks the copy again, on every scan for 30 days.
-    Fails on: `the next scan locked the copy again`."""
+    Failed before fix pass G on: `the next scan locked the copy again`."""
     w1, w2 = tmp_path / "W1", tmp_path / "W2"
     r1, r2 = _watch(db, w1), _watch(db, w2)
     f = make_file(w1 / "x.mkv", 800, 83)
@@ -262,7 +262,7 @@ def test_r5_i2_a_changed_copy_with_a_stale_fingerprint_never_takes_the_uid(db, l
     (`_upsert` never clears it; the duplicates scan checks `fingerprint_key`, merge.py does not). X is deleted by
     hand. Once the library is scanned since, rule 1B finds C "the same content" by the stale fingerprint and
     merges it: C, a different file, takes X's uid, history and match.
-    Fails on: `the changed copy took X's uid`."""
+    Failed before fix pass G on: `the changed copy took X's uid`."""
     r1 = _watch(db, lib)
     row = _sort(db, lib, r1, 900, 84)
     x = lib / "X (2001)" / "x.mkv"
@@ -299,7 +299,7 @@ def test_r5_i3_a_switched_off_folder_does_not_leave_a_moved_locked_file_unlocked
     as written merges here (a switched-off folder is never required), so X's uid and lock follow. Fix pass F's
     judgment withholds rule 1B while any folder is switched off, and `merge_weak` locks the fresh rows of C only when
     C has two or more rows: with one fresh candidate nothing is locked. X stays unlocked at W2 for as long as W3 is
-    off. Fails on: `X is unlocked at its new place`."""
+    off. Failed before fix pass G on: `X is unlocked at its new place`."""
     w1, w2, w3 = tmp_path / "W1", tmp_path / "W2", tmp_path / "W3"
     r1, r2, r3 = _watch(db, w1), _watch(db, w2), _watch(db, w3)
     f = make_file(w1 / "x.mkv", 800, 85)
@@ -329,7 +329,7 @@ def test_r5_i4_a_copy_in_a_removed_watch_folder_never_takes_the_uid(db, lib, tmp
     1B's C (every live row of that content) holds only the copy's stale row outside the library, and the copy takes
     X's uid. The restore then finds the uid live at the copy (step 1) and moves the backup copy into the library.
     The rule: "A switched-off watch rule is not part of the library: it is never required and never searched."
-    Fails on: `the copy in the removed folder took X's uid`."""
+    Failed before fix pass G on: `the copy in the removed folder took X's uid`."""
     r1 = _watch(db, lib)
     w2 = tmp_path / "backup"
     r2 = _watch(db, w2)
@@ -362,7 +362,7 @@ def test_r5_i5_a_hand_move_of_a_hard_linked_file_keeps_its_uid(db, tmp_path):
     filesystem). Rule 1A counts every fresh row with X's inode as a partner: the new row and the link that was
     there all along, so "two partners" and nothing merges. X loses its uid, history, match and lock on every hand
     move or folder rename, and the restore asks the user to pick between the moved file and the seeding link.
-    Fails on: `X lost its uid`."""
+    Failed before fix pass G on: `X lost its uid`."""
     w1, seed = tmp_path / "W1", tmp_path / "seed"
     r1, r2 = _watch(db, w1), _watch(db, seed)
     x = make_file(w1 / "Show" / "x.mkv", 700, 87)
