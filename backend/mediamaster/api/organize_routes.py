@@ -228,7 +228,11 @@ async def scan_library(lib_id: int, request: Request, _: AuthDep, wait: bool = F
     try:
         job = svc.scan_background(rid)
     except ScanBusy:
-        raise _bad("This folder is already being scanned", status.HTTP_409_CONFLICT) from None
+        # Compatibility (plan §3.9, P2-M1): this route answered 200 "started" while the folder was being
+        # scanned; the answer is still that, with the running scan's job (null when none is found).
+        from mediamaster.activity.runner import runner
+
+        return {"status": "started", "job": runner.running_reader("scan", f"wr:{rid}")}
     return {"status": "started", "job": job}
 
 
