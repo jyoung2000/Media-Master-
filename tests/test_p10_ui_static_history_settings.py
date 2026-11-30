@@ -262,7 +262,8 @@ def test_history_export_says_when_libraries_were_checked_and_offers_scan_first()
 def test_history_result_summary_and_refused_candidates_are_named():
     h = read("pages/History.tsx")
     assert "put back ${num(\"put_back\")}, restored" in h and "refused ${refused}" in h
-    assert "Several files match this one" in h
+    # the candidates are named by the refusal's words (plan §5.8) and each one can be picked (part 6a)
+    assert "Restore this one" in h and "pick" in h
 
 
 def test_history_pane_has_name_and_place_restore_and_not_finished_box():

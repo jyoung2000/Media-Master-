@@ -354,7 +354,7 @@ export function FilesList(p: ListProps) {
         )}
         {quarantine && (
           <p className="quarantine-head muted">
-            {qsum.data && `${qsum.data.files.toLocaleString()} ${plural(qsum.data.files, "file", "files")}, ${formatSize(qsum.data.bytes)}${qsum.data.folders.length ? `, in ${qsum.data.folders.join(", ")}` : ""}. `}
+            {qsum.data && `${plural(qsum.data.files, "file", "files")}, ${formatSize(qsum.data.bytes)}${qsum.data.folders.length ? `, in ${qsum.data.folders.join(", ")}` : ""}. `}
             Removed duplicates and deleted files wait here before they're gone for good. Files leave when their time is up or when you clear them; <Link to="/settings#quarantine">Settings › Quarantine</Link> sets the days.
           </p>
         )}

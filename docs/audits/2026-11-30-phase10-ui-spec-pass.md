@@ -136,19 +136,19 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 2.7 | Other IDs as links; URLs from `GET /files/{id}` | built: `Pane.tsx:137, 157-159`; `links.py:105`; `lib/api.ts:396` |
 | 2.8 | Quarantine reached from the sidebar or the sub-header figure | built: `Sidebar.tsx:154-163`; `SubHeader.tsx:48` |
 | 2.8 | Header: how many files and how much data | differs: the count only (`FilesList.tsx:285`); the size is in the sub-header figure |
-| 2.8 | Header: where each quarantine folder is | not built: no folder is shown in the header (`FilesList.tsx:331-335`) |
+| 2.8 | Header: where each quarantine folder is | built now: the header line gives the count and size, each quarantine folder, the retention words and the "Settings › Quarantine" link (`FilesList.tsx:358`; folders from the list page, `FilesList.tsx:72`). Checked in a browser (14.1) |
 | 2.8 | Header: when files leave, the retention rule in plain words; link to Settings › Quarantine | differs: a generic sentence (`FilesList.tsx:333`); the link is built |
 | 2.8 | Row: name; original location cut in the middle, full path on hover | differs: the location is only a hover title on the name (`FilesList.tsx:433`) |
 | 2.8 | Row: size | built: `FilesList.tsx:464` |
-| 2.8 | Row: when removed | not built: `removed_at` is not rendered (`FilesList.tsx:468-470` shows the reason) |
+| 2.8 | Row: when removed | built now: "Removed <time>" in the Removed column, the reason stays in the name line (`FilesList.tsx:495`). Checked in a browser (14.2) |
 | 2.8 | Row: why (Removed duplicate, Deleted by you, Original kept after compressing) | built: `FilesList.tsx:552, 565-569`. The Removed column is wide enough now (built now, 3559b6f) |
 | 2.8 | "Leaves quarantine on <date>" or "Kept while…" | differs: shown in the pane for one selected row (`Pane.tsx:62`), not on the rows |
 | 2.8 | Newest first, paginated, virtualized, with selection | built: `backend/mediamaster/filemgr/quarantine.py:74`; `FilesList.tsx:44-67, 94-95` |
-| 2.8 | Filters: why; search by name or path | not built: no why filter (`menu.ts` filter items have no quarantine why); the search box is hidden for Quarantine (`FilesList.tsx:303`) |
+| 2.8 | Filters: why; search by name or path | built now: the why select "Any reason" (`FilesList.tsx:329`); the search box shows in Quarantine (`FilesList.tsx:320-321`). Checked in a browser (14.3) |
 | 2.8 | Empty state text | built: `FilesList.tsx:487` |
 | 2.8 | Row menu: Restore, Restore to…, Watch, Download, Show history | built: `menu.ts` (`quarantineEntries`) |
 | 2.8 | Unrecorded trash files: read-only, "No record of where this came from" | built: `FilesList.tsx:552`; `menu.ts`; `backend/mediamaster/filemgr/quarantine.py:112` |
-| 2.8 | A refused restore shows the reason and the fix offered | built as the server's text (`Browse.tsx`, toast); the fix control is not built (`backend/mediamaster/restore/follow.py:45-56`) |
+| 2.8 | A refused restore shows the reason and the fix offered | built now: the server's words at the top of the list with a "Restore to…" control beside them (`pages/Browse.tsx` note above the list; `components/files/menu.ts` quarantine restore). Checked in a browser (14.4) |
 | 2.9 | Never scanned: text with Scan | differs: the text names Scan; there is no button (the menu's Scan and a folder's right-click do it, §2.6) |
 | 2.9 | No folders: "Add your folders in Settings first." with a link | built: `Sidebar.tsx:94-96` |
 | 2.9 | Nothing ready: "Nothing to sort here…" | built: `FilesList.tsx:498-499` (the To-sort view only) |
@@ -245,13 +245,13 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 8 | A file's history oldest to newest, through renames and moves | built: `backend/mediamaster/history.py:477-511` |
 | 8 | "Restore this name and place" on each earlier state | built now: Restore this name and place on each step of a file's history (`components/HistoryPane.tsx`, `fileView` prop; `POST /history/ops/{id}/restore`) |
 | 8 | Empty states: "Nothing has changed yet…" and "No change matches…" | built: `History.tsx:217-218`; checked in a browser |
-| 8 | Keyboard: arrows move the selection; Shift+F10 menu with Revert, Restore, Show history | built now (part 6a arrows and menu; part 5 entry): arrows at `History.tsx:279-283`; menu at `History.tsx:~320-330` with Revert and Show history. Restore is the Revert entry's label for a restore change |
+| 8 | Keyboard: arrows move the selection; Shift+F10 menu with Revert, Restore, Show history | built now (part 6a arrows and menu; part 5 entry): arrows at `History.tsx:279-283`; menu at `History.tsx:~320-330` with Revert and Show history. Restore is the Revert entry's label for a restore change | Part 6a: the menu has Revert (a change whose label is Revert) or Restore (a restore change), each its own entry, and Show history, which filters the tab to the change's files (`pages/History.tsx` `showFilesOf`; `?file=` takes several uids separated by commas, `backend/mediamaster/history.py` list_changes).
 | 8 | Pane beside the list, below it on a phone | built: `History.tsx:209`; `styles_history_settings.css:43-44` |
 | 8 | Pane files: name, From → To, size, result, error, Put back or Restore this file | built: `HistoryPane.tsx:69-100`; checked in a browser |
 | 8 | Pane paginated | built: `HistoryPane.tsx:16, 104-108` |
 | 8 | "Now at …, renamed by you on 29 Nov" | differs: "Now at …, changed since <time>" (`HistoryPane.tsx:81-83`) |
 | 8 | Cannot-find and refusal reasons with help | built as the server's text: `HistoryPane.tsx:87`; `backend/mediamaster/restore/follow.py:45-56` |
-| 8 | An ambiguous file lists its candidates | partly built: the candidates of a refused restore are listed in the run's summary (`History.tsx` refusedNow block). Picking one is NOT built: the restore route has no `pick` (`restore/follow.py` plan; outside part 5's files) |
+| 8 | An ambiguous file lists its candidates | built now: each candidate of a refused restore has "Restore this one" in the preview dialog (`components/SaySo.tsx` PreviewDialog, `op-pick`) and in History's refused list (`pages/History.tsx`). The restore route takes `pick` (`backend/mediamaster/api/history_routes.py`, RestoreBody) and the planner takes it only when it is one of the proven matches and passes the proof again (`backend/mediamaster/restore/follow.py`; test `test_a_pick_of_one_identical_copy_is_proven_and_nothing_else_is`). The candidates are not shown in the pane before a restore is asked (they come with its refusal) |
 | 8 | Nothing shown as restorable when its plan step would refuse | built: `HistoryPane.tsx:90` (`can_revert`) |
 | 8 | "Superseded: … restored to an earlier place on <date>." | differs: no date; other wording (`HistoryPane.tsx:84`) |
 | 8 | Revert or Restore confirmation with the count | built: `HistoryPane.tsx:112-124`; `History.tsx:254-266`; checked in a browser |
@@ -341,10 +341,10 @@ Rows of §2.8 (Quarantine view) were left to the other run and are not changed h
 
 **Looked at in Chromium** (the fixture library from `tools/ui_files_prep.py`, Playwright with the preinstalled Chromium, screenshots kept in the cloud scratch folder, not committed): History with a change selected; the History row menu (Revert, Show history); the export confirmation with "Last checked" and "Scan first"; the pane of a matched episode (Matched to, Aired, Matched by); the series folder pane ("7 of 62 episodes here"); the pane at 390 px as a bottom sheet; the Settings Compress card with "CPU mode: slow" and its one-time look. **Not looked at:** the "No video encoder" state (no encoder in this fixture), the Not finished box, the refused list of a run, the file-history "Restore this name and place" button (no fixture of a compressed or refused change); those are built and typechecked but not seen.
 
-**Not built (named, not faked):**
-- §8 an ambiguous file: the candidates are listed in the run's summary, but the user cannot pick one. Picking needs a `pick` on the restore route (`restore/follow.py` plan, outside part 5's files).
-- §8 Revert, Restore, Show history in the row menu: Restore is the Revert entry's label (it reads "Restore" for a restore change); Show history selects the change, not its files.
-- §10 Test and Compress disabled: the buttons are on the Files compress view and in the menu, not in part 5's files. The helper is ready (see For the merge).
+**Not built (named, not faked):** none left. The three items below were built in part 6a (see the part 6a section):
+- §8 an ambiguous file: built in part 6a (the restore pick, with the proof).
+- §8 Revert, Restore, Show history in the row menu: built in part 6a (separate entries; Show history filters to the change's files).
+- §10 Test and Compress disabled: built in part 6a (`menu.ts` uses `encoderView(caps)`; the Compress card was built in part 5).
 
 **For the merge** (files outside part 5's ownership):
 1. `pages/Browse.tsx`: pass `onClose={() => setSel(EMPTY)}` to `<Pane>` so the phone sheet has its Close details control (without it the sheet shows no close control; Escape still clears the selection in the list).

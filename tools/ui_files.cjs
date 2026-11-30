@@ -349,6 +349,10 @@ async function main() {
     const longOk = await tp.getByRole("menu").first().waitFor({ timeout: 3000 }).then(() => true, () => false);
     await tp.keyboard.press("Escape");
     await sleep(200);
+    // the long press selected the row, so the pane is a sheet over the list (UI_SPEC v4 §2): its Close details
+    // control closes it, as a phone user would, before the row's More is tapped (Escape only closes the menu)
+    const closeSheet = tp.getByRole("button", { name: /^Close details/ });
+    if (await closeSheet.count()) { await closeSheet.first().tap().catch(() => closeSheet.first().click()); await sleep(300); }
     const more = row.getByRole("button", { name: /More actions for/ });
     await more.tap().catch(() => more.click());
     const moreOk = await tp.getByRole("menu").first().waitFor({ timeout: 5000 }).then(() => true, () => false);
@@ -1093,7 +1097,8 @@ async function main() {
   await check("6.2", "restoring a change shows the preview 'From where it is now, to where it was', then puts it back", async () => {
     await page.goto(`${BASE}/history`);
     await page.waitForSelector(".app-header");
-    const restore = page.getByRole("button", { name: /^(Restore|Revert)/ }).first();
+    // the list's own row buttons (not the pane's, which asks for the same change in another place)
+    const restore = page.locator(".hs-row").getByRole("button", { name: /^(Restore|Revert)$/ }).first();
     await restore.waitFor({ timeout: 8000 }).catch(() => {});
     if ((await restore.count()) === 0) return [false, "no Restore or Revert control on the History page without a selected change (For the merge: History.tsx / HistoryPane.tsx)"];
     await restore.click();
@@ -1183,7 +1188,10 @@ async function main() {
     const renamed = "Stop Film (2024) copy6.mkv";
     const r1 = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: sid, name: renamed } });
     // the second change: the other file is renamed too (a sort needs a match, and the fixture's Pause film has none)
-    const r2 = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: pid, name: "Pause Film Inline (2024) copy6.mkv" } });
+    // a file that is not locked (the Pause film is locked by item 7.3): the first other file of the library
+    const oth = (await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&limit=40`)).json()).items || [];
+    const pick2 = oth.find((i) => i.kind === "file" && !i.locked && i.id !== sid && i.id !== pid && !/Stop Film|Pause Film|Locked/.test(i.name));
+    const r2 = pick2 ? await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: pick2.id, name: pick2.name.replace(/\.(\w+)$/, " copy6.$1") } }) : { status: () => 0, text: async () => "no unlocked file" };
     const r2why = r2.status() < 300 ? "" : (await r2.text()).slice(0, 160);
     const before = { s: await pathOf(sid), p: await pathOf(pid) };
     await page.goto(`${BASE}/history`);
