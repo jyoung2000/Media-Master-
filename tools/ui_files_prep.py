@@ -40,6 +40,14 @@ def call(method: str, path: str, body=None):
 
 import compress_util as cu  # noqa: E402
 
+
+def distinct(p: Path, tag: str) -> Path:
+    """Gives a copy its own bytes (a trailer after the media data, which players ignore), so that
+    the scan does not take it for a duplicate of its siblings."""
+    with p.open("ab") as f:
+        f.write(f"\n%mm-fixture {tag}\n".encode())
+    return p
+
 lib = data / "lib"
 store = cu.Media(data / "fixtures")
 try:
@@ -51,25 +59,31 @@ try:
     store.copy("mkv2", movies / "Twö Subs (2023)")
     store.copy("avi", movies / "Old Film (1999)")
     store.copy("hevc", movies / "Already Small (2019)")
-    store.copy("mp4", movies / "Locked Film (2005)")
-    dup = store.copy("mp4", movies / "Dup Film (2010)")
+    locked_file = distinct(store.copy("mp4", movies / "Locked Film (2005)", as_name="Locked Film (2005).mp4"), "locked")
+    dup = store.copy("mp4", movies / "Dup Film (2010)", as_name="Dup Film (2010).mp4")
     shutil.copy2(dup, movies / "Dup Film (2010)" / "Dup Film copy (2010).mp4")
     (movies / "Broken (2020)").mkdir(exist_ok=True)
     (movies / "Broken (2020)" / "Broken (2020).mkv").write_bytes(b"not a video\n" * 40)
     cu.png_with_text(movies / "Twö Subs (2023)" / "poster.png", size=96)
     # TV: a series with two seasons, 44 episodes (the drag item needs 40 rows), and a long video.
-    for s in (1, 2):
-        for e in range(1, 23):
-            store.copy("mp4", tv / "Big Show" / f"Season {s:02d}", as_name=f"Big Show S{s:02d}E{e:02d}.mp4")
+    # Every episode is in the catalogue's list (tests/corpus/catalogue.json), so the series
+    # matches: Breaking Bad has 7 episodes in season 1, The Office 6 in season 1 and 22 in season 2.
+    for show, seasons in (("Breaking Bad (2008)", {1: 7}), ("The Office (2005)", {1: 6, 2: 22})):
+        tag = show.split(" (")[0]
+        for s, n in seasons.items():
+            for e in range(1, n + 1):
+                distinct(store.copy("mp4", tv / show / f"Season {s:02d}", as_name=f"{tag} S{s:02d}E{e:02d}.mp4"), f"{tag} S{s}E{e}")
     store.copy("long", tv / "Long One" / "Season 01")
     # Waiting outside the library: a file in staging that the first sort will take.
-    store.copy("mkv2", staging, as_name="Staged Movie (2021).mkv")
+    distinct(store.copy("mkv2", staging, as_name="The Matrix (1999).mkv"), "staged")
 
     st, out = call("POST", "/setup", {"username": "admin", "password": "correct horse"})
     assert st in (200, 201), (st, out)
     st, f = call("PUT", "/libraries", {"movie": str(movies), "tv": str(tv), "anime": str(anime),
                                         "new": str(staging)})
     assert st == 200, (st, f)
+    st, _b = call("POST", "/auth/login", {"username": "admin", "password": "correct horse"})
+    assert st in (200, 204), (st, _b)
     for rid in [f["new_rule_id"]] + [l["scan_rule_id"] for l in f["libraries"]]:
         call("PATCH", f"/watch-rules/{rid}", {"stability_seconds": 0})
     for rid in [f["new_rule_id"]] + [l["scan_rule_id"] for l in f["libraries"]]:
@@ -86,8 +100,25 @@ try:
     for g in groups["items"]:
         if g["kind"] == "identity":
             call("POST", f"/duplicates/{g['id']}/approve")
-    st, rows = call("GET", "/browse/files?view=all&limit=500")
-    print(f"READY {len(rows.get('items', []))} rows", flush=True)
+    st, rows = call("GET", "/browse/files?view=all&limit=200")
+    assert st == 200 and "items" in rows, (st, str(rows)[:200])
+    locked = [r["id"] for r in rows["items"] if r.get("path") == str(locked_file)]
+    assert locked, "the locked fixture file is not in the library listing"
+    st, out = call("POST", "/items/lock", {"selection": {"ids": locked}, "locked": True})
+    assert st == 200, (st, out)
+    # one file goes to its library place, so the list has a Sorted row (item 12.4)
+    staged = [r["id"] for r in rows["items"] if r["name"] == "The Matrix (1999).mkv"]
+    if staged:
+        st, out = call("POST", "/items/sort?wait=true", {"selection": {"ids": staged}})
+        assert st in (200, 202), (st, out)
+    names = {
+        "compress": store.path("mkv2").name, "old": store.path("avi").name,
+        "small": store.path("hevc").name, "locked": locked_file.name,
+        "dup": dup.name, "broken": "Broken (2020).mkv", "long": store.path("long").name,
+        "series": "Breaking Bad (2008)", "office": "The Office (2005)", "staged": "The Matrix (1999).mkv",
+    }
+    (data / "names.json").write_text(json.dumps(names, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(f"READY {len(rows['items'])} rows, locked {locked_file.name}", flush=True)
 except AssertionError as e:
     print(f"prep failed: {e}", file=sys.stderr)
     sys.exit(2)

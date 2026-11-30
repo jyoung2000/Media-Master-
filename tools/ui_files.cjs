@@ -31,6 +31,7 @@ const [BASE, USER, PASS, GROUP = "all"] = process.argv.slice(2);
 const FIXTURES = process.env.MM_FIXTURE_DIR || "";
 const GROUPS = { a: [1, 2, 4, 8, 10, 13], b: [3, 11, 12], c: [5, 6, 7, 9] };
 const wanted = (n) => GROUP === "all" ? Object.values(GROUPS).flat().includes(n) : (GROUPS[GROUP] || []).includes(n);
+const NAMES = fs.existsSync(path.join(FIXTURES, "names.json")) ? JSON.parse(fs.readFileSync(path.join(FIXTURES, "names.json"), "utf8")) : {};
 const results = [];
 const report = (id, title, ok, detail) => {
   results.push(ok);
@@ -192,7 +193,7 @@ async function main() {
     await page.locator(".folder-item").first().waitFor();
     const items = await page.locator(".folder-item").evaluateAll((els) => els.map((el) => ({
       name: el.querySelector(".folder-name")?.textContent || "", count: el.querySelector(".count")?.textContent || "" })));
-    const big = items.find((i) => /Big Show|TV/.test(i.name)) || items[0];
+    const big = items.find((i) => /Breaking Bad|TV/.test(i.name)) || items[0];
     const sizeText = (big?.count || "").split("·").pop().trim();
     const diskTv = formatSize(diskBytes(path.join(FIXTURES, "lib", "TV")));
     return [!!big && !!FIXTURES && sizeText === diskTv, `folder ${big?.name} shows "${sizeText}"; TV on disk "${diskTv}"`];
@@ -236,7 +237,311 @@ async function main() {
     return [small.length === 0, small.length ? `small: ${small.join(", ")}` : "all at least 44 px"];
   });
 
-  // Groups b and c are written below in the next step.
+  // ---- 3. Menu ------------------------------------------------------------------------------
+  const menuNames = async () => {
+    const m = page.getByRole("menu").first();
+    await m.waitFor({ timeout: 8000 });
+    return m.locator('[role="menuitem"]').evaluateAll((els) => els.map((el) => ({
+      name: el.textContent.replace(/▸/g, "").trim(), off: el.getAttribute("aria-disabled") === "true" })));
+  };
+  const closeMenu = async () => { await page.keyboard.press("Escape"); await sleep(150); };
+  const REQUIRED = [/^Scan$/, /^Sort/, /^Rename/, /^Look for duplicates$/, /^Filter$/, /^(Compress|Check what can be made smaller)/];
+  const missing = (items) => REQUIRED.filter((re) => !items.some((i) => re.test(i.name))).map(String);
+  const rowOf = (text) => page.locator(".frow", { hasText: text }).first();
+  // A click on the row's left part: its centre can land on the row's More button.
+  const rowClick = (text, opts = {}) => rowOf(text).click(opts.button === "right" ? opts : { ...opts, position: { x: 60, y: 12 } });
+
+  // the folder rows are the subfolders of an open folder (?folder=, GET /browse/folder)
+  const TV_FOLDER = `${BASE}/?folder=${encodeURIComponent(path.join(FIXTURES, "lib", "TV"))}`;
+  await check("3.1", "right-click a folder: the menu shows Scan, Sort, Rename or Rename to the pattern, Look for duplicates, Filter and Compress", async () => {
+    await page.goto(TV_FOLDER);
+    const folder = page.locator(".frow", { has: page.locator(".thumb-folder") }).first();
+    await folder.waitFor();
+    await folder.click({ button: "right" });
+    const items = await menuNames();
+    await closeMenu();
+    const miss = missing(items);
+    return [miss.length === 0, miss.length ? `missing ${miss.join(" ")}; saw ${items.map((i) => i.name).join(" | ")}` : items.map((i) => i.name).join(" | ")];
+  });
+  await check("3.2", "right-click a selection of several files: the same items", async () => {
+    await page.goto(`${BASE}/`);
+    await rowClick("Breaking Bad - S01E01");
+    await rowClick("Breaking Bad - S01E02", { modifiers: ["Control"] });
+    await rowClick("Breaking Bad - S01E03", { modifiers: ["Control"] });
+    await rowClick("Breaking Bad - S01E03", { button: "right" });
+    const items = await menuNames();
+    await closeMenu();
+    const miss = missing(items);
+    return [miss.length === 0, miss.length ? `missing ${miss.join(" ")}` : `${items.length} items`];
+  });
+  await check("3.3", "right-click a single file: Sort this file, Rename, Rename to the pattern, Look for duplicates, Filter, Compress", async () => {
+    await page.goto(`${BASE}/?q=${encodeURIComponent(NAMES.compress || "Twö")}`);
+    await rowOf(NAMES.compress || "Twö Subs").waitFor();
+    await rowOf(NAMES.compress || "Twö Subs").click({ button: "right" });
+    const items = await menuNames();
+    await closeMenu();
+    const miss = [/^Sort/, /^Rename/, /^Look for duplicates$/, /^Filter$/, /^(Compress|Check what can be made smaller)/].filter((re) => !items.some((i) => re.test(i.name))).map(String);
+    return [miss.length === 0, miss.length ? `missing ${miss.join(" ")}; saw ${items.map((i) => i.name).join(" | ")}` : `${items.length} items`];
+  });
+  await check("3.4", "Shift+F10 on a focused row opens the same menu", async () => {
+    await page.goto(`${BASE}/`);
+    await rowClick(NAMES.compress || "Twö Subs");
+    await page.keyboard.press("Shift+F10");
+    const items = await menuNames();
+    await closeMenu();
+    return [items.length > 0, `${items.length} items`];
+  });
+  await check("3.5", "the row's More actions button opens the menu, and Escape returns focus to it", async () => {
+    await page.goto(`${BASE}/`);
+    const row = rowOf(NAMES.compress || "Twö Subs");
+    await row.hover();
+    const more = row.getByRole("button", { name: /More actions for/ });
+    await more.click();
+    const items = await menuNames();
+    await page.keyboard.press("Escape");
+    await sleep(200);
+    const back = await more.evaluate((el) => el === document.activeElement);
+    return [items.length > 0 && back, `${items.length} items; focus back on More: ${back}`];
+  });
+  await check("3.6", "Actions in the list header opens the menu for the selection", async () => {
+    await page.goto(`${BASE}/`);
+    await rowClick("Breaking Bad - S01E01");
+    await page.locator(".list-selected button", { hasText: "Actions" }).first().click();
+    const items = await menuNames();
+    await closeMenu();
+    return [items.length > 0, `${items.length} items`];
+  });
+  await check("3.7", "at 390 px the menu opens from a long press and from More", async () => {
+    const tctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const tp = await tctx.newPage();
+    tp.setDefaultTimeout(15000);
+    await tp.goto(`${BASE}/login`);
+    await tp.getByLabel("Username").fill(USER);
+    await tp.getByLabel("Password").fill(PASS);
+    await tp.getByRole("button", { name: "Sign in" }).click();
+    await tp.waitForSelector(".app-header");
+    await tp.goto(`${BASE}/?q=${encodeURIComponent(NAMES.compress || "Twö")}`);
+    const row = tp.locator(".frow", { hasText: NAMES.compress || "Twö Subs" }).first();
+    await row.waitFor();
+    const box = await row.boundingBox();
+    const cdp = await tctx.newCDPSession(tp);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await sleep(900);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    const longOk = await tp.getByRole("menu").first().waitFor({ timeout: 3000 }).then(() => true, () => false);
+    await tp.keyboard.press("Escape");
+    await sleep(200);
+    const more = row.getByRole("button", { name: /More actions for/ });
+    await more.tap().catch(() => more.click());
+    const moreOk = await tp.getByRole("menu").first().waitFor({ timeout: 5000 }).then(() => true, () => false);
+    await tctx.close();
+    return [longOk && moreOk, `long press menu: ${longOk}; More menu: ${moreOk}`];
+  });
+
+  // ---- 11. Polish rule (measured on the screens the checklist visits) --------------------------
+  const polish = async (label) => page.evaluate((where) => {
+    const bad = [];
+    // menu items are measured by the menu's own geometry (they are rows of a list, not controls)
+    const btns = [...document.querySelectorAll("button, a.btn, [role=button], .btn, input[type=button], input[type=submit]")]
+      .filter((el) => el.getAttribute("role") !== "menuitem")
+      // a picture button (the pane's poster: its label is aria-label, the picture is the content)
+      .filter((el) => !el.classList.contains("poster"))
+      .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; });
+    for (const el of btns) {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const name = (el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 24) || el.tagName;
+      // the label is one line: its text rects share one top
+      // The label: the whole button, except a History row (its title line; the detail line under it
+      // is a second line by design) and a menu item with a submenu (its text, not the arrow).
+      const labelNode = el.matches(".hs-row-main") ? (el.querySelector(".hs-row-title") || el)
+        : el.getAttribute("role") === "menuitem" ? ([...el.childNodes].find((n) => !(n.classList && n.classList.contains("ctx-arrow"))) || el) : el;
+      const range = document.createRange();
+      range.selectNodeContents(labelNode);
+      const rects = [...range.getClientRects()].filter((q) => q.height > 0 && q.width > 0);
+      const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2;
+      if (rects.length) {
+        const span = Math.max(...rects.map((q) => q.bottom)) - Math.min(...rects.map((q) => q.top));
+        if (span > lh * 1.25 + 1) bad.push(`${name}: label ${span.toFixed(0)} px tall, one line is ${lh.toFixed(0)} px`);
+      }
+      // label and icon centres within 1 px of the button's centre line
+      const mid = r.top + r.height / 2;
+      const text = [...range.getClientRects()].filter((q) => q.height > 0 && q.width > 0);
+      if (text.length && !el.matches(".hs-row-main")) { // a History row's title sits above its detail line
+        const tc = text.reduce((a, q) => a + q.top + q.height / 2, 0) / text.length;
+        if (Math.abs(tc - mid) > 1) bad.push(`${name}: label centre ${tc.toFixed(1)} vs ${mid.toFixed(1)}`);
+      }
+      const icon = el.querySelector("svg, .ico, .icon");
+      if (icon) {
+        const ir = icon.getBoundingClientRect();
+        if (ir.width && Math.abs(ir.top + ir.height / 2 - mid) > 1) bad.push(`${name}: icon centre off by ${(ir.top + ir.height / 2 - mid).toFixed(1)}`);
+      }
+      // a bordered control: all four widths equal and non-zero
+      if (cs.borderTopStyle !== "none") {
+        const w = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth];
+        if (new Set(w).size !== 1 || parseFloat(w[0]) <= 0) bad.push(`${name}: borders ${w.join("/")}`);
+      }
+      // not cut by a clipping ancestor (a partly visible box counts as cut)
+      for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+        const ac = getComputedStyle(a);
+        if (ac.overflowX === "visible" && ac.overflowY === "visible") continue;
+        const ar = a.getBoundingClientRect();
+        const inter = Math.max(0, Math.min(r.right, ar.right) - Math.max(r.left, ar.left)) * Math.max(0, Math.min(r.bottom, ar.bottom) - Math.max(r.top, ar.top));
+        const inside = r.left >= ar.left - 1 && r.right <= ar.right + 1 && r.top >= ar.top - 1 && r.bottom <= ar.bottom + 1;
+        if (inter > 0 && !inside) { bad.push(`${name}: cut by ${a.className.toString().slice(0, 30) || a.tagName}`); break; }
+      }
+    }
+    // equal heights for buttons in one row
+    const rows = new Map();
+    for (const el of btns) {
+      const r = el.getBoundingClientRect();
+      const key = `${Math.round(r.top / 4)}:${el.parentElement?.className}`;
+      rows.set(key, [...(rows.get(key) || []), r.height]);
+    }
+    for (const [k, hs] of rows) if (hs.length > 1 && Math.max(...hs) - Math.min(...hs) > 1) bad.push(`row ${k.slice(0, 40)}: heights ${hs.map((h) => h.toFixed(0)).join("/")}`);
+    return { where, n: btns.length, bad: bad.slice(0, 6) };
+  }, label);
+
+  await check("11.1", "polish rule holds on the Files screen, its sub-header, bar and an open menu", async () => {
+    await page.goto(`${BASE}/?q=${encodeURIComponent(NAMES.compress || "Twö")}`);
+    await page.locator(".frow").first().waitFor();
+    const r1 = await polish("files");
+    await rowOf(NAMES.compress || "Twö Subs").click({ button: "right" });
+    await menuNames();
+    const r2 = await polish("menu");
+    await closeMenu();
+    const all = [r1, r2];
+    const bad = all.flatMap((r) => r.bad.map((b) => `${r.where}: ${b}`));
+    return [bad.length === 0, bad.length ? bad.join("; ") : `${all.map((r) => r.n).join("+")} controls measured`];
+  });
+  await check("11.2", "polish rule holds on the History and Settings screens", async () => {
+    const out = [];
+    for (const p of ["/history", "/settings"]) {
+      await page.goto(`${BASE}${p}`);
+      await sleep(400);
+      out.push(await polish(p));
+    }
+    const bad = out.flatMap((r) => r.bad.map((b) => `${r.where}: ${b}`));
+    return [bad.length === 0, bad.length ? bad.join("; ") : `${out.map((r) => r.n).join("+")} controls measured`];
+  });
+
+  // ---- 12. File-manager items ----------------------------------------------------------------
+  await check("12.1", "a drag from row 0 to row 30 with auto-scroll selects exactly those 31 rows", async () => {
+    await page.goto(`${BASE}/`);
+    await rowOf("Breaking Bad - S01E01").waitFor();
+    const first = page.locator(".frow").first();
+    await first.waitFor();
+    const b0 = await first.boundingBox();
+    await page.mouse.move(b0.x + 200, b0.y + b0.height / 2);
+    await page.mouse.down();
+    const scroller = await page.locator(".list-scroll").first().boundingBox();
+    await page.mouse.move(scroller.x + 200, scroller.y + scroller.height - 4, { steps: 8 });
+    await sleep(1500);
+    const boxSeen = await page.locator(".sel-box").count();
+    const boxBorder = boxSeen ? await page.locator(".sel-box").first().evaluate((el) => getComputedStyle(el).borderTopColor) : "none";
+    await sleep(300);
+    // the row 30 places below the first (the order the API gives for name order); scroll until it is near
+    const names = (await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&order=name&limit=200`)).json()).items.map((i) => i.name);
+    const target = names[30];
+    for (let i = 0; i < 60; i++) {
+      const st = await page.locator(".list-scroll").first().evaluate((el) => el.scrollTop);
+      if (st >= 30 * 56 - 200) break;
+      await sleep(150);
+    }
+    const r30 = page.locator(".frow", { hasText: target }).first();
+    await r30.waitFor({ timeout: 8000 });
+    const b30 = await r30.boundingBox();
+    await page.mouse.move(b30.x + 200, b30.y + b30.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await sleep(300);
+    const title = await page.locator(".pane-title").first().innerText();
+    const m = title.match(/^(\d+) items selected/);
+    return [!!m && Number(m[1]) === 31 && boxSeen > 0 && boxBorder !== "none", `pane says "${title}" to "${target}"; box seen ${boxSeen}, border ${boxBorder}`];
+  });
+  await check("12.2", "Ctrl+click adds one row, Shift+click selects the range from the cursor", async () => {
+    await page.goto(`${BASE}/`);
+    await rowOf("The Office - S02E01").waitFor();
+    await rowClick("The Office - S02E01");
+    await rowClick("The Office - S02E05", { modifiers: ["Control"] });
+    const ctrl = (await page.locator(".pane-title").first().innerText()).trim();
+    await rowClick("The Office - S02E10", { modifiers: ["Shift"] });
+    const shift = (await page.locator(".pane-title").first().innerText()).trim();
+    // the range runs from the Ctrl-click's row (S02E05) to S02E10: six rows, the Ctrl-click's row included
+    return [/^2 items/.test(ctrl) && Number(shift.match(/^(\d+)/)?.[1]) === 6, `ctrl: "${ctrl}"; shift: "${shift}"`];
+  });
+  await check("12.3", "after Ctrl+A the pane's count equals the view's count", async () => {
+    await page.goto(`${BASE}/`);
+    await rowOf("Breaking Bad - S01E01").waitFor();
+    await rowClick("Breaking Bad - S01E01");
+    await page.keyboard.press("Control+a");
+    await sleep(300);
+    const pane = (await page.locator(".pane-title").first().innerText()).match(/^(\d+)/);
+    const view = (await page.locator(".list-count").first().innerText()).match(/^([\d,]+)/);
+    const p = pane ? Number(pane[1]) : -1;
+    const v = view ? Number(view[1].replace(/,/g, "")) : -2;
+    return [p === v && p > 0, `pane ${p}, view ${v}`];
+  });
+  await check("12.4", "a sorted row's background differs from an unsorted row's", async () => {
+    await page.goto(`${BASE}/`);
+    await rowOf("Breaking Bad - S01E01").waitFor();
+    const sortedBg = await page.locator(".frow.is-sorted").first().evaluate((el) => getComputedStyle(el).backgroundColor).catch(() => null);
+    const plainBg = await page.locator(".frow:not(.is-sorted):not(.is-selected)").first().evaluate((el) => getComputedStyle(el).backgroundColor).catch(() => null);
+    return [!!sortedBg && sortedBg !== plainBg, `sorted ${sortedBg} vs plain ${plainBg}`];
+  });
+  await check("12.5", "Rename and Delete are disabled for a library folder, Rename for a two-item selection; Rename and Delete for a locked file", async () => {
+    // a library folder: its row in the sidebar's folder list (UI_SPEC v4 §2.6: Rename and Delete disabled)
+    await page.goto(`${BASE}/`);
+    const head = page.locator(".folder-item", { hasText: "lib/TV" }).first();
+    await head.waitFor();
+    await head.click({ button: "right" });
+    const lib = (await menuNames()).filter((i) => /^(RenameF2|Rename=|Rename$|Delete)/.test(i.name)).map((i) => `${i.name}=${i.off ? "off" : "on"}`);
+    await closeMenu();
+    await page.goto(`${BASE}/?q=${encodeURIComponent("Breaking Bad - S01E0")}`);
+    await rowOf("Breaking Bad - S01E01").waitFor();
+    await rowClick("Breaking Bad - S01E01");
+    await rowClick("Breaking Bad - S01E02", { modifiers: ["Control"] });
+    await rowOf("Breaking Bad - S01E02").click({ button: "right" });
+    const two = (await menuNames()).filter((i) => /^(RenameF2|Rename$)/.test(i.name)).map((i) => `${i.name}=${i.off ? "off" : "on"}`);
+    await closeMenu();
+    await page.goto(`${BASE}/?q=${encodeURIComponent(NAMES.locked || "Locked")}`);
+    await rowOf(NAMES.locked || "Locked Film").click({ button: "right" });
+    const locked = await menuNames();
+    await closeMenu();
+    const lockedOff = locked.filter((i) => i.off).map((i) => i.name);
+    const folderOff = lib.length > 0 && lib.every((s) => s.endsWith("=off"));
+    const twoOff = two.length > 0 && two.every((s) => s.endsWith("=off"));
+    const lockOff = lockedOff.some((n) => /^Rename/.test(n)) && lockedOff.some((n) => /^Delete/.test(n));
+    return [folderOff && twoOff && lockOff, `library folder ${lib.join(",")}; two ${two.join(",")}; locked off: ${lockedOff.join(",")}`];
+  });
+  await check("12.6", "Delete shows the dialog and nothing moves until it is confirmed", async () => {
+    await page.goto(`${BASE}/`);
+    await page.goto(`${BASE}/?q=${encodeURIComponent(NAMES.old || "Old")}`);
+    await rowOf(NAMES.old || "Old Film").waitFor();
+    await rowOf(NAMES.old || "Old Film").click({ button: "right" });
+    const del = page.getByRole("menuitem", { name: /^Delete/ }).first();
+    await del.click();
+    const dlg = page.locator('[role="alertdialog"], [role="dialog"]').first();
+    await dlg.waitFor();
+    const text = (await dlg.innerText()).trim().slice(0, 120);
+    await page.getByRole("button", { name: /^Cancel$/ }).first().click();
+    await sleep(300);
+    const stillThere = !!FIXTURES && fs.existsSync(path.join(FIXTURES, "lib", "Movies", "Old Film (1999)", NAMES.old || "?"));
+    return [stillThere && text.length > 0, `dialog: "${text.replace(/\n/g, " ")}"; file on disk: ${stillThere}`];
+  });
+  await check("12.7", "the Matched-to block shows series, season and episode and a link with its href", async () => {
+    await page.goto(`${BASE}/`);
+    await rowOf("Breaking Bad - S01E01").waitFor();
+    await rowClick("Breaking Bad - S01E01");
+    const block = page.locator('section.matched[aria-label="Matched to"]');
+    await block.waitFor({ timeout: 8000 }).catch(() => {});
+    if (!(await block.count())) return [false, "no Matched to block for Breaking Bad - S01E01 (no metadata source answered?)"];
+    const text = (await block.innerText()).replace(/\s+/g, " ");
+    const href = await block.locator("a").first().getAttribute("href").catch(() => null);
+    return [/Breaking Bad/.test(text) && /S01|Season 1|Season 01/.test(text) && /E01|Episode 1|1x01/.test(text) && !!href && /^https?:\/\//.test(href), `block: "${text.slice(0, 120)}"; href ${href}`];
+  });
+
+  // Group c (items 5, 6, 7, 9) is written in the next step.
   await browser.close();
   const passed = results.filter(Boolean).length;
   console.log(`SUMMARY: ${passed} of ${results.length} checks passed (group ${GROUP})`);
