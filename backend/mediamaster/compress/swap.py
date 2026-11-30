@@ -110,10 +110,10 @@ def plan_jobs(db: Session, *, kind: str, candidate_ids: list[int] | None = None,
             why = "This file is outside your folders."
         elif is_locked(c.path, db) is not None:
             why = "Locked: unlock it first."
+        elif c.id in active:  # queued already (its own job claims the file, so this comes first)
+            why = "Already in the queue."
         elif _claimed_by_other(c.path) is not None:  # a running job's claim (A-B1)
             why = f"In use by a running job: {_claimed_by_other(c.path)}."
-        elif c.id in active:
-            why = "Already in the queue."
         elif c.state == "done":
             why = "This file was already compressed."
         elif c.state != "ready":
