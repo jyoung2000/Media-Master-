@@ -6,9 +6,9 @@ Each entry: the item id, what it proves, what the screen does now, and where UI_
 
 ## Failing item ids (all three checklists)
 
-Phase 6 (`tools/ui_acceptance.cjs`, 16 of 42): `2.2` `2.5` `2.11` `2.12` `2.13` `2.16` `2.17` `2.19` `2.21` `3.3` `5.3` `5.4` `5.7` `5.8` `5.9` `5.10`
+Phase 6 (`tools/ui_acceptance.cjs`, last run in part 6: 37 of 39 main, 4 of 4 polish with 5.8 fixed; still failing): `2.12` `2.21` `5.7` `5.9` `5.10` (fixed in part 6: `2.2` `2.5` `2.11` `2.13` `2.16` `2.17` `2.19` `3.3` `5.3` `5.4` `5.8` per their commits in the part 6 notes)
 
-Phase 8 (`tools/ui_history.cjs`, 2 of 20): `8.15` `8.18`
+Phase 8 (`tools/ui_history.cjs`): fixed. 30 of 30 (20 browser items, all pass). `8.10` and `8.11`: `c4f73be` (revert job marks its items). `8.15`: `fb9eb7b`. `8.18`: `a5ea9af` (pane is a divider; selected ring inside the row).
 
 Phase 9 (`tools/ui_compress.cjs`, 22 of 30): `9.3` `9.4` `9.6` `9.7` `9.8` `9.9` `9.10` `9.11` `9.12` `9.13` `9.15` `9.16` `9.17` `9.19` `9.23` `9.24` `9.25` `9.26` `9.27` `9.28` `9.29` `9.30`
 
@@ -84,3 +84,11 @@ Defects seen (the frontend and backend run owns these; nothing fixed here):
 - D8 Observed once in the sidebar: a folder size shown as a negative number ("Movies -2584623 B") during a purge run. Not reproduced.
 - D9 No screen starts a picture scan: the menu's "Check what can be made smaller" scans videos only (backend/mediamaster/api/filemgr_actions.py:387 calls scan with kind video), so "Pictures to optimize" stays empty from the UI. Part b sets up the picture scan through the API.
 
+
+## Part 6 status of the open Phase 6 items (phase 10 part 6, 2026-11-30)
+
+- `2.12` (group rows): not built. UI_SPEC v4 §2.4 has no group or collapsible title rows (a series is a folder row, "N files", and rows are a fixed 56 px). `GET /browse/groups` exists. Needs a decision: add a v4 change, or retire the item.
+- `2.21` (Duplicate actions): the duplicates scan returns 200 with zero groups on this fixture (all groups 0), so no compare view can be opened. The Godzilla copy is a planned duplicate (plan status), not a group member. Needs the scan's candidate rule checked for the Phase 6 fixture.
+- `5.7` (labels one line): the sidebar folder entry (`a.side-item`) is two lines by design (UI_SPEC v4 §2.3: name and size, then "Checked 3 hours ago"). Needs a decision on the rule for multi-line row buttons.
+- `5.9` (borders at 390 px): the pane stacked under the list gets a top line; the list's selected ring at 390 px sits under the pane sheet. Not fixed.
+- `5.10` (focus rings): the list's focus ring and one search input still lose sides. Not fixed.
