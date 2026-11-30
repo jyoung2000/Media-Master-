@@ -539,7 +539,7 @@ One line per finding id: fixed and how (commit), or left and why. Commits start 
 - A-I6: fixed. A Pause during a check queues the pause after the check (16b893b).
 - A-I1: fixed. Stop releases every claim the job holds, also a job a restart paused (11ab76e).
 - A-I2: fixed. The phase shares apply inside the item in progress, so percent does not go back between files (11ab76e).
-- A-I7: left open. `POST /compress/scan` and `/compress/test` carry the job only in `X-Job-Id`. The Part 2 cross-check marks this an open question, not decided; no change made.
+- A-I7: fixed in an earlier commit: the 202 answer of `POST /compress/scan` carries `job` in its body (plan §3.9), as test_compress_scan_202_carries_the_job_in_its_body checks. Phase 9's test that asserted the exact old body now checks the `scanning` flag (test_compress_api.py). The `X-Job-Id` header is kept.
 - A-I8, B-I4: fixed. A stop waits for the encoder; no Timer thread (3f50bea).
 - A-M1: fixed. pause() waits for the SIGSTOP outside the runner lock (4bba8c1).
 - A-M2: fixed. Kinds carry changes_files; the claims rebuild uses it (44073c6).
@@ -756,7 +756,6 @@ Docker image: unverified.
 
 - The restore planner and history.py's chain code: not touched in fix pass B. Part 4 owns them. Nothing in fix pass B needed a change there.
 - History purge and cleanup (history.py) do not check locks (P3-I8 remainder). The restore side of purge is for Part 4; the lock check can be added by the owner of the purge code after Part 4 merges.
-- A-I7 (compress scan and test carry the job only in `X-Job-Id`): an API decision, left as the report says.
 - The planner for the restore path must check locks and sidecars the same way the sort does (P3-I8 rule), once Part 4 has its planner.
 
 
