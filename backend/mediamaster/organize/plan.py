@@ -180,6 +180,22 @@ class Target:
         self.error_state = "matched"
 
 
+def _existing_title_path(db: Session, m: MediaFile, ident, category: str) -> str | None:
+    """The path of another applied file of the same identity, in one of this category's folders."""
+    from mediamaster.organize import libraries as lib
+
+    roots = [r.path for r in lib.roots(db) if r.category == category]
+    if not roots:
+        return None
+    rows = db.scalars(select(MediaFile.path).join(Match, Match.media_file_id == MediaFile.id).where(
+        Match.identity_id == ident.id, MediaFile.id != m.id, MediaFile.state == "applied",
+        MediaFile.gone_at.is_(None)).order_by(MediaFile.id)).all()
+    for p in rows:
+        if any(Path(p).is_relative_to(r) for r in roots):
+            return p
+    return None
+
+
 def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
     t = Target()
     t.match = mt = db.get(Match, m.id)
@@ -205,7 +221,9 @@ def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
         root, _r = routing.pick_root(db, cfg["routing"], category,
                                      routing.facts_for(ident, parsed, media, langs))
     if root is None:
-        root = libraries.root_for(db, category)
+        # A title that already has a folder in one of the category's folders goes there (plan §7, P3-I7):
+        # the folder of its applied file, looked up by identity, so that a series is not split.
+        root = libraries.root_for(db, category, near=_existing_title_path(db, m, ident, category))
     if root is None:
         t.error = NO_ROOT.format(label=libraries.LABELS[category])
         return t
