@@ -629,9 +629,30 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
     (plan §3.8); `ctx`: the job context; `checked`: the job's start has checked the token."""
     now = now or utcnow()
     cands = rows_by_id(db, ids) if ids is not None else _purge_candidates(db, now)
+
+    def recheck(j: JournalOp) -> str | None:
+        """C-M2: the window and the day limit are checked again for each row at run time (§3.8)."""
+        if db.scalar(select(ChangeSet.id).where(ChangeSet.batch == j.batch, ChangeSet.kind == "compress")):
+            return None  # Phase 9's originals keep their own rule (compress.swap)
+        return _phase8_problem(db, j, now)
+
     return purge_rows(db, cands, preview=preview, token=token, trigger=trigger,
                       preview_title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine",
-                      ctx=ctx, checked=checked, plan_only=plan_only)
+                      ctx=ctx, checked=checked, plan_only=plan_only, recheck=recheck)
+
+
+def _phase8_problem(db: Session, j: JournalOp, now: datetime) -> str | None:
+    """Why a Phase 8 quarantine row may not be cleared now (the rule of `_purge_candidates`), or None."""
+    days = int(get_setting(db, "duplicate_trash_days") or 30)
+    when = j.created_at
+    if when is not None and when.tzinfo is None:
+        when = when.replace(tzinfo=now.tzinfo)
+    if when is None or when >= now - timedelta(days=days):
+        return "not older than the day limit"
+    cs = change_of(db, j.batch)
+    if cs is not None and not cs.backfilled and cs.id in window_ids(db):
+        return "still in the History window"
+    return None
 
 
 def rows_by_id(db: Session, ids: list[int]) -> list[JournalOp]:

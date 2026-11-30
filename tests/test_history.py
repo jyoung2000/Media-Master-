@@ -517,3 +517,26 @@ def test_history_sse_event_is_published(client, dup_lib, monkeypatch):
 def test_counts_helper_sees_no_rows_on_a_fresh_install(client):
     client.post("/api/v1/setup", json={"username": "admin", "password": "correct horse"})
     assert counts() == {"journal": 0, "changes": 0, "audit": 0}
+
+
+def test_c_m2_a_queued_purge_rechecks_the_window_at_run_time(client, dup_lib, monkeypatch):
+    """C-M2 (§3.8): a queued quarantine clear (its rows are the job's plan) re-checks the History
+    window and the day limit for each row when it runs. Here the change is back inside the window
+    (history_keep raised while the job waited), so nothing is purged, though the rows are old."""
+    import mediamaster.duplicates.executor as ex
+    from mediamaster.db import new_session
+    from mediamaster.history import purge_quarantine
+    from mediamaster.models import utcnow
+
+    _dup(dup_lib)
+    assert client.post("/api/v1/duplicates/execute", json={}).json()["executed"] == 1
+    rows = [j for j in _journal() if j.op == "quarantine"]
+    assert len(rows) == 2
+    qpaths = [j.dst for j in rows]
+    removed = []
+    real = ex._remove_file
+    monkeypatch.setattr(ex, "_remove_file", lambda p: (removed.append(str(p)), real(p)))
+    later = utcnow() + timedelta(days=45)  # past the day limit, the change still in the window
+    with new_session() as db:
+        res = purge_quarantine(db, preview=False, now=later, ids=[j.id for j in rows])
+    assert res["deleted"] == 0 and all(Path(q).exists() for q in qpaths) and removed == []
