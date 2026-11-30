@@ -331,7 +331,8 @@ async function main() {
     const mv = (await api("/browse/files?view=sorted&limit=50")).items.find((f) => f.sub.startsWith("Movies/"));
     await open(mv);
     const t2 = (await page.locator(".pane").innerText()).replace(/\n/g, " | ");
-    return [/Ready/.test(t) && /Season \d+ · Episode \d+/.test(t) && /Sorted/.test(t2) && /Movie/.test(t2), `${t}; ${t2}`.slice(0, 220)];
+    const flags = { ready: /Ready/.test(t), season_episode: /Season \d+ · Episode \d+/.test(t), movie_sorted: /Sorted/.test(t2), movie_word: /Movie/.test(t2) };
+    return [Object.values(flags).every(Boolean), `${JSON.stringify(flags)}; ep pane: ${t.slice(t.indexOf('Matched to'), t.indexOf('Matched to') + 120)}`];
   });
   await check("2.18", "a note box when something needs explaining (why it needs you)", async () => {
     await open(ids.needs_you);
