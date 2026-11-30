@@ -226,3 +226,63 @@ def test_unrelated_folder_has_no_series(client, show, tmp_path):
     other = tmp_path / "Movies"
     other.mkdir()
     assert client.get("/api/v1/folders/series", params={"path": str(other)}).json() == {"series": None}
+
+
+# --- part 5 rows built in this part (UI_SPEC v4 §2, §2.5, §2.7, §8, §8.1, §10) -----------------
+
+def test_pane_is_a_sheet_at_phone_width_and_has_a_close_control():
+    css = read("styles_pane.css")
+    assert "@media (max-width: 760px)" in css and ".pane.pane-sheet" in css
+    assert "position: fixed" in css and "bottom: 0" in css
+    pane = read("components/files/Pane.tsx")
+    assert 'import "../../styles_pane.css"' in pane
+    assert 'cls = n > 0 ? "pane pane-sheet" : "pane"' in pane
+    assert "Close details" in pane
+
+
+def test_pane_facts_show_matched_by_and_confidence():
+    pane = read("components/files/Pane.tsx")
+    assert "Matched by" in pane and "confidence {d.match.score} %" in pane
+
+
+def test_pane_matched_block_shows_air_date_absolute_episode_and_conversion():
+    pane = read("components/files/Pane.tsx")
+    assert "Aired {m.air_date}" in pane
+    assert "Absolute episode {m.absolute_episode}" in pane
+    assert "How it was converted" in pane
+    assert "episodes here" in pane and "/folders/series?path=" in pane
+
+
+def test_history_export_says_when_libraries_were_checked_and_offers_scan_first():
+    h = read("pages/History.tsx")
+    assert "Last checked:" in h and "Scan first" in h
+    assert "/items/scan?wait=false" in h
+
+
+def test_history_result_summary_and_refused_candidates_are_named():
+    h = read("pages/History.tsx")
+    assert "put back ${num(\"put_back\")}, restored" in h and "refused ${refused}" in h
+    assert "Several files match this one" in h
+
+
+def test_history_pane_has_name_and_place_restore_and_not_finished_box():
+    p = read("components/HistoryPane.tsx")
+    assert "Restore this name and place" in p and "/restore?async=true" in p
+    assert "Not finished" in p and "Restore this file" in p
+    assert "it is whole in quarantine" in p
+
+
+def test_history_banner_links_originals_to_the_files_compress_view_and_empty_state():
+    h = read("pages/History.tsx")
+    assert "Originals of compressed videos and optimized images are not in this count" in h
+    assert 'to="/?view=compress&kind=video"' in h
+    assert "Nothing has been compressed yet. Compressed videos and optimized images will show up here." in h
+
+
+def test_encoder_chips_and_disabled_video_follow_one_helper():
+    e = read("lib/encoder.ts")
+    assert '"CPU mode: slow"' in e and '"No video encoder"' in e
+    assert "canEncodeVideo" in e and "Checking what this machine can encode with" in e
+    c = read("components/CompressCard.tsx")
+    assert 'from "../lib/encoder"' in c and "encoderView(c)" in c
+    assert '"/compress/capabilities/redetect"' in c and 'caps.data?.state !== "unknown"' in c

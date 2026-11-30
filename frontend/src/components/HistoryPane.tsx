@@ -8,10 +8,12 @@ import { ConfirmDialog } from "./ConfirmDialog";
 
 /** The pane of one change (UI_SPEC v4 §8 "Expanding a change"): its files, each with From → To,
  * where it is now, and what refuses it. Paginated by "Show more". */
-export default function HistoryPane({ change, onShowFile, onJob }: {
+export default function HistoryPane({ change, onShowFile, onJob, fileView = false }: {
   change: HChange;
   onShowFile: (uid: string) => void;
   onJob: (id: number) => void;
+  /** The list is a file's history (`?file=`): each step can be restored to its name and place. */
+  fileView?: boolean;
 }) {
   const [limit, setLimit] = useState(100);
   const detail = useQuery({
@@ -21,6 +23,8 @@ export default function HistoryPane({ change, onShowFile, onJob }: {
   const saySo = useSaySo();
   const [askAll, setAskAll] = useState(false);
   const [askOp, setAskOp] = useState<HOp | null>(null);
+  const [askPlace, setAskPlace] = useState<HOp | null>(null);
+  const [askOrig, setAskOrig] = useState<HOp | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const restoreKind = change.revert_label === "Restore";
@@ -44,6 +48,12 @@ export default function HistoryPane({ change, onShowFile, onJob }: {
   const d = detail.data;
   const name = change.title;
   const total = d?.ops_total ?? 0;
+  // UI_SPEC v4 §8.1: a compressed file whose new file was not finished while its original is whole in quarantine
+  const unfinished = change.kind === "compress" && d
+    ? d.ops.find((o) => o.uid && o.status !== "done" && o.status !== "superseded" && !o.superseded) : undefined;
+  const original = unfinished && d
+    ? d.ops.find((x) => x.uid === unfinished.uid && x.status === "done" && (x.op === "swap_out" || x.op === "quarantine"))
+    : undefined;
   return (
     <section className="hs-pane" aria-labelledby="hs-pane-title">
       <h2 id="hs-pane-title">{name}</h2>
@@ -67,6 +77,16 @@ export default function HistoryPane({ change, onShowFile, onJob }: {
       {d && (
         <>
           <h3>Files ({d.ops_total})</h3>
+          {unfinished && original && (
+            <section className="hs-needs" aria-label="Not finished">
+              <h3>Not finished</h3>
+              <p>This file was not finished, and its original is not lost: it is whole in quarantine. Restore this file moves it back to where it was.</p>
+              {unfinished.error && <p className="hs-muted">What happened: {unfinished.error}</p>}
+              <div className="hs-op-actions">
+                <button type="button" className="btn-primary" disabled={busy} onClick={() => setAskOrig(original)}>Restore this file</button>
+              </div>
+            </section>
+          )}
           <ol className="hs-ops">
             {d.ops.map((o) => (
               <li key={o.id} className="hs-op">
@@ -91,6 +111,9 @@ export default function HistoryPane({ change, onShowFile, onJob }: {
                     <button type="button" className="btn" disabled={busy} onClick={() => setAskOp(o)}>
                       {restoreKind || o.action?.startsWith("Restore") ? "Restore this file" : "Put this file back"}
                     </button>
+                  )}
+                  {fileView && o.can_revert && !o.superseded && (
+                    <button type="button" className="btn" disabled={busy} onClick={() => setAskPlace(o)}>Restore this name and place</button>
                   )}
                   {o.uid && (
                     <button type="button" className="btn" onClick={() => onShowFile(o.uid as string)}>
@@ -122,6 +145,28 @@ export default function HistoryPane({ change, onShowFile, onJob }: {
               ? `Restore every file of "${name}" to where it was before, from wherever it is now. This applies to ${total} ${total === 1 ? "file" : "files"}.`
               : `Put back every file of "${name}" to where it was. This applies to ${total} ${total === 1 ? "file" : "files"}.`}
           </p>
+        </ConfirmDialog>
+      )}
+      {askPlace && (
+        <ConfirmDialog title="Restore this name and place?" confirm="Restore this name and place" cancel="Cancel" busy={busy}
+          onCancel={() => setAskPlace(null)}
+          onConfirm={() => {
+            const o = askPlace;
+            setAskPlace(null);
+            void run(`/history/ops/${o.id}/restore?async=true`, { mode: "original" });
+          }}>
+          <p>{askPlace.name} goes back to the name and place it had then, from wherever it is now. Nothing is overwritten.</p>
+        </ConfirmDialog>
+      )}
+      {askOrig && (
+        <ConfirmDialog title="Restore the original?" confirm="Restore this file" cancel="Cancel" busy={busy}
+          onCancel={() => setAskOrig(null)}
+          onConfirm={() => {
+            const o = askOrig;
+            setAskOrig(null);
+            void run(`/history/ops/${o.id}/revert?async=true`);
+          }}>
+          <p>Restore the original of {askOrig.name}? It moves back from quarantine to where it was. Nothing is overwritten.</p>
         </ConfirmDialog>
       )}
       {askOp && (
