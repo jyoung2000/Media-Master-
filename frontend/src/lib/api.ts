@@ -758,6 +758,8 @@ export type JobStatus = "queued" | "counting" | "running" | "pausing" | "paused"
 /** One job as the activity runner shows it (activity/runner.py `_job_dict`). */
 export interface Job {
   id: number;
+  /** The job object's revision: counts up for each change of this job (activity.ts isStale). */
+  rev?: number;
   kind: string;
   status: JobStatus;
   title: string | null;

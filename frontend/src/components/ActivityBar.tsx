@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ApiError, api, keys, post, type Activity, type Job } from "../lib/api";
-import { putJob } from "../lib/activity";
+import { ApiError, keys, post, type Job } from "../lib/api";
+import { putJob, readActivity } from "../lib/activity";
 import { formatEta, formatSize, midTrim } from "../lib/format";
 
 const RESULT_WORD: Record<string, string> = { done: "Done", stopped: "Stopped", failed: "Failed" };
@@ -42,7 +42,7 @@ function stateWords(j: Job): string {
  * write into it (lib/events.ts). */
 export function ActivityBar() {
   const qc = useQueryClient();
-  const snap = useQuery({ queryKey: keys.activity, queryFn: () => api<Activity>("/activity"), staleTime: Infinity });
+  const snap = useQuery({ queryKey: keys.activity, queryFn: () => readActivity(qc), staleTime: Infinity });
   const [jobsOpen, setJobsOpen] = useState(false);
   const [ask, setAsk] = useState<{ id: number; question: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);

@@ -736,6 +736,44 @@ async function main() {
     const ok = reloadRes.same && reloadRes.sameBox && reloadRes.boxes["/"] !== "none" && (reloadRes.v2 === null || Number(reloadRes.v2) >= Number(reloadRes.v) - 1);
     return [ok, `job "${reloadRes.title}" -> "${reloadRes.title2}"; percent ${reloadRes.v} -> ${reloadRes.v2}; bar boxes ${JSON.stringify(reloadRes.boxes)}`];
   });
+  await check("7.6", "job events that arrive out of order: a job object with a lower rev than one already shown is ignored, and a newer one still shows", async () => {
+    // The page's EventSource is recorded before the page loads, so this item can feed it events in a chosen order.
+    await page.addInitScript(() => {
+      const Orig = window.EventSource;
+      window.__mmES = [];
+      const Wrapped = function (url, init) { const es = new Orig(url, init); window.__mmES.push(es); return es; };
+      Wrapped.prototype = Orig.prototype;
+      Object.assign(Wrapped, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
+      window.EventSource = Wrapped;
+    });
+    await page.goto(`${BASE}/`);
+    await page.waitForSelector(".app-header");
+    await sleep(800);
+    const fake = (rev, percent) => ({
+      id: 990077, rev, kind: "compress", status: "running", title: "Out of order test", who: "you", phase: null,
+      current_path: "/none/out-of-order.mkv", total_known: true, total_items: 1, done_items: 0, total_bytes: 1000,
+      done_bytes: Math.round(percent * 10), pos_bytes: 0, seen_items: 0, files_left: 1, bytes_left: 1000 - percent * 10,
+      percent, rate_bps: null, eta_seconds: null, can_pause: false, can_stop: false,
+      pause_words: "", stop_words: "", stop_asks: false, reason: null, queue_pos: null, change_batch: null,
+    });
+    const feed = (obj) => page.evaluate((o) => {
+      const es = (window.__mmES || []).slice(-1)[0];
+      if (!es) return false;
+      es.dispatchEvent(new MessageEvent("job", { data: JSON.stringify(o) }));
+      return true;
+    }, obj);
+    const shownPercent = async () => {
+      await sleep(350);
+      const st = await page.locator(".bar-fill").first().getAttribute("style").catch(() => null);
+      const m = /width:\s*([\d.]+)%/.exec(st || "");
+      return m ? Number(m[1]) : null;
+    };
+    const fed = [await feed(fake(5, 60)), await shownPercent()];
+    const stale = [await feed(fake(3, 20)), await shownPercent()];
+    const newer = [await feed(fake(6, 70)), await shownPercent()];
+    const ok = fed[0] && fed[1] === 60 && stale[0] && stale[1] === 60 && newer[1] === 70;
+    return [ok, `events fed ${fed[0]}/${stale[0]}/${newer[0]}; bar after rev 5 ${fed[1]}%, after the older rev 3 ${stale[1]}%, after rev 6 ${newer[1]}%`];
+  });
 
   await check("9.1", "the sub-header figure and the sidebar count change without a reload when another client deletes a file; the open menu stays open", async () => {
     await page.goto(`${BASE}/?q=${encodeURIComponent("Old Film")}`);
@@ -981,6 +1019,8 @@ async function main() {
     await page.goto(`${BASE}/?q=${encodeURIComponent("Stop Film (2024) copy")}`);
     const sw = page.getByRole("switch", { name: /Preview mode/ });
     await sw.waitFor({ timeout: 15000 });
+    // the switch is disabled until the settings are read: read it after that (a click before would be misread)
+    await page.waitForFunction(() => { const b = document.querySelector('[role="switch"]'); return !!b && !b.disabled; }, null, { timeout: 15000 }).catch(() => {});
     if ((await sw.getAttribute("aria-checked")) !== "true") { await sw.click(); await sleep(400); }
     const pv = (await sw.getAttribute("aria-checked")) === "true";
     const folder = rowOf(MESSY);
@@ -1144,6 +1184,7 @@ async function main() {
     const r1 = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: sid, name: renamed } });
     // the second change: the other file is renamed too (a sort needs a match, and the fixture's Pause film has none)
     const r2 = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: pid, name: "Pause Film Inline (2024) copy6.mkv" } });
+    const r2why = r2.status() < 300 ? "" : (await r2.text()).slice(0, 160);
     const before = { s: await pathOf(sid), p: await pathOf(pid) };
     await page.goto(`${BASE}/history`);
     await page.waitForSelector(".app-header");
@@ -1165,7 +1206,7 @@ async function main() {
     const untouched = (await pathOf(sid)) === before.s && (await pathOf(pid)) === before.p;
     const hist0 = (await (await page.request.get(`${BASE}/api/v1/history?limit=1`)).json()).items?.[0]?.id;
     const ap = applyBtn.count().then((n) => n > 0);
-    if (!(await ap)) return [false, `no "Apply these 2 changes" (dialog "${flat.slice(0, 140)}"); rename answered ${r1.status()}, second rename answered ${r2.status()}, file ids ${sid}/${pid}, paths ${before.s.split("/").pop()} ${before.p.split("/").pop()}`];
+    if (!(await ap)) return [false, `no "Apply these 2 changes" (dialog "${flat.slice(0, 140)}"); rename answered ${r1.status()}, second rename answered ${r2.status()} ${r2why}, file ids ${sid}/${pid}, paths ${before.s.split("/").pop()} ${before.p.split("/").pop()}`];
     await applyBtn.click();
     await askDialog().waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
     let newer = [];
@@ -1257,7 +1298,8 @@ async function main() {
       const fix = (await page.getByRole("menuitem", { name: /^Restore to/ }).count()) > 0 || /Restore to/.test(body);
       return [reason && fix, `refusal text ${reason}; fix offered ${fix}; page says "${(body.match(/.{0,60}(already|in the way|taken|exists|refused|can.t be restored).{0,60}/i) || ["none"])[0]}"`];
     } catch (e) {
-      return [false, `the Restore item could not be used: ${String(e.message || e).split("\n")[0].slice(0, 120)}`];
+      const seen = await rowsText().catch(() => []);
+      return [false, `the Restore item could not be used: ${String(e.message || e).split("\n")[0].slice(0, 120)}; looking for "${row.name.slice(0, 12)}", rows on screen ${JSON.stringify(seen).slice(0, 220)}`];
     } finally {
       try { fs.unlinkSync(row.original_path); } catch { /* the test file was put back by the test itself */ }
     }
