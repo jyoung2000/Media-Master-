@@ -147,3 +147,35 @@ def test_0013_upgrade_and_downgrade(tmp_path):
         assert c.execute(sa.text("SELECT count(*) FROM library_root")).scalar() == 4
     _alembic(eng, "head")
     assert "lock" in _tables(eng) and "uid" in _cols(eng, "media_file")
+
+
+def test_0014_upgrade_and_downgrade(tmp_path):
+    """Part 4 (0014): journal_op.superseded_by on a database with history and compress rows; the
+    downgrade drops the column and keeps every row."""
+    from mediamaster.db import make_engine
+
+    eng = make_engine(tmp_path / "mm14.db")
+    _alembic(eng, "0013")
+    ts = "2026-11-20 10:00:00"
+    with eng.begin() as c:
+        c.execute(sa.text("INSERT INTO journal_op (batch, op, src, dst, status, created_at, uid) "
+                          "VALUES ('b1', 'move', '/a', '/b', 'done', :t, 'u1'), "
+                          "('b2', 'quarantine', '/b', '/q', 'done', :t, 'orig-u2'), "
+                          "('b3', 'swap_in', '/x.part', '/x.mkv', 'done', :t, 'u2')"), {"t": ts})
+        c.execute(sa.text("INSERT INTO change_set (batch, kind, trigger, title, counts, status, created_at, backfilled) "
+                          "VALUES ('b1', 'sort', 'user', 'Sorted 1 file', '{}', 'done', :t, 0), "
+                          "('b3', 'compress', 'user', 'Compressed 1 file', '{}', 'done', :t, 0)"), {"t": ts})
+    _alembic(eng, "head")
+    assert "superseded_by" in _cols(eng, "journal_op")
+    with eng.begin() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM journal_op WHERE superseded_by IS NULL")).scalar() == 3
+        c.execute(sa.text("UPDATE journal_op SET status = 'superseded', superseded_by = 'r1' WHERE batch = 'b1'"))
+    _alembic(eng, "0013", down=True)
+    assert "superseded_by" not in _cols(eng, "journal_op")
+    with eng.begin() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM journal_op")).scalar() == 3
+        assert c.execute(sa.text("SELECT status FROM journal_op WHERE batch = 'b1'")).scalar() == "superseded"
+        assert c.execute(sa.text("SELECT uid FROM journal_op WHERE batch = 'b2'")).scalar() == "orig-u2"
+        assert c.execute(sa.text("SELECT count(*) FROM change_set WHERE kind = 'compress'")).scalar() == 1
+    _alembic(eng, "head")
+    assert "superseded_by" in _cols(eng, "journal_op")
