@@ -541,7 +541,11 @@ async function main() {
     return [/Breaking Bad/.test(text) && /S01|Season 1|Season 01/.test(text) && /E01|Episode 1|1x01/.test(text) && !!href && /^https?:\/\//.test(href), `block: "${text.slice(0, 120)}"; href ${href}`];
   });
 
-  // Group c (items 5, 6, 7, 9) is written in the next step.
+  // Items 5, 6, 7 and 9 (group c) are not written yet: they print as FAIL until they are.
+  if (wanted(5)) report("5", "actions from the menu, staying in Files", false, "not written yet");
+  if (wanted(6)) report("6", "History tab after the changes", false, "not written yet");
+  if (wanted(7)) report("7", "activity bar during a real job", false, "not written yet");
+  if (wanted(9)) report("9", "live without reload", false, "not written yet");
   await browser.close();
   const passed = results.filter(Boolean).length;
   console.log(`SUMMARY: ${passed} of ${results.length} checks passed (group ${GROUP})`);
