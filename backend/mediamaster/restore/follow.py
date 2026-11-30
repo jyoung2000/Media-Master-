@@ -418,13 +418,64 @@ def _supersede(db: Session, start: JournalOp, batch: str) -> None:
         start.status, start.undone_at = "undone", utcnow()
 
 
+def make_parents(db: Session, ch, fid: int | None, target: Path, allowed: list[Path]) -> None:
+    """The folders above `target` that do not exist are made, inside the folders only, each with a
+    journaled `mkdir` row (plan §5.4). Shared by restore and import."""
+    from mediamaster.organize import libraries
+
+    missing = []
+    d = target.parent
+    while not d.exists():
+        missing.append(d)
+        d = d.parent
+    for m in reversed(missing):
+        if not libraries.is_allowed(m, allowed):
+            break
+        mk = ch.journal(fid, "mkdir", "", str(m))
+        os.mkdir(m)
+        mk.status = "done"
+        db.commit()
+
+
+def follow_rows(db: Session, uid: str | None, place: str, target: str) -> None:
+    """The media rows of the file (by uid, or by path) follow it to its new place."""
+    q = select(MediaFile).where(MediaFile.uid == uid) if uid else select(MediaFile).where(MediaFile.path == place)
+    for m in db.scalars(q):
+        m.path, m.gone_at = target, None
+        if m.unit_path == place:
+            m.unit_path = target
+
+
+def move_row(db: Session, ch, *, fid: int | None, op: str, place: str, target: str, size: int | None,
+             mtime: float | None, uid: str | None, undoes: int | None = None, after=None) -> tuple[JournalOp, bool]:
+    """THE executor of a file move (plan §5.4), for restore and for import: the row is journaled first
+    with the file's identity, the move is `rename_noreplace` (never over another file), and the media
+    rows follow. `after` runs once the move has happened (restore supersedes its rows there). Returns
+    the row and whether the move ran; a failed move is recorded on the row."""
+    from mediamaster.organize.apply import rename_noreplace
+
+    row = ch.journal(fid, op, place, target, size, mtime, uid=uid, undoes=undoes)
+    try:
+        rename_noreplace(Path(place), Path(target))
+    except OSError as exc:
+        row.status, row.error = "failed", str(exc)
+        db.commit()
+        return row, False
+    if after is not None:
+        after()
+    row.status = "done"
+    follow_rows(db, uid, place, target)
+    db.commit()
+    return row, True
+
+
 def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "user",
         batch: str | None = None) -> dict:
-    """The restore as one change of kind `restore`. Each move is journaled first, then run."""
+    """The restore as one change of kind `restore`. Each move goes through `move_row`, journaled first."""
     import uuid
 
     from mediamaster.organize import libraries
-    from mediamaster.organize.apply import _remove_empty_dirs, rename_noreplace
+    from mediamaster.organize.apply import _remove_empty_dirs
 
     batch = batch or uuid.uuid4().hex
     ch = Change(db, batch, "restore", trigger, title)
@@ -443,38 +494,15 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
             failed += 1
             db.commit()
             continue
-        target = Path(fr.target)
-        missing = []
-        d = target.parent
-        while not d.exists():
-            missing.append(d)
-            d = d.parent
-        for m in reversed(missing):
-            if not libraries.is_allowed(m, allowed):
-                break
-            mk = ch.journal(s.media_file_id, "mkdir", "", str(m))
-            os.mkdir(m)
-            mk.status = "done"
-            db.commit()
+        make_parents(db, ch, s.media_file_id, Path(fr.target), allowed)
         # undoes = the restored change's own row: reverting this restore puts that row back in effect
-        row = ch.journal(s.media_file_id, fr.op, place, fr.target, fr.size, fr.mtime, uid=fr.uid,
-                         undoes=s.id if s.status == "done" else None)
-        try:
-            rename_noreplace(Path(place), target)
-        except OSError as exc:
-            row.status, row.error = "failed", str(exc)
-            db.commit()
+        _row, moved = move_row(db, ch, fid=s.media_file_id, op=fr.op, place=place, target=fr.target,
+                               size=fr.size, mtime=fr.mtime, uid=fr.uid,
+                               undoes=s.id if s.status == "done" else None,
+                               after=lambda: _supersede(db, s, batch))
+        if not moved:
             failed += 1
             continue
-        _supersede(db, s, batch)
-        row.status = "done"
-        q = select(MediaFile).where(MediaFile.uid == fr.uid) if fr.uid else select(MediaFile).where(
-            MediaFile.path == place)
-        for m in db.scalars(q):
-            m.path, m.gone_at = fr.target, None
-            if m.unit_path == place:
-                m.unit_path = fr.target
-        db.commit()
         _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)  # folders left empty (§5.4)
         done += 1
     row = ch.finish(title)

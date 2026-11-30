@@ -34,12 +34,12 @@ from mediamaster.settings_store import get_setting
 log = logging.getLogger(__name__)
 
 KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress",
-         "rename", "remove")  # Phase 10 part 3: rename (one item, a pattern, a folder) and remove (to quarantine)
+         "rename", "remove", "import")  # Phase 10 part 3: rename and remove; part 4: import (plan §6.8)
 # Phase 9: only these take one of the `history_keep` positions. A compress change takes none,
 # so no number of compress runs can push a sort or a duplicate removal out of the window.
 # Phase 10 part 4: a restore takes a place only when it is made of `move` rows (window_ids).
-WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore")
-REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove", "restore")
+WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore", "import")
+REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove", "restore", "import")
 # Journal ops that move, link, copy or remove a file (not folders, not NFO files).
 # Phase 9: swap_in (the compressed file takes the original's name); a Restore reverses it by
 # `aside` (the compressed file set aside in quarantine) and removes it last as `swap_out`.
@@ -47,7 +47,7 @@ FILE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "delete", "rest
             "uncopy", "unhardlink", "unsymlink", "swap_in", "swap_out", "aside")
 # File ops a revert can reverse.
 REVERSIBLE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
-                  "unsymlink", "swap_in", "movedir")  # restore never (plan §5.5)
+                  "unsymlink", "swap_in", "movedir", "setting", "match", "lock")  # restore never (plan §5.5)
 TRASH_DIR = ".mediamaster-trash"
 
 STALE = "Something changed since the preview; preview again"
@@ -137,7 +137,7 @@ def _plural(n: int, one: str, many: str) -> str:
 WORKING = {"sort": "Sorting files", "sort_auto": "Sorting new files", "duplicates": "Removing duplicates",
            "undo": "Putting files back", "revert": "Reverting a change", "restore": "Restoring files",
            "cleanup": "Clearing old files from quarantine", "compress": "Compressing files",
-           "rename": "Renaming files", "remove": "Moving files to quarantine"}
+           "rename": "Renaming files", "remove": "Moving files to quarantine", "import": "Importing a backup"}
 
 
 def counts_of(rows, kind: str) -> dict:
@@ -735,6 +735,16 @@ def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
         if _on(src) and _same_size(src, dst):
             return "done", None
         return "failed", UNCLEAR
+    if op in ("setting", "match", "lock"):  # Phase 10 part 4: done when the database shows dst (plan §6.8)
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.backup import rules as R
+
+        db = object_session(j)
+        folder = j.uid is None and op == "lock"
+        if db is not None and R.applied_now(db, op, src, dst, j.media_file_id, folder):
+            return "done", None
+        return "failed", NOT_RUN
     if op in ("delete", "unnfo", "swap_out"):  # Phase 9: swap_out removes the file set aside (src)
         return ("failed", NOT_RUN) if _on(src) else ("done", None)
     if op in ("uncopy", "unhardlink", "unsymlink"):

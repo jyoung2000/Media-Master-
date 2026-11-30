@@ -175,10 +175,14 @@ def test_folder_renamed_in_between_and_sidecars(db, lib):
 def test_kind_sets_after_part4(db):
     from mediamaster import history as H
 
-    assert H.WINDOW_KINDS == ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore")
-    assert H.REVERTIBLE_KINDS == ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove", "restore")
+    # plan §5.2 table, Part 4 row: import joins the window and revertible kinds; setting, match and lock
+    # (the import's rows) join the reversible ops; restore is never a reversible op.
+    assert H.KINDS[-1] == "import"
+    assert H.WINDOW_KINDS == ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore", "import")
+    assert H.REVERTIBLE_KINDS == ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove",
+                                  "restore", "import")
     assert H.REVERSIBLE_OPS == ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
-                                "unsymlink", "swap_in", "movedir")
+                                "unsymlink", "swap_in", "movedir", "setting", "match", "lock")
 
 
 def test_restore_original_not_in_window_and_not_revertible(db, lib):

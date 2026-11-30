@@ -675,8 +675,46 @@ def _parents_allowed(p: Path, allowed: list[Path]) -> bool:
     return libraries.is_allowed(p, allowed)
 
 
+PUT_BACK_OPS = ("setting", "match", "lock")  # Phase 10 part 4: the import's database rows (plan §6.8)
+SETTING_CHANGED = "This setting was changed after the import, so it is left as it is"
+
+
+def _inverse_put_back(j: JournalOp) -> tuple[_Inverse, str | None]:
+    """A row of an import that put a value in: its reversal writes the previous value back. A setting
+    is put back only while the current value still equals what the import wrote (plan §6.8)."""
+    from sqlalchemy.orm import object_session
+
+    from mediamaster.backup import rules as R
+
+    inv = _Inverse(j, j.op, j.dst, j.src, "putback")
+    if j.op == "setting":
+        db = object_session(j)
+        key, want = R.setting_parts(j.dst)
+        if db is not None and R.dumps(R.current(db, key)) != R.dumps(want):
+            return inv, SETTING_CHANGED
+    return inv, None
+
+
+def _put_back(db: Session, j: JournalOp) -> None:
+    """Write the previous value of a put-back row (journaled by the caller)."""
+    from mediamaster.backup import rules as R
+
+    try:
+        if j.op == "setting":
+            key, prev = R.setting_parts(j.src)
+            R.write(db, key, prev)
+        elif j.op == "match":
+            R.write_match(db, j.media_file_id, json.loads(j.src))
+        else:  # lock: the previous state is in hash
+            R.set_lock(db, j.src, folder=j.uid is None, locked=j.hash == "locked")
+    except R.RuleRefused as exc:
+        raise ApplyError(str(exc)) from None
+
+
 def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, str | None]:
     """How to reverse one journal row, and why it would be refused (None: it can run)."""
+    if j.op in PUT_BACK_OPS:
+        return _inverse_put_back(j)
     redo = j.undoes is not None  # this row was itself a reversal: reversing it re-does
     if j.op == "movedir":  # plan §8.2: the folder goes back; refused while anything inside is locked
         inv = _Inverse(j, "movedir", j.dst, j.src, "movedir", arrive=j.src, leave=j.dst)
@@ -1103,7 +1141,10 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             # while the step is in flight, and the new row in this change says what is done.
             j.status = "undoing"
             db.commit()
-            if j.op == "swap_in":  # Phase 9: set aside (src = its place, dst = where it waits)
+            if j.op in PUT_BACK_OPS:  # Phase 10 part 4: the reversal writes the previous value (journaled first)
+                row = ch.journal(g.fid, j.op, inv.src, inv.dst, j.size, j.mtime, undoes=j.id, uid=j.uid)
+                _put_back(db, j)
+            elif j.op == "swap_in":  # Phase 9: set aside (src = its place, dst = where it waits)
                 here = inv.src  # Phase 10 part 4: where the compressed file is now (its chain)
                 aside = _aside_of(g, j, here)
                 row = ch.journal(g.fid, "aside", here, aside, j.size, j.mtime, hash=j.hash, undoes=j.id,

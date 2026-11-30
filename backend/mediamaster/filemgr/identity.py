@@ -75,6 +75,8 @@ def journal_fields(db: Session, op: str, src: str, dst: str, *, undoes_row: Jour
                    fp: str | None, hash_: str | None) -> dict:
     """The identity columns of one journal row, as §5.2 says. `uid` is the caller's own value
     (a sentinel object when the caller left it to this function)."""
+    if op in ("match", "lock"):  # plan §5.2: the file's uid, and no identity values
+        return {"uid": None if uid is _AUTO else uid, "dev": None, "inode": None, "fingerprint": hash_}
     if op not in IDENTITY_OPS:
         return {"uid": None, "dev": None, "inode": None, "fingerprint": hash_}
     dev = inode = None

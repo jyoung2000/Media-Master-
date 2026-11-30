@@ -41,6 +41,7 @@ from mediamaster.backup import format as F
 from mediamaster.backup import rules as R
 from mediamaster.backup.export import tmp_dir
 from mediamaster.db import new_session
+from mediamaster.duplicates.executor import RemovalRefused, discard_app_file
 from mediamaster.filemgr import identity
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import Job, JobItem, JournalOp, LibraryRoot, MediaFile, WatchRule
@@ -105,26 +106,34 @@ def upload_exists(job_id: int) -> bool:
 
 
 def sweep_old() -> None:
-    """Remove uploads kept for more than a day (and any unfinished upload left behind)."""
+    """Remove uploads kept for more than a day (and any unfinished upload left behind). It reads the app's
+    own temporary folder, never a library folder."""
     base = tmp_dir()
     if not base.is_dir():
         return
     cutoff = time.time() - KEEP_SECONDS
-    for p in base.iterdir():
-        if not p.name.startswith("import-"):
+    for name in os.listdir(base):
+        if not name.startswith("import-"):
             continue
+        p = base / name
         try:
-            if p.stat().st_mtime < cutoff:
-                p.unlink()
+            old = p.stat().st_mtime < cutoff
         except OSError:
             continue
+        if old:
+            _discard(p)
+
+
+def _discard(path: Path) -> None:
+    try:
+        discard_app_file(path, tmp_dir(), (F.EXTENSION, F.SPOOL_SUFFIX))
+    except RemovalRefused:  # not an upload of this app: left alone
+        return
 
 
 def discard_upload(path: Path) -> None:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+    """Remove an upload (or its unfinished spool) of this app; a missing one is fine."""
+    _discard(path)
 
 
 def file_sha256(path: Path) -> str:
