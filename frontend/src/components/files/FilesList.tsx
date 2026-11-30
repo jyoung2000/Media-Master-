@@ -1,0 +1,633 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
+import { formatSize, relativeTime, plural } from "../../lib/format";
+import { StatusChip } from "../Status";
+import { Thumb } from "./Thumb";
+import { EMPTY, click, count, isSelected, selectAll, selectedRows, type Mode, type Sel } from "./selection";
+import { folderRow, fromServer, listSearch, STATUS_VIEWS, type FilesQuery, type Row, type ServerRow, type CompressFacts } from "./model";
+
+export const ROW_H = 56;
+
+/** The anchor a menu opens at: the pointer's place, or an element's corner. */
+export interface MenuAt { x: number; y: number; from: HTMLElement | null }
+
+export interface ListProps {
+  f: FilesQuery;
+  sel: Sel;
+  setSel: (s: Sel) => void;
+  onMenu: (at: MenuAt, next: Sel) => void;
+  onWatch: (row: Row) => void;
+  onOpenFolder: (path: string) => void;
+  onRename: (row: Row) => void;
+  renaming: { key: string; value: string; lock: boolean } | null;
+  setRenaming: (r: { key: string; value: string; lock: boolean } | null) => void;
+  onCommitRename: () => void;
+  onDelete: (rows: Row[]) => void;
+  onLoaded: (rows: Row[], total: number) => void;
+  onClearFilters: () => void;
+  onSetParam: (k: string, v: string) => void;
+  onMenuAt?: (row: Row, at: MenuAt) => void;
+}
+
+/** The list of Files (UI_SPEC v4 §2.4, §2.8): header with the title, count, search and filter chips;
+ * columns with order buttons; virtualized rows; selection by mouse, keyboard and touch. The data is
+ * paginated on the server (GET /browse/files, GET /browse/folder, or GET /quarantine). */
+export function FilesList(p: ListProps) {
+  const { f, sel, setSel } = p;
+  const quarantine = f.view === "quarantine";
+  const compressView = f.view === "compress";
+  const [search, setSearch] = useState(f.q);
+  useEffect(() => setSearch(f.q), [f.q]);
+
+  const q = useInfiniteQuery<AnyPage, Error>({
+    queryKey: [...keys.browse, "list", quarantine ? "quarantine" : f.folder ? "folder" : "files", f.folder, f.view, f.q, f.order, f.dir, f.status, f.kind, f.library, f.locked, f.compress, f.why],
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }): Promise<AnyPage> => {
+      if (quarantine) {
+        const qs = new URLSearchParams({ limit: "50", offset: String(pageParam) });
+        if (f.q) qs.set("q", f.q);
+        if (f.why) qs.set("why", f.why);
+        const pg = await api<QuarantinePage>(`/quarantine?${qs.toString()}`);
+        return { items: pg.items, total: pg.total, folders: undefined, quarantine: pg.items };
+      }
+      const base = listSearch(f, Number(pageParam), 50);
+      if (f.folder) {
+        const fv = await api<FolderPage>(`/browse/folder?${base}`);
+        return { items: fv.files.items, total: fv.files.total, folders: fv.folders };
+      }
+      const pg = await api<Page<ServerRow>>(`/browse/files?${base}`);
+      return { items: pg.items, total: pg.total };
+    },
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, pg) => n + pg.items.length, 0);
+      return loaded < last.total ? loaded : undefined;
+    },
+  });
+
+  const rows: Row[] = useMemo(() => {
+    const pages = q.data?.pages ?? [];
+    if (quarantine) return pages.flatMap((pg) => (pg.items as QuarantineItem[]).map(quarantineRow));
+    const folders = pages[0]?.folders ? pages[0].folders.map(folderRow) : [];
+    return [...folders, ...pages.flatMap((pg) => (pg.items as ServerRow[]).map((it) => fromServer(it)))];
+  }, [q.data, quarantine]);
+  const fileTotal = q.data?.pages[0]?.total ?? 0;
+  const folderCount = q.data?.pages[0]?.folders?.length ?? 0;
+  const total = fileTotal + folderCount;
+  useEffect(() => p.onLoaded(rows, total), [rows, total]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+
+  // --- virtual window ---------------------------------------------------------------
+  const scroller = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [height, setHeight] = useState(560);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setHeight(el.clientHeight || 560));
+    ro.observe(el);
+    setHeight(el.clientHeight || 560);
+    return () => ro.disconnect();
+  }, []);
+  const first = Math.max(0, Math.floor(scrollTop / ROW_H) - 6);
+  const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + 6);
+  useEffect(() => {
+    if (last >= rows.length - 8 && q.hasNextPage && !q.isFetchingNextPage) q.fetchNextPage();
+  }, [last, rows.length, q.hasNextPage, q.isFetchingNextPage]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // --- the cursor row: keyboard focus follows it -------------------------------------
+  const cursorIndex = sel.cursor ? rows.findIndex((r) => r.key === sel.cursor) : -1;
+  const focusKey = useRef<string | null>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const focusRow = (i: number) => {
+    const row = rows[i];
+    if (!row) return;
+    const el = scroller.current;
+    if (el) {
+      const top = i * ROW_H;
+      if (top < el.scrollTop) el.scrollTop = top;
+      else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
+    }
+    focusKey.current = row.key;
+    const node = grid.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row.key)}"]`);
+    node?.focus();
+  };
+
+  // --- selection by mouse: click, Ctrl, Shift, box (mouse and pen), touch long press ------
+  const [touchMode, setTouchMode] = useState(false);
+  const pressTimer = useRef<number | undefined>(undefined);
+  const modeOf = (e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): Mode =>
+    (e.ctrlKey || e.metaKey) && e.shiftKey ? "ctrlshift" : e.shiftKey ? "shift" : e.ctrlKey || e.metaKey ? "ctrl" : "plain";
+
+  const clickRow = (row: Row, e: ReactMouseEvent | null, forceCtrl = false) => {
+    const mode: Mode = forceCtrl ? "ctrl" : e ? modeOf(e) : "plain";
+    const next = click(sel, rows, row, mode);
+    setSel(next);
+    return next;
+  };
+
+  const [box, setBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const dragBase = useRef<Sel | null>(null);
+  const onBlankDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.pointerType === "touch") return;
+    const el = scroller.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const start = { x: e.clientX - r.left, y: e.clientY - r.top + el.scrollTop, cx: e.clientX, cy: e.clientY };
+    const base = e.ctrlKey || e.metaKey ? sel : EMPTY;
+    dragBase.current = base;
+    let moved = false;
+    let raf = 0;
+    let lastClient = { x: e.clientX, y: e.clientY };
+    const update = () => {
+      const rr = el.getBoundingClientRect();
+      const cy = lastClient.y - rr.top + el.scrollTop;
+      const cx = lastClient.x - rr.left;
+      const b = { x1: Math.min(start.x, cx), x2: Math.max(start.x, cx), y1: Math.min(start.y, cy), y2: Math.max(start.y, cy) };
+      setBox(b);
+      const hit: Row[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const top = i * ROW_H;
+        if (top + ROW_H > b.y1 && top < b.y2) hit.push(rows[i]);
+      }
+      const next = { ...base, all: false, rows: { ...base.rows }, anchor: base.anchor, cursor: base.cursor };
+      for (const h of hit) next.rows[h.key] = h;
+      setSel(next);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - start.cx, ev.clientY - start.cy) < 4) return;
+      moved = true;
+      lastClient = { x: ev.clientX, y: ev.clientY };
+      update();
+      cancelAnimationFrame(raf);
+      const autoScroll = () => {
+        const rr = el.getBoundingClientRect();
+        const dy = lastClient.y < rr.top + 40 ? -12 : lastClient.y > rr.bottom - 40 ? 12 : 0;
+        if (dy) {
+          el.scrollTop += dy;
+          update();
+          raf = requestAnimationFrame(autoScroll);
+        }
+      };
+      raf = requestAnimationFrame(autoScroll);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      cancelAnimationFrame(raf);
+      setBox(null);
+      if (!moved && !(e.ctrlKey || e.metaKey)) setSel(EMPTY); // a click on empty space clears the selection
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startTouch = (row: Row) => {
+    window.clearTimeout(pressTimer.current);
+    pressTimer.current = window.setTimeout(() => {
+      setTouchMode(true);
+      setSel(click(sel, rows, row, "ctrl"));
+      if (navigator.vibrate) navigator.vibrate(10);
+    }, 500);
+  };
+  const endTouch = () => window.clearTimeout(pressTimer.current);
+
+  // --- keyboard --------------------------------------------------------------------------
+  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const i = cursorIndex >= 0 ? cursorIndex : 0;
+    const row = rows[i];
+    const k = e.key;
+    const mod = e.ctrlKey || e.metaKey;
+    const move = (to: number, extend: boolean) => {
+      const target = rows[Math.max(0, Math.min(rows.length - 1, to))];
+      if (!target) return;
+      if (extend) setSel(click(sel, rows, target, "shift"));
+      else if (!mod) setSel(click(sel, rows, target, "plain"));
+      else setSel({ ...sel, cursor: target.key });
+      focusRow(Math.max(0, Math.min(rows.length - 1, to)));
+    };
+    if (k === "ArrowDown" || k === "ArrowUp") {
+      e.preventDefault();
+      move(k === "ArrowDown" ? i + 1 : i - 1, e.shiftKey);
+    } else if (k === "Home") { e.preventDefault(); move(0, e.shiftKey); }
+    else if (k === "End") { e.preventDefault(); move(rows.length - 1, e.shiftKey); }
+    else if (k === "PageDown") { e.preventDefault(); move(i + Math.floor(height / ROW_H), e.shiftKey); }
+    else if (k === "PageUp") { e.preventDefault(); move(i - Math.floor(height / ROW_H), e.shiftKey); }
+    else if (k === " " && mod && row) { e.preventDefault(); setSel(click(sel, rows, row, "ctrl")); }
+    else if (k === " " && row) { e.preventDefault(); setSel(click(sel, rows, row, "plain")); }
+    else if ((k === "a" || k === "A") && mod) {
+      e.preventDefault();
+      setSel(selectAll(sel, rows));
+    } else if (k === "Escape") {
+      if (p.renaming) p.setRenaming(null);
+      else setSel(EMPTY);
+    } else if (k === "Enter" && row) {
+      e.preventDefault();
+      if (row.kind === "folder") p.onOpenFolder(row.path);
+      else if (row.kind === "file") p.onWatch(row);
+    } else if (k === "F2" && row && !quarantine) {
+      e.preventDefault();
+      p.onRename(row);
+    } else if (k === "Delete" && row) {
+      e.preventDefault();
+      p.onDelete(isSelected(sel, row.key) ? selectedRows(sel) : [row]);
+    } else if ((k === "F10" && e.shiftKey) || k === "ContextMenu") {
+      e.preventDefault();
+      const node = grid.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row?.key ?? "")}"]`);
+      const r = node?.getBoundingClientRect();
+      const next = row && !isSelected(sel, row.key) ? click(sel, rows, row, "plain") : sel;
+      p.onMenu({ x: (r?.left ?? 0) + 24, y: (r?.bottom ?? 0), from: node ?? null }, next);
+    } else if (k === "/" ) {
+      e.preventDefault();
+      document.getElementById("files-search")?.focus();
+    } else if (k.length === 1 && !mod && row) {
+      // first-letter jump (Explorer): the next row whose name starts with the letter
+      const letter = k.toLowerCase();
+      const start = i + 1;
+      const hit = [...rows.slice(start), ...rows.slice(0, start)].findIndex((r) => r.name.toLowerCase().startsWith(letter));
+      if (hit >= 0) {
+        const idx = (start + hit) % rows.length;
+        setSel(click(sel, rows, rows[idx], "plain"));
+        focusRow(idx);
+      }
+    }
+  };
+
+  const onGridClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.target === e.currentTarget) setSel(EMPTY);
+  };
+
+  // --- columns ----------------------------------------------------------------------------
+  const setOrder = (col: string) => {
+    const dir = f.order === col && f.dir === "asc" ? "desc" : "asc";
+    p.onSetParam("order", col);
+    p.onSetParam("dir", dir);
+  };
+  const ariaSort = (col: string) => (f.order === col ? (f.dir === "asc" ? "ascending" : "descending") : "none");
+  const arrow = (col: string) => (f.order === col ? (f.dir === "asc" ? " ▲" : " ▼") : "");
+
+  const selectedCount = count(sel, total);
+  const chips = chipsOf(f, libs.data);
+  const title = quarantine ? "Quarantine" : f.folder ? folderTitle(f.folder) : (STATUS_VIEWS[f.view] ?? "Files");
+  const filtered = chips.length > 0;
+
+  const rowTouchOn = touchMode;
+  const cols = compressView ? "minmax(0,1fr) 96px 84px 96px 128px 84px" : quarantine ? "minmax(0,1fr) 84px 96px 150px" : "minmax(0,1fr) 110px 84px 110px";
+
+  return (
+    <section className="files-list" aria-labelledby="files-title">
+      <header className="list-head-block">
+        <div className="list-title-row">
+          <h1 id="files-title" className="list-title">{title}</h1>
+          <span className="list-count muted" aria-live="polite">
+            {q.isPending ? "Loading…" : plural(fileTotal, "file", "files")}
+            {folderCount > 0 ? `, ${plural(folderCount, "folder", "folders")}` : ""}
+          </span>
+          {selectedCount > 0 && (
+            <span className="list-selected">
+              {`${selectedCount.toLocaleString()} selected`}
+              {!quarantine && (
+                <button type="button" className="btn btn-small" onClick={(e) => p.onMenu({ x: 0, y: 0, from: e.currentTarget }, sel)}>
+                  Actions
+                </button>
+              )}
+              {quarantine && (
+                <button type="button" className="btn btn-small" onClick={(e) => p.onMenu({ x: 0, y: 0, from: e.currentTarget }, sel)}>
+                  Actions
+                </button>
+              )}
+            </span>
+          )}
+          {!quarantine && (
+            <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); p.onSetParam("q", search); }}>
+              <label className="sr-only" htmlFor="files-search">Search name or path</label>
+              <input id="files-search" type="search" value={search} placeholder="Search name or path"
+                onChange={(e) => { setSearch(e.target.value); p.onSetParam("q", e.target.value); }} />
+            </form>
+          )}
+        </div>
+        {(filtered || quarantine && f.why) && (
+          <ul className="chips" aria-label="Active filters">
+            {chips.map((c) => (
+              <li key={c.key}>
+                <span className="filter-chip">
+                  {c.label}
+                  <button type="button" className="chip-x" aria-label={`Remove filter: ${c.label}`} onClick={() => p.onSetParam(c.param, "")}>×</button>
+                </span>
+              </li>
+            ))}
+            {quarantine && f.why && (
+              <li>
+                <span className="filter-chip">
+                  Why: {f.why}
+                  <button type="button" className="chip-x" aria-label="Remove filter: why" onClick={() => p.onSetParam("why", "")}>×</button>
+                </span>
+              </li>
+            )}
+          </ul>
+        )}
+        {quarantine && (
+          <p className="quarantine-head muted">
+            Removed duplicates and deleted files wait here before they're gone for good. Files leave when their time is up or when you clear them; <a href="/settings#quarantine">Settings › Quarantine</a> sets the days.
+          </p>
+        )}
+      </header>
+
+      <div className="list-table" role="table" aria-label={title} aria-rowcount={rows.length}>
+        <div className="list-head" role="row" style={{ gridTemplateColumns: cols }}>
+          <div role="columnheader" aria-sort={ariaSort("name")} className="col-name">
+            <button type="button" className="col-btn" onClick={() => setOrder("name")}>Name{arrow("name")}</button>
+          </div>
+          {compressView && <div role="columnheader" className="col-state"><span>State</span></div>}
+          {!quarantine && (
+            <div role="columnheader" aria-sort={ariaSort("status")}>
+              <button type="button" className="col-btn" onClick={() => setOrder("status")}>Status{arrow("status")}</button>
+            </div>
+          )}
+          {compressView && (
+            <div role="columnheader" aria-sort={ariaSort("saving")}>
+              <button type="button" className="col-btn" onClick={() => setOrder("saving")}>Saving{arrow("saving")}</button>
+            </div>
+          )}
+          <div role="columnheader" aria-sort={ariaSort("size")}>
+            <button type="button" className="col-btn" onClick={() => setOrder("size")}>Size{arrow("size")}</button>
+          </div>
+          {!quarantine && (
+            <div role="columnheader" aria-sort={ariaSort("changed")}>
+              <button type="button" className="col-btn" onClick={() => setOrder("changed")}>Changed{arrow("changed")}</button>
+            </div>
+          )}
+          {quarantine && <div role="columnheader"><span>Removed</span></div>}
+        </div>
+
+        <div
+          className={`list-scroll${rowTouchOn ? " touch-select" : ""}`}
+          ref={scroller}
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+          onPointerDown={onBlankDown}
+        >
+          <div
+            className="list-rows"
+            ref={grid}
+            role="rowgroup"
+            tabIndex={0}
+            aria-multiselectable="true"
+            onKeyDown={onKey}
+            onClick={onGridClick}
+            style={{ height: rows.length * ROW_H }}
+            onFocus={() => { if (!sel.cursor && rows[0]) setSel({ ...sel, cursor: rows[0].key }); }}
+          >
+            {rows.slice(first, last).map((row, j) => {
+              const i = first + j;
+              const on = isSelected(sel, row.key) || (!!sel.rows[row.key]);
+              const sorted = row.status === "sorted" || (row.kind === "folder" && !!row.folderCount && row.folderSorted === row.folderCount);
+              const renamingHere = p.renaming?.key === row.key;
+              return (
+                <div
+                  key={row.key}
+                  role="row"
+                  aria-selected={on}
+                  aria-rowindex={i + 1}
+                  data-key={row.key}
+                  data-index={i}
+                  tabIndex={-1}
+                  className={`frow${on ? " is-selected" : ""}${sorted ? " is-sorted" : ""}${row.locked ? " is-locked" : ""}${sel.cursor === row.key ? " is-cursor" : ""}`}
+                  style={{ top: i * ROW_H, height: ROW_H, gridTemplateColumns: cols }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (rowTouchOn) { setSel(click(sel, rows, row, "ctrl")); return; }
+                    if (renamingHere) return;
+                    clickRow(row, e);
+                  }}
+                  onDoubleClick={() => {
+                    if (row.kind === "folder") p.onOpenFolder(row.path);
+                    else if (row.kind === "file") p.onWatch(row);
+                  }}
+                  onPointerDown={(e) => { if (e.pointerType === "touch") startTouch(row); }}
+                  onPointerUp={endTouch}
+                  onPointerLeave={endTouch}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    const next = isSelected(sel, row.key) ? sel : click(sel, rows, row, "plain");
+                    if (next !== sel) setSel(next);
+                    p.onMenu({ x: e.clientX, y: e.clientY, from: null }, next);
+                  }}
+                >
+                  {rowTouchOn && (
+                    <span className="row-check" aria-hidden="true">{on ? "☑" : "☐"}</span>
+                  )}
+                  <div role="gridcell" className="cell-name">
+                    {row.kind === "file" && compressView === false && row.id != null && <Thumb id={row.id} duration={null} />}
+                    {row.kind === "image" && <span className="thumb thumb-image" aria-hidden="true">IMG</span>}
+                    {row.kind === "folder" && <span className="thumb thumb-folder" aria-hidden="true">DIR</span>}
+                    <span className="name-block">
+                      {renamingHere ? (
+                        <RenameField value={p.renaming!.value} lock={p.renaming!.lock}
+                          onChange={(v) => p.setRenaming({ ...p.renaming!, value: v })}
+                          onLock={(v) => p.setRenaming({ ...p.renaming!, lock: v })}
+                          onSave={p.onCommitRename} onCancel={() => p.setRenaming(null)} />
+                      ) : (
+                        <>
+                          <span className="name" title={row.path}>
+                            {row.locked && <span className="lock-ico" aria-label="Locked">🔒 </span>}
+                            {row.name}
+                          </span>
+                          <span className="sub muted">
+                            {row.locked ? (row.lockedBy ? `Locked by folder ${row.lockedBy}` : "Locked") + (row.sub ? " · " : "") : ""}
+                            {row.sub}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                    {!renamingHere && (
+                      <button type="button" className="more-btn" aria-label={`More actions for ${row.name}`}
+                        onClick={(e) => { e.stopPropagation(); const next = isSelected(sel, row.key) ? sel : click(sel, rows, row, "plain"); setSel(next); const r = e.currentTarget.getBoundingClientRect(); p.onMenu({ x: r.right, y: r.bottom, from: e.currentTarget }, next); }}>
+                        ⋯
+                      </button>
+                    )}
+                  </div>
+                  {compressView && (
+                    <div role="gridcell" className="cell-state">
+                      <CompressState row={row} />
+                    </div>
+                  )}
+                  {!quarantine && (
+                    <div role="gridcell" className="cell-status">
+                      {row.status ? <StatusChip status={row.status as UiStatus} /> : row.kind === "folder" ? <span className="muted">{row.folderCount ?? 0} files</span> : null}
+                    </div>
+                  )}
+                  {compressView && (
+                    <div role="gridcell" className="cell-saving">{savingText(row.compress)}</div>
+                  )}
+                  <div role="gridcell" className="cell-size">{row.size != null ? formatSize(row.size) : ""}</div>
+                  {!quarantine && (
+                    <div role="gridcell" className="cell-changed muted">{row.changed ? relativeTime(new Date(row.changed * 1000).toISOString()) : ""}</div>
+                  )}
+                  {quarantine && (
+                    <div role="gridcell" className="cell-changed muted">{row.sub}</div>
+                  )}
+                </div>
+              );
+            })}
+            {box && (
+              <div className="sel-box" style={{ left: box.x1, top: box.y1, width: box.x2 - box.x1, height: box.y2 - box.y1 }} />
+            )}
+          </div>
+          {q.isPending && <p className="center muted">Loading…</p>}
+          {!q.isPending && rows.length === 0 && (
+            <div className="empty">
+              {filtered ? (
+                <>
+                  <p>No file matches these filters.</p>
+                  <button type="button" className="btn" onClick={p.onClearFilters}>Clear filters</button>
+                </>
+              ) : quarantine ? (
+                <p>Quarantine is empty. Files you delete and removed duplicates wait here before they're gone for good.</p>
+              ) : compressView ? (
+                <p>Nothing to make smaller here. Everything is already efficient or was skipped. Check what can be made smaller from the menu of a folder.</p>
+              ) : (
+                <p>Nothing scanned yet. Scan looks through your Movies, TV and Anime folders. It changes nothing.</p>
+              )}
+            </div>
+          )}
+          {q.isError && <p className="error" role="alert">{(q.error as Error).message}</p>}
+        </div>
+        {rowTouchOn && (
+          <div className="touch-bar" role="toolbar" aria-label="Selection">
+            <span>{selectedCount} selected</span>
+            <button type="button" className="btn" onClick={() => { setTouchMode(false); setSel(EMPTY); }}>Done</button>
+            <button type="button" className="btn btn-primary" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); p.onMenu({ x: r.left, y: r.top, from: e.currentTarget }, sel); }}>More</button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export interface FolderEntry { name: string; path: string; count: number; sorted: number }
+export interface FolderPage { path: string; folders: FolderEntry[]; files: Page<ServerRow> }
+/** One page of the list, whichever endpoint answered it. */
+export interface AnyPage {
+  items: unknown[];
+  total: number;
+  folders?: FolderEntry[];
+  quarantine?: QuarantineItem[];
+}
+export interface QuarantinePage extends Page<QuarantineItem> {}
+export interface QuarantineItem {
+  op_id?: number;
+  name: string;
+  original_path?: string | null;
+  quarantine_path?: string | null;
+  size: number | null;
+  removed_at: string | null;
+  why?: string | null;
+  purge_after?: string | null;
+  kept?: string | null;
+  recorded?: boolean;
+}
+
+export function quarantineRow(it: QuarantineItem): Row {
+  const recorded = it.recorded !== false;
+  return {
+    key: recorded ? `q:${it.op_id}` : `u:${it.quarantine_path}`,
+    kind: "quarantine",
+    id: null,
+    candidateId: null,
+    opId: it.op_id ?? null,
+    path: it.original_path ?? it.quarantine_path ?? it.name,
+    name: it.name,
+    sub: WHY[it.why ?? ""] ?? (recorded ? "Removed" : "No record of where this came from"),
+    status: null,
+    size: it.size,
+    changed: it.removed_at ? Date.parse(it.removed_at) / 1000 : null,
+    locked: false,
+    lockedBy: null,
+    compress: null,
+    recorded,
+    why: it.why ?? undefined,
+    kept: it.kept ?? undefined,
+  };
+}
+
+const WHY: Record<string, string> = {
+  duplicate: "Removed duplicate",
+  deleted: "Deleted by you",
+  compressed_original: "Original kept after compressing",
+};
+
+function savingText(c: CompressFacts | null): string {
+  if (!c) return "";
+  if (c.saving_bytes != null && c.saving_bytes > 0) return `${formatSize(c.saving_bytes)} saved`;
+  if (c.test?.saving_pct != null) return `about ${Math.round(c.test.saving_pct)} %`;
+  return "";
+}
+
+const COMPRESS_WORD: Record<string, string> = {
+  can_shrink: "Can be smaller",
+  queued: "In the queue",
+  compressed: "Done",
+  skipped: "Skipped",
+};
+
+function CompressState({ row }: { row: Row }) {
+  const c = row.compress;
+  if (!c) return <span className="muted">Not checked</span>;
+  return (
+    <span className="compress-state" title={c.skipped_reason ?? undefined}>
+      {COMPRESS_WORD[c.state] ?? c.state}
+      {c.state === "skipped" && c.skipped_reason ? <span className="sub muted"> {c.skipped_reason}</span> : null}
+    </span>
+  );
+}
+
+function RenameField(props: { value: string; lock: boolean; onChange: (v: string) => void; onLock: (v: boolean) => void; onSave: () => void; onCancel: () => void }) {
+  return (
+    <span className="rename" onClick={(e) => e.stopPropagation()}>
+      <input
+        autoFocus
+        aria-label="New name"
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); props.onSave(); }
+          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); props.onCancel(); }
+        }}
+        onBlur={() => props.onSave()}
+        onFocus={(e) => e.currentTarget.select()}
+      />
+      <label className="rename-lock">
+        <input type="checkbox" checked={props.lock} onChange={(e) => props.onLock(e.target.checked)}
+          onMouseDown={(e) => e.preventDefault()} />
+        Lock it, so mediaMaster keeps this name
+      </label>
+      {!props.lock && <span className="muted rename-note">The next tidy may rename it back to the naming pattern.</span>}
+    </span>
+  );
+}
+
+function folderTitle(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.slice(-2).join("/") || path;
+}
+
+/** The filter chips of the list header (UI_SPEC v4 §2.4). */
+function chipsOf(f: FilesQuery, libs: Libraries | undefined): { key: string; label: string; param: string }[] {
+  const out: { key: string; label: string; param: string }[] = [];
+  if (f.status) out.push({ key: "status", label: `Status: ${f.status.replace("_", " ")}`, param: "status" });
+  if (f.kind && f.view !== "compress") out.push({ key: "kind", label: `Kind: ${f.kind === "image" ? "Pictures" : "Videos"}`, param: "kind" });
+  if (f.library) {
+    const ids = f.library.split(",");
+    const names = new Set<string>();
+    for (const cat of ["tv", "movie", "anime", "new"] as const) {
+      if ((libs?.[cat] ?? []).some((x) => ids.includes(String(x.id)))) names.add({ tv: "TV", movie: "Movies", anime: "Anime", new: "New files" }[cat]);
+    }
+    out.push({ key: "library", label: `Library: ${[...names].join(", ") || "chosen"}`, param: "library" });
+  }
+  if (f.locked) out.push({ key: "locked", label: f.locked === "true" ? "Locked" : "Not locked", param: "locked" });
+  if (f.compress) out.push({ key: "compress", label: `Compress: ${COMPRESS_WORD[f.compress] ?? f.compress}`, param: "compress" });
+  return out;
+}
+
+export { savingText };
