@@ -9,7 +9,8 @@ export function formatSize(bytes: number): string {
     v /= 1024;
     i++;
   }
-  return `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+  // UI_SPEC v4 §2.1: three significant digits everywhere (1.84 TB, 96.0 GB, 612 GB).
+  return `${v.toPrecision(3)} ${units[i]}`;
 }
 
 export function formatDuration(seconds: number | null | undefined): string {

@@ -64,11 +64,12 @@ def filter_conds(db: Session, filters: dict, shown) -> list:
         conds.append(V.STATUS == st)
     lib = filters.get("library")
     if lib not in (None, "", "all"):
-        root = db.get(LibraryRoot, int(lib))
-        if root is None:
+        # One library folder id, or several ("3,5,7": a library's folders, UI_SPEC v4 §2.1).
+        roots = [r for r in (db.get(LibraryRoot, int(x)) for x in str(lib).split(",") if x.strip().isdigit()) if r]
+        if not roots:
             conds.append(literal(False))
         else:
-            conds.append(V.in_folder(root.path.rstrip("/") + "/"))
+            conds.append(or_(*[V.in_folder(r.path.rstrip("/") + "/") for r in roots]))
     locked = filters.get("locked")
     if locked in ("true", True):
         conds.append(_lock_on(MediaFile.path))
