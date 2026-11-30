@@ -132,6 +132,9 @@ export function FilesList(p: ListProps) {
   const dragBase = useRef<Sel | null>(null);
   const onBlankDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || e.pointerType === "touch") return;
+    // a press on a row can still start a drag (box); its release without a move is a click on the row
+    // (clickRow), so it must not clear the selection: a Shift-click's release cleared it before
+    const onRow = !!(e.target as HTMLElement).closest?.(".frow");
     const el = scroller.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -178,18 +181,24 @@ export function FilesList(p: ListProps) {
       window.removeEventListener("pointerup", onUp);
       cancelAnimationFrame(raf);
       setBox(null);
-      if (!moved && !(e.ctrlKey || e.metaKey)) setSel(EMPTY); // a click on empty space clears the selection
+      if (!moved && !onRow && !(e.ctrlKey || e.metaKey)) setSel(EMPTY); // a click on empty space clears the selection
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   };
 
-  const startTouch = (row: Row) => {
+  // A long press selects the row (touch mode) and opens the menu for the selection (UI_SPEC v4 §2.6).
+  const startTouch = (row: Row, x: number, y: number) => {
     window.clearTimeout(pressTimer.current);
     pressTimer.current = window.setTimeout(() => {
       setTouchMode(true);
-      setSel(click(sel, rows, row, "ctrl"));
+      const next = isSelected(sel, row.key) ? sel : click(sel, rows, row, "ctrl");
+      setSel(next);
       if (navigator.vibrate) navigator.vibrate(10);
+      // the finger lifts on the menu that opened under it: that touch must not click a menu item
+      const swallow = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); window.removeEventListener("touchend", swallow, true); };
+      window.addEventListener("touchend", swallow, { capture: true, passive: false });
+      p.onMenu({ x, y, from: null }, next);
     }, 500);
   };
   const endTouch = () => window.clearTimeout(pressTimer.current);
@@ -405,7 +414,7 @@ export function FilesList(p: ListProps) {
                     if (row.kind === "folder") p.onOpenFolder(row.path);
                     else if (row.kind === "file") p.onWatch(row);
                   }}
-                  onPointerDown={(e) => { if (e.pointerType === "touch") startTouch(row); }}
+                  onPointerDown={(e) => { if (e.pointerType === "touch") startTouch(row, e.clientX, e.clientY); }}
                   onPointerUp={endTouch}
                   onPointerLeave={endTouch}
                   onContextMenu={(e) => {

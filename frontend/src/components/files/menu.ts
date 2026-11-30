@@ -151,9 +151,8 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   if (file) {
     items.push(act("sort", "Sort this file", "/items/sort?wait=false", sortWhy));
   } else {
-    const n = readyRows || "ready";
     items.push({
-      id: "sort", label: `Sort the ${n} ready files`, ...off(sortWhy),
+      id: "sort", label: readyRows ? `Sort the ${readyRows} ready files` : "Sort the ready files", ...off(sortWhy),
       onSelect: () => askRun({ title: "Sort the ready files?", verb: "Sort", noun: "ready files",
         detail: "Each ready file moves to its place in your library. Undo puts it back.", confirm: "Sort", bodies: (bodies ?? []).map((b) => readyOf(b).selection) },
         "/items/sort?wait=false", "Sorting", readyOf),
@@ -220,7 +219,7 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   });
   items.push({
     id: "delete", label: "Delete", shortcut: "Del", danger: true,
-    ...off(libraryFolder ? "This is one of your library folders; change it in Settings" : noSel ? "Choose files or a folder first." : undefined),
+    ...off(libraryFolder ? "This is one of your library folders; change it in Settings" : noSel ? "Choose files or a folder first." : lockedWhy),
     onSelect: () => h.remove(rows, folder ? "folder" : rows.length === 1 ? "file" : "items"),
   });
   return items;
