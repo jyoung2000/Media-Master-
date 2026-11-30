@@ -150,6 +150,7 @@ const OP_WORDS: Record<string, string> = {
   move: "Moved", copy: "Copied", hardlink: "Linked", symlink: "Linked", quarantine: "Removed to quarantine",
   delete: "Deleted", restore: "Restored", putback: "Put back", swap_in: "Compressed", swap_out: "Original set aside",
   rename: "Renamed", optimize: "Optimized", compress: "Compressed",
+  mkdir: "Folder made", rmdir: "Folder removed", movedir: "Folder renamed",
 };
 const opWords = (op: string) => OP_WORDS[op] ?? op;
 

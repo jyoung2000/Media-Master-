@@ -116,7 +116,7 @@ export default function FoldersCard({ reg }: { reg?: CardReg }) {
                     </button>
                   </div>
                   {c.key !== "new" && (
-                    <label className="mm-check hs-radio">
+                    <label className="hs-radio">
                       <input type="radio" name={`newtitles-${c.key}`} checked={r.new_titles} onChange={() => chooseNew(c.key, i)} />
                       New titles go here
                     </label>

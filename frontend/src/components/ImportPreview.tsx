@@ -72,7 +72,7 @@ export function ImportPreview({ uploadJobId, onClose, onStarted }: {
     if (watch.kind === "plan") {
       const p = job.result as unknown as ImportPlan;
       setPlan(p);
-      setPlanJobId(uploadJobId);
+      setPlanJobId(p.job); // the items of this plan are under its own job (a re-plan has a new one)
       setRules(p.sections.filter((s) => s.ticked).map((s) => s.key));
       setPages({});
       setError(null);

@@ -41,7 +41,7 @@
 
 /* The two columns: the list, and the pane beside it (below it on a phone). */
 .hs-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0; }
-@media (min-width: 900px) { .hs-body { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+@media (min-width: 900px) { .hs-body.with-pane { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
 .hs-list-wrap { display: grid; gap: 8px; min-width: 0; }
 .hs-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
 .hs-row {
@@ -98,3 +98,14 @@
   font: inherit; min-height: 44px; padding: 0 12px; border: 1px solid var(--input); border-radius: 8px;
   background: var(--surface); color: var(--text); max-width: 100%;
 }
+
+/* Settings › Folders: one row per folder (path, Browse, Remove), then its radio. */
+.hs-folder-row { display: grid; gap: 6px; min-width: 0; }
+/* The path takes the row; Browse and Remove wrap under it when the card is narrow (390 px). */
+.hs-folder-row .mm-key-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.hs-folder-row .mm-key-row input { flex: 1 1 220px; min-width: 0; }
+.hs-folder-row .mm-key-row .mm-btn { flex: none; min-height: 44px; }
+.mm-cards .hs-radio, .hs-radio { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; justify-self: start; width: auto; white-space: nowrap; }
+.mm-cards .hs-radio input[type="radio"], .hs-radio input[type="radio"] { width: 20px; height: 20px; min-height: 20px; margin: 0; padding: 0; flex: none; }
+.hs-list > legend { padding: 0 4px; }
+.hs-num { width: 120px; max-width: 100%; }

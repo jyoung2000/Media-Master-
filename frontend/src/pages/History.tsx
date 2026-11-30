@@ -206,7 +206,7 @@ export default function History() {
       )}
       {label !== "All" && <p className="hs-muted">Kind: {label}</p>}
 
-      <div className="hs-body">
+      <div className={selectedChange ? "hs-body with-pane" : "hs-body"}>
         <div className="hs-list-wrap">
           {list.isPending ? (
             <p className="hs-muted">Loading the history…</p>
