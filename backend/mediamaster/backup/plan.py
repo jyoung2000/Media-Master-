@@ -79,6 +79,7 @@ CROSS = "The target is on another filesystem, so this file can't be moved safely
 ANY_PAIR = "Any pairing gives the same result; the plan takes the one with the fewest moves."
 AMBIGUOUS = "Several files match this one. Choose which one: {list}."
 STALE = "This file changed since the preview. Preview again to include it."
+OUTSIDE = "The target is not inside one of your folders, so this file is not moved. It is not overwritten."
 SAME_TARGET = "Another file in the backup goes to {target}, so this file is not moved. It is not overwritten."
 
 
@@ -323,6 +324,8 @@ def _refusal(ctx: _Ctx, place: str, target: str) -> tuple[str, str] | None:
     busy = runner.claimed_by(place, ctx.job_id)
     if busy:
         return "refused_busy", BUSY.format(title=busy)
+    if not libraries.is_allowed(Path(target), ctx.allowed):  # resolved: a symlinked folder is followed (P4-I1)
+        return "refused_target", OUTSIDE
     if target in ctx.targets:
         return "refused_target", SAME_TARGET.format(target=target)
     if os.path.lexists(target):

@@ -209,7 +209,7 @@ def test_p4_b2_variant_changed_quarantine_copy_is_refused_even_when_confirmed(db
 # --- P4-I1: the import's target is never resolved, so a symlinked folder takes a file out ---------
 
 
-@pytest.mark.xfail(strict=True, reason="P4-I1")
+
 def test_p4_i1_import_never_moves_a_file_out_through_a_symlinked_folder(db, lib, tmp_path):
     """Plan §6.4: the target "must resolve inside the root"; FILE_MANAGER_PROMPT §11: real paths are
     resolved and checked before every write. `format.rebuild_path` only normalises the text, and

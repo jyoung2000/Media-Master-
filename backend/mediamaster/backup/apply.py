@@ -132,6 +132,8 @@ def _move_step(db: Session, ch: Change, ctx_job: int, it: P.Item, allowed: list[
     place, target = it.path, it.move_to
     if not os.path.lexists(place):
         return "refused", GONE, "stale"
+    if not libraries.is_allowed(Path(target), allowed):  # checked again before the write (P4-I1)
+        return "refused", P.OUTSIDE, "refused_target"
     if is_locked(place, db) is not None or is_locked(target, db) is not None:
         return "refused", LOCKED, "refused_locked"
     busy = runner.claimed_by(place, ctx_job)
