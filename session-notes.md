@@ -644,6 +644,54 @@ Check results (this clone, 2 CPUs shared): `check_phase10.sh 4`: SUMMARY 74 pass
 
 - Temporary folder (plan §6.3): `<data>/.mediamaster-tmp` first; when it cannot be made or written, `<config>/tmp`; when neither works, the export and plan jobs fail with the plain words in `reason`, and the upload, download, re-plan and apply routes answer 503 with the same words (nothing is changed).
 
+### Phase 10 fix pass F (2026-11-30; commits `phase 10 fix F:`, f7fcdc2 to 969910c, plus the activity commits)
+
+- **Rule 1 (the merge, `filemgr/merge.py`, the only place a uid moves).** 1A, the same inode at any time and in any scan order: a row this scan creates, or marks gone, merges with its one partner on the other side when size, inode and mtime (or fingerprint) agree; two partners on either side (hard links) never merge. The `first_seen_at`/`last_seen_at` widening of pass E is removed. 1B, the same content, a weak proof: once every enabled folder has *started* a completed scan after a row went gone, that gone row (last 30 days, not zero-byte) takes the one fresh live row of its content when that row also agrees by mtime or fingerprint; at most 20 fingerprints are computed per scan. A locked gone row whose file may be one of several copies locks every fresh copy, with the note "This may be the locked file {path}. Unlock it if it is not."
+- **Rule 2 (the restore, `restore/follow.py` `find`).** A live row with the uid decides (ok; missing: unchecked with its folder; changed as before). With no live row, nothing moves by search: unchecked until every enabled folder has started a scan after the place went stale; then each fresh live row of another uid inside an enabled folder that proves the place is a candidate (one or more: ambiguous, the user picks). A pick must be a listed candidate and still prove; locked candidates are listed with their lock's words and refused on pick.
+- **R4-I3 (decision for plan §5.8).** While any watch folder is switched off, no content merge (1B) happens, since the file may be in it. Restores never move by search. A switched-off folder never blocks an inode merge (1A) or a restore whose file is in place (rows in it are skipped; an `ok` row still answers).
+- **Also:** a file's inode merge needs its mtime or fingerprint too (plan §5.3 step 2), so an inode reused after a delete never merges. A scan sets `last_scan_started_at` with `last_scan_at` only when it completes (R4-I2). R4-M4: an import's move carries the found row's uid when the record's uid is not in this database. R4-M2: an encoder still alive after SIGKILL is not ended, and compress recovery leaves its job alone (helper commit 29adcc3).
+- **Deviation from plan §10.1 (migration 0015).** Three changes, not one: `watch_rule.last_scan_started_at` (as the brief asks), `lock.note` (the lock note the UI shows), and the index `ix_media_file_size` (same-content candidates are chosen by size). Upgrade and downgrade test: `test_0015_upgrade_and_downgrade`.
+- **The four R4 xfail tests** (`test_p10_review_part4_4.py`) pass without the marker. New tests: `test_p10_identity.py` (rule 1, 13 tests), `test_p10_follow.py` (rule 2, 6 tests, `test_fix_f_rule2_*`), `test_p10_backup.py::test_r4_m4_*`, `test_p10_migration.py::test_0015_*`, and the helper's activity test.
+
+### Phase 10 fix pass F: tests changed (old assertion, then new)
+
+- `test_p10_follow.py::test_identical_files_one_missing_lists_both_and_moves_nothing`: "More than one file matches" → "This may be one of these files:"; a library watch rule stamped after the mark added (the fixture had none).
+- `test_a_pick_of_one_identical_copy_is_proven_and_nothing_else_is`: pick refused (no candidates: no library rule) → pick accepted; rule stamped.
+- `test_deleted_outside_app_says_cannot_find`: NOT_FOUND after one scan → "can't find this file yet" after one scan (that scan started before the mark), NOT_FOUND after the next.
+- `test_moved_to_new_inode_found_by_fingerprint`: ok → offered (refused, candidate N2/a.mkv); pick → ok.
+- `test_r2_b1_a_twin_the_scan_could_not_tell_apart_is_never_restored_as_x`: APART (one live path) → one candidate listed, nothing moves. The twin's mtime is set apart in the fixture: identical bytes with the same mtime are a proof (§5.3 step 2) and would merge.
+- `test_r2_b1_three_identical_files_none_is_moved_for_the_record` and `test_r2_b1_fifty_one_rows_of_that_size_are_not_read`: "More than one file matches this one:" → "This may be one of these files:"; a second scan.
+- `test_r2_b1_a_copy_made_after_the_sort_is_the_file_and_is_restored` → renamed `..._is_offered_and_restored_on_pick`: ok by search → refused with the copy as candidate; a pick restores it.
+- `test_r3_b1_copy_and_hand_move_in_one_scan_is_ambiguous_and_moves_nothing`: refused, nothing moves → ok (rule 1A: the moved file keeps its inode and uid; the copy is untouched).
+- `test_r3_b1_moved_to_another_watched_folder_restored_once_both_are_scanned`: UNCHECKED names the second folder → names both (both started their scan before the mark); both scanned again, then ok.
+- `test_p10_review_part4.py`: scan helper `_scan_touch` stamps the enabled folders (as a completed scan does); the `lib` fixture has its watch rule. `test_p4_b1_variant_three_identical_old_files_move_nothing` and `…_restore_never_moves_an_older_identical_file_of_another_uid`: NOT_FOUND / "More than one" → refused, candidate listed, nothing moves. `…_variant_identical_file_first_seen_after_the_move_is_a_candidate`: ok → refused with candidate; pick → ok.
+- `test_p10_review_part4_3.py::test_r3_m2_after_restoring_a_candidate…`: ok by search → offered; pick → ok (the copy's mtime is not X's).
+- `test_r3_m4_ambiguous_names_more_than_one_path`: refused, nothing moves → ok by rule 1A (the moved file goes back; the twin is untouched).
+- `test_p10_review_part2.py::test_a_stopped_job_keeps_its_result_and_its_change_batch` (helper, c251e77): waited for "running"; now waits for the body's report and accepts counting or running (the body starts no item, so the job is correctly in "counting"). **For the orchestrator to confirm.**
+- `test_p10_activity.py::test_encoder_killed_before_recover` (helper, f173e65): job id 987654, asserts "paused" before start-up and `ended == [pid]`; `settle_job_runner()` in `p10_fixtures.py` joins job threads before the next test's database. The helper ran the file 10 times: 10 of 10 passed.
+
+### Phase 10 fix pass F: open questions
+
+- for the UI: a lock may carry a note (`lock.note`): "This may be the locked file {path}. Unlock it if it is not." Show it on the lock, with the normal Unlock. Not yet in the API (`is_locked` returns no note).
+- for the UI: restore answers "ambiguous" for one or more candidates ("This may be one of these files: … Choose which to restore."); the old single-path "apart" answer is gone, so the pick must work for one candidate too.
+- for the UI: after a file is deleted, the answer is "scan again" until every enabled folder has been scanned after the deletion, then not found.
+
+### Phase 10 fix pass F: check results (2026-11-30, this clone, at f053c62 plus the notes)
+
+- `bash tools/check_phase10.sh 4`: SUMMARY: 74 passed, 0 failed, 0 skipped in 146 s (part 4)
+- `bash tools/check_phase10.sh 3`: SUMMARY: 65 passed, 0 failed, 0 skipped in 92 s (part 3)
+- `bash tools/check_phase10.sh 2`: SUMMARY: 49 passed, 0 failed, 0 skipped in 151 s (part 2)
+- `tools/check_phase5.sh`: SUMMARY: 15 passed, 0 failed, 0 skipped in 68 s
+- Full suite (`uv run pytest tests`): 1109 passed, 9 skipped in 920 s
+- `tools/check_phase10.sh` is not executable in this checkout (`Permission denied` from `timeout`); the checks ran as `bash tools/check_phase10.sh N`. Mode bit for the orchestrator.
+
+### Phase 10 fix pass F: not verified or left open
+
+- The planners that refuse a locked file (sort in `organize/plan.py`, compress in `compress/swap.py`, duplicate removal in `duplicates/executor.py`) were checked by reading, not run one by one for a candidate.
+- Other fixtures that call `runner.shutdown(timeout=…)` (`review_db`, footprint, `xdb`, part 3, shutdown wait) still use the old join; only `activity_db` and the encoder test settle the job threads (the helper did not touch files outside its list).
+- After a survivor encoder (R4-M2), `recover_on_boot` still stops the activity job while its compress job stays `running` with no thread behind it.
+- R4-M3 (the `/data` guard's false failures) was not in this pass's list and is not done.
+
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |
