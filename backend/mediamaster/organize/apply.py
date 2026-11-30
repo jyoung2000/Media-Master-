@@ -804,7 +804,8 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
         if below:
             return inv, f"Something inside is locked: {Path(below[0].path).name}. Unlock it first."
         return inv, None
-    if j.op not in ("mkdir", "rmdir", "nfo", "unnfo") and (
+    # R6-B1: move and swap_in check where the file is now (their branches below), not the journal's paths.
+    if j.op not in ("mkdir", "rmdir", "nfo", "unnfo", "move", "swap_in") and (
             (j.src and is_locked(j.src) is not None) or (j.dst and is_locked(j.dst) is not None)):
         return _Inverse(j, j.op, j.dst, j.src, "putback", leave=j.dst), LOCKED
     if j.op == "move":
@@ -823,6 +824,8 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
                        arrive=home, leave=here)
         if not _parents_allowed(Path(home), allowed):
             return inv, OUTSIDE
+        if is_locked(here) is not None or is_locked(home) is not None:  # R6-B1, rule L1
+            return inv, LOCKED
         if not view.unchanged(here, j.size, j.mtime):
             return inv, CHANGED
         if view.exists(home):
@@ -881,6 +884,8 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
         inv = _Inverse(j, "swap_out", here, "", "swap_out", leave=here)
         if not libraries.is_allowed(Path(here), allowed):
             return inv, NEW_OUTSIDE
+        if is_locked(here) is not None:  # R6-B1: the file the swap put in place
+            return inv, LOCKED
         if not view.exists(here):
             # Already gone: nothing to remove, and the original can come back (Phase 9 fix
             # pass; refusing here left the original in quarantine with no way back).
@@ -956,7 +961,7 @@ def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = 
                 continue  # folders follow the files
             inv, reason = _inverse(j, allowed, local)
             if reason is None and j.op not in ("lock", "match", "setting"):  # database rows touch no file
-                reason = _busy_for_revert(db, [j.src, j.dst], job_id)
+                reason = _busy_for_revert(db, [inv.src, inv.dst], job_id)  # R6-B1: where the step acts
             local.apply(inv)
             g.inv.append(inv)
             if reason and g.refused is None:

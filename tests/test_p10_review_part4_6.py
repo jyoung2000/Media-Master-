@@ -68,7 +68,6 @@ def _restore(sf, row: JournalOp, **kw):
 # --- R6-B1: a revert moves a locked file: the lock is checked on the row's src and dst, not where the file is ----
 
 
-@pytest.mark.xfail(strict=True, reason="R6-B1: the revert checks is_locked on j.src and j.dst, not on the chain's place")
 def test_r6_b1_a_revert_moves_a_locked_file_from_where_its_chain_left_it(db, lib):
     """Sort (incoming/x.mkv -> X (2001)/x.mkv), then an app rename (-> X (2001)/X.mkv), then the user locks X.mkv.
     Reverting the sort follows the chain to X.mkv (`here_for`) and moves it back to incoming/x.mkv. `_inverse` and
