@@ -782,6 +782,17 @@ class JobRunner:
             p = json.loads(job.params) if job and job.params else {}
         return list(p.get("lock_keys", []))
 
+    def busy_title(self, key: str) -> str | None:
+        """The title of a job that is running or queued and holds this folder key (plan §7: removing
+        a folder is refused while one does), or None."""
+        with self._mu:
+            ids = [c.job_id for c in self._ctls.values() if key in c.keys or c.reader_key == key]
+        for jid in ids:
+            row = self._row(jid)
+            if row is not None and row["status"] in UNFINISHED:
+                return row.get("title") or row.get("detail") or "a job"
+        return None
+
     def shutdown(self, timeout: float = 20.0) -> None:
         """Stop every job and wait for its thread (app shutdown). A job that is stopped leaves its
         items as they are; its partial output is handled by its own stop rules."""

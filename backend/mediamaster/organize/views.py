@@ -132,12 +132,12 @@ def folder_counts(db: Session) -> list[dict]:
         folders.append(("new", new.path))
     seen = set()
     extra = []
-    for r in rows:
-        if r.category not in seen:
+    for r in sorted(rows, key=lambda r: (not r.new_titles, r.id)):
+        if r.category not in seen and r.new_titles:
             seen.add(r.category)
             folders.append((r.category, r.path))
         else:
-            extra.append((r.category, r.path))  # routing-rule folders (SPEC §6.3)
+            extra.append((r.category, r.path))  # the other folders and routing-rule folders (SPEC §6.3)
     folders += extra
     out = []
     for key, path in folders:
