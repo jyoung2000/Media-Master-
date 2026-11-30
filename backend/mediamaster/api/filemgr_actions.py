@@ -383,21 +383,33 @@ def items_check_compress(body: CompressSel, _: AuthDep, db: DbDep) -> dict:
     return res if isinstance(res, dict) else {"scanned": True}
 
 
+def _named(value: str | None, allowed: tuple[str, ...], what: str) -> str | None:
+    if value is None or value == "":
+        return None
+    if value not in allowed:
+        raise _bad(f"Unknown {what} {value!r}: use one of {', '.join(allowed)}.")
+    return value
+
+
 @router.post("/items/test")
 def items_test(body: CompressSel, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
     """Test up to 20 videos of the selection with Phase 9's sample test (compress_test)."""
     from mediamaster.api.compress_routes import TestBody, test
 
+    # The request's quality and video format are Phase 9's preset and codec (prompt §K, P3-M8); an unknown
+    # value is refused, not ignored.
+    preset = body.preset or _named(body.quality, ("transparent", "balanced", "smaller"), "quality")
+    codec = body.codec or _named(body.video_format, ("hevc", "av1"), "video format")
     ids = _ids_of(db, body.selection)
     all_cids = _video_candidate_ids(db, ids)
     cids = all_cids[:20]
     if not cids:
         raise _bad("Choose videos to test.")
     kw = {}
-    if body.preset:
-        kw["preset"] = body.preset
-    if body.codec:
-        kw["codec"] = body.codec
+    if preset:
+        kw["preset"] = preset
+    if codec:
+        kw["codec"] = codec
     out = test(TestBody(candidate_ids=cids, **kw), _, db, wait=wait)
     if isinstance(out, dict):  # the answer says how many of the selection were not tested (P3-M8)
         out["left_out"] = len(all_cids) - len(cids)

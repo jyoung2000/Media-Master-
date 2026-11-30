@@ -117,3 +117,17 @@ def test_a_new_files_folder_cannot_be_renamed(client, admin, tmp_path):
     assert newf.is_dir(), "the New files folder was renamed"
     with new_session() as s:
         assert s.query(WatchRule).filter(WatchRule.path == str(newf)).count() == 1
+
+
+# --- P3-M8 (part): the test route's quality and video format are used, or refused when unknown --------------
+
+
+def test_test_route_refuses_an_unknown_quality_or_format(client, admin):
+    """/items/test read `quality` and `video_format` and used neither (prompt §K). They map to Phase 9's
+    preset and codec now, and an unknown value is a 400 whatever the selection."""
+    r = client.post("/api/v1/items/test", json={"selection": {"ids": []}, "quality": "ultra"})
+    assert r.status_code == 400, r.text
+    assert "quality" in r.text
+    r = client.post("/api/v1/items/test", json={"selection": {"ids": []}, "video_format": "mpeg2"})
+    assert r.status_code == 400, r.text
+    assert "video format" in r.text
