@@ -1,6 +1,7 @@
 """Phase 10 part 4, third independent review: reproduction tests
-(docs/audits/2026-11-30-phase10-part4-review-3.md). Each test is a strict xfail with its finding id: it
-fails today and must pass once the finding is fixed (then drop the mark). Generated fixtures in tmp_path
+(docs/audits/2026-11-30-phase10-part4-review-3.md). Each test was a strict xfail with its finding id, failing
+on the assertion its docstring names; fix pass E fixed the finding and dropped the mark (R3-M3 too, which fix
+pass E's backup fix dropped). Generated fixtures in tmp_path
 only; real scans (`scan_rule`) wherever the finding depends on what the scan writes."""
 
 from __future__ import annotations
