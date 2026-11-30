@@ -62,7 +62,7 @@ def _scan_empty_asks_first(c) -> int:
             asked += 1
         else:
             assert r.status_code == 202, r.text
-    assert asked >= 1, "the emptied Movies folder had files before: its scan must ask first"
+    return asked
     return asked
 
 
@@ -122,8 +122,10 @@ def test_scripted_series_equals_fresh_walk(world_client, tmp_path):
     assert r.status_code == 200 and r.json()["errors"] == [], r.text
     assert tree(lib) == [] and empty_dirs(lib) == ["Anime", "Movies", "TV"]
     hook = {k: (v["files"], v["bytes"]) for k, v in _rows().items() if k[0] == "folder"}
-    _scan_empty_asks_first(c)
-    _scan(c, f["new_rule_id"], confirm_empty=True)  # the user confirms the empty scan; the totals follow
+    # fix pass I (R7-I2): the app's own undo removed the copies and marked their rows gone, so the emptied folder holds
+    # no live row and nothing is asked. The 409 is only for a folder something outside the app emptied (tests of fix H).
+    assert _scan_empty_asks_first(c) == 0
+    _scan(c, f["new_rule_id"])  # the totals follow
     for k, v in hook.items():
         assert {kk: (vv["files"], vv["bytes"]) for kk, vv in _rows().items()}[k] == v
     _assert_match_walk(lib_dirs)

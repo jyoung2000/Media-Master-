@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from mediamaster.filemgr.identity import fingerprint as file_fingerprint
 from mediamaster.filemgr.locks import is_locked
+from mediamaster.filemgr.merge import mark_removed_path
 from mediamaster.history import TRASH_DIR, Change, Step, token_of
 from mediamaster.models import JournalOp, Lock, LibraryRoot, MediaFile, ParsedNameRow, WatchRule, utcnow
 
@@ -784,6 +785,7 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
                 mark(fr, "failed", str(exc))
                 continue
             row.status = "done"
+            mark_removed_path(db, place)  # fix pass I (R7-I2): the copy this restore removed has no live row
             _supersede(db, s, batch)
             db.commit()
             _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)

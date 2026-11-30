@@ -166,7 +166,6 @@ def test_r7_i1_the_moved_locked_file_is_refused_straight_after_the_destination_s
 # --- R7-I2: an Undo of a link or copy sort leaves live rows for the copies it removed -------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R7-I2: the removed copy's row stays live, so rule I2 refuses the folder")
 def test_r7_i2_a_folder_emptied_by_the_apps_own_undo_is_refused_as_offline(db, tmp_path):
     """A sort hard-links staging/x.mkv into the library (Movies/X (2001)/x.mkv); the library folder is scanned, so
     the link has a row. The user undoes the sort: the link and the folder the sort made are removed, but the link's row stays live.
@@ -287,3 +286,72 @@ def test_r7_m2_unlock_through_a_stale_inode_unlocks_the_file_still_at_the_locks_
         s.commit()
     assert not _locked(db, z)
     assert _locked(db, p), f"unlocking z.mkv unlocked p.mkv, which is still at its locked path (removed: {removed})"
+
+
+# --- R7-I2: no live row may point at a path the app itself has removed --------------------------------------------
+
+from test_p10_locks_everywhere import ROWS, Out, SortCopyRow, SortLinkRow, World  # noqa: E402  (the lock table actions, free)
+from mediamaster.db import dispose_db, init_db  # noqa: E402
+from mediamaster.models import JournalOp  # noqa: E402
+
+
+class _UndoCopySort:
+    """Mixin for the lock table's copy and link sorts: the sort runs free, the library is scanned (the copy gets its
+    row), then the Undo of the whole batch runs (the removal of the app's own copy, R7-I2)."""
+
+    def run(self, s, out):
+        from mediamaster.organize.apply import undo_batch
+
+        res = super().run(s, out)
+        if res.refused:
+            return res
+        s.commit()
+        self.w.scan()
+        batch = s.scalar(select(JournalOp.batch).where(JournalOp.op == self.action, JournalOp.status == "done")
+                         .order_by(JournalOp.id.desc()).limit(1))
+        undone = undo_batch(s, batch)
+        return Out(bool(undone["errors"]), "; ".join(undone["errors"]) or None)
+
+
+class UndoCopySortRow(_UndoCopySort, SortCopyRow):
+    pass
+
+
+class UndoLinkSortRow(_UndoCopySort, SortLinkRow):
+    pass
+
+
+_I2_ROWS = ROWS + [UndoCopySortRow, UndoLinkSortRow]
+
+
+@pytest.mark.parametrize("row_cls", _I2_ROWS, ids=lambda c: c.__name__)
+def test_r7_i2_no_live_row_points_at_a_missing_path_after_the_apps_own_action(row_cls, tmp_path, monkeypatch, request):
+    """Each action of the lock table, run free (no lock), removes or moves files itself: Undo, History revert and
+    restore (including a link or copy sort's copies), quarantine and its restore, duplicate removal, the compress swap
+    and its rollback, the import apply, the purge. After it, no live row may name a path that does not exist (the
+    emptied-folder refusal's words, "the disk is offline", are true only when something outside the app emptied the
+    folder). Positive control: the action itself must be accepted (not refused) in this free run."""
+
+    monkeypatch.setenv("MEDIAMASTER_BROWSE_ROOTS", str(tmp_path))
+    init_db(tmp_path / "config" / "i2.db")
+    try:
+        client = None
+        if getattr(row_cls, "needs_client", False):  # the rows that call a route run against the app
+            client = request.getfixturevalue("client")
+            request.getfixturevalue("admin")
+        w = World(client, tmp_path)
+        row = row_cls(w)
+        row.build(None)
+        with w.sf() as s:
+            out = row.plan(s)
+            assert not out.refused, f"the free action is refused at the plan: {out.words}"
+            res = row.run(s, out)
+        assert not (res and res.refused), f"the free action is refused at the run: {res.words if res else None}"
+        with w.sf() as s:
+            from mediamaster.models import MediaFile as _MF
+
+            live = [m.path for m in s.scalars(select(_MF).where(_MF.gone_at.is_(None)))]
+        missing = [p for p in live if not os.path.lexists(p)]
+        assert missing == [], f"live rows name paths the app removed: {missing}"
+    finally:
+        dispose_db()

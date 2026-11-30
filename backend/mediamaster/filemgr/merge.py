@@ -468,3 +468,21 @@ def _dismissed(db: Session, locked_uid: str | None, copy_uid: str) -> bool:
         return False
     return db.scalar(select(LockDismissed.id).where(LockDismissed.locked_uid == locked_uid,
                                                    LockDismissed.copy_uid == copy_uid).limit(1)) is not None
+
+
+def mark_removed_path(db: Session, path: str) -> None:
+    """Fix pass I (R7-I2): a file the app removed itself (an Undo or a restore of a copy, hard link or symlink it made)
+    leaves no live row at its path. The row is marked gone in the caller's transaction, the one that marks the
+    journal row done, so no scan of the folder sees a live row for a file the app took away."""
+    for r in db.scalars(select(MediaFile).where(MediaFile.path == path, MediaFile.gone_at.is_(None))):
+        r.gone_at = utcnow()
+
+
+def revive_path(db: Session, path: str, uid: str | None) -> None:
+    """Fix pass I (R7-I2): a copy the app made again (a rollback) is live at its path again: the row its Undo marked
+    gone comes back (the row of this uid, or any gone row at the path when the journal names no uid)."""
+    q = select(MediaFile).where(MediaFile.path == path, MediaFile.gone_at.is_not(None))
+    if uid:
+        q = q.where(MediaFile.uid == uid)
+    for r in db.scalars(q):
+        r.gone_at = None

@@ -28,6 +28,7 @@ from mediamaster import post, sizes
 from mediamaster.duplicates import executor
 from mediamaster.history import TRASH_DIR, Change, Step
 from mediamaster.filemgr.locks import is_locked
+from mediamaster.filemgr.merge import mark_removed_path, revive_path
 from mediamaster.models import JournalOp, MediaFile, PlanRow, WatchRule, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
@@ -1169,9 +1170,11 @@ def _roll_back(ch: Change, g: _Group, done: list[tuple], made: list[tuple],
                 rename_noreplace(j.src, j.dst)  # back to where it was; never over another file
             elif inv.op in REMOVE_OF.values():
                 _do(j.op, Path(j.src), Path(j.dst), "fail")  # make the app's copy again
+                revive_path(db, j.dst, j.uid)  # fix pass I (R7-I2): its row, marked gone by the Undo, is live again
             elif inv.op in REDO_OF.values():
                 executor.remove_own_copy(inv.op, j.src, j.dst, made_st[0] if made_st else None,
                                          made_st[1] if made_st else None, allowed)
+                mark_removed_path(db, j.dst)  # fix pass I (R7-I2)
             else:
                 raise ApplyError(NOT_BACK)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
@@ -1269,6 +1272,8 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
                     _undo_step(j, Path(inv.dst), Path(inv.src), allowed)
                 else:
                     _undo_step(j, Path(j.src), Path(j.dst), allowed)
+                if j.op in REMOVE_OF:
+                    mark_removed_path(db, j.dst)  # fix pass I (R7-I2): the copy the app removed has no live row
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
             j.status = prev  # nothing was changed by the failed step
             msg = OCCUPIED if isinstance(exc, FileExistsError) else (
