@@ -138,6 +138,12 @@ async function main() {
   await page.getByLabel("Password").fill(PASS);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForSelector(".app-header");
+  // Part b starts on a fresh server: the files reach Files by the same folder scan and video scan that
+  // part a's item 9.4 makes, so the rows of items 9.12 to 9.21 exist (part a has them from its own run).
+  if (UI_PART === "b") {
+    await api("/items/scan?wait=true", { method: "POST", data: { selection: { folder: path.join(DATA, "lib", "Movies") } } });
+    await api("/compress/scan?wait=true", { method: "POST", data: { kind: "video" } });
+  }
 
   await check("9.1", "navigation: the header has exactly Files · History · Settings on each tab; the Files sidebar has 'Videos to make smaller', marked current on its view; /compress opens that view", async () => {
     const seen = [];
