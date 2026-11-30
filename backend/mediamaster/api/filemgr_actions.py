@@ -251,6 +251,9 @@ def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) 
         raise _bad("Nothing to move: every file is refused.", status.HTTP_409_CONFLICT)
     title = DEL.title_for(len(accepted))
     job_items = [(it.media.id, it.media.path, it.media.size) for it in accepted]
+    # The steps the user previewed: each file with its sidecars (P3-M6). A file whose sidecar set changed
+    # since the preview is refused, not moved with a sidecar nobody previewed.
+    previewed = {it.media.id: sorted(str(sc.path) for sc in it.sidecars) for it in accepted}
 
     def dbody(ctx):
         from mediamaster.history import Change
@@ -258,6 +261,10 @@ def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) 
         pending = list(ctx.items())  # this job holds its own claims, so no claim check here
         with new_session() as d2:
             fresh = DEL.plan_items(d2, [it.media.id for it in accepted])
+            for it in fresh:
+                now = sorted(str(sc.path) for sc in it.sidecars)
+                if it.reason is None and now != previewed.get(it.media.id, now):
+                    it.reason = "Its sidecar files changed since the preview, so it was left in place."
             ch = Change(d2, uuid.uuid4().hex, "remove", "user", title)
             ch.ensure()
             moved, refused = DEL.run_items(ch, fresh, ctx=ctx)
