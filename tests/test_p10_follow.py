@@ -1268,3 +1268,22 @@ def test_quarantine_restore_by_selection_and_items_restore_preview(client, clib)
                                                          "preview": False})
     assert r.status_code == 200 and r.json()["done"] == 1, r.text
     assert cu.sha(f) == digest and not trash.exists()
+
+
+def test_broken_chain_with_no_live_row_is_not_found(db, lib):
+    """P4-M5 (Part 4 brief): a broken chain, the file absent and no scanned row for it answers
+    "can't be found" (NOT_FOUND), and the tree is unchanged. The test above covers the ok case."""
+    with db() as s:
+        src = lib / "a" / "x.mkv"
+        make_file(src, 100, 81)
+        m = _media(s, src)
+        row = _move(s, uuid.uuid4().hex, "sort", m, lib / "b" / "x.mkv")
+        os.remove(lib / "b" / "x.mkv")  # gone, and no live row carries its uid
+        m.gone_at = utcnow()
+        s.add(JournalOp(batch=uuid.uuid4().hex, op="move", src=str(lib / "elsewhere" / "x.mkv"),
+                        dst=str(lib / "c" / "x.mkv"), uid=row.uid, status="done", created_at=utcnow()))
+        s.commit()
+        before = tree_hashes(lib)
+        plans = F.plan(s, [row])
+        assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
+        assert tree_hashes(lib) == before
