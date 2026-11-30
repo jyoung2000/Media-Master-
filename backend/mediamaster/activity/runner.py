@@ -286,7 +286,10 @@ class JobRunner:
         for jid in [j for j in self._watchers if self._settled(j)]:
             row = self._row(jid) or {}
             for fn in self._watchers.pop(jid, []):
-                fn(row)
+                try:
+                    fn(row)
+                except Exception:  # noqa: BLE001 - a watcher must not stop the job that settled
+                    log.exception("a watcher of job %s failed", jid)
 
     # --- start ----------------------------------------------------------------------------
 
