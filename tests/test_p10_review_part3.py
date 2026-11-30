@@ -305,42 +305,74 @@ def test_rename_rows_record_the_files_mtime(db, lib):
         assert j.mtime is not None and abs(j.mtime - mtime) < 1e-3
 
 
-# --- P3-M2 (P2-I4 variation): Stop pressed just before the app closes comes back as Paused ------------------
+# --- P3-M3 (P2-I1 variation): a sort may move a file onto a path a compress item claims --------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-M2")
-def test_stop_pressed_before_shutdown_stays_stopped(config_dir):
-    """The P2-I4 fix makes shutdown pause writers so that they can resume. A writer the user is already
-    stopping (status `stopping`) is paused as well, so after the restart it offers Resume: the user's
-    Stop is lost (activity/runner.py shutdown)."""
+@pytest.mark.xfail(strict=True, reason="P3-M3")
+def test_sort_into_a_path_claimed_by_a_compress_item_is_refused(config_dir, tmp_path):
+    """Plan §3.4: a compress item claims its path, out_path and part_path, and every writer refuses a
+    claimed path. The P2-I1 fix checks the sort's sources only; a sort whose target is a compress item's
+    claimed out_path still runs. (rename_noreplace means nothing is overwritten: the compress swap
+    would then fail instead.)"""
+    from mediamaster.activity.runner import runner
+    from mediamaster.models import PlanRow, WatchRule
+    from mediamaster.organize.apply import PlannedSort, start_sort_job
+
+    init_db(tmp_path / "claims.db")
+    try:
+        new, libdir = tmp_path / "new", tmp_path / "lib" / "Movies"
+        libdir.mkdir(parents=True)
+        with new_session() as s:
+            s.add(LibraryRoot(category="movie", path=str(libdir), organize_in_place=True, deletions_allowed=False))
+            s.add(WatchRule(path=str(new), include_extensions="[]", ignore_patterns="[]"))
+            s.commit()
+            f = make_file(new / "m0.mkv", 1000, seed=30)
+            m = _mf(s, f)
+            m.category = "movie"
+            dst = libdir / "M0 (2000)" / "M0 (2000).mkv"
+            s.add(PlanRow(media_file_id=m.id, action="move", src=str(f), dst=str(dst), status="planned"))
+            s.commit()
+        other = make_file(libdir / "x.avi", 500, seed=31)
+        comp = runner.open_external("compress_video", "Compressing 1 video", [(None, str(other), 500)],
+                                    claims=[str(other), str(dst)])
+        try:
+            assert runner.claimed_by(str(dst)) == "Compressing 1 video"
+            with new_session() as s:
+                planned = [PlannedSort(p, s.get(MediaFile, p.media_file_id), None, None)
+                           for p in s.query(PlanRow).order_by(PlanRow.id).all()]
+                job = start_sort_job(s, planned)
+            runner.wait(job["id"], timeout=20)
+        finally:
+            runner.close_external(comp["id"], "stopped")
+        assert not dst.exists(), "the sort moved a file onto a path a compress item claims"
+    finally:
+        runner.shutdown(timeout=10)
+        dispose_db()
+
+
+# --- P3-M4 (P2-M6 variation): finished_recent is the last 20 by id, not the last 20 finished ----------------
+
+
+@pytest.mark.xfail(strict=True, reason="P3-M4")
+def test_long_job_that_finishes_last_is_in_finished_recent(config_dir, tmp_path):
+    """activity/runner.py:1173 orders finished jobs by `Job.id desc`: a long scan started first and
+    finished last is missing from `finished_recent` once 20 later-started jobs have finished."""
     import threading
-    import time
 
-    from mediamaster.activity import recovery
     from mediamaster.activity.runner import runner
 
-    init_db(config_dir / "stop.db")
+    init_db(tmp_path / "recent.db")
     try:
-        root = config_dir / "tree"
-        items = [(None, str(make_file(root / f"f{i}.bin", 512, seed=i)), 512) for i in range(4)]
         gate = threading.Event()
-
-        def body(ctx):
-            for item in ctx.items():
-                gate.wait(5)
-                ctx.done(item)
-            return {}
-
-        job = runner.start("sort", "Sorting 4 files", items=items, lock_keys=["lr:1"], run=body)
-        t0 = time.monotonic()
-        while runner.job(job["id"])["status"] != "running" and time.monotonic() - t0 < 5:
-            time.sleep(0.02)
-        runner.stop(job["id"])
-        assert runner.job(job["id"])["status"] == "stopping"
-        threading.Timer(0.3, gate.set).start()
-        runner.shutdown(timeout=10)
-        recovery.recover_on_boot()
-        assert runner.job(job["id"])["status"] == "stopped"
+        long_job = runner.start("scan", "Scanning a big folder", items=None,
+                                run=lambda ctx: gate.wait(10) and {}, reader_key="wr:77")
+        for _ in range(22):
+            runner.wait(runner.start("nfo", "Writing 0 NFO files", items=[], lock_keys=["lr:9"],
+                                     run=lambda ctx: {})["id"], timeout=10)
+        gate.set()
+        runner.wait(long_job["id"], timeout=10)
+        ids = [j["id"] for j in runner.snapshot()["finished_recent"]]
+        assert long_job["id"] in ids, ids
     finally:
         runner.shutdown(timeout=10)
         dispose_db()
