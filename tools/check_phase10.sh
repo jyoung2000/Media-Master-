@@ -445,7 +445,45 @@ PY
   if [ $? -eq 0 ]; then pass "part $p: POST /items/scan answers at once with the job, 202 (tests/test_p10_scan_async.py)"; else fail "part $p: POST /items/scan answers at once"; tail -n 8 "$WORK/part5_scan.log" | sed 's/^/        /'; fi
 }
 part6a() { not_built 6a; }
-part6b() { not_built 6b; }
+# part 6b: the three browser checklists on the new navigation, each run alone under its own
+# time limit (under 180 s). A checklist item may FAIL only when it is a recorded loss: the
+# FAIL id must be listed in docs/audits/2026-11-30-phase10-ui-losses.md as `ID`, so the fix
+# pass finds it. The item counts are the counts before and after the rewrite (20, 42, 30).
+part6b() {
+  local p="6b" AUDIT="docs/audits/2026-11-30-phase10-ui-losses.md"
+  local RUN_ITEMS RUN_IDS
+  # ui_run LABEL LOGNAME TIMEOUT COMMAND... : sets RUN_ITEMS (item lines) and RUN_IDS (FAIL ids)
+  ui_run() {
+    local label="$1" name="$2" tmo="$3" rc log="$WORK/p6b_$2.log"; shift 3
+    timeout -k 5 "$tmo" "$@" >"$log" 2>&1; rc=$?
+    RUN_ITEMS="$(grep -cE '^(PASS|FAIL) +([0-9]+\. )?ui [0-9]+\.[0-9]+' "$log")"
+    RUN_IDS="$(sed -n -E 's/^FAIL +([0-9]+\. )?ui ([0-9]+\.[0-9]+[a-z]?).*/\2/p' "$log")"
+    if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "part $p: $label timed out after $tmo s"; tail -n 3 "$log" | sed 's/^/        /'; return 1; fi
+    if [ "$RUN_ITEMS" = "0" ] && grep -q '^SKIP' "$log"; then skip "part $p: $label: $(grep -m1 '^SKIP' "$log" | cut -c7-140)"; return 2; fi
+    return 0
+  }
+  # finish LABEL WANT GOT IDS: the count must be WANT, and every FAIL id must be a recorded loss
+  finish() {
+    local label="$1" want="$2" got="$3" ids="$4" missing="" id
+    for id in $ids; do grep -qF "\`$id\`" "$AUDIT" 2>/dev/null || missing="$missing $id"; done
+    if [ "$got" != "$want" ]; then fail "part $p: $label ran $got items, expected $want"
+    elif [ -n "$missing" ]; then fail "part $p: $label: failing items not recorded in $AUDIT:$missing"
+    else pass "part $p: $label: $got items run, $(echo $ids | wc -w) failing, each one a recorded loss ($AUDIT)"; fi
+  }
+  # Phase 6: two parts, each its own run (CHECK6_UI_PART), 42 items in all
+  local n6=0 ids6="" r
+  ui_run "Phase 6 checklist, main part" p6main 178 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=main bash tools/check_phase6.sh; r=$?
+  if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
+  ui_run "Phase 6 checklist, layout part" p6polish 178 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=polish bash tools/check_phase6.sh; r=$?
+  if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
+  [ $n6 -gt 0 ] && finish "Phase 6 checklist (ui_acceptance.cjs)" 42 "$n6" "$ids6"
+  # Phase 8: History checklist, 20 items
+  ui_run "Phase 8 checklist" p8 178 env CHECK8_UI_ONLY=1 bash tools/check_phase8.sh; r=$?
+  [ $r -eq 0 ] && finish "Phase 8 checklist (ui_history.cjs)" 20 "$RUN_ITEMS" "$RUN_IDS"
+  # Phase 9: Compress checklist, 30 items (browser part 3 of check_phase9.sh)
+  ui_run "Phase 9 checklist" p9 178 env CHECK9_PART=3 bash tools/check_phase9.sh; r=$?
+  [ $r -eq 0 ] && finish "Phase 9 checklist (ui_compress.cjs)" 30 "$RUN_ITEMS" "$RUN_IDS"
+}
 
 run() {
   case "$1" in

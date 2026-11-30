@@ -195,7 +195,7 @@ c -o /dev/null -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply
 # §5.7 to §5.10 (polish). Each part has its own time limit (Part 6b: one part alone is over 180 s).
 : >"$WORK/ui.log"
 rc=0
-for part in main polish; do
+for part in ${CHECK6_UI_PART:-main polish}; do  # CHECK6_UI_PART=main or polish runs one part (part 6b)
   (cd "$WORK" && UI_ACCEPT_PART=$part timeout -k 5 240 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >>"$WORK/ui.log" 2>&1
   prc=$?
   if [ "$prc" = "124" ] || [ "$prc" = "137" ]; then rc=$prc; fi
