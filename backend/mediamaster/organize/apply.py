@@ -1325,6 +1325,7 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
         return preview_payload(steps, title=title)
     check_token(db, steps, token)
     refused = [{"path": g.path, "reason": g.refused, "op_id": g.first_id} for g in groups if g.refused]
+    ran: set[tuple[str, int | None]] = set()  # (batch, file) of the groups whose revert ran
     if not groups or len(refused) == len(groups):
         raise RevertRefused(refused)
     ch = Change(db, uuid.uuid4().hex, kind, trigger, title)
@@ -1344,6 +1345,7 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
                 ctx.checkpoint()  # a pause or a stop is taken between files
             try:
                 got = _run_group(ch, g, allowed)
+                ran.add((g.batch, g.fid))  # only a file whose revert ran brings its rows back (P4-M1)
             except ApplyError as exc:
                 db.rollback()
                 refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
@@ -1368,7 +1370,7 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     for b in batches:
         cs = change_of(db, b)
         if cs is not None and cs.kind == "restore":
-            follow.revive(db, b)
+            follow.revive(db, b, fids={fid for bb, fid in ran if bb == b})
     # Changes whose rows came back into effect (an Undo was reverted) are live again.
     back = _REVIVED.pop(id(db), set())
     for b in back - batches:

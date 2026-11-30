@@ -625,9 +625,16 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
     return done, failed
 
 
-def revive(db: Session, batch: str) -> int:
-    """A reverted restore: the rows it superseded come back into effect (§5.5)."""
-    rows = list(db.scalars(select(JournalOp).where(JournalOp.superseded_by == batch)))
+def revive(db: Session, batch: str, fids: set[int | None] | None = None) -> int:
+    """A reverted restore: the rows it superseded come back into effect (§5.5). `fids` limits it to
+    the files whose revert ran (P4-M1); None means every superseded row of the batch."""
+    q = select(JournalOp).where(JournalOp.superseded_by == batch)
+    if fids is not None:
+        live = [f for f in fids if f is not None]
+        if not live:
+            return 0
+        q = q.where(JournalOp.media_file_id.in_(live))
+    rows = list(db.scalars(q))
     for r in rows:
         r.status, r.superseded_by = "done", None
     db.commit()
