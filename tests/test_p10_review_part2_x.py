@@ -90,7 +90,6 @@ def _insert_job(kind: str, status: str, paths: list[str] = (), title: str | None
 # --- B-B1: a writer queued behind a writer that then pauses never starts; wait() hangs ----------------------
 
 
-@pytest.mark.xfail(strict=True, reason="B-B1")
 def test_queued_writer_starts_when_the_writer_ahead_of_it_pauses(xdb):
     """B is queued on A's folder before A pauses. A's pause releases its keys (plan §3.4), so B must start
     then, and a waiting request on B must come back (compat rule: no request hangs behind a paused

@@ -540,6 +540,9 @@ class JobRunner:
                     self._release_keys(ctl)
                 self._persist(ctl.job_id, status="paused", reason=reason or "Paused by you.",
                               can_pause=False, can_stop=True)
+                if ctl.writer:  # the keys are free now: a job queued behind this one starts (B-B1)
+                    self._dispatch()
+                    self._positions()
                 self._notify()
             self._publish(ctl.job_id)
             ctl.resume.wait()
