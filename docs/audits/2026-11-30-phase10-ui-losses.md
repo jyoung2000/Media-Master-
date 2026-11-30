@@ -6,7 +6,7 @@ Each entry: the item id, what it proves, what the screen does now, and where UI_
 
 ## Failing item ids (all three checklists)
 
-Phase 6 (`tools/ui_acceptance.cjs`, last run in part 6: 37 of 39 main, 4 of 4 polish with 5.8 fixed; still failing): `2.12` `2.21` `5.7` `5.9` `5.10` (fixed in part 6: `2.2` `2.5` `2.11` `2.13` `2.16` `2.17` `2.19` `3.3` `5.3` `5.4` `5.8` per their commits in the part 6 notes)
+Phase 6 (`tools/ui_acceptance.cjs`, `tools/check_phase6.sh`, last run in part 6 at 38be915 or later: 62 passed, 0 failed, 2 deferred): fixed, all with commits: `2.12` group rows (`cda9278`, UI_SPEC v4 §2.4/§2.5 corrected); `2.21` duplicates (`ef54b93` harness picks a member the view lists; `fb26c21` fixture makes a real duplicate pair in a library root, waits out the stability window); `2.14` (`83d76da`); `5.7` sidebar folder entry is a row (`b6ea69e`), Views entry keeps its width (`89b884e`); `5.8` (`b6ea69e`, `225333a`, `38be915`); `5.9` pane stacks under the list with its line (`89b884e`); `5.10` focus ring drawn above the list rows (`89b884e`). Earlier: `2.2` `2.5` `2.11` `2.13` `2.16` `2.17` `2.19` `3.3` `5.3` `5.4` `5.8` `2.17` `5.8` per their commits in the part 6 notes.
 
 Phase 8 (`tools/ui_history.cjs`): fixed. 30 of 30 (20 browser items, all pass). `8.10` and `8.11`: `c4f73be` (revert job marks its items). `8.15`: `fb9eb7b`. `8.18`: `a5ea9af` (pane is a divider; selected ring inside the row).
 
@@ -85,10 +85,14 @@ Defects seen (the frontend and backend run owns these; nothing fixed here):
 - D9 No screen starts a picture scan: the menu's "Check what can be made smaller" scans videos only (backend/mediamaster/api/filemgr_actions.py:387 calls scan with kind video), so "Pictures to optimize" stays empty from the UI. Part b sets up the picture scan through the API.
 
 
-## Part 6 status of the open Phase 6 items (phase 10 part 6, 2026-11-30)
+## Part 6 status of the Phase 6 items (phase 10 part 6, 2026-11-30)
 
-- `2.12` (group rows): not built. UI_SPEC v4 §2.4 has no group or collapsible title rows (a series is a folder row, "N files", and rows are a fixed 56 px). `GET /browse/groups` exists. Needs a decision: add a v4 change, or retire the item.
-- `2.21` (Duplicate actions): the duplicates scan returns 200 with zero groups on this fixture (all groups 0), so no compare view can be opened. The Godzilla copy is a planned duplicate (plan status), not a group member. Needs the scan's candidate rule checked for the Phase 6 fixture.
-- `5.7` (labels one line): the sidebar folder entry (`a.side-item`) is two lines by design (UI_SPEC v4 §2.3: name and size, then "Checked 3 hours ago"). Needs a decision on the rule for multi-line row buttons.
-- `5.9` (borders at 390 px): the pane stacked under the list gets a top line; the list's selected ring at 390 px sits under the pane sheet. Not fixed.
-- `5.10` (focus rings): the list's focus ring and one search input still lose sides. Not fixed.
+All Phase 6 items of `tools/ui_acceptance.cjs` now pass (62 passed, 0 failed, 2 deferred in `tools/check_phase6.sh`, the two deferred are the native-only checks). What was wrong, and what changed:
+
+- `2.12` (group rows): built as a UI_SPEC v4 change (FILE_MANAGER_PROMPT selection section, orchestrator decision). Status views group files under a collapsible title row; a group is selected and acted on as its files (`cda9278`).
+- `2.21` (Duplicate actions): the scan was right by SPEC §8.2 (library roots only). The fixture's copies sat in the staging folder, and the one library copy was a hard link (same inode), so there was no duplicate pair to find. The fixture now makes a real pair in a library root (`fb26c21`). The item opens a copy that the Duplicates view lists (`ef54b93`): a sorted hard link or copy is shown once, through its original, so the group's other copies are not in the list. Open question for the product: whether those copies should be listed in Duplicates.
+- `5.7` (labels one line): the sidebar folder entry is a row (name on one line, count and check time each on one line, `b6ea69e`); the Views entry 'Videos to make smaller' fits at 800 px because the sidebar keeps 240 px (`89b884e`).
+- `5.8`: the folder-view state opens a folder by URL in All files (the sidebar's folder link opens Left, which Movies has none of), `225333a`, `38be915`. Clicking a library heading opens the library's filter, which at Left can be empty: noted, not an item.
+- `5.9`: at phone width the pane is stacked under the list with its top line, not a fixed sheet over the selected row (`89b884e`).
+- `5.10`: the list's focus ring is drawn above its rows (`89b884e`).
+- `footprint`: the child-process count at idle waits up to 10 s for startup helpers to end (`fb26c21`, measure.sh).
