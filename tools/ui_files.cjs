@@ -1221,12 +1221,14 @@ async function main() {
     for (let i = 0; i < 60 && newer.length === 0; i++) {
       const items = (await (await page.request.get(`${BASE}/api/v1/history?limit=3`)).json()).items || [];
       newer = items.filter((c) => c.id > (hist0 ?? 0));
-      if (newer.length === 0) await sleep(500);
+      // the change is written when the job starts and finished when it ends: wait for the end
+      if (newer.length === 0 || newer[0].status === "running") { newer = []; await sleep(500); }
     }
     const back = (await pathOf(sid)).includes(STOP.replace(/\.mkv$/, "")) && (await pathOf(sid)) !== before.s;
     const oneChange = newer.length === 1 && newer[0].revertible;
+    const nc = newer[0] || {};
     return [phrase && moves === 2 && untouched && r1.status() < 300 && r2.status() < 300 && oneChange && back,
-      `preview phrase ${phrase}; "Will be moved" lines ${moves}; nothing changed before Apply ${untouched}; rename ${r1.status()}, second rename ${r2.status()}; changes after apply ${newer.length} (revertible ${newer[0] ? newer[0].revertible : "-"}); first file back ${back}`];
+      `preview phrase ${phrase}; "Will be moved" lines ${moves}; nothing changed before Apply ${untouched}; rename ${r1.status()}, second rename ${r2.status()}; changes after apply ${newer.length} (kind ${nc.kind}, status ${nc.status}, revertible ${nc.revertible}, why not "${nc.why_not || ""}"); first file back ${back}`];
   });
 
   // ---- item 14: the Quarantine view (UI_SPEC v4 §2.8, the audit's rows 2.8; group d) --------------
