@@ -485,3 +485,174 @@ def test_compress_middle_edit_with_same_fingerprint_keeps_original(client, clib)
         q = s.scalar(select(JournalOp).where(JournalOp.unit == j["id"], JournalOp.op == "quarantine"))
         assert swap.replacement_problem(s, q) is not None
         assert q.status == "done"
+
+
+# --- quarantine restore (plan §8.4, the routes of §5.4): the files of a removal, from quarantine ----
+
+
+def _to_quarantine(client, files: list[tuple[Path, Path]], batch: str | None = None) -> list[int]:
+    """Move files into a quarantine folder the way a removal does: a `quarantine` row per file, then the
+    move. Returns the row ids."""
+    from mediamaster.db import new_session
+
+    ids = []
+    with new_session() as s:
+        b = batch or uuid.uuid4().hex
+        ch = Change(s, b, "remove", "user", None)
+        ch.ensure()
+        for src, dst in files:
+            st = src.stat()
+            m = s.scalar(select(MediaFile).where(MediaFile.path == str(src)))
+            j = ch.journal(m.id if m else None, "quarantine", str(src), str(dst), st.st_size, st.st_mtime)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(src, dst)
+            j.status = "done"
+            if m is not None:
+                m.path, m.unit_path, m.gone_at = str(dst), str(dst), utcnow()
+            s.commit()
+            ids.append(j.id)
+        ch.finish()
+    return ids
+
+
+def _live_settings(client) -> None:
+    client.patch("/api/v1/settings", json={"dry_run": False})
+
+
+def _media_row(client, path: Path) -> None:
+    from mediamaster.db import new_session
+
+    with new_session() as s:
+        st = path.stat()
+        s.add(MediaFile(path=str(path), unit_path=str(path), unit_kind="file", role="video", dev=st.st_dev,
+                        inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="planned", category="movie"))
+        s.commit()
+
+
+def test_quarantine_restore_byte_identical_with_sidecars(client, clib):
+    video = clib["movie"] / "Film (2001)" / "Film.mkv"
+    sub = clib["movie"] / "Film (2001)" / "Film.srt"
+    make_file(video, 3000, 100)
+    make_file(sub, 200, 101)
+    _media_row(client, video)
+    digests = {p: cu.sha(p) for p in (video, sub)}
+    trash = clib["movie"].parent / ".mediamaster-trash" / "b"
+    ids = _to_quarantine(client, [(video, trash / "Film.mkv"), (sub, trash / "Film.srt")])
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["done"] == 2
+    assert cu.sha(video) == digests[video] and cu.sha(sub) == digests[sub]
+    assert not (trash / "Film.mkv").exists()
+
+
+def test_quarantine_occupied_refused_then_renamed_works(client, clib):
+    f = clib["movie"] / "Q" / "a.mkv"
+    make_file(f, 400, 110)
+    trash = clib["movie"].parent / ".mediamaster-trash" / "c" / "a.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    make_file(f, 400, 111)  # something else now sits at the original place
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 409 and "Something else is at the original place" in r.json()["detail"]
+    assert trash.exists() and f.read_bytes() != trash.read_bytes()
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "renamed", "preview": False})
+    assert r.status_code == 200, r.text
+    assert (clib["movie"] / "Q" / "a (restored).mkv").exists()
+
+
+def test_quarantine_restore_to_other_folder(client, clib):
+    f = clib["movie"] / "Q" / "b.mkv"
+    make_file(f, 300, 120)
+    other = clib["movie"] / "Other"
+    other.mkdir()
+    trash = clib["movie"].parent / ".mediamaster-trash" / "d" / "b.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    _live_settings(client)
+    outside = clib["movie"].parent / "outside"
+    outside.mkdir()
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "to_folder",
+                                                       "folder": str(outside), "preview": False})
+    assert r.status_code == 409 and "not one of your folders" in r.json()["detail"]
+    assert trash.exists()
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "to_folder",
+                                                       "folder": str(other), "preview": False})
+    assert r.status_code == 200, r.text
+    assert (other / "b.mkv").exists()
+
+
+def test_quarantine_restore_outside_window(client, clib):
+    """A removal older than the window (history_keep 1, a newer change) still restores."""
+    f = clib["movie"] / "Q" / "old.mkv"
+    make_file(f, 300, 130)
+    trash = clib["movie"].parent / ".mediamaster-trash" / "e" / "old.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    client.patch("/api/v1/settings", json={"history_keep": 1})
+    # a newer removal (its own change) pushes the first one out of the window
+    newer = clib["movie"] / "Q" / "x.mkv"
+    make_file(newer, 50, 131)
+    _to_quarantine(client, [(newer, clib["movie"].parent / ".mediamaster-trash" / "f" / "x.mkv")])
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 200, r.text
+    assert f.exists()
+
+
+def test_quarantine_restore_is_not_revertible(client, clib):
+    from mediamaster.db import new_session
+    from mediamaster.history import NOT_REVERTIBLE_RESTORE, why_not, window_ids
+    from mediamaster.models import ChangeSet
+
+    f = clib["movie"] / "Q" / "r.mkv"
+    make_file(f, 300, 140)
+    trash = clib["movie"].parent / ".mediamaster-trash" / "g" / "r.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 200, r.text
+    with new_session() as s:
+        cs = s.scalar(select(ChangeSet).where(ChangeSet.kind == "restore").order_by(ChangeSet.id.desc()))
+        assert why_not(cs, window_ids(s)) == NOT_REVERTIBLE_RESTORE
+    assert f.exists()
+
+
+def test_kill_at_each_step_recovers(db, lib, monkeypatch):
+    """A stop between the journal row and the move: the row is settled from the disk at start-up
+    (nothing moved), and a second restore then works. Tried at the move and at the folder step."""
+    import mediamaster.organize.apply as AP
+    from mediamaster.history import recover_interrupted
+
+    for step in ("move", "mkdir"):
+        with db() as s:
+            _live(s)
+            ch = _sorted_chain(s, lib / f"k_{step}", upto=1)
+            if step == "mkdir":
+                os.rmdir(ch["s0"].parent)  # the folder the file came from is gone: the restore makes it
+            plans = F.plan(s, [s.get(JournalOp, ch["rows"][0].id)])
+            assert plans[0].state == "ok", plans[0].reason
+            real = AP.rename_noreplace
+
+            def killed(src, dst, _real=real):
+                raise KeyboardInterrupt  # a stop at the step: BaseException, not caught by the run
+
+            if step == "move":
+                monkeypatch.setattr(AP, "rename_noreplace", killed)
+                with pytest.raises(KeyboardInterrupt):
+                    F.run(s, plans, title="killed")
+                monkeypatch.setattr(AP, "rename_noreplace", real)
+            else:
+                # the folder step is where the target's parent is made: kill there
+                def stop(*a, **k):
+                    raise KeyboardInterrupt
+
+                monkeypatch.setattr(os, "mkdir", stop)
+                with pytest.raises(KeyboardInterrupt):
+                    F.run(s, plans, title="killed")
+                monkeypatch.undo()
+            s.rollback()
+            recover_interrupted(s)
+            pending = s.scalars(select(JournalOp).where(JournalOp.status == "pending")).all()
+            assert pending == []
+            assert Path(ch["rows"][0].dst).exists() and not ch["s0"].exists()
+            out = _restore_change(s, ch["batches"][0])
+            assert out["done"] == 1 and ch["s0"].exists()
