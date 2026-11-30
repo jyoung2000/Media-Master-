@@ -265,11 +265,44 @@ def browse_groups(_: AuthDep, db: DbDep, view: View = "left", q: str | None = No
     return views.list_groups(db, view, q, limit, offset)
 
 
+def _filters(status: str | None, kind: str | None, library: str | None, locked: str | None,
+             compress: str | None) -> dict:
+    """The list filters of Phase 10 part 3 (plan §8.6), validated."""
+    out = {}
+    if status:
+        out["status"] = status
+    if kind:
+        if kind not in ("video", "image"):
+            raise _bad("kind is video or image.")
+        out["kind"] = kind
+    if library:
+        out["library"] = library
+    if locked:
+        if locked not in ("true", "false"):
+            raise _bad("locked is true or false.")
+        out["locked"] = locked
+    if compress:
+        from mediamaster.filemgr.listing import COMPRESS_STATES
+
+        if compress not in COMPRESS_STATES:
+            raise _bad("compress is can_shrink, queued, compressed or skipped.")
+        out["compress"] = compress
+    return out
+
+
 @router.get("/browse/files")
-def browse_files(_: AuthDep, db: DbDep, view: View = "left", q: str | None = None,
+def browse_files(_: AuthDep, db: DbDep, view: View | Literal["compress"] = "left", q: str | None = None,
                  group: str | None = Query(None, pattern=r"^[igf]\d+$"),
+                 order: str | None = Query(None, pattern=r"^(name|size|changed|status|saving)$"),
+                 dir: str = Query("asc", pattern=r"^(asc|desc)$"),
+                 status: str | None = None, kind: str | None = None, library: str | None = None,
+                 locked: str | None = None, compress: str | None = None,
                  limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
-    return views.list_files(db, view, q, limit, offset, group=group)
+    filters = _filters(status, kind, library, locked, compress)
+    if kind == "image" and view != "compress":
+        return {"items": [], "total": 0, "limit": limit, "offset": offset}  # images: compress views only
+    return views.list_files(db, view, q, limit, offset, group=group, filters=filters, order=order,
+                            direction=dir)
 
 
 @router.get("/browse/folder")

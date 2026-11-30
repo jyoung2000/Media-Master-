@@ -209,25 +209,59 @@ def _group_filter(key: str):
 
 
 def list_files(db: Session, view: str, q: str | None, limit: int, offset: int,
-               group: str | None = None, folder: str | None = None) -> dict:
-    conds = _base(view, q)
-    if group:
-        conds.append(_group_filter(group))
-    shown = MediaFile.path
-    if folder is not None:
-        prefix = folder.rstrip("/") + "/"
-        shown = path_in(prefix)
-        rest = func.substr(shown, len(prefix) + 1)
-        conds.append(in_folder(prefix))
-        conds.append(func.instr(rest, "/") == 0)
-    stmt = _joined(select(MediaFile, STATUS, PlanRow, Match, Identity, shown).where(*conds))
-    total = db.scalar(_joined(select(func.count()).where(*conds))) or 0
-    order = (Match.season, Match.episodes, MediaFile.path) if group else (shown,)
-    rows = db.execute(stmt.order_by(*order).limit(limit).offset(offset)).all()
+               group: str | None = None, folder: str | None = None, filters: dict | None = None,
+               order: str | None = None, direction: str = "asc") -> dict:
+    """One page of a view. Ordering and filters are on the server (Phase 10 part 3, plan §8.6); the
+    query is the one the selection resolver uses (filemgr/listing.py), so they agree."""
+    from sqlalchemy import func as _func
+
+    from mediamaster.filemgr import listing as L
+    from mediamaster.filemgr.locks import is_locked
+    from mediamaster.models import CompressCandidate, CompressJob
+
+    if view == "compress" and (filters or {}).get("kind") == "image":
+        return _image_page(db, q, limit, offset, order, direction)
+    stmt, _conds, shown = L.listing_stmt(db, view, q, folder=folder, filters=filters, group=group)
+    total = db.scalar(select(_func.count()).select_from(stmt.with_only_columns(MediaFile.id).subquery())) or 0
+    rows = db.execute(L.ordered(stmt, order, direction, shown).limit(limit).offset(offset)).all()
     roots = _root_parents(db)
-    return {"items": [row_out(m, st, plan, mt, ident, roots, shown=sp)
-                      for m, st, plan, mt, ident, sp in rows],
-            "total": total, "limit": limit, "offset": offset}
+    items = []
+    for m, st, plan, mt, ident, sp, cand, job in rows:
+        out = row_out(m, st, plan, mt, ident, roots, shown=sp)
+        out["kind"] = "video"
+        out["compress"] = L.compress_out(cand, job)
+        info = is_locked(m.path, db)
+        out["locked"] = info is not None
+        out["locked_by"] = info.by_folder if info is not None and info.by_folder else None
+        out["uid"] = m.uid
+        items.append(out)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+def _image_page(db: Session, q: str | None, limit: int, offset: int, order: str | None,
+                direction: str) -> dict:
+    """Pictures to optimize: compress candidates with no media_file row (plan §8.7). Only the
+    compress view lists them."""
+    from mediamaster.filemgr import listing as L
+    from mediamaster.models import CompressCandidate
+
+    conds = [CompressCandidate.kind == "image", CompressCandidate.gone.is_(False)]
+    if q:
+        conds.append(CompressCandidate.path.ilike(f"%{q.strip()}%"))
+    total = db.scalar(select(func.count()).where(*conds)) or 0
+    col = {"size": CompressCandidate.size, "changed": CompressCandidate.mtime}.get(order or "name",
+                                                                                 CompressCandidate.path)
+    col = col.desc() if direction == "desc" else col.asc()
+    rows = db.scalars(select(CompressCandidate).where(*conds).order_by(col, CompressCandidate.id)
+                      .limit(limit).offset(offset)).all()
+    items = []
+    for c in rows:
+        items.append({"id": None, "candidate_id": c.id, "kind": "image", "name": PurePosixPath(c.path).name,
+                      "sub": c.reason or ("Picture, ready to optimize" if c.state == "ready" else c.state),
+                      "status": "ready" if c.state == "ready" else "problem", "size": c.size,
+                      "duration": None, "title": None, "episode": None, "path": c.path,
+                      "compress": L.compress_out(c, None), "locked": False, "locked_by": None, "uid": None})
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, offset: int) -> dict:

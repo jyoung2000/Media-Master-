@@ -1,0 +1,39 @@
+"""The one selection resolver (Phase 10 part 3, plan §8.5). `resolve` is in filemgr/listing.py,
+beside the list query, so a view with its filters and exceptions gives the ids its listing gives.
+`summary` is POST /selection/summary: the counts the pane and the bar show."""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mediamaster.filemgr import listing
+from mediamaster.filemgr.locks import is_locked
+from mediamaster.models import MediaFile
+
+resolve = listing.resolve
+
+
+def summary(db: Session, selection: dict) -> dict:
+    ids = resolve(db, selection)
+    files = bytes_ = locked = 0
+    by_status: Counter = Counter()
+    folders: set[str] = set()
+    if ids:
+        rows = db.execute(select(MediaFile.id, MediaFile.path, MediaFile.size, MediaFile.state)
+                          .where(MediaFile.id.in_(ids))).all()
+        from mediamaster.organize.views import STATUS  # the list's own status words
+
+        status_of = dict(db.execute(select(MediaFile.id, STATUS).where(MediaFile.id.in_(ids))).all())
+        for _id, path, size, _state in rows:
+            files += 1
+            bytes_ += size or 0
+            by_status[status_of.get(_id) or "problem"] += 1
+            folders.add(str(Path(path).parent))
+            if is_locked(path, db) is not None:
+                locked += 1
+    return {"files": files, "bytes": int(bytes_), "by_status": dict(by_status), "locked": locked,
+            "folders": len(folders)}

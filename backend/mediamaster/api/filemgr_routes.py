@@ -1,0 +1,181 @@
+"""The file manager's back end (Phase 10 part 3, plan §8): the selection summary, locks, the quarantine
+list, the preferences of the Files view, and the download with HTTP Range (plan §8.8).
+
+The actions that change files (rename, delete, scan, sort, duplicates, compress, optimize, test,
+check) are in api/filemgr_actions.py; they are jobs through the runner."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from mediamaster.auth import AuthDep, DbDep, StreamAuthDep
+from mediamaster.filemgr import listing, quarantine as Q, selection as SEL
+from mediamaster.filemgr.locks import is_locked, set_file_lock, set_folder_lock
+from mediamaster.models import MediaFile
+from mediamaster.organize import libraries
+from mediamaster.settings_store import get_setting, set_setting
+
+router = APIRouter(prefix="/api/v1")
+
+PREFS_KEY = "files_prefs"
+
+
+def _bad(msg: str, code: int = status.HTTP_400_BAD_REQUEST) -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(code, msg)
+
+
+class SelectionBody(BaseModel):
+    selection: dict[str, Any] = {}
+
+
+class LockBody(BaseModel):
+    selection: dict[str, Any] = {}
+    locked: bool
+
+
+@router.post("/selection/summary")
+def selection_summary(body: SelectionBody, _: AuthDep, db: DbDep) -> dict:
+    """{files, bytes, by_status, locked, folders} for a selection, from the same resolver as the
+    actions (plan §8.5)."""
+    try:
+        return SEL.summary(db, body.selection)
+    except ValueError as exc:
+        raise _bad(str(exc)) from None
+
+
+@router.post("/items/lock")
+def items_lock(body: LockBody, _: AuthDep, db: DbDep) -> dict:
+    """Lock or unlock a selection. Changes no file, is no History change, needs no preview
+    (plan §8.1). A folder selection locks the folder (everything under it, later files too)."""
+    sel = body.selection or {}
+    if sel.get("folder") and not sel.get("ids"):
+        folder = str(sel["folder"]).rstrip("/")
+        allowed = libraries.allowed_roots(db)
+        if not libraries.is_allowed(Path(folder), allowed):
+            raise _bad("That folder is not one of your folders.")
+        set_folder_lock(db, folder, body.locked)
+        db.commit()
+        return {"locked": body.locked, "folders": 1, "files": 0}
+    try:
+        ids = listing.resolve(db, sel)
+    except ValueError as exc:
+        raise _bad(str(exc)) from None
+    n = 0
+    for mid in ids:
+        m = db.get(MediaFile, mid)
+        if m is None:
+            continue
+        set_file_lock(db, m.path, body.locked)
+        n += 1
+    db.commit()
+    return {"locked": body.locked, "folders": 0, "files": n}
+
+
+@router.get("/quarantine")
+def quarantine_list(_: AuthDep, db: DbDep, why: str | None = Query(None),
+                    q: str | None = Query(None, max_length=200),
+                    limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
+    if why and why not in Q.WHY:
+        raise _bad("why is duplicate, deleted or compressed_original.")
+    return Q.list_items(db, why=why or None, q=q, limit=limit, offset=offset)
+
+
+@router.get("/prefs/files")
+def get_prefs(_: AuthDep, db: DbDep) -> dict:
+    val = get_setting(db, PREFS_KEY)
+    return val if isinstance(val, dict) else {}
+
+
+@router.put("/prefs/files")
+def put_prefs(body: dict[str, Any], _: AuthDep, db: DbDep) -> dict:
+    """The last-used filters and column order (kept in the setting table, read by the backup)."""
+    if not isinstance(body, dict):
+        raise _bad("Send an object.")
+    clean = {k: v for k, v in body.items() if k in ("filters", "columns", "order", "dir", "view")}
+    set_setting(db, PREFS_KEY, clean)
+    db.commit()
+    return clean
+
+
+_RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_CHUNK = 1 << 20
+
+
+def content_disposition(name: str) -> str:
+    """RFC 6266: an ASCII `filename`, and `filename*` (RFC 5987) when the name is not ASCII."""
+    from urllib.parse import quote
+
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace("?", "_").replace('"', "'")
+    if name.isascii() and '"' not in name and "\\" not in name:
+        return f'attachment; filename="{ascii_name}"'
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+@router.get("/files/{file_id}/download")
+def file_download(file_id: int, request: Request, _: StreamAuthDep) -> Response:
+    """The original file, as an attachment, with HTTP Range (206). Only files the database knows,
+    whose real path is inside a configured folder; no zips (plan §8.8)."""
+    from mediamaster.db import new_session
+
+    with new_session() as db:
+        m = db.get(MediaFile, file_id)
+        allowed = libraries.allowed_roots(db)
+    if m is None:
+        raise _bad("File not found", status.HTTP_404_NOT_FOUND)
+    real = Path(os.path.realpath(m.path))
+    if not real.is_file():
+        raise _bad("The file is no longer there.", status.HTTP_404_NOT_FOUND)
+    if not libraries.is_allowed(real, [Path(os.path.realpath(a)) for a in allowed]):
+        raise _bad("That file is outside your folders, so it can't be downloaded.", status.HTTP_403_FORBIDDEN)
+    size = real.stat().st_size
+    start, end, code = 0, size - 1, 200
+    rng = request.headers.get("range")
+    if rng:
+        mt = _RANGE.match(rng.strip())
+        if mt and (mt.group(1) or mt.group(2)):
+            if mt.group(1):
+                start = int(mt.group(1))
+                end = int(mt.group(2)) if mt.group(2) else size - 1
+            else:  # suffix range: the last N bytes
+                start = max(0, size - int(mt.group(2)))
+            end = min(end, size - 1)
+            if start > end or start >= size:
+                return Response(status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                                headers={"Content-Range": f"bytes */{size}"})
+            code = 206
+    length = end - start + 1
+
+    def body():
+        with open(real, "rb") as fh:
+            fh.seek(start)
+            left = length
+            while left > 0:
+                chunk = fh.read(min(_CHUNK, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                yield chunk
+
+    headers = {
+        "Content-Disposition": content_disposition(m.path.rsplit("/", 1)[-1]),
+        "Content-Length": str(length),
+        "Accept-Ranges": "bytes",
+    }
+    if code == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(body(), status_code=code, headers=headers,
+                             media_type="application/octet-stream")
+
+
+def _unused() -> None:  # keeps the imports used when a route moves
+    _ = select, is_locked, Q, SEL
