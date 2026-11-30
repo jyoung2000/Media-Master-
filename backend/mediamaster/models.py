@@ -225,6 +225,21 @@ class Lock(Base):
     uid: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # fix pass F (0015): shown by the UI when the lock was placed because the file may be one of several copies
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # fix pass G (0015): the uid of the locked row this lock says it may be a copy of (rule L2); None otherwise
+    may_be_of: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LockDismissed(Base):
+    """fix pass G (0015, rule L2): a "may be the locked file" lock that the user removed. The pair is never locked
+    again by a scan: (the locked row's uid, the copy's uid)."""
+
+    __tablename__ = "lock_dismissed"
+    __table_args__ = (UniqueConstraint("locked_uid", "copy_uid", name="ux_lock_dismissed_pair"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    locked_uid: Mapped[str] = mapped_column(String(32), nullable=False)
+    copy_uid: Mapped[str] = mapped_column(String(32), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

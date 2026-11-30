@@ -11,8 +11,10 @@ Create Date: 2026-11-30
   may be one of several copies (plan §8.1, fix pass F rule 1B).
 - `ix_media_file_size`: the candidates of a same-content search are chosen by size (plan §5.3 step 3,
   fix pass F). This index is a deviation from plan §10.1, recorded in session-notes.md.
+- fix pass G (rule L2): `lock.may_be_of` (the uid of the locked row this lock says it may copy, nullable) and the
+  table `lock_dismissed` (locked uid, copy uid): a "may be the locked file" lock the user removed is never added again.
 
-The downgrade drops the index and the two columns; no row is removed.
+The downgrade drops the index, the table and the columns; no row of a media file is removed.
 """
 
 from __future__ import annotations
@@ -31,12 +33,23 @@ def upgrade() -> None:
         batch.add_column(sa.Column("last_scan_started_at", sa.DateTime(timezone=True), nullable=True))
     with op.batch_alter_table("lock") as batch:
         batch.add_column(sa.Column("note", sa.Text(), nullable=True))
+        batch.add_column(sa.Column("may_be_of", sa.String(32), nullable=True))
     op.create_index("ix_media_file_size", "media_file", ["size"])
+    op.create_table(
+        "lock_dismissed",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("locked_uid", sa.String(32), nullable=False),
+        sa.Column("copy_uid", sa.String(32), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.UniqueConstraint("locked_uid", "copy_uid", name="ux_lock_dismissed_pair"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("lock_dismissed")
     op.drop_index("ix_media_file_size", table_name="media_file")
     with op.batch_alter_table("lock") as batch:
+        batch.drop_column("may_be_of")
         batch.drop_column("note")
     with op.batch_alter_table("watch_rule") as batch:
         batch.drop_column("last_scan_started_at")
