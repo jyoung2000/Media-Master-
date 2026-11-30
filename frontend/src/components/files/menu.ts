@@ -21,6 +21,22 @@ export interface LibInfo {
   roots: Set<string>;
 }
 
+/** A question before an action that changes files (UI_SPEC v4 §5: it says what happens and to how many
+ * files). `bodies` are the selections to count (their file count and size come from /selection/summary);
+ * `count` is a count the caller already has (duplicate groups). `go` runs the action once confirmed. */
+export interface Ask {
+  title: string;
+  verb: string;
+  noun: string;
+  detail: string;
+  confirm: string;
+  danger?: boolean;
+  bodies: Record<string, unknown>[] | null;
+  /** Count the approved duplicate groups from the server (the question then says how many). */
+  countDups?: boolean;
+  go: () => void;
+}
+
 /** What the actions call back into (Browse holds the dialogs and the URL). */
 export interface Handlers {
   run: SaySo;
@@ -35,10 +51,16 @@ export interface Handlers {
   done: (text: string) => void;
   fail: (e: unknown) => void;
   scan: (path: string) => void;
+  ask: (a: Ask) => void;
+  changeMatch: (row: Row) => void;
+  leave: (row: Row) => void;
+  /** A plain request that changes no file (Try again): no preview, no question. */
+  plain: (path: string, label: string) => void;
 }
 
 const LOCKED = "Locked: unlock it first";
 const LIB_NAME: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", new: "New files" };
+const MATCHABLE = new Set(["ready", "sorted", "needs_you"]);
 
 /** The selection as the server's resolver takes it (plan §8.5): explicit ids for files and pictures, a
  * folder, a library (its folder ids as a filter), or the whole view less the rows left out. */
@@ -62,6 +84,27 @@ export function selectionOf(t: Target): Record<string, unknown> | null {
   return ids.length ? { ids } : null;
 }
 
+/** One selection per request. A selection of several folders is one request per folder (the server
+ * resolves one folder at a time); files and pictures go in one request. Null when nothing is selected. */
+export function bodiesOf(t: Target): Record<string, unknown>[] | null {
+  if (t.side || t.sel.all || t.rows.length === 0) {
+    const one = selectionOf(t);
+    return one ? [one] : null;
+  }
+  const folders = t.rows.filter((r) => r.kind === "folder");
+  const files = t.rows.filter((r) => r.kind !== "folder");
+  if (folders.length === 0) {
+    const one = selectionOf(t);
+    return one ? [one] : null;
+  }
+  const out: Record<string, unknown>[] = folders.map((r) => ({ folder: r.path, view: "all" }));
+  if (files.length) {
+    const rest = selectionOf({ ...t, rows: files });
+    if (rest) out.push(rest);
+  }
+  return out;
+}
+
 /** Entries for the menu of a selection, a folder, a heading or a quarantine row (plan §9.4 order). */
 export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   const side = t.side;
@@ -77,34 +120,54 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   const libraryFolder = folder && !!row && row.id === null && isLibraryFolder(t, row.path);
   const file = !!row && row.kind === "file";
   const anyLocked = rows.some((r) => r.locked);
-  const selBody = selectionOf(t);
-  const body = selBody ? { selection: selBody } : null;
-  const noSel = !body;
+  const bodies = bodiesOf(t);
+  const noSel = !bodies;
   const off = (reason?: string) => ({ disabled: !!reason, reason });
   const lockedWhy = anyLocked ? LOCKED : undefined;
   const readyRows = rows.filter((r) => r.status === "ready").length;
   const firstPath = rows[0]?.path ?? "";
   const folderPath = folder && row ? row.path : firstPath;
-  const scanFolder = folder && row ? row.path : firstPath ? firstPath.replace(/\/[^/]+$/, "") : "";
+  const scanFolders = rows.filter((r) => r.kind === "folder").map((r) => r.path);
+  const scanTargets = scanFolders.length ? scanFolders : [folderPath ? folderPath.replace(/\/[^/]+$/, "") : ""].filter(Boolean);
   const items: MenuEntry[] = [];
-  const act = (id: string, label: string, path: string, reason?: string, shortcut?: string, extra: Record<string, unknown> = {}) => ({
-    id, label, shortcut, ...off(reason),
-    onSelect: () => h.run(path, { ...(body ?? {}), ...extra }).then((r) => r !== null && h.done(`${label}: started.`)).catch(h.fail),
+  // A plain run: one request per body, the preview dialog when preview mode is on (SaySo).
+  const runEach = (path: string, label: string, shape: (b: Record<string, unknown>) => Record<string, unknown> = (b) => ({ selection: b })) => {
+    const list = bodies ?? [];
+    return Promise.all(list.map((b) => h.run(path, shape(b)))).then((rs) => { if (rs.every((r) => r !== null)) h.done(`${label}: started.`); }).catch(h.fail);
+  };
+  const act = (id: string, label: string, path: string, reason?: string, shortcut?: string, shape?: (b: Record<string, unknown>) => Record<string, unknown>) => ({
+    id, label, shortcut, ...off(reason), onSelect: () => runEach(path, label, shape),
   });
+  const readyOf = (b: Record<string, unknown>) => ({ selection: { ...b, filters: { ...((b.filters as object) ?? {}), status: "ready" } } });
+  const askRun = (a: Omit<Ask, "go">, path: string, label: string, shape?: (b: Record<string, unknown>) => Record<string, unknown>) =>
+    h.ask({ ...a, go: () => { void runEach(path, label, shape); } });
 
   // 1. What mediaMaster does
   items.push({ id: "scan", label: "Scan", ...off(noSel ? "Choose files or a folder first." : undefined),
-    onSelect: () => h.scan(scanFolder || folderPath) });
+    onSelect: () => scanTargets.forEach((p) => h.scan(p)) });
   const sortWhy = noSel ? "Choose files or a folder first." : lockedWhy;
   if (file) {
-    items.push(act("sort", "Sort this file", "/items/sort?wait=false", sortWhy, undefined));
+    items.push(act("sort", "Sort this file", "/items/sort?wait=false", sortWhy));
   } else {
-    items.push(act("sort", `Sort the ${readyRows || "ready"} ready files`, "/items/sort?wait=false", sortWhy, undefined,
-      folder || t.sel.all ? { selection: { ...(selBody ?? {}), filters: { ...(selBody?.filters as object ?? {}), status: "ready" } } } : {}));
+    const n = readyRows || "ready";
+    items.push({
+      id: "sort", label: `Sort the ${n} ready files`, ...off(sortWhy),
+      onSelect: () => askRun({ title: "Sort the ready files?", verb: "Sort", noun: "ready files",
+        detail: "Each ready file moves to its place in your library. Undo puts it back.", confirm: "Sort", bodies: (bodies ?? []).map((b) => readyOf(b).selection) },
+        "/items/sort?wait=false", "Sorting", readyOf),
+    });
   }
   if (file) {
-    items.push({ id: "match", label: "Change match", ...off("Change the match from the Needs you or Problems view for now.") });
-    items.push(act("undo", "Undo", `/files/${row!.id}/undo?async=true`, lockedWhy, undefined, {}));
+    const matchWhy = !row || !MATCHABLE.has(row.status ?? "") ? "Only a file that is ready, sorted or needs you can change its match"
+      : undefined;
+    items.push({ id: "match", label: "Change match", ...off(matchWhy), onSelect: () => row && h.changeMatch(row) });
+    items.push(act("undo", "Undo", `/files/${row!.id}/undo?async=true`, lockedWhy, undefined, () => ({})));
+  }
+  if (file && row?.status === "needs_you") {
+    items.push({ id: "leave", label: "Leave it here", onSelect: () => h.leave(row) });
+  }
+  if (file && row?.status === "problem") {
+    items.push({ id: "retry", label: "Try again", onSelect: () => h.plain(`/files/${row.id}/reprocess`, "Trying again") });
   }
   if (row && (file || folder)) {
     items.push({
@@ -118,10 +181,18 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   items.push(act("pattern", "Rename to the naming pattern", "/items/rename_pattern?wait=false", noSel ? "Choose files or a folder first." : undefined));
   items.push(act("dups", "Look for duplicates", "/items/duplicates?wait=false", noSel ? "Choose files or a folder first." : undefined));
   if (rows.some((r) => r.status === "duplicate")) {
-    items.push({ id: "remove-dups", label: "Remove the approved duplicates", onSelect: () => h.run("/duplicates/execute?async=true", {}).then(() => h.done("Removing the approved duplicates: started.")).catch(h.fail) });
+    items.push({
+      id: "remove-dups", label: "Remove the approved duplicates",
+      onSelect: () => h.ask({
+        title: "Remove the approved duplicates?", verb: "Remove", noun: "approved duplicate groups",
+        detail: "The copies you approved go to quarantine, and the kept copy stays. Each copy is checked again just before it moves.",
+        confirm: "Remove", danger: true, bodies: null, countDups: true,
+        go: () => { h.run("/duplicates/execute?async=true", {}).then((r) => r !== null && h.done("Removing the approved duplicates: started.")).catch(h.fail); },
+      }),
+    });
   }
   items.push({ id: "filter", label: "Filter", submenu: filterEntries(t, h) });
-  items.push({ id: "compress", label: "Compress", submenu: compressEntries(t, h, body, lockedWhy, noSel) });
+  items.push({ id: "compress", label: "Compress", submenu: compressEntries(t, h, bodies, lockedWhy, noSel, askRun) });
 
   // 2. The file-browser basics
   items.push({ id: "sep2", sep: true });
@@ -193,21 +264,40 @@ function hasFilter(f: FilesQuery) {
   return !!(f.status || f.kind || f.library || f.locked || f.compress);
 }
 
-function compressEntries(t: Target, h: Handlers, body: Record<string, unknown> | null, lockedWhy: string | undefined, noSel: boolean): MenuEntry[] {
-  const run = (path: string) => () => {
-    if (!body) return;
-    h.run(path, body).then((r) => r !== null && h.done("Started.")).catch(h.fail);
+type AskRun = (a: Omit<Ask, "go">, path: string, label: string, shape?: (b: Record<string, unknown>) => Record<string, unknown>) => void;
+
+function compressEntries(t: Target, h: Handlers, bodies: Record<string, unknown>[] | null, lockedWhy: string | undefined, noSel: boolean, askRun: AskRun): MenuEntry[] {
+  const run = (path: string, label: string) => () => {
+    if (!bodies) return;
+    Promise.all(bodies.map((b) => h.run(path, { selection: b }))).then((rs) => { if (rs.every((r) => r !== null)) h.done(`${label}: started.`); }).catch(h.fail);
   };
   const pictures = t.rows.length > 0 && t.rows.every((r) => r.kind === "image");
   const videos = t.rows.length > 0 && t.rows.some((r) => r.kind === "file");
   const restoreable = t.rows.some((r) => r.compress?.state === "compressed");
   const why = noSel ? "Choose files or a folder first." : undefined;
   return [
-    { id: "check", label: "Check what can be made smaller", ...{ disabled: !!why, reason: why }, onSelect: run("/items/check_compress") },
-    { id: "test", label: "Test compression", disabled: !!why || pictures, reason: pictures ? "Test is for videos" : why, onSelect: run("/items/test?wait=false") },
-    { id: "video", label: "Compress video (audio and subtitles untouched)", disabled: !!why || pictures || !videos || !!lockedWhy, reason: lockedWhy ?? (pictures ? "Pictures are optimized, not compressed" : why), onSelect: run("/items/compress?wait=false") },
-    { id: "image", label: "Optimize images (lossless)", disabled: !!why || (!pictures && !t.rows.some((r) => r.kind === "image")), reason: why ?? "Choose pictures first", onSelect: run("/items/optimize?wait=false") },
-    { id: "restore-orig", label: "Restore original", disabled: !restoreable, reason: "Nothing here is compressed", onSelect: () => body && h.run("/items/restore?async=true", { ...body, mode: "original" }).then((r) => r !== null && h.done("Restoring the original: started.")).catch(h.fail) },
+    { id: "check", label: "Check what can be made smaller", ...{ disabled: !!why, reason: why }, onSelect: run("/items/check_compress", "Checking") },
+    { id: "test", label: "Test compression", disabled: !!why || pictures, reason: pictures ? "Test is for videos" : why, onSelect: run("/items/test?wait=false", "Testing") },
+    {
+      id: "video", label: "Compress video (audio and subtitles untouched)", disabled: !!why || pictures || !videos || !!lockedWhy,
+      reason: lockedWhy ?? (pictures ? "Pictures are optimized, not compressed" : why),
+      onSelect: () => askRun({
+        title: "Compress the selected videos?", verb: "Compress", noun: "files",
+        detail: "Each video is compared with its original, frame by frame, before it replaces it. The original waits in quarantine, so you can restore it. Files that cannot be made smaller are skipped, with the reason.",
+        confirm: "Compress", bodies,
+      }, "/items/compress?wait=false", "Compressing"),
+    },
+    { id: "image", label: "Optimize images (lossless)", disabled: !!why || (!pictures && !t.rows.some((r) => r.kind === "image")), reason: why ?? "Choose pictures first", onSelect: run("/items/optimize?wait=false", "Optimizing") },
+    {
+      id: "restore-orig", label: "Restore original", disabled: !restoreable, reason: "Nothing here is compressed",
+      onSelect: () => {
+        if (!bodies) return;
+        askRun({
+          title: "Restore the original of the selected files?", verb: "Restore", noun: "originals",
+          detail: "A compressed file is replaced by its original. The compressed copy goes to quarantine.", confirm: "Restore", bodies,
+        }, "/items/restore?async=true", "Restoring the originals", (b) => ({ ...{ selection: b }, mode: "original" }));
+      },
+    },
   ];
 }
 
@@ -239,7 +329,14 @@ function libraryEntries(t: Target, h: Handlers): MenuEntry[] {
   });
   return [
     { id: "scan", label: "Scan", onSelect: () => lib.paths.forEach((p) => h.scan(p)) },
-    act("sort-all", "Sort all", "/items/sort?wait=false"),
+    {
+      id: "sort-all", label: "Sort all", disabled: !!noFolder, reason: noFolder,
+      onSelect: () => h.ask({
+        title: "Sort all the ready files of this library?", verb: "Sort", noun: "files in this library",
+        detail: "Every ready file moves to its place in your library. Undo puts each one back.", confirm: "Sort", bodies: [body.selection as Record<string, unknown>],
+        go: () => { h.run("/items/sort?wait=false", body).then((r) => r !== null && h.done("Sort all: started.")).catch(h.fail); },
+      }),
+    },
     { id: "check", label: "Check what can be made smaller", disabled: !!noFolder, reason: noFolder, onSelect: () => h.run("/items/check_compress", body).catch(h.fail) },
     act("dups", "Look for duplicates", "/items/duplicates?wait=false"),
     { id: "filter", label: "Filter", submenu: filterEntries(t, h) },
@@ -262,4 +359,3 @@ export function downloadRow(row: Row) {
   a.click();
   a.remove();
 }
-

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, api, keys, post, type Libraries } from "../lib/api";
+import { ApiError, api, keys, post, type FileDetail, type Libraries } from "../lib/api";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
@@ -10,7 +10,9 @@ import { Sidebar, type SideTarget } from "../components/files/Sidebar";
 import { FilesList, type MenuAt } from "../components/files/FilesList";
 import { Pane } from "../components/files/Pane";
 import { Player } from "../components/files/Player";
-import { entriesFor, selectionOf, type Handlers, type LibInfo, type Target } from "../components/files/menu";
+import { bodiesOf, entriesFor, type Ask, type Handlers, type LibInfo, type Target } from "../components/files/menu";
+import { AskDialog } from "../components/files/Ask";
+import { ChangeMatch } from "../components/files/ChangeMatch";
 import { EMPTY, count, selectedRows, type Sel } from "../components/files/selection";
 import { readQuery, type Row } from "../components/files/model";
 import { formatSize } from "../lib/format";
@@ -20,6 +22,8 @@ type Dialog =
   | { kind: "delete"; rows: Row[]; what: string; count: number }
   | { kind: "restore-to"; rows: Row[] }
   | { kind: "ext"; row: Row; name: string; lock: boolean; question: string }
+  | { kind: "ask"; ask: Ask }
+  | { kind: "match"; id: number }
   | { kind: "scan-done" }
   | null;
 
@@ -110,6 +114,24 @@ export default function Browse() {
     lock: (t, locked) => lockTarget(t, locked),
     done: say,
     fail,
+    ask: (a) => setDialog({ kind: "ask", ask: a }),
+    changeMatch: (row) => { if (row.id != null) setDialog({ kind: "match", id: row.id }); },
+    leave: (row) => {
+      if (row.id == null) return;
+      api<FileDetail>(`/files/${row.id}`)
+        .then((d) => {
+          const rid = d.group?.review_id;
+          if (!rid) throw new Error("This file has no open question to leave.");
+          return post(`/review/${rid}/skip`);
+        })
+        .then(() => { say("Left here. It stays as it is until its folder changes."); refresh(); })
+        .catch(fail);
+    },
+    plain: (path, label) => {
+      post(path)
+        .then(() => { say(`${label}: started.`); refresh(); })
+        .catch(fail);
+    },
     scan: (path) => {
       setBusy(true);
       run(`/items/scan?wait=false`, { selection: { folder: path } })
@@ -162,9 +184,9 @@ export default function Browse() {
   };
 
   const lockTarget = (t: Target, locked: boolean) => {
-    const selection = selectionOf(t);
-    if (!selection) return;
-    post(`/items/lock`, { selection, locked })
+    const bodies = bodiesOf(t);
+    if (!bodies) return;
+    Promise.all(bodies.map((selection) => post(`/items/lock`, { selection, locked })))
       .then(() => { say(locked ? "Locked. mediaMaster keeps these names and places." : "Unlocked."); refresh(); })
       .catch(fail);
   };
@@ -173,9 +195,9 @@ export default function Browse() {
     if (dialog?.kind !== "delete") return;
     const rows = dialog.rows;
     const onlyRows: Sel = sel.all ? sel : { ...EMPTY, rows: Object.fromEntries(rows.map((r) => [r.key, r])) };
-    const selection = selectionOf({ f, sel: onlyRows, rows, total: list.total, libs });
+    const bodies = bodiesOf({ f, sel: onlyRows, rows, total: list.total, libs }) ?? [];
     setDialog(null);
-    run(`/items/delete?wait=false`, { selection })
+    Promise.all(bodies.map((selection) => run(`/items/delete?wait=false`, { selection })))
       .then(() => say("Moving to quarantine: started. You can restore them from Quarantine."))
       .catch(fail);
   };
@@ -295,6 +317,14 @@ export default function Browse() {
         >
           <p>{dialog.question}</p>
         </ConfirmDialog>
+      )}
+
+      {dialog?.kind === "ask" && (
+        <AskDialog ask={dialog.ask} onClose={() => setDialog(null)} />
+      )}
+
+      {dialog?.kind === "match" && (
+        <ChangeMatch id={dialog.id} onClose={() => setDialog(null)} onDone={(text) => { setDialog(null); say(text); refresh(); }} />
       )}
 
       {dialog?.kind === "restore-to" && (

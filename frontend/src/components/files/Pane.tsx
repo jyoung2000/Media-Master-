@@ -6,6 +6,7 @@ import { midTrim } from "../../lib/format";
 import { mediaIdOf, type FilesQuery, type Row } from "./model";
 import { count, type Sel } from "./selection";
 import { selectionOf, type Target } from "./menu";
+import DuplicateCompare from "../DuplicateCompare";
 
 export interface SelectionSummary {
   files: number;
@@ -186,6 +187,12 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           <dd>{row.compress.state === "compressed" ? "Compressed" : row.compress.state === "skipped" ? `Skipped: ${row.compress.skipped_reason ?? ""}` : row.compress.state === "queued" ? "In the queue" : "Can be made smaller"}</dd>
           {row.compress.test?.words && (<><dt>Checked and measured</dt><dd>{row.compress.test.words}</dd></>)}
         </dl>
+      )}
+      {d?.status === "duplicate" && d.duplicate_group_id != null && (
+        <section className="pane-compare" aria-label="Compare the copies">
+          <h3>Compare the copies</h3>
+          <DuplicateCompare groupId={d.duplicate_group_id} fileId={id} />
+        </section>
       )}
       {detail.isError && <p className="error" role="alert">{(detail.error as Error).message}</p>}
       <div className="pane-actions">

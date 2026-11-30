@@ -814,3 +814,17 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .list-search { margin-left: 0; flex: 1 1 100%; }
   .fig { white-space: normal; }
 }
+
+/* Change match (components/files/ChangeMatch.tsx): candidates, the search line, the buttons 44 px tall. */
+.cm-dialog h2 { font-size: 1.15rem; margin: 0; }
+.cm-cands { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cm-cand { width: 100%; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+.cm-cand:hover:not(:disabled) { background: #F0F4FA; }
+.cm-cand:focus-visible, .cm-own:focus-visible, .cm-search input:focus-visible { outline: 2px solid var(--accent, #1F5FBF); outline-offset: 2px; }
+.cm-own { min-height: 44px; margin-top: 4px; padding: 0 8px; background: none; border: 0; color: var(--link, #17499C); text-decoration: underline; cursor: pointer; text-align: left; }
+.cm-search { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cm-search input { min-height: 44px; min-width: 0; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.cm-search label:first-child input { width: min(280px, 100%); }
+.cm-search .cm-year { width: 88px; }
+.cm-search button { min-height: 44px; }
+.pane-compare h3 { font-size: 0.95rem; margin: 12px 0 6px; }
