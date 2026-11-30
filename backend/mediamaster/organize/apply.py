@@ -23,7 +23,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster import post
+from mediamaster import post, sizes
 from mediamaster.duplicates import executor
 from mediamaster.history import TRASH_DIR, Change, Step
 from mediamaster.models import JournalOp, MediaFile, PlanRow, WatchRule, utcnow
@@ -801,6 +801,7 @@ def _restore_prior(db: Session, j: JournalOp) -> None:
         orig = db.get(JournalOp, j.undoes)
         if orig is not None and orig.status == "undone":
             orig.status, orig.undone_at = "done", None
+            sizes.mark_revived(orig)  # the size hook does not count it again (P2-I3)
             _REVIVED.setdefault(id(db), set()).add(orig.batch)
 
 

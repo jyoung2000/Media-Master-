@@ -21,14 +21,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import event, inspect, select
-from sqlalchemy.orm import Session, attributes
+from sqlalchemy import event, func, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session, aliased, attributes
 
 from mediamaster.models import JournalOp, LibraryRoot, MediaFile, SizeTotal, WatchRule, iso_utc
 
 FOLDER, LIBRARY, QUARANTINE, ALL = "folder", "library", "quarantine", "all"
 _INFO = "_size_changes"
 _ROWS = "_size_rows"
+_REVIVED = "_mm_revived"  # set on a journal row that was brought back to done (see mark_revived)
 
 
 def _now() -> datetime:
@@ -67,29 +69,34 @@ def root_for(rs: list[Root], path: str) -> Root | None:
 
 
 def _row(db: Session, scope: str, key: str) -> SizeTotal:
-    """The row for (scope, key), created once per transaction. A row added during a flush is not
-    yet visible to `get`, so the rows of the open transaction are kept in session.info."""
+    """The row for (scope, key), created when missing (an INSERT that does nothing when the row is there,
+    so no change is pending in the session). Figures are changed only with `_set` (one SQL statement)."""
     rows = db.info.setdefault(_ROWS, {})
     row = rows.get((scope, key))
     if row is None:
         row = db.get(SizeTotal, (scope, key))
         if row is None:
-            row = SizeTotal(scope=scope, key=key, files=0, bytes=0, other_files=0, other_bytes=0)
-            db.add(row)
+            db.execute(sqlite_insert(SizeTotal).values(scope=scope, key=key, files=0, bytes=0, other_files=0,
+                                                       other_bytes=0, updated_at=_now())
+                       .on_conflict_do_nothing(index_elements=["scope", "key"]))
+            row = db.get(SizeTotal, (scope, key))
         rows[(scope, key)] = row
     return row
 
 
-def _changed(db: Session, row: SizeTotal) -> None:
-    row.updated_at = _now()
-    db.info.setdefault(_INFO, {})[(row.scope, row.key)] = row
+def _set(db: Session, scope: str, key: str, **values: Any) -> None:
+    """Change a row in one UPDATE statement. The figures are computed by the database (P2-I2): a change
+    adds to what is committed at that moment, so another session's commit is never written over. The
+    cached object is reloaded in the same transaction, so the after-commit event reads its figures."""
+    row = _row(db, scope, key)
+    db.execute(update(SizeTotal).where(SizeTotal.scope == scope, SizeTotal.key == key)
+               .values(updated_at=_now(), **values).execution_options(synchronize_session=False))
+    db.refresh(row)
+    db.info.setdefault(_INFO, {})[(scope, key)] = row
 
 
 def _bump(db: Session, scope: str, key: str, dfiles: int, dbytes: int) -> None:
-    row = _row(db, scope, key)
-    row.files += dfiles
-    row.bytes += dbytes
-    _changed(db, row)
+    _set(db, scope, key, files=SizeTotal.files + dfiles, bytes=SizeTotal.bytes + dbytes)
 
 
 def _delta_folder(db: Session, rs: list[Root], path: str, dfiles: int, dbytes: int) -> None:
@@ -123,6 +130,12 @@ def quarantine_remove(db: Session, size: int) -> None:
     _bump(db, QUARANTINE, "", -1, -int(size or 0))
 
 
+def mark_revived(obj: JournalOp) -> None:
+    """A row brought back to done by a reversal of its reversal (P2-I3). Its step is already counted:
+    the row that reversed it was counted when it was done, so the revival itself moves nothing."""
+    setattr(obj, _REVIVED, True)
+
+
 def reconcile(db: Session, key: str, walk: list[tuple[str, int, bool]]) -> dict[str, Any]:
     """Set one folder's figures from a walk: (path, size, tracked) for every regular file under it.
     Tracked files are the ones with a live media_file row. Returns the difference it corrected."""
@@ -131,12 +144,8 @@ def reconcile(db: Session, key: str, walk: list[tuple[str, int, bool]]) -> dict[
     before = (row.files, row.bytes)
     tracked = [(p, s) for p, s, t in walk if t]
     other = [(p, s) for p, s, t in walk if not t]
-    row.files = len(tracked)
-    row.bytes = sum(s for _p, s in tracked)
-    row.other_files = len(other)
-    row.other_bytes = sum(s for _p, s in other)
-    row.checked_at = _now()
-    _changed(db, row)
+    _set(db, FOLDER, key, files=len(tracked), bytes=sum(s for _p, s in tracked), other_files=len(other),
+         other_bytes=sum(s for _p, s in other), checked_at=_now())
     category = next((r.category for r in rs if r.key == key), None)
     if category is not None:
         _recompute(db, rs, category)
@@ -147,24 +156,20 @@ def reconcile(db: Session, key: str, walk: list[tuple[str, int, bool]]) -> dict[
 
 
 def _recompute(db: Session, rs: list[Root], category: str) -> None:
-    keys = {r.key for r in rs}
-    cats = {r.key: r.category for r in rs}
-    files = bytes_ = 0
-    lfiles = lbytes = 0
-    for row in db.scalars(select(SizeTotal).where(SizeTotal.scope == FOLDER)):
-        if row.key not in keys:
-            continue
-        files += row.files
-        bytes_ += row.bytes
-        if cats.get(row.key) == category:
-            lfiles += row.files
-            lbytes += row.bytes
-    lib = _row(db, LIBRARY, category)
-    lib.files, lib.bytes = lfiles, lbytes
-    _changed(db, lib)
-    al = _row(db, ALL, "")
-    al.files, al.bytes = files, bytes_
-    _changed(db, al)
+    """The library row of a category and the `all` row are sums of the folder rows, set in SQL in the same
+    transaction (P2-I2: a sum read in Python could miss a change committed meanwhile)."""
+    folder_keys = [r.key for r in rs]
+    cat_keys = [r.key for r in rs if r.category == category]
+    f = aliased(SizeTotal)
+
+    def total(keys: list[str], column):
+        if not keys:
+            return 0
+        return func.coalesce(select(func.sum(column)).where(f.scope == FOLDER, f.key.in_(keys))
+                             .scalar_subquery(), 0)
+
+    _set(db, LIBRARY, category, files=total(cat_keys, f.files), bytes=total(cat_keys, f.bytes))
+    _set(db, ALL, "", files=total(folder_keys, f.files), bytes=total(folder_keys, f.bytes))
 
 
 def reconcile_folder(db: Session, folder: str) -> dict[str, Any] | None:
@@ -208,9 +213,7 @@ def recount_quarantine(db: Session) -> None:
             JournalOp.op.in_(op), JournalOp.status.in_(statuses))).one()
         files += sign * (f or 0)
         bytes_ += sign * int(b or 0)
-    row = _row(db, QUARANTINE, "")
-    row.files, row.bytes = int(files), int(bytes_)
-    _changed(db, row)
+    _set(db, QUARANTINE, "", files=int(files), bytes=int(bytes_))
 
 
 def snapshot(db: Session) -> list[dict[str, Any]]:
@@ -293,7 +296,12 @@ def _before_flush(session: Session, _ctx, _instances) -> None:
                 rows.append(obj)
         for obj in session.dirty:
             if isinstance(obj, JournalOp) and _entered_done(obj) and obj not in rows:
+                if obj.__dict__.get(_REVIVED):
+                    continue  # brought back by a reversal of its reversal: its step is already counted (P2-I3)
                 rows.append(obj)
+        for obj in session.dirty:  # the mark is for this flush only
+            if isinstance(obj, JournalOp):
+                obj.__dict__.pop(_REVIVED, None)
         if not rows:
             return
         rs = roots(session)

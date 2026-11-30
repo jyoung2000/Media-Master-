@@ -108,7 +108,6 @@ def test_writer_job_is_refused_by_a_queued_compress_claim(review_db):
 # --- P2-I2: size totals lose changes made in another session (read-modify-write of cached rows) ------
 
 
-@pytest.mark.xfail(strict=True, reason="P2-I2")
 def test_size_totals_keep_a_change_committed_between_read_and_write(review_db, monkeypatch):
     """sizes._bump reads the SizeTotal row (a SELECT outside any write transaction: pysqlite opens one only
     at the first UPDATE), adds in Python and writes the absolute figure back. Two writers on different
@@ -143,7 +142,6 @@ def test_size_totals_keep_a_change_committed_between_read_and_write(review_db, m
 # --- P2-I3: reverting a revert counts the move twice --------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P2-I3")
 def test_revert_of_a_revert_counts_the_move_once(review_db):
     """Sort (move A->B), revert it (move B->A, the first row undone), revert the revert (move A->B again,
     the reversal undone, and apply._restore_prior brings the first row back to done, exactly as
