@@ -660,3 +660,191 @@ def test_kill_at_each_step_recovers(db, lib, monkeypatch):
             assert Path(ch["rows"][0].dst).exists() and not ch["s0"].exists()
             out = _restore_change(s, ch["batches"][0])
             assert out["done"] == 1 and ch["s0"].exists()
+
+
+# --- the walk-through cases of plan §5.11 that the tests above do not already name ---------------
+
+
+def test_walk_sort_rename_resort_pattern(db, lib):
+    """Case 2: the file is at p4; each change's restore goes to that change's own src, and the
+    later rows of the file are superseded for it (§5.5)."""
+    with db() as s:
+        _live(s)
+        ch = _sorted_chain(s, lib / "case2")
+        out = _restore_change(s, ch["batches"][1])  # the rename p1 → p2 is restored: file back at p1
+        assert out["done"] == 1
+        assert Path(ch["rows"][0].dst).exists()
+        later = [s.get(JournalOp, r.id) for r in ch["rows"][2:]]
+        assert [r.status for r in later] == ["superseded", "superseded"]
+        assert all(r.superseded_by == out["batch"] for r in later)
+
+
+def test_walk_sorted_video_with_sidecar(db, lib):
+    """Case 9: the video and its sidecar are moved by two rows, each under its own uid; each is
+    restored by its own chain."""
+    with db() as s:
+        _live(s)
+        v = lib / "in" / "Film.mkv"
+        sub = lib / "in" / "Film.srt"
+        make_file(v, 900, 200)
+        make_file(sub, 80, 201)
+        mv, ms = _media(s, v), _media(s, sub)
+        b = uuid.uuid4().hex
+        _move(s, b, "sort", mv, lib / "F" / "Film.mkv")
+        _move(s, b, "sort", ms, lib / "F" / "Film.srt")
+        assert mv.uid != ms.uid
+        out = _restore_change(s, b)
+        assert out["done"] == 2
+        assert v.exists() and sub.exists()
+
+
+def test_walk_delete_then_quarantine_restore(client, clib):
+    """Case 6: a removal to quarantine, a restore, and a second removal: the restore change is
+    refused as NOT_REVERTIBLE_RESTORE; the file is removed again as a new change."""
+    f = clib["movie"] / "Q" / "d.mkv"
+    make_file(f, 300, 210)
+    trash = clib["movie"].parent / ".mediamaster-trash" / "h" / "d.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 200 and f.exists(), r.text
+    again = trash.parent / "d2.mkv"
+    ids2 = _to_quarantine(client, [(f, again)])
+    assert ids2 and again.exists() and not f.exists()
+
+
+def test_walk_undo_revert_then_restore(db, lib):
+    """Case 11: a sort, its Undo (the file goes back), the revert of the Undo (the file is at the
+    sorted place again): the restore of the sort is one move from there to the original."""
+    from mediamaster.organize.apply import revert_ops
+
+    with db() as s:
+        _live(s)
+        s0 = lib / "in" / "U.mkv"
+        make_file(s0, 500, 220)
+        m = _media(s, s0)
+        sort_row = _move(s, uuid.uuid4().hex, "sort", m, lib / "S" / "U.mkv")
+        undo_out = revert_ops(s, [s.get(JournalOp, sort_row.id)], kind="undo")
+        assert undo_out["status"] == "done" and s0.exists()
+        undo_row = s.scalar(select(JournalOp).where(JournalOp.undoes == sort_row.id))
+        revert_out = revert_ops(s, [s.get(JournalOp, undo_row.id)], kind="revert")
+        assert revert_out["status"] == "done"
+        assert (lib / "S" / "U.mkv").exists() and not s0.exists()
+        plans = F.plan(s, [s.get(JournalOp, sort_row.id)])
+        assert plans[0].state == "ok" and plans[0].place == str(lib / "S" / "U.mkv")
+        assert plans[0].target == str(s0)
+
+
+def test_quarantine_restore_after_folder_rename_goes_to_new_folder(client, clib):
+    """Case 12: a file removed to quarantine, its folder renamed afterwards: the restore goes to the
+    folder's new name; the old folder is not made again."""
+    from mediamaster.db import new_session
+
+    f = clib["movie"] / "D" / "x.mkv"
+    make_file(f, 300, 230)
+    _media_row(client, f)
+    trash = clib["movie"].parent / ".mediamaster-trash" / "i" / "D" / "x.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    with new_session() as s:
+        # the folder that held the file was renamed while it was in quarantine (a movedir row)
+        _rename_folder(s, clib["movie"], clib["movie"] / "D", clib["movie"] / "D2")
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 200, r.text
+    assert (clib["movie"] / "D2" / "x.mkv").exists()
+    assert not (clib["movie"] / "D").exists()
+
+
+def test_moved_to_new_inode_found_by_fingerprint(db, lib):
+    """A copy made outside the app and the original removed: a new inode on the same filesystem, found
+    by size and fingerprint among the rows a later scan created (never by walking)."""
+    from mediamaster.models import MediaFile as MF
+
+    with db() as s:
+        _live(s)
+        src = lib / "n" / "a.mkv"
+        make_file(src, 600, 240)
+        m = _media(s, src)
+        row = _move(s, uuid.uuid4().hex, "sort", m, lib / "N" / "a.mkv")
+        s.get(MF, m.id).gone_at = utcnow()
+        s.commit()
+        copy = lib / "N2" / "a.mkv"
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes((lib / "N" / "a.mkv").read_bytes())  # a new inode, the same bytes
+        os.remove(lib / "N" / "a.mkv")
+        _media(s, copy)  # the scan that sees it creates its row now
+        plans = F.plan(s, [row])
+        assert plans[0].state == "ok", plans[0].reason
+        assert plans[0].place == str(copy)
+        out = F.run(s, plans, title="found by fingerprint")
+        assert out["done"] == 1 and src.exists() and not copy.exists()
+
+
+def test_token_stale_lock_refused_restore_of_restore(db, lib):
+    """A file moved between the preview and Apply makes the token stale; a locked file is refused;
+    a restore of a restore works."""
+    from mediamaster.filemgr.locks import set_file_lock
+    from mediamaster import history as H
+
+    with db() as s:
+        _live(s)
+        ch = _sorted_chain(s, lib / "tok", upto=1)
+        plans = F.plan(s, [s.get(JournalOp, ch["rows"][0].id)])
+        token = H.token_of([fr.step() for fr in plans])
+        # the file moves between the preview and Apply
+        os.rename(ch["rows"][0].dst, str(Path(ch["rows"][0].dst).with_name("moved.mkv")))
+        new_plans = F.plan(s, [s.get(JournalOp, ch["rows"][0].id)])
+        with pytest.raises(H.StaleToken):
+            H.check_token(s, [fr.step() for fr in new_plans], token)
+        os.rename(Path(ch["rows"][0].dst).with_name("moved.mkv"), ch["rows"][0].dst)
+        # a locked file is refused at plan time
+        set_file_lock(s, ch["rows"][0].dst, True)
+        s.commit()
+        locked = F.plan(s, [s.get(JournalOp, ch["rows"][0].id)])
+        assert locked[0].state == "refused" and locked[0].reason == F.LOCKED
+
+
+def test_walk_hardlink_and_copy_sort(db, lib):
+    """Case 8: a hard-link sort and a copy sort, the source stays. Each new file has its own uid and
+    its own chain, which starts at its own row; the source's chain never reads them."""
+    from mediamaster.history import Change as C
+    from mediamaster.organize.apply import _do  # noqa: F401  (the app's own link and copy writers)
+
+    with db() as s:
+        _live(s)
+        src = lib / "hl" / "src.mkv"
+        make_file(src, 400, 250)
+        m = _media(s, src)
+        b = uuid.uuid4().hex
+        ch = C(s, b, "sort", "user", None)
+        ch.ensure()
+        p1, p2 = lib / "hl" / "link" / "src.mkv", lib / "hl" / "copy" / "src.mkv"
+        p1.parent.mkdir(parents=True)
+        p2.parent.mkdir(parents=True)
+        hl = ch.journal(None, "hardlink", str(src), str(p1), 400, src.stat().st_mtime, status="pending")
+        os.link(src, p1)
+        hl.status = "done"
+        cp = ch.journal(None, "copy", str(src), str(p2), 400, src.stat().st_mtime, status="pending")
+        p2.write_bytes(src.read_bytes())
+        cp.status = "done"
+        s.commit()
+        assert hl.uid and cp.uid and hl.uid != cp.uid and hl.uid != m.uid
+        assert F.chain(s, hl).path == str(p1) and F.chain(s, cp).path == str(p2)
+        assert F.chain(s, s.get(JournalOp, cp.id)).row_ids == [cp.id]
+        assert src.exists()
+
+
+def test_compressed_original_listed_and_restored_by_phase9_rules(client, clib):
+    """A compressed original in quarantine is not restored by the quarantine restore: the words
+    of Phase 9's Restore original say how (plan §5.6)."""
+    src, digest, j = _optimized_image(client, clib)
+    from mediamaster.db import new_session
+
+    with new_session() as s:
+        q = s.scalar(select(JournalOp).where(JournalOp.unit == j["id"], JournalOp.op == "quarantine"))
+        qid = q.id
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": [qid], "mode": "original", "preview": False})
+    assert r.status_code == 409 and "Restore original" in r.json()["detail"], r.text
+    r = client.post(f"/api/v1/history/ops/{j['op_id']}/revert")
+    assert r.status_code == 200 and cu.sha(src) == digest

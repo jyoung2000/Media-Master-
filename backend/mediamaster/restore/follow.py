@@ -329,7 +329,8 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
         if s.op == "delete":
             fr.reason = DELETED
             continue
-        if s.uid is not None and s.uid.startswith(ORIG):  # a compressed original: Phase 9's rules (§5.6)
+        if (s.uid is not None and s.uid.startswith(ORIG)) or s.unit is not None:
+            # a compressed original (or a row of a compress job): Phase 9's rules (§5.6)
             fr.reason = SET_ASIDE
             continue
         if s.uid is None:  # legacy (§5.7): size and mtime only, no chain
