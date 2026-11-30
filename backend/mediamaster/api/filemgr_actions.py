@@ -1,0 +1,410 @@
+"""The actions on a selection (Phase 10 part 3, plan §8.5, §8.2, §8.3, §L). Each action resolves its
+selection through the one resolver (filemgr/listing.py), plans it, answers the preview with a token
+when preview mode is on, and runs it as a job through the activity runner (plan §3). Scan and
+duplicates change no file and take no preview.
+
+The compress actions call the Phase 9 route functions with the candidate ids of the selection, so
+their behaviour and answers are Phase 9's."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, status
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from mediamaster import history
+from mediamaster.activity.keys import keys_for
+from mediamaster.activity.runner import JobConflict, runner
+from mediamaster.auth import AuthDep, DbDep
+from mediamaster.db import new_session
+from mediamaster.filemgr import delete as DEL
+from mediamaster.filemgr import listing
+from mediamaster.filemgr import rename as RN
+from mediamaster.filemgr.locks import is_locked, set_file_lock
+from mediamaster.models import CompressCandidate, MediaFile
+
+router = APIRouter(prefix="/api/v1")
+
+
+def _bad(msg: str, code: int = status.HTTP_400_BAD_REQUEST) -> HTTPException:
+    return HTTPException(code, msg)
+
+
+def _claim_check(path: str) -> str | None:
+    return runner.claimed_by(path)
+
+
+class Common(BaseModel):
+    selection: dict[str, Any] | None = None
+    preview: bool | None = None
+    preview_token: str | None = None
+
+
+class RenameBody(BaseModel):
+    id: int | None = None
+    selection: dict[str, Any] | None = None
+    folder: str | None = None
+    name: str
+    lock: bool = False
+    confirm_extension: bool = False
+    preview: bool | None = None
+    preview_token: str | None = None
+
+
+def _ids_of(db, sel: dict | None) -> list[int]:
+    try:
+        return listing.resolve(db, sel or {})
+    except ValueError as exc:
+        raise _bad(str(exc)) from None
+
+
+def _refused(exc: Exception) -> HTTPException:
+    return HTTPException(getattr(exc, "status", 400), str(exc))
+
+
+def _run(kind: str, title: str, items: list[tuple[int | None, str, int]], body, wait: bool,
+         paths: list[str]) -> dict:
+    """Start the job (its writer locks are its folders'), wait for it unless asked not to."""
+    with new_session() as db:
+        keys = keys_for(db, paths)
+    try:
+        job = runner.start(kind, title, who="you", items=items, lock_keys=keys, run=body)
+    except JobConflict as exc:
+        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
+    if wait:
+        job = runner.wait(job["id"], timeout=170)
+    return {"job": job, "job_id": job.get("id")}
+
+
+def _rename_body(kind: str, title: str, plan_fn, lock: bool):
+    """A job body that applies the plan and marks each item done or refused."""
+
+    def body(ctx):
+        from mediamaster.history import Change
+
+        with new_session() as db:
+            ch = Change(db, uuid.uuid4().hex, kind, "user", title)
+            ch.ensure()
+            n = 0
+            for item in ctx.items():
+                try:
+                    pairs = plan_fn(db, item)
+                    for mid, src, dst, size in pairs:
+                        RN.apply_pair(ch, mid, Path(src), Path(dst), size)
+                        if lock and mid == item["media_file_id"]:
+                            set_file_lock(db, dst, True)
+                            db.commit()
+                    ctx.done(item, "done")
+                    n += 1
+                except RN.RenameError as exc:
+                    ctx.done(item, "refused", str(exc))
+            ch.finish(title, "done" if n else "failed")
+            ctx.set_result({"change_batch": ch.batch, "renamed": n})
+
+    return body
+
+
+@router.post("/items/rename")
+def items_rename(body: RenameBody, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
+    """Rename one file (id or a selection of one), or one folder (folder). Never overwrites."""
+    if body.folder:
+        try:
+            plan = RN.plan_folder(db, body.folder, body.name, check_running=_claim_check)
+        except RN.RenameError as exc:
+            raise _refused(exc) from None
+        steps = plan.steps
+        if history.wants_preview(db, body.preview):
+            return history.preview_payload(steps, new_name=plan.new_name)
+        try:
+            history.check_token(db, steps, body.preview_token)
+        except history.StaleToken as exc:
+            raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
+        src, dst = Path(body.folder), Path(body.folder).parent / plan.new_name
+        title = f"Renamed folder '{src.name}' to '{dst.name}'"
+
+        def fbody(ctx):
+            from mediamaster.history import Change
+
+            with new_session() as d2:
+                ch = Change(d2, uuid.uuid4().hex, "rename", "user", title)
+                ch.ensure()
+                for item in ctx.items():
+                    try:
+                        RN.apply_folder(ch, src, dst)
+                        ctx.done(item, "done")
+                    except RN.RenameError as exc:
+                        ctx.done(item, "refused", str(exc))
+                ch.finish(title, None)
+
+        return _run("rename", title, [(None, str(src), 0)], fbody, wait, [str(src)])
+    ids = [body.id] if body.id is not None else _ids_of(db, body.selection)
+    if len(ids) != 1:
+        raise _bad("Choose one file to rename.")
+    m = db.get(MediaFile, ids[0])
+    if m is None:
+        raise _bad("There is no such file.", status.HTTP_404_NOT_FOUND)
+    try:
+        plan = RN.plan_one(db, m, body.name, confirm_extension=body.confirm_extension,
+                           check_running=_claim_check)
+    except RN.RenameError as exc:
+        raise _refused(exc) from None
+    if history.wants_preview(db, body.preview):
+        return history.preview_payload(plan.steps, new_name=plan.new_name,
+                                       sidecars=[Path(d).name for _s, d, _z in plan.pairs[1:]])
+    try:
+        history.check_token(db, plan.steps, body.preview_token)
+    except history.StaleToken as exc:
+        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
+    title = RN.rename_title(Path(m.path).name, plan.new_name)
+    pairs = [(m.id, str(s), str(d), z) for s, d, z in plan.pairs]
+    items = [(m.id, m.path, m.size)]
+
+    def plan_fn(d2, item):
+        return pairs
+
+    return _run("rename", title, items, _rename_body("rename", title, plan_fn, body.lock), wait, [m.path])
+
+
+class PatternBody(BaseModel):
+    selection: dict[str, Any] | None = None
+    folder: str | None = None
+    preview: bool | None = None
+    preview_token: str | None = None
+
+
+@router.post("/items/rename_pattern")
+def items_rename_pattern(body: PatternBody, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
+    """Rename identified, unlocked files to what the naming pattern gives them, in place (plan §8.2,
+    C4). The planner is the tidy planner (organize/plan.py)."""
+    from mediamaster.organize.plan import compute_target, naming_config
+
+    sel = {"view": "all", "folder": body.folder} if body.folder else (body.selection or {})
+    ids = _ids_of(db, sel)
+    cfg = naming_config(db)
+    steps, pairs, skipped = [], [], []
+    for mid in ids:
+        m = db.get(MediaFile, mid)
+        if m is None:
+            continue
+        if is_locked(m.path, db) is not None:
+            skipped.append({"path": m.path, "reason": "Locked: unlock it first."})
+            continue
+        t = compute_target(db, m, cfg)
+        if t.error or t.dst is None:
+            skipped.append({"path": m.path, "reason": "Not identified yet." if t.error is None else t.error})
+            continue
+        new_name = Path(t.dst).name
+        if new_name == Path(m.path).name:
+            skipped.append({"path": m.path, "reason": "Already has the right name."})
+            continue
+        try:
+            plan = RN.plan_one(db, m, new_name, confirm_extension=True, check_running=_claim_check)
+        except RN.RenameError as exc:
+            skipped.append({"path": m.path, "reason": str(exc)})
+            continue
+        steps += plan.steps
+        pairs.append((m.id, m, plan))
+    if history.wants_preview(db, body.preview):
+        return history.preview_payload(steps, skipped=skipped, files=len(pairs))
+    try:
+        history.check_token(db, steps, body.preview_token)
+    except history.StaleToken as exc:
+        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
+    if not pairs:
+        raise _bad("Nothing to rename: every file is skipped.", status.HTTP_409_CONFLICT)
+    title = f"Renamed {len(pairs)} file{'s' if len(pairs) != 1 else ''} to the naming pattern"
+    items = [(mid, m.path, m.size) for mid, m, _p in pairs]
+    plan_map = {mid: [(mid, str(s), str(d), z) for s, d, z in p.pairs] for mid, _m, p in pairs}
+
+    def plan_fn(d2, item):
+        return plan_map.get(item["media_file_id"], [])
+
+    return _run("rename_pattern", title, items, _rename_body("rename", title, plan_fn, False), wait,
+                [m.path for _mid, m, _p in pairs])
+
+
+@router.post("/items/delete")
+def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
+    """Move the selection to quarantine (plan §8.3). Nothing is removed for good here."""
+    ids = _ids_of(db, body.selection)
+    items = DEL.plan_items(db, ids, check_running=_claim_check)
+    steps = DEL.steps_of(items)
+    accepted = [it for it in items if it.reason is None]
+    if history.wants_preview(db, body.preview):
+        n_files = sum(1 + len(it.sidecars) for it in accepted)
+        size = sum(it.media.size or 0 for it in accepted)
+        return history.preview_payload(steps, files=n_files, bytes=int(size),
+                                       refused=DEL.refusal_words(items))
+    try:
+        history.check_token(db, steps, body.preview_token)
+    except history.StaleToken as exc:
+        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
+    if not accepted:
+        raise _bad("Nothing to move: every file is refused.", status.HTTP_409_CONFLICT)
+    title = DEL.title_for(len(accepted))
+    job_items = [(it.media.id, it.media.path, it.media.size) for it in accepted]
+
+    def dbody(ctx):
+        from mediamaster.history import Change
+
+        with new_session() as d2:
+            fresh = DEL.plan_items(d2, [it.media.id for it in accepted], check_running=_claim_check)
+            ch = Change(d2, uuid.uuid4().hex, "remove", "user", title)
+            ch.ensure()
+            moved, refused = DEL.run_items(ch, fresh, ctx=ctx)
+            ch.finish(DEL.title_for(moved), None)
+            ctx.set_result({"change_batch": ch.batch, "moved": moved, "refused": refused})
+            for item in ctx.items():
+                ctx.done(item, "done")
+
+    return _run("delete", title, job_items, dbody, wait, [it.media.path for it in accepted])
+
+
+@router.post("/items/sort")
+def items_sort(body: Common, _: AuthDep, db: DbDep) -> dict:
+    """Sort the selection through the existing sort plan (plan §8.5), as a sort job."""
+    from mediamaster.organize import apply as A
+
+    ids = _ids_of(db, body.selection)
+    planned = A.plan_sort(db, ids)
+    steps = A.sort_steps(planned)
+    if history.wants_preview(db, body.preview):
+        return history.preview_payload(steps)
+    try:
+        history.check_token(db, steps, body.preview_token)
+    except history.StaleToken as exc:
+        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
+    job = A.start_sort_job(db, planned, kind="sort", who="you")
+    return {"job": job, "job_id": job.get("id") if job else None}
+
+
+@router.post("/items/scan")
+def items_scan(body: Common, _: AuthDep, db: DbDep) -> dict:
+    """Scan a folder (its watch rule) or re-read a selection's folders. Changes no file."""
+    from mediamaster.models import WatchRule
+    from mediamaster.pipeline.scan import scan_rule
+
+    sel = body.selection or {}
+    folder = sel.get("folder")
+    if not folder:
+        ids = _ids_of(db, sel)
+        folders = sorted({str(Path(p).parent) for p in db.scalars(select(MediaFile.path).where(MediaFile.id.in_(ids)))}) \
+            if ids else []
+        if not folders:
+            raise _bad("Choose a folder or files to scan.")
+        folder = folders[0]
+    rules = [r for r in db.scalars(select(WatchRule).order_by(WatchRule.id))
+             if Path(folder).is_relative_to(r.path)]
+    if not rules:
+        raise _bad("That folder is not one of your folders.", status.HTTP_409_CONFLICT)
+    rid = sorted(rules, key=lambda r: len(r.path))[-1].id
+
+    def body_fn(ctx):
+        stats = scan_rule(new_session, rid, ctx=ctx)
+        ctx.set_result(stats.__dict__ if hasattr(stats, "__dict__") else {})
+
+    job = runner.start("scan", f"Scanning {Path(folder).name}", who="you", run=body_fn,
+                       reader_key=f"wr:{rid}")
+    return {"job": runner.wait(job["id"], timeout=170), "job_id": job["id"]}
+
+
+@router.post("/items/duplicates")
+def items_duplicates(body: Common, _: AuthDep, db: DbDep) -> dict:
+    """Look for duplicates (a duplicates_scan job; it reads, it removes nothing). The scan covers the
+    library's duplicate candidates as the Duplicates screen does; see session-notes.md (Deviations)."""
+    from mediamaster.duplicates.scan import run_scan
+
+    out = run_scan(db)
+    return {"scanned": True, **out}
+
+
+class CompressSel(BaseModel):
+    selection: dict[str, Any] | None = None
+    preview: bool | None = None
+    preview_token: str | None = None
+    preset: str | None = None
+    codec: str | None = None
+    quality: str | None = None
+    video_format: str | None = None
+
+
+def _video_candidate_ids(db, ids: list[int], limit: int | None = None) -> list[int]:
+    paths = dict(db.execute(select(MediaFile.id, MediaFile.path).where(MediaFile.id.in_(ids))).all())
+    out = []
+    for mid in ids:
+        p = paths.get(mid)
+        if p is None:
+            continue
+        cid = db.scalar(select(CompressCandidate.id).where(CompressCandidate.path == p,
+                                                           CompressCandidate.kind == "video"))
+        if cid is not None:
+            out.append(cid)
+    return out[:limit] if limit else out
+
+
+@router.post("/items/check_compress")
+def items_check_compress(body: CompressSel, _: AuthDep, db: DbDep) -> dict:
+    """"Check what can be made smaller" for the selection (a compress_scan job; Phase 9's scan)."""
+    from mediamaster.api.compress_routes import ScanBody, scan
+
+    res = scan(_, db, ScanBody(kind="video"), wait=True)
+    return res if isinstance(res, dict) else {"scanned": True}
+
+
+@router.post("/items/test")
+def items_test(body: CompressSel, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
+    """Test up to 20 videos of the selection with Phase 9's sample test (compress_test)."""
+    from mediamaster.api.compress_routes import TestBody, test
+
+    ids = _ids_of(db, body.selection)
+    cids = _video_candidate_ids(db, ids, limit=20)
+    if not cids:
+        raise _bad("Choose videos to test.")
+    kw = {}
+    if body.preset:
+        kw["preset"] = body.preset
+    if body.codec:
+        kw["codec"] = body.codec
+    return test(TestBody(candidate_ids=cids, **kw), _, db, wait=wait)
+
+
+@router.post("/items/compress")
+def items_compress(body: CompressSel, _: AuthDep, db: DbDep, preview: bool | None = None,
+                   preview_token: str | None = None, wait: bool = Query(False)):
+    """Compress the selection's videos (Phase 9's queue, one job per run)."""
+    from mediamaster.api.compress_routes import JobsBody, queue_jobs
+
+    ids = _ids_of(db, body.selection)
+    cids = _video_candidate_ids(db, ids)
+    if not cids:
+        raise _bad("Choose videos to compress.")
+    kw = {}
+    if body.preset:
+        kw["preset"] = body.preset
+    if body.codec:
+        kw["codec"] = body.codec
+    return queue_jobs(JobsBody(kind="video", candidate_ids=cids, **kw), _, db, preview=preview,
+                      preview_token=preview_token, wait=wait)
+
+
+@router.post("/items/optimize")
+def items_optimize(body: CompressSel, _: AuthDep, db: DbDep, preview: bool | None = None,
+                   preview_token: str | None = None, wait: bool = Query(False)):
+    """Optimize the selection's pictures (Phase 9's image queue)."""
+    from mediamaster.api.compress_routes import JobsBody, queue_jobs
+
+    ids = _ids_of(db, body.selection)
+    cids = list(db.scalars(select(CompressCandidate.id).where(
+        CompressCandidate.kind == "image", CompressCandidate.path.in_(
+            db.scalars(select(MediaFile.path).where(MediaFile.id.in_(ids))).all()))))
+    if not cids:
+        cids = list(db.scalars(select(CompressCandidate.id).where(CompressCandidate.kind == "image")))
+    if not cids:
+        raise _bad("Choose pictures to optimize.")
+    return queue_jobs(JobsBody(kind="image", candidate_ids=cids), _, db, preview=preview,
+                      preview_token=preview_token, wait=wait)
+
