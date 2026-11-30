@@ -272,7 +272,6 @@ def test_r3_m2_after_restoring_a_candidate_the_record_still_merges_on_a_later_ha
 # --- R3-M3: the per-rule value budget is never reset, so it limits all the rules together ----------------
 
 
-@pytest.mark.xfail(strict=True, reason="R3-M3")
 def test_r3_m3_two_rules_each_under_the_per_rule_budget_are_accepted():
     """`_Nodes.rule` counts the values of "one rule" (MAX_RULE_NODES = 4,096) but nothing resets it between
     rules, so 4,096 is the budget of all the rules of a backup together (the 200,000 total never matters).

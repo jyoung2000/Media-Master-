@@ -44,6 +44,7 @@ MAX_DEPTH = 16  # nesting of a rule's value
 MAX_RULE_NODES = 4096  # values (lists, dicts, scalars) in one rule's value
 MAX_RULE_NODES_TOTAL = 200_000  # values in all the rules of one import (R2-I1)
 MAX_EXTERNAL_IDS = 16  # external ids of one match
+MAX_EPISODES = 1_000_000  # episode numbers in the matches of one import, all records together (R3-M5)
 # the keys this format defines; every other key of a record is dropped as it is decoded (R2-I1)
 FILE_KEYS = ("type", "uid", "parent_uid", "name", "category", "root", "rel", "status", "match", "size",
              "mtime", "fingerprint", "dev", "inode", "locked", "locked_by")
@@ -146,18 +147,25 @@ def _abs_path(value: Any, what: str) -> str:
 
 
 class _Nodes:
-    """Counts the values kept from the rules of one import (R2-I1): a rule may not hold more than
-    MAX_RULE_NODES values, and the rules together not more than MAX_RULE_NODES_TOTAL."""
+    """The budgets of one import, shared by the reader and the writer. `rule` counts the values of the
+    rule being checked (reset by check_rule; MAX_RULE_NODES); `total` the values of all the rules
+    (MAX_RULE_NODES_TOTAL, R2-I1); `episodes` the episode numbers of all the matches (MAX_EPISODES)."""
 
     def __init__(self) -> None:
         self.total = 0
         self.rule = 0
+        self.episodes = 0
 
     def take(self) -> None:
         self.total += 1
         self.rule += 1
         if self.rule > MAX_RULE_NODES or self.total > MAX_RULE_NODES_TOTAL:
             raise RecordError("size", "the rules hold more data than one import can keep")
+
+    def take_episodes(self, n: int) -> None:
+        if self.episodes + n > MAX_EPISODES:
+            raise RecordError("size", "the matches hold more episode numbers than one import can keep")
+        self.episodes += n
 
 
 def _known(rec: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
@@ -278,9 +286,10 @@ class _Newer(RecordError):
         super().__init__("newer", "the version is newer than this mediaMaster reads")
 
 
-def check_file(rec: Any, roots: set[str] | None = None) -> dict[str, Any]:
+def check_file(rec: Any, roots: set[str] | None = None, nodes: "_Nodes | None" = None) -> dict[str, Any]:
     """Validate one `file` record (plan §6.2). `roots` (the header's folder paths) must hold its root
-    when given. Returns the record."""
+    when given. `nodes` (the import's budgets) is charged for the record's episode numbers once the
+    record is otherwise valid. Returns the record."""
     if not isinstance(rec, dict):
         raise RecordError("damaged", "a file record is not an object")
     _str(rec.get("uid"), "uid", max_bytes=32)
@@ -300,8 +309,7 @@ def check_file(rec: Any, roots: set[str] | None = None) -> dict[str, Any]:
     check_rel(rec.get("rel"))
     _str(rec.get("status"), "status", max_bytes=32)
     match = rec.get("match")
-    if match is not None:
-        _check_match(match)
+    eps = _check_match(match) if match is not None else None
     _int(rec.get("size"), "size", lo=0)
     _number(rec.get("mtime"), "mtime")
     fp = rec.get("fingerprint")
@@ -317,10 +325,15 @@ def check_file(rec: Any, roots: set[str] | None = None) -> dict[str, Any]:
     out = _known(rec, FILE_KEYS)  # a fresh record: no unknown key is held (R2-I1)
     if match is not None:
         out["match"] = _known(match, MATCH_KEYS)
+        if eps is not None:
+            out["match"]["episodes"] = eps
+            if nodes is not None:
+                nodes.take_episodes(len(eps))
     return out
 
 
-def _check_match(m: Any) -> None:
+def _check_match(m: Any) -> tuple[int, ...] | None:
+    """Validate one match; returns its episode numbers as a tuple (compact: no list is held)."""
     if not isinstance(m, dict):
         raise RecordError("damaged", "match is not an object")
     _str(m.get("source"), "match source", max_bytes=64)
@@ -340,20 +353,24 @@ def _check_match(m: Any) -> None:
     _opt_int(m.get("season"), "season")
     _opt_int(m.get("absolute"), "absolute")
     eps = m.get("episodes")
-    if eps is not None:
-        if not isinstance(eps, list) or len(eps) > 1000:
-            raise RecordError("damaged", "episodes is not a list")
-        for e in eps:
-            _int(e, "an episode", lo=0)
+    if eps is None:
+        return None
+    if not isinstance(eps, list) or len(eps) > 1000:
+        raise RecordError("damaged", "episodes is not a list")
+    for e in eps:
+        _int(e, "an episode", lo=0)
+    return tuple(eps)
 
 
 def check_rule(rec: Any, nodes: "_Nodes | None" = None) -> dict[str, Any]:
     if not isinstance(rec, dict):
         raise RecordError("damaged", "a rule record is not an object")
+    nodes = nodes if nodes is not None else _Nodes()
+    nodes.rule = 0  # the per-rule budget starts again with each rule (R3-M3)
     key = rec.get("key")
     if key not in RULE_KEYS:
         raise RecordError("damaged", "a rule has a key this mediaMaster does not know")
-    value = _json_value(rec.get("value"), 0, nodes if nodes is not None else _Nodes())
+    value = _json_value(rec.get("value"), 0, nodes)
     out = _known(rec, RULE_RECORD_KEYS)
     out["value"] = value
     return out
@@ -380,6 +397,7 @@ class BackupWriter:
             "roots": roots,
         })
         self._root_paths = {r["path"] for r in roots}
+        self._nodes = _Nodes()  # the reader's budgets, so an export the reader would refuse is refused here
         self._spool = open(self.spool_path, "xb")  # noqa: SIM115 - closed in finish()
         self._bytes = 0
         self.files = 0
@@ -395,12 +413,22 @@ class BackupWriter:
         self._bytes += len(data)
 
     def add_file(self, rec: dict[str, Any]) -> None:
-        rec = check_file({"type": "file", **{k: v for k, v in rec.items() if k != "type"}}, self._root_paths)
-        self._line(rec)
+        if self.files >= MAX_FILE_RECORDS:
+            raise RecordError("size", "more files than one import can hold")
+        saved = self._nodes.episodes  # a refused record charges no budget
+        try:
+            rec = check_file({"type": "file", **{k: v for k, v in rec.items() if k != "type"}},
+                             self._root_paths, self._nodes)
+            self._line(rec)
+        except RecordError:
+            self._nodes.episodes = saved
+            raise
         self.files += 1
 
     def add_rule(self, rec: dict[str, Any]) -> None:
-        rec = check_rule({"type": "rule", **{k: v for k, v in rec.items() if k != "type"}})
+        if self.rules >= MAX_RULE_RECORDS:
+            raise RecordError("size", "more rules than one import can hold")
+        rec = check_rule({"type": "rule", **{k: v for k, v in rec.items() if k != "type"}}, self._nodes)
         self._line(rec)
         self.rules += 1
 
@@ -526,7 +554,7 @@ def read_backup(path: str | Path) -> Backup:
                     if kind == "file":
                         if len(files) >= header["counts"]["files"]:  # refused before the record is held
                             raise BackupRefused(INCOMPLETE, "more file records than the header counts")
-                        rec = check_file(obj, root_paths)
+                        rec = check_file(obj, root_paths, nodes)
                         rec["path"] = rebuild_path(rec["root"], rec["rel"])
                         files.append(rec)
                     elif kind == "rule":

@@ -18,6 +18,7 @@ import pytest
 from mediamaster.activity import runner as RUN
 from mediamaster.activity.runner import runner
 from mediamaster.backup import apply as IM
+from mediamaster.backup import export as EX
 from mediamaster.backup import format as F
 from mediamaster.backup import plan as P
 from mediamaster.backup.install import install_id
@@ -137,7 +138,9 @@ def test_format_round_trip(tmp_path):
     assert [r["path"] for r in back.files] == [str(movies / "Film (2001)/Film (2001).mkv"),
                                                str(movies / "Film (2001)/Film (2001).nfo")]
     got = {k: v for k, v in back.files[0].items() if k not in ("path", "type")}
-    assert got == {k: v for k, v in matched.items() if k != "type"}
+    want = {k: v for k, v in matched.items() if k != "type"}
+    want["match"] = {**want["match"], "episodes": tuple(want["match"]["episodes"])}  # held as a tuple (R3-M5)
+    assert got == want
     assert back.files[1]["locked_by"] == str(movies / "Film (2001)")
     assert back.rules == rules
 
@@ -312,7 +315,7 @@ def test_export_changes_nothing_and_holds_no_secret(client, admin, tmp_path, mon
     assert {r["key"] for r in backup.rules} == {"naming", "files_prefs", "folder_locks"}
     by_name = {r["name"]: r for r in backup.files}
     assert by_name["Show - S01E01.mkv"]["match"]["external_ids"] == {"tmdb": "123", "tvdb": 456}
-    assert by_name["Show - S01E01.mkv"]["match"]["episodes"] == [1]
+    assert list(by_name["Show - S01E01.mkv"]["match"]["episodes"]) == [1]
     assert by_name["Show - S01E01.mkv"]["locked"] is True
     assert by_name["Show - S01E01.mkv"]["locked_by"] == str(tv / "Show")
     assert by_name["Film (2001).mkv"]["locked"] is True
@@ -1259,3 +1262,96 @@ def test_r2_i1_a_title_is_at_most_1024_bytes(tmp_path):
     long = _raw(tmp_path / "long.mmbackup", [_header(roots, files=1, rules=0),
                                              _file(movies, "a/x.mkv", match=match("t" * 1025))])
     assert _refused(long) == F.TOO_LARGE
+
+
+def test_r3_m3_an_export_over_the_rule_budget_is_refused_when_written(tmp_path):
+    """The writer applies the reader's budgets. Rules together over MAX_RULE_NODES_TOTAL are refused when
+    the rule is added: no file is left that the import would refuse. The rules that fit are written and
+    read back (each rule has its own per-rule budget, R3-M3)."""
+    movies, tv = tmp_path / "Movies", tmp_path / "TV"
+    movies.mkdir()
+    tv.mkdir()
+    roots = _roots(movies, tv)
+    one = {"type": "rule", "key": "naming", "value": [[] for _ in range(4000)]}  # 4,001 values each
+    fits = F.MAX_RULE_NODES_TOTAL // 4001  # 49 rules: 196,049 values
+    write = dict(created_at="2026-11-30T00:00:00.000Z", app_version="0.0.1", install_id="abcdef0123", roots=roots,
+                 files=[])
+    over = tmp_path / "over.mmbackup"
+    with pytest.raises(F.RecordError) as exc:
+        F.write_backup(over, rules=[one] * (fits + 1), **write)
+    assert exc.value.kind == "size"
+    assert not over.exists()
+    ok = F.write_backup(tmp_path / "ok.mmbackup", rules=[one] * fits, **write)
+    assert len(F.read_backup(ok).rules) == fits
+
+
+def test_r3_m5_episode_numbers_are_capped_per_import_and_a_normal_backup_reads(tmp_path):
+    """The import holds at most MAX_EPISODES episode numbers in all its matches (as a tuple, not a list).
+    Exactly the cap reads; one more is refused as too large. The writer refuses the record that would pass
+    the cap and changes nothing, so the file it wrote still reads (R3-M5)."""
+    movies, roots = _roots_for(tmp_path)
+
+    def rec(i: int, eps: list[int]) -> dict:
+        match = {"source": "tmdb", "external_ids": {}, "title": "t", "year": None, "season": 1,
+                 "absolute": None, "episodes": eps}
+        return _file(movies, f"a/f{i:06d}.mkv", uid=uuid.uuid4().hex, match=match)
+
+    per = F.MAX_EPISODES // 1000
+    recs = [rec(i, list(range(1000))) for i in range(per)]
+    ok = _raw(tmp_path / "cap.mmbackup", [_header(roots, files=per, rules=0), *recs])
+    backup = F.read_backup(ok)
+    assert len(backup.files) == per
+    assert backup.files[-1]["match"]["episodes"] == tuple(range(1000))
+
+    extra = rec(per, [0])
+    over = _raw(tmp_path / "over.mmbackup", [_header(roots, files=per + 1, rules=0), *recs, extra])
+    assert _refused(over) == F.TOO_LARGE
+
+    w = F.BackupWriter(tmp_path / "w.mmbackup", created_at="2026-11-30T00:00:00.000Z", app_version="0.0.1",
+                       install_id="abcdef0123", roots=roots)
+    for r in recs:
+        w.add_file({k: v for k, v in r.items() if k != "type"})
+    with pytest.raises(F.RecordError) as exc:
+        w.add_file({k: v for k, v in extra.items() if k != "type"})
+    assert exc.value.kind == "size"
+    assert w.files == per
+    written = F.read_backup(w.finish())
+    assert len(written.files) == per
+
+
+# --- temporary folder: fallback and plain-words failure (plan §6.3) --------------------------------
+
+
+def _unusable_tmp_folders(data: Path, config: Path) -> None:
+    """A regular file where each temporary folder should be: neither can be made a folder, even as root."""
+    data.mkdir(parents=True, exist_ok=True)
+    (data / ".mediamaster-tmp").write_bytes(b"not a folder")
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "tmp").write_bytes(b"not a folder")
+
+
+def test_no_temporary_folder_fails_the_export_in_plain_words(client, admin, data_folder, config_dir):
+    _unusable_tmp_folders(data_folder, config_dir)
+    r = client.post("/api/v1/backup/export")
+    assert r.status_code == 202, r.text  # the job starts; it fails with the reason
+    job = runner.wait(r.json()["job"]["id"], timeout=120)
+    assert job["status"] == "failed", job
+    assert job["reason"] == EX.TMP_UNAVAILABLE
+    assert "Traceback" not in job["reason"] and "Errno" not in job["reason"]
+
+
+def test_no_temporary_folder_answers_the_upload_in_plain_words(client, admin, data_folder, config_dir):
+    _unusable_tmp_folders(data_folder, config_dir)
+    r = client.post("/api/v1/backup/import", content=b"not a backup",
+                    headers={"content-type": "application/octet-stream"})
+    assert r.status_code == 503, r.text
+    assert r.json() == {"detail": EX.TMP_UNAVAILABLE}
+
+
+def test_temporary_folder_falls_back_to_the_config_folder(client, admin, data_folder, config_dir):
+    data_folder.mkdir(parents=True, exist_ok=True)
+    (data_folder / ".mediamaster-tmp").write_bytes(b"not a folder")  # the data folder's cannot be used
+    job = runner.wait(client.post("/api/v1/backup/export").json()["job"]["id"], timeout=120)
+    assert job["status"] == "done", job
+    assert (config_dir / "tmp" / f"export-{job['id']}.mmbackup").is_file()
+    assert client.get(f"/api/v1/backup/export/{job['id']}/download").status_code == 200
