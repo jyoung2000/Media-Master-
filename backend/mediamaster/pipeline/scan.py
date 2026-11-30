@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -24,8 +25,9 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, merge_moved, merge_weak
-from mediamaster.models import MediaFile, ParsedNameRow, WatchRule, new_uid
+from mediamaster.filemgr.locks import refresh_lock_inode
+from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, lock_may_be_copies, merge_moved
+from mediamaster.models import Lock, MediaFile, ParsedNameRow, WatchRule, new_uid
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
 from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, WalkSink, walk_rule
 from mediamaster.pipeline.media_types import EXTRA_REASON
@@ -57,6 +59,28 @@ class ScanBusy(RuntimeError):
     pass
 
 
+class FolderUnavailable(RuntimeError):
+    """fix pass G rule I2: the folder is not there, cannot be listed, or is empty while the library holds files of it.
+    The scan does not complete: it marks nothing gone and sets no time."""
+
+
+def _folder_words(path: Path) -> str:
+    return f"{path} is not there or is empty. If its disk is offline, nothing was changed."
+
+
+def _check_folder(db: Session, rule_id: int, path: Path) -> None:
+    if not path.is_dir():
+        raise FolderUnavailable(_folder_words(path))
+    try:
+        with os.scandir(path) as entries:
+            empty = next(entries, None) is None
+    except OSError:
+        raise FolderUnavailable(_folder_words(path)) from None
+    if empty and db.scalar(select(MediaFile.id).where(MediaFile.watch_rule_id == rule_id,
+                                                      MediaFile.gone_at.is_(None)).limit(1)) is not None:
+        raise FolderUnavailable(_folder_words(path))
+
+
 _locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
@@ -86,6 +110,9 @@ def _now_dt() -> datetime:
 
 
 def _apply_stat(row: MediaFile, e: FileEntry) -> None:
+    if (row.dev, row.inode, row.size, row.mtime) != (e.dev, e.inode, e.size, e.mtime):
+        # fix pass G (R5-I2): a fingerprint is for one stat; once the file's stat changes it is no proof any more
+        row.fingerprint = row.full_hash = row.fingerprint_key = None
     row.dev, row.inode, row.size, row.mtime = e.dev, e.inode, e.size, e.mtime
 
 
@@ -159,6 +186,8 @@ class _Batch:
             st.new += 1
         elif not _same_key(row, e):
             st.changed += 1
+            if row.size == e.size and abs(row.mtime - e.mtime) < 1e-3 and (row.dev, row.inode) != (e.dev, e.inode):
+                refresh_lock_inode(self.db, str(e.path), e.dev, e.inode)  # rule L1: a copy-back of a locked file
         row.watch_rule_id = self.rule_id
         row.unit_path, row.unit_kind, row.role = str(u.path), u.kind, e.role
         _apply_stat(row, e)
@@ -251,28 +280,28 @@ def scan_rule(
                            scan_start)
             seen: set[str] = set()
             sink = WalkSink()  # the walk lists the folder; the figures below reuse what it saw (B-M4)
-            if spec.path.is_dir():
-                for unit in walk_rule(spec, time.time() if now is None else now, sink):
-                    if ctx is not None:
-                        ctx.checkpoint()  # a Pause or Stop takes effect between units (plan §3.4)
-                        ctx.seen(stats.files)
-                    seen.update(str(m.path) for m in unit.members)
-                    batch.add(unit)
+            _check_folder(db, rule_id, spec.path)  # fix pass G rule I2: nothing is marked gone in a folder that is not there
+            for unit in walk_rule(spec, time.time() if now is None else now, sink):
+                if ctx is not None:
+                    ctx.checkpoint()  # a Pause or Stop takes effect between units (plan §3.4)
+                    ctx.seen(stats.files)
+                seen.update(str(m.path) for m in unit.members)
+                batch.add(unit)
             batch.flush()
-            gone_ids: list[int] = []
-            stats.gone = _mark_gone(db, rule_id, seen, gone_ids)
+            stats.gone = _mark_gone(db, rule_id, seen)
             db.commit()
-            # plan §5.1 and fix pass F rule 1A: a file that moved inside one filesystem keeps its row, uid and lock,
-            # whichever folder is scanned first (the same inode proves it)
-            merge_moved(db, scan_start, gone_ids)
+            # fix pass G rule I1: a row this scan created takes the uid, match, history and lock of the one row
+            # whose file it is (same inode, same size and mtime, and the same fingerprint when one is stored)
+            merge_moved(db, scan_start)
+            db.commit()
+            # fix pass G rule L2: a locked file that is gone may have a copy in this folder; that copy is locked too
+            lock_may_be_copies(db, rule_id)
+            db.commit()
             rule = db.get(WatchRule, rule_id)
             if rule is not None:
                 # fix pass F: a scan that completes sets both times; one that fails or is stopped sets neither
                 rule.last_scan_started_at = scan_start
                 rule.last_scan_at = _now_dt()
-            db.commit()
-            # fix pass F rule 1B: the same content, once every enabled folder has been scanned since the file went gone
-            merge_weak(db)
             db.commit()
             if spec.path.is_dir():
                 # Phase 10 (plan §4): the folder's figures are set from what this scan saw.
@@ -286,7 +315,7 @@ def scan_rule(
         lock.release()
 
 
-def _mark_gone(db: Session, rule_id: int, seen: set[str], gone_ids: list[int] | None = None) -> int:
+def _mark_gone(db: Session, rule_id: int, seen: set[str]) -> int:
     gone = 0
     now = _now_dt()
     last_id = 0
@@ -303,8 +332,6 @@ def _mark_gone(db: Session, rule_id: int, seen: set[str], gone_ids: list[int] | 
             if r.path not in seen:
                 r.gone_at = now
                 gone += 1
-                if gone_ids is not None:
-                    gone_ids.append(r.id)
         last_id = rows[-1].id
         db.commit()
         db.expunge_all()

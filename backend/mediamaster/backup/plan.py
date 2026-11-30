@@ -42,6 +42,7 @@ from mediamaster.backup import rules as R
 from mediamaster.backup.export import TmpUnavailable, tmp_dir
 from mediamaster.db import new_session
 from mediamaster.duplicates.executor import RemovalRefused, discard_app_file
+from mediamaster.duplicates.hashing import stat_key
 from mediamaster.filemgr import identity
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import Job, JobItem, JournalOp, LibraryRoot, MediaFile, WatchRule
@@ -253,16 +254,22 @@ def _in_trash(path: str) -> bool:
 
 
 def _fingerprint(ctx: _Ctx, path: str, row: MediaFile | None = None) -> str | None:
-    """The fingerprint of a file, computed at most once per file (the cache holds it, and a row keeps it)."""
+    """The fingerprint of a file, computed at most once per file (the cache holds it, and a row keeps it). A stored
+    fingerprint counts only when its key is the file's stat as it is on disk now (fix pass G, R5-I2; the duplicates
+    scan keys the same way)."""
     if path in ctx.fps:
         return ctx.fps[path]
-    if row is not None and row.fingerprint:
+    try:
+        key = stat_key(os.lstat(path))
+    except OSError:
+        key = None
+    if row is not None and row.fingerprint and key is not None and row.fingerprint_key == key:
         ctx.fps[path] = row.fingerprint
         return row.fingerprint
     fp = identity.fingerprint(path)
     ctx.fps[path] = fp
-    if row is not None and fp:
-        row.fingerprint = fp
+    if row is not None and fp and key is not None:
+        row.fingerprint, row.fingerprint_key = fp, key
     return fp
 
 
