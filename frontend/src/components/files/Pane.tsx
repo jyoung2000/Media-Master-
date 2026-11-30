@@ -237,7 +237,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
         <section className="matched" aria-label="Matched to">
           <h3>Matched to</h3>
           <p>{d.match.title}{d.match.year ? ` (${d.match.year})` : ""}</p>
-          {d.match.episode && <p>{episodeWords(d.match.episode)}</p>}
+          {d.match.episode ? <p>{episodeWords(d.match.episode)}</p> : d.match.kind === "movie" && <p className="muted">Movie</p>}
           {d.match.episode_title && <p>{d.match.episode_title}</p>}
           {m?.air_date && <p>Aired {m.air_date}</p>}
           {m?.absolute_episode != null && <p>Absolute episode {m.absolute_episode}</p>}
