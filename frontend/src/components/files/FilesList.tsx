@@ -486,6 +486,16 @@ export function FilesList(p: ListProps) {
                 <p>Quarantine is empty. Files you delete and removed duplicates wait here before they're gone for good.</p>
               ) : compressView ? (
                 <p>Nothing to make smaller here. Everything is already efficient or was skipped. Check what can be made smaller from the menu of a folder.</p>
+              ) : f.view === "sorted" ? (
+                <p>Nothing is sorted yet. Sorted files show here once Sort has put them in their library folder.</p>
+              ) : f.view === "duplicates" ? (
+                <p>No duplicates found. Look for duplicates from the menu of a folder or of your files.</p>
+              ) : f.view === "problems" ? (
+                <p>No problems. Files that failed or were left alone show here with the reason.</p>
+              ) : f.view === "needs_you" ? (
+                <p>Nothing needs you right now.</p>
+              ) : f.view === "left" ? (
+                <p>Nothing to sort here. Everything is already in place, or was skipped; see Problems for the reasons.</p>
               ) : (
                 <p>Nothing scanned yet. Scan looks through your Movies, TV and Anime folders. It changes nothing.</p>
               )}

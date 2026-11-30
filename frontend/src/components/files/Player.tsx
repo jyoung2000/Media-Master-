@@ -43,7 +43,7 @@ export function Player(props: {
 
   return (
     <div className="player-backdrop" onClick={onClose}>
-      <div ref={ref} className="player" role="dialog" aria-modal="true" aria-label={`Watch ${name}`}
+      <div ref={ref} className="mm-player" role="dialog" aria-modal="true" aria-label={`Watch ${name}`}
         onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
         <div className="player-head">
           <span className="player-name" title={name}>{name}</span>

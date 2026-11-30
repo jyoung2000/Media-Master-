@@ -185,7 +185,7 @@ export default function Browse() {
   const paneRows = list.rows;
 
   return (
-    <div className="files">
+    <div className="files-screen">
       <Sidebar
         view={f.view}
         folder={f.folder}
