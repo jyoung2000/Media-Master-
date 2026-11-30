@@ -308,8 +308,9 @@ def leave_group(db: Session, gid: int, reason: str = "You chose to leave it wher
 
 async def identify_pending(session_factory: Callable[[], Session],
                            providers_for: Callable[[str], list], *,
-                           auto_score: int = 85, auto_margin: int = 10) -> IdentifyStats:
-    """Group classified files and resolve each group once (SPEC §4.4)."""
+                           auto_score: int = 85, auto_margin: int = 10, ctx=None) -> IdentifyStats:
+    """Group classified files and resolve each group once (SPEC §4.4). `ctx` is the identify job's
+    context (plan §3.8): a checkpoint between groups, run in a worker thread so the loop is not blocked."""
     stats = IdentifyStats()
 
     def _assign() -> list[int]:
@@ -318,7 +319,10 @@ async def identify_pending(session_factory: Callable[[], Session],
 
     gids = await asyncio.to_thread(_assign)
     stats.groups = len(gids)
-    for gid in gids:
+    for n, gid in enumerate(gids, start=1):
+        if ctx is not None:
+            await asyncio.to_thread(ctx.checkpoint)  # Pause waits here; Stop raises here
+            ctx.seen(n)
         def _reuse() -> Decision | None:
             with session_factory() as db:
                 return reuse_decision(db, gid)

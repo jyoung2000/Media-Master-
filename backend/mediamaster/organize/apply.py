@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -159,16 +160,41 @@ def _do(op: str, src: Path, dst: Path, fallback: str) -> str:
     raise ApplyError(f"unknown action {op}")
 
 
+CHUNK = 4 * 1024 * 1024  # a copy writes 4 MiB at a time; the job checkpoints between chunks (plan §3.4)
+_JOB = threading.local()  # the job context of the sort running on this thread (None outside a job)
+
+
 def _copy_verified(src: Path, dst: Path) -> None:
+    """Copy to `.<name>.mm-partial`, check it, and link it in under the real name (never overwriting).
+    The partial is discarded through executor.discard_partial whatever happens: a Stop, a failure
+    or the link."""
     tmp = dst.with_name(f".{dst.name}.mm-partial")
-    shutil.copy2(src, tmp)
-    if os.stat(tmp).st_size != os.stat(src).st_size:
-        executor.discard_partial(tmp)
-        raise ApplyError("The copy is not the same size as the original.")
+    ctx = getattr(_JOB, "ctx", None)
     try:
+        _copy_chunks(src, tmp, ctx)
+        if os.stat(tmp).st_size != os.stat(src).st_size:
+            raise ApplyError("The copy is not the same size as the original.")
         os.link(tmp, dst)  # fails if dst appeared meanwhile: never overwrite
     finally:
         executor.discard_partial(tmp)
+
+
+def _copy_chunks(src: Path, tmp: Path, ctx) -> None:
+    """The copy itself: chunks of CHUNK bytes, a checkpoint before each (Pause waits there, Stop
+    raises Stopped there). The modification time and the mode are kept, as copy2 keeps them."""
+    done = 0
+    with open(src, "rb") as fi, open(tmp, "wb") as fo:
+        while True:
+            if ctx is not None:
+                ctx.checkpoint()
+            chunk = fi.read(CHUNK)
+            if not chunk:
+                break
+            fo.write(chunk)
+            done += len(chunk)
+            if ctx is not None:
+                ctx.pos(done)
+    shutil.copystat(src, tmp)
 
 
 def _remove_empty_dirs(ch: Change, fid: int | None, start: Path, stop_at: list[Path]) -> None:
@@ -328,6 +354,15 @@ def _report(ctx, item, state: str, reason: str | None = None) -> None:
 
 def _apply_all(ch: Change, planned: list[PlannedSort], allowed: list[Path], fallback: str,
                stats: ApplyStats, applied: list[dict], failed: list[dict], ctx=None) -> None:
+    _JOB.ctx = ctx  # the copies of this sort checkpoint through its job (None outside a job)
+    try:
+        _apply_items(ch, planned, allowed, fallback, stats, applied, failed, ctx)
+    finally:
+        _JOB.ctx = None
+
+
+def _apply_items(ch: Change, planned: list[PlannedSort], allowed: list[Path], fallback: str,
+                 stats: ApplyStats, applied: list[dict], failed: list[dict], ctx) -> None:
     db = ch.db
     for item, ps in _walk_items(planned, ctx):
         plan = db.get(PlanRow, ps.plan.id)
@@ -497,6 +532,13 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
     except (OSError, ApplyError) as exc:
         j.status, j.error = "failed", _plain(exc)
         db.commit()
+        raise
+    except BaseException as exc:  # Stopped in the middle of a copy: the step did not finish
+        from mediamaster.activity.runner import Stopped
+
+        if isinstance(exc, Stopped):
+            j.status, j.error = "failed", "Stopped before this step finished."
+            db.commit()
         raise
     j.op, j.status = ran, "done"
     db.commit()

@@ -750,22 +750,24 @@ def _mark_purged(db: Session):
 
 def purge_originals(db: Session, *, preview: bool | None, token: str | None, job_ids: list[int] | None = None,
                     kind: str | None = None, now: datetime | None = None, trigger: str = "user",
-                    automatic: bool = False, ch: Change | None = None) -> dict:
+                    automatic: bool = False, ch: Change | None = None, ids: list[int] | None = None,
+                    ctx=None, checked: bool = False, plan_only: bool = False) -> dict:
     """"Purge now" (ignores the day limit) or the automatic purge (older than
-    compress_keep_originals_days). Same loop as Phase 8's cleanup (history.purge_rows)."""
-    from mediamaster.history import purge_rows
+    compress_keep_originals_days). Same loop as Phase 8's cleanup (history.purge_rows). `ids` are the
+    rows of a job's plan (plan §3.8); each row is checked again when it runs (`replacement_problem`)."""
+    from mediamaster.history import purge_rows, rows_by_id
 
     now = now or utcnow()
     older = None
-    if automatic:
+    if automatic and ids is None:
         days = keep_days(db)
         if days < 0:
             return {"preview": False, "deleted": 0, "failed": 0, "bytes": 0, "change_id": None}
         older = now - timedelta(days=days)
-    cands = originals(db, job_ids=job_ids, kind=kind, older_than=older)
+    cands = rows_by_id(db, ids) if ids is not None else originals(db, job_ids=job_ids, kind=kind, older_than=older)
     # Per file: only while the compressed file that replaced it is there, unchanged.
     hold = {j.id: why for j in cands if (why := replacement_problem(db, j)) is not None}
-    if automatic:
+    if automatic and ids is None:
         cands = [j for j in cands if j.id not in hold]  # skipped quietly; tried again next night
         if not cands:
             return {"preview": False, "deleted": 0, "failed": 0, "bytes": 0, "change_id": None}
@@ -774,12 +776,32 @@ def purge_originals(db: Session, *, preview: bool | None, token: str | None, job
     out = purge_rows(db, cands, preview=preview, token=token, trigger=trigger,
                      preview_title=f"Delete {plural(n, 'original', 'originals')} from quarantine",
                      title=purge_title, extra={"bytes": size}, ch=ch, after=_mark_purged(db), hold=hold,
-                     recheck=lambda j: replacement_problem(db, j))
+                     recheck=lambda j: replacement_problem(db, j), ctx=ctx, checked=checked,
+                     plan_only=plan_only)
+    if plan_only:
+        return out
     if not out.get("preview"):
         from mediamaster.events import bus
 
         bus.publish("compress", {"type": "totals"})
     return out
+
+
+def start_purge_originals_job(db: Session, *, token: str | None, job_ids: list[int] | None = None,
+                              kind: str | None = None, now: datetime | None = None, trigger: str = "user",
+                              automatic: bool = False, who: str = "you") -> dict:
+    """"Purge now" or the nightly purge of originals, as a quarantine_clear job (plan §3.8)."""
+    from mediamaster.history import start_purge_job
+
+    now = now or utcnow()
+    return start_purge_job(
+        db,
+        lambda d: purge_originals(d, preview=False, token=None, job_ids=job_ids, kind=kind, now=now,
+                                  trigger=trigger, automatic=automatic, plan_only=True),
+        lambda d, ctx, ids: purge_originals(d, preview=False, token=None, ids=ids, now=now,
+                                            trigger=trigger, ctx=ctx, checked=True),
+        token=token, who=who, trigger=trigger,
+        title="Deleting originals from quarantine")
 
 
 def next_purge_at(db: Session, run_at: tuple[int, int] = (3, 30)) -> str | None:

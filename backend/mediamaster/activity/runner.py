@@ -381,6 +381,8 @@ class JobRunner:
         if st in TERMINAL or st == "paused":
             return True
         if st == "queued":
+            if job_id not in self._queue:  # dropped by shutdown: nothing will run it, so no waiter waits on it
+                return True
             with new_session() as db:
                 for jid in self._queue:
                     if jid == job_id:
@@ -874,6 +876,18 @@ class JobRunner:
             for ctl in ctls:
                 if ctl.thread is not None and not ctl.thread.is_alive():
                     self._ctls.pop(ctl.job_id, None)
+                elif ctl.thread is not None:
+                    # A body that did not return in time (for example one waiting on the app's loop,
+                    # which is closing): its row is settled now, so no waiter waits for it (restart rules).
+                    row = self._row(ctl.job_id)
+                    if row is not None and row["status"] not in TERMINAL:
+                        if ctl.writer:
+                            self._persist(ctl.job_id, status="paused", reason=K.RESTART_REASON,
+                                          can_pause=False, can_stop=True)
+                        else:
+                            self._persist(ctl.job_id, status="stopped", reason=K.RESTART_STOP_REASON,
+                                          can_pause=False, can_stop=False)
+            self._notify()
             self._closing = False
 
     # --- writer locks taken by an owner (the compress swap) ------------------------------------

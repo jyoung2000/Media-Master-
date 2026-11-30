@@ -108,8 +108,26 @@ class Processor:
         while self._task is not None and not self._task.done():
             await asyncio.shield(self._task)
 
+    async def _identify(self) -> dict:
+        """The identify half of a pass as an `identify` job (reader, who = automatic): its body runs on
+        this loop, and each group is a checkpoint (plan §3.8)."""
+        from mediamaster.activity.runner import runner
+
+        loop = asyncio.get_running_loop()
+        providers = providers_factory(self._sf, self._sched())
+
+        def body(ctx):
+            stats = asyncio.run_coroutine_threadsafe(
+                identify_pending(self._sf, providers, ctx=ctx), loop).result()
+            return stats.to_dict()
+
+        job = runner.start("identify", "Identifying files", "automatic", items=None, run=body,
+                           reader_key="identify")
+        done = await asyncio.to_thread(runner.wait, job["id"])
+        return done.get("result") or {}
+
     async def run_once(self) -> dict:
-        ident = await identify_pending(self._sf, providers_factory(self._sf, self._sched()))
+        ident = await self._identify()
 
         def _plan_and_apply() -> dict:
             with self._sf() as db:
@@ -131,7 +149,7 @@ class Processor:
                 return {"planned": planned, "applied": applied, "duplicates": dups}
 
         rest = await asyncio.to_thread(_plan_and_apply)
-        self.last = {"identify": ident.to_dict(), **rest}
+        self.last = {"identify": ident, **rest}
         bus.publish("files", {"status": "changed", **self.last})
         return self.last
 

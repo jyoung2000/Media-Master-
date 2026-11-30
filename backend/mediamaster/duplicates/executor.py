@@ -44,6 +44,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mediamaster.duplicates.hashing import fingerprint
+from mediamaster.db import new_session
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import (
     DeletionAudit,
@@ -889,9 +890,11 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
                      dry_run: bool | None = None,
                      probe: Callable[[str], dict] | None = None,
                      token: str | None = None, require_token: bool = False,
-                     trigger: str = "user") -> dict:
+                     trigger: str = "user", ctx=None) -> dict:
     """Plan every approved group, then preview or run them. With `require_token` (the API),
-    a real run must present the token of the preview built from the same plan."""
+    a real run must present the token of the preview built from the same plan. `ctx` is the job
+    context of a removal (plan §3.8): a checkpoint before each group, and each group's steps are
+    marked on the job's items when the group has run."""
     from mediamaster.history import check_token
 
     if dry_run is None:
@@ -903,8 +906,14 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
     steps = [s for p in plans for s in p.steps]
     if not dry_run and require_token:
         check_token(db, steps, token)
-    results = [execute_group(db, p.group.id, dry_run=dry_run, probe=probe, plan=p, trigger=trigger)
-               for p in plans]
+    results = []
+    for p in plans:
+        if ctx is not None:
+            ctx.checkpoint()  # Stop waits for the group in progress; the groups run stay done
+        res = execute_group(db, p.group.id, dry_run=dry_run, probe=probe, plan=p, trigger=trigger)
+        results.append(res)
+        if ctx is not None:
+            _mark_group(ctx, p, res)
     out = {
         "dry_run": dry_run,
         "groups": len(results),
@@ -922,6 +931,48 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
     else:
         out["preview"] = False
     return out
+
+
+def _mark_group(ctx, plan: GroupPlan, res: GroupResult) -> None:
+    """The job items of a group's steps follow the group's result (done, or skipped when the
+    group was left in place)."""
+    from mediamaster.activity.runner import runner
+
+    state = "done" if res.status == "executed" else "skipped"
+    for s in plan.steps:
+        runner.mark_item(ctx.job_id, s.src, state, None if state == "done" else res.reason)
+
+
+def start_removal_job(db: Session, group_ids: list[int] | None = None, *, token: str | None = None,
+                      trigger: str = "user", who: str = "you") -> dict:
+    """A real removal as a job (plan §3.8, duplicates_remove): the preview token is checked now,
+    against the plan built now; the items are the steps of the approved groups; the writer locks
+    are the folders of those steps. The job's body runs the same executor, group by group."""
+    from mediamaster.activity.keys import keys_for
+    from mediamaster.activity.runner import runner
+    from mediamaster.history import check_token
+
+    q = select(DuplicateGroup.id).where(DuplicateGroup.status == "approved")
+    if group_ids is not None:
+        q = q.where(DuplicateGroup.id.in_(group_ids))
+    gids = list(db.scalars(q.order_by(DuplicateGroup.id)))
+    plans = [plan_group(db, gid) for gid in gids]
+    steps = [s for p in plans for s in p.steps]
+    check_token(db, steps, token)
+    items: list[tuple[int | None, str, int]] = []
+    seen: set[str] = set()
+    for s in steps:
+        if s.src not in seen:
+            seen.add(s.src)
+            items.append((None, s.src, int(s.size or 0)))
+    keys = keys_for(db, [s.src for s in steps] + [s.dst for s in steps])
+    title = f"Removing {len(gids)} approved duplicate" + ("" if len(gids) == 1 else "s")
+
+    def body(ctx):
+        with new_session() as sdb:
+            return execute_approved(sdb, gids, dry_run=False, trigger=trigger, ctx=ctx)
+
+    return runner.start("duplicates_remove", title, who, items=items, lock_keys=keys, run=body)
 
 
 def after_restore(db: Session, batch: str, restored: list[str]) -> None:
