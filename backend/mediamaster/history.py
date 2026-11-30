@@ -733,7 +733,13 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
     the compressed file provably in place); a row that no longer qualifies is left as it is."""
     from mediamaster.duplicates import executor
 
-    hold = hold or {}
+    from mediamaster.filemgr.locks import is_locked
+
+    hold = dict(hold or {})
+    for j in cands:  # rule L1: a lock that covers the quarantined file keeps it (it stays restorable, tried again)
+        info = is_locked(j.dst, db) if j.dst else None
+        if info is not None and j.id not in hold:
+            hold[j.id] = info.words
     steps = []
     backfilled = {cs.batch for cs in db.scalars(select(ChangeSet).where(
         ChangeSet.batch.in_({j.batch for j in cands}), ChangeSet.backfilled.is_(True)))} if cands else set()
@@ -777,6 +783,11 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
         db.commit()  # no write transaction is held while waiting for the lock
         with executor.QUARANTINE_LOCK:
             db.expire_all()  # read the row (and the job) as they are now, not as at the preview
+            info = is_locked(j.dst, db) if j.dst else None
+            if info is not None:  # locked since the preview: left exactly as it is
+                db.commit()
+                _mark(ctx, j, "refused", info.words)
+                continue
             if j.status != "done" or (recheck is not None and recheck(j) is not None):
                 db.commit()
                 _mark(ctx, j, "skipped", "Restored or replaced since the preview, so it was left in place.")

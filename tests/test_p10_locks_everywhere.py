@@ -940,11 +940,35 @@ class LinkRestoreRow(CopyRestoreRow):
     cols = ("file", "folder", "inode", "maybe")
 
 
+class PurgeRow(QuarantineBase):
+    """Quarantine clear and purge (history.purge_rows): removes a quarantined file for good. A lock reaches a
+    quarantine path only by an inode lock (the file was locked, then moved there) or a lock row on that very path.
+    Cells late and dst do not apply: a purge writes and moves nothing but the file itself."""
+
+    cols = ("file", "folder", "inode", "maybe")
+
+    def plan(self, s) -> Out:
+        from mediamaster.history import purge_rows
+
+        res = purge_rows(s, [self.op(s)], preview=True, token=None, trigger="user", preview_title="Clear")
+        bad = [o for o in res["ops"] if o["will"] == "refused"]
+        return Out(bool(bad), bad[0]["reason"] if bad else None)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.history import purge_rows
+
+        res = purge_rows(s, [self.op(s)], preview=False, token=None, trigger="user", preview_title="Clear")
+        if res["deleted"]:
+            return Out(False)
+        return Out(True, self.plan(s).words)
+
+
 ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow,
                          CompressPlanRow, OptimizePlanRow, SwapRow, OptimizeSwapRow, DuplicateRow,
                          RevertRow, UndoFileRow, UndoBatchRow, RestoreRow, ItemsRestoreRow, QuarantineRestoreRow,
                          QuarantineRevertRow, FolderRevertRow, NfoRow,
-                         BackupImportRow, CopyRestoreRow, LinkRestoreRow]
+                         BackupImportRow, CopyRestoreRow, LinkRestoreRow,
+                         PurgeRow]
 
 # Cells that do not apply, with the reason.
 SKIP: dict[tuple[str, str], str] = {}
