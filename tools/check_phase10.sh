@@ -478,7 +478,7 @@ part6a_group() {
     local why; why="$(tail -n 1 "$dir/prep.log")"
     skip "$p: the fixture library could not be made (needs ffmpeg with the fixture encoders): $why"
   else
-    (cd "$ROOT" && MM_FIXTURE_DIR="$data" timeout -k 5 170 node tools/ui_files.cjs "$BASE" admin "correct horse" "$g" >"$dir/ui.log" 2>&1)
+    (cd "$ROOT" && MM_FIXTURE_DIR="$data" MM_FAIL_SHOTS="${MM_FAIL_SHOTS_DIR:-$dir}" timeout -k 5 170 node tools/ui_files.cjs "$BASE" admin "correct horse" "$g" >"$dir/ui.log" 2>&1)
     rc=$?
     grep -E '^(PASS|FAIL|SKIP)' "$dir/ui.log" | sed 's/^/  /' || true
     if [ $rc -eq 3 ]; then

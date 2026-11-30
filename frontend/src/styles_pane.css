@@ -1,21 +1,24 @@
-/* The files pane: while something is selected it is the "pane-sheet" (components/files/Pane.tsx). At phone width
- * it stacks under the list (this file); other widths keep the pane beside the list (styles.css). */
+/* The files pane (UI_SPEC v4 §2 intro): at phone width a sheet from the bottom while something is
+ * selected. Other widths keep the pane beside the list (styles.css). Read by components/files/Pane.tsx. */
 .pane-sheet-top { display: flex; justify-content: flex-end; }
 .pane-close { min-height: 44px; }
 
 @media (max-width: 760px) {
-  /* At phone width the pane stacks under the list (UI_SPEC v4 §5: columns stack), with the line between them
-   * (the top border). A fixed sheet over the list covered the selected row (5.9). */
   .pane.pane-sheet {
-    position: static;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
     grid-column: auto;
-    max-height: none; /* the page scrolls, so the Actions button is never below a scroll inside the pane */
-    overflow: visible;
+    max-height: 72vh;
+    overflow-y: auto; /* longer details scroll inside the sheet instead of cutting the Actions button */
+    overscroll-behavior: contain;
     padding: 12px 16px 16px;
-    border: 0;
-    border-top: 1px solid var(--border);
-    border-radius: 0;
-    box-shadow: none;
+    border: 1px solid var(--border);
+    border-bottom: 0;
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.18);
     box-sizing: border-box;
   }
   .pane.pane-sheet .pane-actions .btn,
