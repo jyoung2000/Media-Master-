@@ -1,7 +1,9 @@
-"""Locks (Phase 10 part 3, plan §8.1). `is_locked(path)` is the one function every planner and
-executor calls, when it plans and again when it runs. It is true when the path has a file lock, or
-when any folder lock is an ancestor of it. The lookup is by exact path, so it costs the same at
-50,000 files as at 50.
+"""Locks (Phase 10 part 3, plan §8.1; fix pass G rule L1). `is_locked(path)` is the one function every planner and
+executor calls, when it plans and again when it runs. It is true when:
+(a) the path has a file lock, or a folder lock is an ancestor of it; or
+(b) the file now at the path has the (dev, inode) stored on some file lock: a locked file moved, renamed or swapped
+    by hand is still locked before any scan sees it (one lstat and one indexed lookup; skipped when no file lock exists).
+The answer names the lock's own path ("Locked as {path}. Unlock it first.").
 
 A lock changes no file and is not a History change, so it needs no preview (plan §8.1).
 """
@@ -14,7 +16,9 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from mediamaster.models import Lock, MediaFile, utcnow
+from mediamaster.duplicates.hashing import fingerprint
+from mediamaster.duplicates.hashing import stat_key
+from mediamaster.models import Lock, LockDismissed, MediaFile, utcnow
 
 
 @dataclass(frozen=True)
@@ -22,6 +26,11 @@ class LockInfo:
     kind: str  # "file" or "folder"
     path: str  # the locked path (the file, or the folder that holds the path)
     by_folder: str | None  # the locking folder's name when the lock is inherited, else None
+    note: str | None = None  # the lock's note (a "may be the locked file" lock says so, rule L2)
+
+    @property
+    def words(self) -> str:
+        return f"Locked as {self.path}. Unlock it first."
 
 
 def _ancestors(path: str) -> list[str]:
@@ -46,35 +55,70 @@ def is_locked(path: str, db: Session | None = None) -> LockInfo | None:
         with new_session() as own:
             return is_locked(p, own)
     rows = {r.path: r for r in db.scalars(select(Lock).where(Lock.path.in_(_ancestors(p))))}
-    if not rows:
-        return None
     own = rows.get(p)
     if own is not None and own.kind == "file":
-        return LockInfo(kind="file", path=p, by_folder=None)
+        return LockInfo(kind="file", path=p, by_folder=None, note=own.note)
     for anc in _ancestors(p)[1:]:
         r = rows.get(anc)
         if r is not None and r.kind == "folder":
             return LockInfo(kind="folder", path=anc, by_folder=os.path.basename(anc.rstrip("/")) or anc)
     if own is not None:  # a folder lock on the path itself
         return LockInfo(kind="folder", path=p, by_folder=None)
+    by_inode = _lock_by_inode(db, p)  # rule L1 (b): the file now at this path is a locked file
+    if by_inode is not None:
+        return LockInfo(kind="file", path=by_inode.path, by_folder=None, note=by_inode.note)
     return None
 
 
+def _lock_by_inode(db: Session, path: str) -> Lock | None:
+    """The file lock whose stored (dev, inode) is the file now at `path` (one lstat, one indexed lookup)."""
+    if db.scalar(select(Lock.id).where(Lock.kind == "file").limit(1)) is None:
+        return None
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return db.scalar(select(Lock).where(Lock.kind == "file", Lock.dev == st.st_dev, Lock.inode == st.st_ino)
+                     .order_by(Lock.id).limit(1))
+
+
+def _file_stat(path: str):
+    try:
+        return os.lstat(path)
+    except OSError:
+        return None
+
+
+def _fingerprint_of(path: str, st):
+    """The fingerprint of a regular file with its key (fix pass G: a locked row always has a valid one, so rule L2 can
+    find a copy of it on another filesystem), or (None, None)."""
+    if st is None or not os.path.isfile(path) or os.path.islink(path):
+        return None, None
+    try:
+        return fingerprint(path), stat_key(st)
+    except OSError:
+        return None, None
+
+
 def set_file_lock(db: Session, path: str, locked: bool) -> None:
-    """Lock or unlock one file. A locked file keeps its uid (carried by the media_file row)."""
+    """Lock or unlock one file. A locked file keeps its uid (carried by the media_file row). Unlocking a "may be the
+    locked file" lock (rule L2) remembers the pair, so no scan adds that copy again."""
     if not locked:
+        for lk in db.scalars(select(Lock).where(Lock.path == path, Lock.kind == "file")).all():
+            if lk.may_be_of and lk.uid and not _dismissed(db, lk.may_be_of, lk.uid):
+                db.add(LockDismissed(locked_uid=lk.may_be_of, copy_uid=lk.uid, created_at=utcnow()))
         db.execute(delete(Lock).where(Lock.path == path, Lock.kind == "file"))
         return
     if db.scalar(select(Lock.id).where(Lock.path == path)) is not None:
         return
     row = db.scalar(select(MediaFile).where(MediaFile.path == path))
-    st = None
-    try:
-        st = os.lstat(path)
-    except OSError:
-        pass
+    st = _file_stat(path)
     db.add(Lock(path=path, kind="file", dev=st.st_dev if st else None, inode=st.st_ino if st else None,
                 uid=row.uid if row else None, created_at=utcnow()))
+    if row is not None and st is not None:
+        fp, key = _fingerprint_of(path, st)
+        if fp is not None:
+            row.fingerprint, row.fingerprint_key = fp, key
 
 
 def set_folder_lock(db: Session, path: str, locked: bool) -> None:
@@ -84,6 +128,18 @@ def set_folder_lock(db: Session, path: str, locked: bool) -> None:
     if db.scalar(select(Lock.id).where(Lock.path == path)) is not None:
         return
     db.add(Lock(path=path, kind="folder", created_at=utcnow()))
+
+
+def _dismissed(db: Session, locked_uid: str, copy_uid: str) -> bool:
+    return db.scalar(select(LockDismissed.id).where(LockDismissed.locked_uid == locked_uid,
+                                                   LockDismissed.copy_uid == copy_uid).limit(1)) is not None
+
+
+def refresh_lock_inode(db: Session, path: str, dev: int, inode: int) -> None:
+    """A scan found the locked path with a new inode and the same size and mtime (a copy-back by another tool):
+    the lock is kept on the path and follows the file's new identity (rule L1)."""
+    for lk in db.scalars(select(Lock).where(Lock.path == path, Lock.kind == "file")).all():
+        lk.dev, lk.inode = dev, inode
 
 
 def locks_under(db: Session, path: str) -> list[Lock]:
