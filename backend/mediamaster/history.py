@@ -837,6 +837,31 @@ def _follow(db: Session, j: JournalOp, kind: str) -> None:
         m.state, m.state_reason = "planned", why
 
 
+def _finish_case_rename(db: Session, j: JournalOp) -> bool:
+    """A case-only rename stopped between its two steps (plan §8.2): the file is still at the hidden
+    name, so the second step is run now (never overwriting) and the rows follow it. True if handled."""
+    from mediamaster.filemgr.rename import HIDDEN_SUFFIX
+    from mediamaster.models import Lock, MediaFile
+    from mediamaster.organize.apply import rename_noreplace
+
+    if j.op != "move" or j.undoes is not None or not j.src.endswith(HIDDEN_SUFFIX):
+        return False
+    if not _on(j.src) or _on(j.dst):
+        return False
+    orig = str(Path(j.src).with_name(Path(j.src).name[1:-len(HIDDEN_SUFFIX)]))
+    try:
+        rename_noreplace(Path(j.src), Path(j.dst))
+    except OSError as exc:
+        j.status, j.error = "failed", str(exc)
+        return True
+    j.status = "done"
+    for m in db.scalars(select(MediaFile).where(MediaFile.path.in_([orig, j.src]))):
+        m.path = j.dst
+    for lk in db.scalars(select(Lock).where(Lock.path.in_([orig, j.src]))):
+        lk.path = j.dst
+    return True
+
+
 def recover_interrupted(db: Session) -> dict:
     """At startup: reconcile rows left `pending` / `undoing` and changes left `running`."""
     out = {"rows": 0, "undoing": 0, "changes": 0, "failed": 0}
@@ -849,6 +874,10 @@ def recover_interrupted(db: Session) -> dict:
         return kinds[batch]
 
     for j in list(db.scalars(select(JournalOp).where(JournalOp.status == "pending").order_by(JournalOp.id))):
+        if _finish_case_rename(db, j):
+            out["rows"] += 1
+            db.commit()
+            continue
         st, err = _settle_pending(j)
         j.status, j.error = st, err
         if st == "done":

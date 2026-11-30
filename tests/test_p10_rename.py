@@ -215,3 +215,82 @@ def test_folder_rename_without_renameat2_refused(db, lib, monkeypatch):
             RN.plan_folder(s, str(f.parent), "Show Two")
         assert "can't rename a folder safely" in str(exc.value)
     assert f.parent.exists()
+
+
+def test_case_only_rename_killed_between_steps_is_finished(db, lib, monkeypatch):
+    """The process stops after the first step of a case-only rename; startup recovery runs the
+    second step (never overwriting) and the row and lock follow the file to its new name."""
+    from mediamaster import history
+    from mediamaster.filemgr.locks import set_file_lock as lock_it
+
+    f = make_file(lib / "Film" / "clip.mkv", 100, 14)
+    with db() as s:
+        mid = _mf(s, f).id
+        lock_it(s, str(f), True)
+        s.commit()
+
+    class Killed(BaseException):
+        pass
+
+    real = A.rename_noreplace
+    calls = {"n": 0}
+
+    def dies_on_second(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise Killed()
+        return real(src, dst)
+
+    monkeypatch.setattr(A, "rename_noreplace", dies_on_second)
+    with db() as s:
+        m = s.get(MediaFile, mid)
+        ch = Change(s, "k-" + new_uid()[:8], "rename", "user", "t")
+        with pytest.raises(Killed):
+            RN.apply_pair(ch, mid, f, f.with_name("Clip.mkv"), 100)
+    monkeypatch.setattr(A, "rename_noreplace", real)
+    assert (lib / "Film" / ".clip.mkv.mm-rename").exists()
+
+    with db() as s:
+        history.recover_interrupted(s)
+    assert (lib / "Film" / "Clip.mkv").is_file()
+    assert not (lib / "Film" / ".clip.mkv.mm-rename").exists()
+    with db() as s:
+        assert s.get(MediaFile, mid).path == str(lib / "Film" / "Clip.mkv")
+        assert s.scalar(select(Lock).where(Lock.path == str(lib / "Film" / "Clip.mkv"))) is not None
+        pending = s.scalars(select(JournalOp).where(JournalOp.status == "pending")).all()
+        assert pending == []
+
+
+def test_folder_rename_kill_recovers_rows_and_locks(db, lib, monkeypatch):
+    """Killed after the folder moved and before its rows were rewritten: recovery rewrites every
+    media row and lock below the old path, in the same way as a finished rename."""
+    from mediamaster import history
+    from mediamaster.filemgr.locks import set_file_lock as lock_it
+
+    f = make_file(lib / "Show" / "Ep 1.mkv", 100, 15)
+    with db() as s:
+        mid = _mf(s, f).id
+        lock_it(s, str(f), True)  # a lock set directly (the planner would refuse it)
+        s.commit()
+
+    class Killed(BaseException):
+        pass
+
+    def die(*_a, **_k):
+        raise Killed()
+
+    monkeypatch.setattr(RN, "move_rows", die)
+    with db() as s:
+        ch = Change(s, "fk-" + new_uid()[:8], "rename", "user", "t")
+        with pytest.raises(Killed):
+            RN.apply_folder(ch, f.parent, lib / "Show Two")
+    monkeypatch.undo()
+    assert (lib / "Show Two" / "Ep 1.mkv").is_file()
+    with db() as s:
+        history.recover_interrupted(s)
+    new_path = str(lib / "Show Two" / "Ep 1.mkv")
+    with db() as s:
+        assert s.get(MediaFile, mid).path == new_path
+        assert s.scalar(select(Lock).where(Lock.path == new_path)) is not None
+        assert s.scalar(select(Lock).where(Lock.path == str(f))) is None
+        assert s.scalars(select(JournalOp).where(JournalOp.status == "pending")).all() == []
