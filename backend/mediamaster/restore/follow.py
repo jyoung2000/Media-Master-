@@ -567,6 +567,13 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
 def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: list[Path], ctx) -> tuple[int, int]:
     from mediamaster.organize.apply import REMOVE_OF, _remove_empty_dirs
 
+    from mediamaster.activity.runner import runner
+
+    def mark(fr: FileRestore, state: str, reason: str | None = None) -> None:
+        """The job's item for this file follows its outcome (plan §3.3: the counts reach the totals)."""
+        if ctx is not None:
+            runner.mark_item(ctx.job_id, fr.place, state, reason)
+
     done = failed = 0
     for fr in plans:
         if fr.state != "ok":
@@ -586,12 +593,14 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
                 row.status, row.error = "failed", str(exc)
                 db.commit()
                 failed += 1
+                mark(fr, "failed", str(exc))
                 continue
             row.status = "done"
             _supersede(db, s, batch)
             db.commit()
             _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)
             done += 1
+            mark(fr, "done")
             continue
         # the locks and claims are checked again when the run reaches the file (P4-I3, the Part 3 rule)
         from mediamaster.activity.runner import runner
@@ -602,6 +611,7 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
             ch.journal(s.media_file_id, fr.op, place, fr.target, fr.size, fr.mtime, status="refused",
                        error=BUSY.format(title=busy) if busy else LOCKED, uid=fr.uid or s.uid)
             failed += 1
+            mark(fr, "refused", BUSY.format(title=busy) if busy else LOCKED)
             continue
         ok = os.path.lexists(place) and not os.path.lexists(fr.target)
         if not ok:
@@ -609,6 +619,7 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
                        error=OCCUPIED, uid=fr.uid or s.uid)
             failed += 1
             db.commit()
+            mark(fr, "refused", OCCUPIED)
             continue
         make_parents(db, ch, s.media_file_id, Path(fr.target), allowed)
         # undoes = the restored change's own row: reverting this restore puts that row back in effect
@@ -618,10 +629,12 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
                                after=lambda: _supersede(db, s, batch))
         if not moved:
             failed += 1
+            mark(fr, "failed", "The file could not be moved.")
             continue
         _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)  # folders left empty (§5.4)
         _reopen_duplicates(db, s.media_file_id)
         done += 1
+        mark(fr, "done")
     return done, failed
 
 

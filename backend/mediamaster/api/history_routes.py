@@ -206,6 +206,8 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
     paths = [p for fr in plans for p in (fr.place, fr.target) if p]
 
     def job(ctx):
+        from mediamaster.activity.runner import runner
+
         with new_session() as d2:
             starts2 = [d2.get(JournalOp, i) for i in ids]
             plans2 = follow.plan(d2, starts2, job_id=ctx.job_id, **kw)
@@ -215,11 +217,16 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
             refused2 = [{"path": fr.place, "reason": fr.reason, "op_id": fr.start.id, "candidates": fr.candidates}
                         for fr in plans2 if fr.state == "refused"]
             out = follow.run(d2, plans2, title=title, ctx=ctx)
+            for fr in plans:  # a file planned at the preview and not run now: its item is skipped
+                if fr.state == "ok":
+                    runner.mark_item(ctx.job_id, fr.place, "skipped", "Not restored: the plan changed since the preview.")
         bus.publish("files", {"status": "undone"})
         bus.publish("history", {"status": "changed"})
         return {**out, "preview": False, "refused": refused2}
 
-    return writer.start("restore", title, paths, job, async_=async_)
+    # one item per file the plan will move (plan §3.3): the activity bar counts them to the total
+    items = [(fr.start.media_file_id, fr.place, int(fr.size or 0)) for fr in plans if fr.state == "ok"]
+    return writer.start("restore", title, paths, job, async_=async_, items=items)
 
 
 @router.post("/history/ops/{op_id}/restore")
