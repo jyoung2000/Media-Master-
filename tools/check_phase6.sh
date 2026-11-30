@@ -191,13 +191,23 @@ ids="$("$PY" -c 'import json,sys; print(json.dumps([p["file_id"] for p in json.l
 # Preview mode is on: preview, then apply with the preview's token (Phase 8).
 tok="$(c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("preview_token",""))' 2>/dev/null)"
 c -o /dev/null -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply?preview=false&preview_token=$tok"
-(cd "$WORK" && timeout -k 5 240 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >"$WORK/ui.log" 2>&1
-rc=$?
+# Two parts, one after the other, on the same server: §2 to §5.6 (main), then the layout sweep
+# §5.7 to §5.10 (polish). Each part has its own time limit (Part 6b: one part alone is over 180 s).
+: >"$WORK/ui.log"
+rc=0
+for part in main polish; do
+  (cd "$WORK" && UI_ACCEPT_PART=$part timeout -k 5 240 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >>"$WORK/ui.log" 2>&1
+  prc=$?
+  if [ "$prc" = "124" ] || [ "$prc" = "137" ]; then rc=$prc; fi
+  if [ "$prc" = "3" ]; then rc=3; break; fi
+  if [ "$rc" = "0" ]; then rc=$prc; fi
+done
 while IFS= read -r line; do
   case "$line" in
     PASS*) pass "${line#PASS  }" ;;
     FAIL*) fail "${line#FAIL  }" ;;
     NOPW*) skip "UI acceptance checklist (${line#NOPW })" ;;
+    INFO*) echo "$line" ;;
   esac
 done <"$WORK/ui.log"
 if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "UI acceptance checklist (TIMED OUT)"; fi

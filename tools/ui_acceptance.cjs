@@ -9,6 +9,11 @@
  * SKIP; never PASS). The server must already hold the data tools/check_phase6.sh sets up:
  * the 1,000-episode scale series (Ready), sorted movies, a second copy (Duplicate),
  * Needs-you and Problem files, preview mode on.
+ *
+ * Written for UI_SPEC v4 (Part 6b): three header links (Files, History, Settings); the list is
+ * `.frow` rows (no groups); the pane is `aside.pane` with one Actions button that opens the menu;
+ * Watch is the player dialog `.mm-player`. Items that a v4 screen does not provide keep failing
+ * and are listed in session-notes.md (losses).
  */
 "use strict";
 
@@ -38,6 +43,20 @@ const CHIP = {
   problem: ["rgb(252, 229, 226)", "rgb(147, 25, 15)", "Problem"],
 };
 
+const SEARCH = "Search name or path";
+// UI_ACCEPT_PART: "main" runs §2 to §5.6, "polish" runs §5.7 to §5.10 (the layout sweep), unset runs both.
+const PART = process.env.UI_ACCEPT_PART || "all";
+const inPart = (id) => PART === "all" || (PART === "polish") === /^5\.(7|8|9|10)$/.test(id);
+const MENU = '.ctx-menu[role="menu"]:not(.ctx-sub)';
+// The pane's Actions button may sit below the fold; scroll first, so the scroll does not close the menu.
+const clickPaneActions = async (page) => {
+  const b = page.locator(".pane .pane-actions button").first();
+  await b.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  await b.click();
+};
+
+const T0 = Date.now();
 async function main() {
   let browser;
   try {
@@ -65,6 +84,7 @@ async function main() {
   await page.waitForSelector(".app-header");
 
   const check = async (id, title, fn) => {
+    if (!inPart(id)) return;
     try {
       const r = await fn();
       const [ok, detail] = Array.isArray(r) ? r : [!!r, ""];
@@ -73,12 +93,27 @@ async function main() {
       report(id, title, false, String(e.message || e).split("\n")[0].slice(0, 160));
     }
   };
+  // The Files screen's first wait: the activity bar is on every tab (UI_SPEC v4 §2.2).
   const gotoBrowse = async (q = "") => {
     await page.goto(`${BASE}/${q}`);
-    await page.waitForSelector(".progress-text strong");
+    await page.waitForSelector("section.activity");
+  };
+  const search = async (text) => {
+    const box = page.getByPlaceholder(SEARCH);
+    await box.fill(text);
+    await box.press("Enter");
   };
   const ids = {};
   for (const v of ["left", "sorted", "needs_you", "duplicates", "problems"]) ids[v] = await first(v);
+  // A decodable video (its duration comes from the file's detail).
+  const realFile = async () => {
+    for (const f of (await api("/browse/files?view=all&limit=50&q=Real")).items) {
+      const d = await api(`/files/${f.id}`);
+      if (d.facts && d.facts.duration) return f;
+    }
+    return undefined;
+  };
+  const real = await realFile();
 
   // ---------------- §2 Browse: header ----------------
   await gotoBrowse();
@@ -87,6 +122,10 @@ async function main() {
     return [/mediaMaster/i.test(t), t.split("\n")[0]];
   });
   await check("2.2", "progress sentence 'N of M sorted · X left to sort · Y need you' with a bar, live over SSE", async () => {
+    // v4 has no progress sentence on Files: the activity bar shows a bar only while a job runs.
+    if (!(await page.locator(".progress-text").count())) {
+      return [false, "no progress sentence on Files; the bar shows only while a job runs (UI_SPEC v4 §2.2)"];
+    }
     const before = (await page.locator(".progress-text").innerText()).trim();
     const m = before.match(/^(\d+) of (\d+) sorted · (\d+) left to sort · (\d+) need you$/);
     if (!m) return [false, before];
@@ -103,14 +142,14 @@ async function main() {
     return [bar === 1, `${before} → ${want} …`];
   });
   await check("2.3", "search box finds by file name and by matched title", async () => {
-    const box = page.getByPlaceholder("Search files");
-    await box.fill("Huge.Show".replace(".", " "));
-    await page.waitForFunction(() => /Huge Show/.test(document.querySelector(".files").innerText));
-    const byTitle = await page.locator(".files").innerText();
-    await box.fill("S20E050");
-    await page.waitForFunction(() => /S20E050/.test(document.querySelector(".files").innerText));
-    const n = await page.locator(".file-row").count();
-    await box.fill("");
+    await gotoBrowse("?view=all");
+    await search("Huge Show");
+    await page.waitForFunction(() => /Huge Show/.test(document.querySelector(".files-list").innerText));
+    const byTitle = await page.locator(".files-list").innerText();
+    await search("S20E050");
+    await page.waitForFunction(() => /S20E050/.test(document.querySelector(".files-list").innerText));
+    const n = await page.locator(".frow").count();
+    await search("");
     return [/Huge Show/.test(byTitle) && n >= 1, `title hit, ${n} row(s) for S20E050`];
   });
   await check("2.4", "pill 'Preview mode: nothing moves until you say so' while dry run is on", async () => {
@@ -127,102 +166,109 @@ async function main() {
     const want = [s.total, s.left, s.needs_you, s.sorted, s.duplicates, s.problems];
     const got = [];
     for (const l of labels) {
-      const item = page.locator(".sidebar .side-item", { hasText: l }).first();
-      got.push(Number(await item.locator(".side-count").innerText()));
+      const item = page.locator(".side .side-item", { hasText: l }).first();
+      got.push(Number((await item.locator(".count").innerText()).replace(/,/g, "")));
     }
-    const pressed = await page.locator('.sidebar .side-item[aria-pressed="true"] .side-label').innerText();
+    const pressed = await page.locator(".side .side-item.is-active span").first().innerText();
     return [JSON.stringify(got) === JSON.stringify(want) && pressed === "Left to sort", `${got.join("/")}; default ${pressed}`];
   });
   await check("2.6", "folders with live counts: New files, Movies, TV, Anime", async () => {
-    const s = await api("/summary");
-    const t = await page.locator(".sidebar").innerText();
-    const ok = ["New files", "Movies", "TV", "Anime"].every((l) => t.includes(l)) &&
-      s.folders.slice(0, 4).every((f) => t.includes(String(f.total)));
-    return [ok, s.folders.slice(0, 4).map((f) => `${f.label} ${f.total}`).join(", ")];
+    const heads = await page.locator(".side .lib-head").allInnerTexts();
+    const counts = await page.locator(".side .folder-item .count").allInnerTexts();
+    const ok = ["New files", "Movies", "TV", "Anime"].every((l) => heads.some((h) => h.includes(l))) &&
+      counts.length >= 4 && counts.every((t) => /\d|Not counted/.test(t));
+    return [ok, `${heads.map((h) => h.split("\n")[0]).join(", ")}; ${counts.length} folder counts`];
   });
-  await check("2.7", "a button to Settings", async () => {
-    await page.locator(".side-settings").click();
+  await check("2.7", "a link to Settings in the header", async () => {
+    await gotoBrowse();
+    await page.locator(".header-links").getByRole("link", { name: "Settings" }).click();
     await page.waitForURL(/\/settings/);
     await gotoBrowse();
     return true;
   });
 
   // ---------------- §2 Browse: file list ----------------
-  await check("2.8", "view title, file count and 'Sort all N ready files' when any file is Ready", async () => {
-    const head = await page.locator(".files-head").innerText();
+  await check("2.8", "view title, file count and 'Sort the N ready files' in the menu of the selection", async () => {
+    await gotoBrowse("?view=left");
+    await page.waitForFunction(() => !/Loading/.test(document.querySelector(".list-head-block")?.innerText ?? "Loading"), null, { timeout: 8000 }).catch(() => {});
+    const head = (await page.locator(".list-head-block").innerText()).replace(/,/g, "");
     const s = await api("/summary");
-    return [head.includes("Left to sort") && head.includes(String(s.left)) && new RegExp(`Sort all ${s.ready} ready files`).test(head),
-      head.replace(/\n/g, " · ")];
+    await page.locator('.frow[data-key^="f:"] .name').first().click();
+    await page.keyboard.press("Control+a");
+    await clickPaneActions(page);
+    const opened = await page.waitForSelector(MENU, { timeout: 4000 }).then(() => true, () => false);
+    const item = opened ? await page.getByRole("menuitem", { name: /^Sort the / }).count() : 0;
+    const pane = (await page.locator(".pane").innerText()).replace(/\n/g, " | ").slice(0, 80);
+    const menuText = opened ? (await page.locator(MENU).first().innerText()).replace(/\n/g, " | ").slice(0, 120) : "";
+    await page.keyboard.press("Escape");
+    return [head.includes("Left to sort") && head.includes(String(s.left)) && item === 1 && s.ready > 0,
+      `${head.replace(/\n/g, " · ").slice(0, 60)}; menu ${opened ? `item ${item}: ${menuText}` : `did not open; pane: ${pane}`}`];
   });
   await check("2.9", "columns: thumbnail, name with one line under it, status, size", async () => {
-    await page.locator(".group-row").first().click();
-    await page.waitForSelector(".file-row");
-    const row = page.locator(".file-row").first();
-    const parts = await Promise.all([".thumb", ".row-name .name", ".row-name .sub", ".chip", ".size"].map((s) => row.locator(s).count()));
+    await gotoBrowse("?view=left");
+    const row = page.locator('.frow[data-key^="f:"]').first();
+    await row.waitFor();
+    const parts = await Promise.all([".thumb", ".name", ".sub", ".chip", ".cell-size"].map((s) => row.locator(s).count()));
     return [parts.every((n) => n === 1), parts.join(",")];
   });
   await check("2.10", "line under the name: Ready 'Goes to …', Sorted its path, Duplicate 'Second copy of …', else the reason", async () => {
     const r = ids.left, s = ids.sorted, d = ids.duplicates, n = ids.needs_you;
     const ok = /^Goes to /.test(r.sub) && s.sub.includes("/") && /^Second copy of /.test(d.sub) && n.sub.length > 5 && !/^Goes to /.test(n.sub);
     // And the page shows the same words.
-    const text = await page.locator(".files").innerText();
+    await gotoBrowse("?view=left");
+    await page.waitForSelector('.frow[data-key^="f:"]');
+    const text = await page.locator(".files-list").innerText();
     return [ok && text.includes("Goes to "), `${r.sub.slice(0, 40)} | ${s.sub.slice(0, 30)} | ${d.sub.slice(0, 30)} | ${n.sub.slice(0, 30)}`];
   });
-  await check("2.11", "folder views: breadcrumb, folders first (series, then seasons) with 'sorted / total', then files", async () => {
-    const s = await api("/summary");
-    const movies = s.folders.find((f) => f.key === "movie");
-    await page.locator(".sidebar .side-item", { hasText: "Movies" }).first().click();
-    await page.waitForSelector(".crumbs");
-    await page.waitForSelector(".folder-row");
-    const sub = await page.locator(".folder-row .sub").first().innerText();
-    await page.locator(".folder-row").first().click();
-    await page.waitForSelector(".file-row");
-    const crumbs = (await page.locator(".crumbs").innerText()).replace(/\n/g, " ");
-    const firstRow = await page.locator(".table .row").first().getAttribute("class");
-    return [/^\d+ \/ \d+ sorted$/.test(sub) && /Movies.+\S/.test(crumbs) && crumbs.length > "Movies".length + 2,
-      `${movies.label}: ${sub}; breadcrumb ${crumbs}; then ${firstRow.includes("file-row") ? "files" : firstRow}`];
+  await check("2.11", "folder views: title, folders first with 'sorted / total', then files", async () => {
+    await gotoBrowse();
+    await page.locator(".side .lib-head", { hasText: "New files" }).first().click();
+    await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]');
+    const folder = page.locator('.frow[data-key^="d:"]').first();
+    const hasFolder = (await folder.count()) > 0;
+    const sub = hasFolder ? (await folder.locator(".cell-status").innerText()).trim() : "no folder row";
+    const title = (await page.locator(".list-title").innerText()).trim();
+    const firstKey = await page.locator(".frow").first().getAttribute("data-key");
+    return [hasFolder && /^\d+ \/ \d+ sorted$/.test(sub) && firstKey.startsWith("d:") && title.length > 0,
+      `title ${title}; first folder row says '${sub}' (v4 shows N files, no sorted / total or breadcrumb)`];
   });
   await check("2.12", "status views group files under a collapsible title row ('Series · N files · M sorted')", async () => {
     await gotoBrowse();
-    const g = page.locator(".group-row", { hasText: "Huge Show" }).first();
-    const t = (await g.innerText()).replace(/\n/g, " ");
-    const before = await page.locator(".file-row").count();
-    await g.click();
-    await page.waitForFunction((b) => document.querySelectorAll(".file-row").length > b, before);
-    const expanded = await g.getAttribute("aria-expanded");
-    await g.click();
-    return [/Huge Show .*1000 files · \d+ sorted/.test(t) && expanded === "true", t];
+    const groups = await page.locator(".group-row").count();
+    return [groups > 0, "no group rows: a series is a folder row ('N files') that opens, not a collapsible title (UI_SPEC v4 §2.4)"];
   });
-  await check("2.13", "virtualized and paginated on the server (1,000-episode group)", async () => {
+  await check("2.13", "virtualized and paginated on the server (1,000-episode search result)", async () => {
+    await gotoBrowse("?view=all");
     requests.length = 0;
-    await page.locator(".group-row", { hasText: "Huge Show" }).first().click();
-    await page.waitForSelector(".file-row");
-    const dom = await page.locator(".file-row").count();
+    await search("Huge Show");
+    await page.waitForSelector('.frow[data-key^="f:"]');
+    await page.waitForTimeout(500);
+    const dom = await page.locator(".frow").count();
     const limited = requests.filter((u) => /\/browse\/(files|groups)\?.*limit=\d+/.test(u)).length;
-    await page.locator(".group-row", { hasText: "Huge Show" }).first().click();
-    return [dom < 100 && limited > 0, `${dom} rows in the page for a 1,000-file group; ${limited} limited request(s)`];
+    return [dom < 100 && limited > 0, `${dom} rows in the page for a 1,000-episode search; ${limited} limited request(s)`];
   });
-  await check("2.14", "select a row opens the preview; arrows move, Enter runs the primary action, '/' focuses search", async () => {
-    await gotoBrowse();
-    await page.locator(".group-row", { hasText: "Huge Show" }).first().click();
-    await page.locator(".file-row").first().click();
-    await page.waitForSelector(".preview h2");
-    const t1 = await page.locator(".preview h2").innerText();
-    const id1 = await page.locator('.file-row[aria-pressed="true"]').getAttribute("id");
-    await page.locator('.file-row[aria-pressed="true"]').focus();
-    const where1 = await page.locator(".preview").innerText();
+  await check("2.14", "select a row opens its pane; arrows move; Enter runs the single file's primary action (Watch); '/' focuses search", async () => {
+    await gotoBrowse("?view=left");
+    const rows = page.locator('.frow[data-key^="f:"]');
+    await rows.first().locator(".name").click();
+    await page.waitForSelector(".pane .pane-title");
+    const t1 = await page.locator(".pane .pane-title").innerText();
     await page.keyboard.press("ArrowDown");
-    await page.waitForFunction((i) => document.querySelector('.file-row[aria-pressed="true"]')?.id !== i, id1);
-    // The pane shows the newly selected file before Enter acts on it.
-    await page.waitForFunction((w) => document.getElementById("mm-primary-action") && document.querySelector(".preview")?.innerText !== w, where1);
-    const sorted0 = (await api("/summary")).sorted;
-    await page.keyboard.press("Enter");  // Ready: "Sort this file" → the preview dialog (preview mode on)
-    await page.getByRole("button", { name: /^Apply these \d+ changes?$/ }).click();  // the file and its sidecars
-    await page.waitForFunction(async (n) => (await (await fetch("/api/v1/summary")).json()).sorted > n, sorted0);
-    await page.locator("body").click({ position: { x: 5, y: 5 } });
+    const moved = await page.waitForFunction((t) => document.querySelector(".pane .pane-title")?.textContent !== t, t1, { timeout: 4000 })
+      .then(() => true, () => false);
+    if (!moved) {
+      const at = await page.evaluate(() => `${document.activeElement?.className || document.activeElement?.tagName}; menus ${document.querySelectorAll(".ctx-menu").length}`);
+      return [false, `${t1}; ArrowDown did not move the pane (focus on ${at})`];
+    }
+    const t2 = await page.locator(".pane .pane-title").innerText();
+    await page.keyboard.press("Enter");  // Enter on a file: Watch (UI_SPEC v4 §2.4)
+    await page.waitForSelector(".mm-player");
+    const watching = await page.locator(".mm-player").getAttribute("aria-label");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".mm-player", { state: "detached" });
     await page.keyboard.press("/");
     const focused = await page.evaluate(() => document.activeElement?.getAttribute("placeholder"));
-    return [focused === "Search files", `${t1}; Enter sorted one file; / → ${focused}`];
+    return [focused === SEARCH && !!watching, `${t1}; arrow to ${t2}; Enter: ${watching}; / → ${focused}`];
   });
   await check("2.15", "statuses as word plus color (six chips, UI_SPEC §6 colors)", async () => {
     const out = [];
@@ -236,98 +282,101 @@ async function main() {
       out.push(r[0] === bg && r[1] === fg ? null : `${st} ${r.join("/")}`);
     }
     // Every chip on screen carries its word.
-    const words = await page.locator(".files .chip").allInnerTexts();
+    const words = await page.locator(".files-list .chip").allInnerTexts();
     const okWords = words.every((w) => Object.values(CHIP).some((c) => c[2] === w.trim()));
     return [out.every((x) => !x) && okWords, out.filter(Boolean).join("; ") || `${words.length} chips with words`];
   });
 
   // ---------------- §2 Browse: preview pane ----------------
-  // Open one file in the preview pane the way a user would: search for its name, then click it.
+  // Open one file in the pane the way a user would: search for its name, then click its row.
   const open = async (file) => {
-    await page.goto(`${BASE}/?view=all`);
-    await page.waitForSelector(".progress-text strong");
-    await page.getByPlaceholder("Search files").fill(file.name);
-    const row = page.locator(`#row-${file.id}`);
-    await page.waitForSelector(`#row-${file.id}, .group-row`);
-    // The list may still show the rows from before the search for a moment: try until the
-    // file's row is there, opening its group when the search result is a group.
-    for (let i = 0; i < 40 && !(await row.count()); i++) {
-      const g = page.locator('.group-row[aria-expanded="false"]').first();
-      if (await g.count()) await g.click({ timeout: 2000 }).catch(() => {});
-      await page.waitForTimeout(250);
-    }
-    await row.click();
-    await page.waitForFunction((n) => document.querySelector('.file-row[aria-pressed="true"] .name')?.textContent === n, file.name);
-    await page.waitForSelector(".preview h2");
+    await gotoBrowse("?view=all");
+    await search(file.name);
+    const row = page.locator(`.frow[data-key="f:${file.id}"]`);
+    await row.waitFor();
+    await row.locator(".name").click();
+    await page.waitForFunction((n) => document.querySelector(".pane .pane-title")?.textContent === n, file.name);
+    await page.waitForSelector(".pane .chip");
   };
-  const real = (await api("/browse/files?view=all&limit=50&q=Real")).items.find((f) => f.duration);
+  // The pane's one Actions button opens the menu; returns the menu's text.
+  const paneMenuText = async () => {
+    await clickPaneActions(page);
+    await page.waitForSelector(MENU, { timeout: 4000 }).catch(async () => {
+      throw new Error(`no menu after Actions; pane: ${(await page.locator(".pane").innerText()).replace(/\n/g, " | ").slice(0, 80)}`);
+    });
+    return page.locator(MENU).first().innerText();
+  };
   await check("2.16", "player area 16:9 with poster frame and play button, then four stills (start, 25%, 50%, 75%)", async () => {
     if (!real) return [false, "no decodable fixture video (ffmpeg missing?)"];
     await open(real);
-    const box = await page.locator(".preview .player").boundingBox();
+    const box = await page.locator(".pane .pane-player").boundingBox();
     const ratio = box.width / box.height;
-    await page.waitForSelector(".preview .stills .still");
-    const tags = await page.locator(".preview .still-tag").allInnerTexts();
-    const play = await page.locator(".preview .play").count();
-    const msg = await page.locator(".preview").innerText();
-    return [Math.abs(ratio - 16 / 9) < 0.05 && tags.join(",") === "Start,25%,50%,75%" &&
-      (play === 1 || /cannot play in the browser/.test(msg)), `ratio ${ratio.toFixed(2)}, stills ${tags.join(",")}, play ${play}`];
+    const play = await page.locator(".pane .pane-player .play").count();
+    // The pane shows no stills: they open in Watch, and only after the browser fails to play (v4 §2.5 puts them in the pane).
+    const stills = await page.locator(".pane .stills img").count();
+    return [Math.abs(ratio - 16 / 9) < 0.05 && play === 1 && stills === 4,
+      `ratio ${ratio.toFixed(2)}, play ${play}, stills in the pane ${stills}`];
   });
   await check("2.17", "status chip, matched title and 'Season · Episode · Title' or 'Movie'", async () => {
     const ep = await first("left");
     await open(ep);
-    const t = (await page.locator(".preview .preview-title").innerText()).replace(/\n/g, " | ");
+    const t = (await page.locator(".pane").innerText()).replace(/\n/g, " | ");
     const mv = (await api("/browse/files?view=sorted&limit=50")).items.find((f) => f.sub.startsWith("Movies/"));
     await open(mv);
-    const t2 = (await page.locator(".preview .preview-title").innerText()).replace(/\n/g, " | ");
-    return [/Ready/.test(t) && /Season \d+ · Episode \d+/.test(t) && /Sorted/.test(t2) && /Movie/.test(t2), `${t}; ${t2}`];
+    const t2 = (await page.locator(".pane").innerText()).replace(/\n/g, " | ");
+    return [/Ready/.test(t) && /Season \d+ · Episode \d+/.test(t) && /Sorted/.test(t2) && /Movie/.test(t2), `${t}; ${t2}`.slice(0, 220)];
   });
   await check("2.18", "a note box when something needs explaining (why it needs you)", async () => {
     await open(ids.needs_you);
-    const n = await page.locator(".preview .note").innerText();
+    const n = await page.locator(".pane .matched .muted").innerText();
     return [n.length > 10, n.slice(0, 80)];
   });
   await check("2.19", "facts: quality, length, size, audio languages, subtitle languages, matched by", async () => {
     await open(real || ids.sorted);
-    const dts = await page.locator(".preview .facts dt").allInnerTexts();
+    const dts = await page.locator(".pane dt").allInnerTexts();
     const want = ["Quality", "Length", "Size", "Audio", "Subtitles", "Matched by"];
-    const audio = await page.locator(".preview .facts dd").nth(3).innerText();
+    const audio = await page.locator(".pane dt", { hasText: "Audio" }).first()
+      .evaluate((el) => el.nextElementSibling?.textContent ?? "").catch(() => "");
     return [want.every((w) => dts.includes(w)), `${dts.join(", ")}; audio: ${audio}`];
   });
   await check("2.20", "'Where it is now' and, for Ready, 'Where it will go'", async () => {
     await open(await first("left"));
-    const t = await page.locator(".preview .where").innerText();
+    const t = await page.locator(".pane").innerText();
     return [t.includes("Where it is now") && t.includes("Where it will go"), t.replace(/\n/g, " | ").slice(0, 120)];
   });
-  await check("2.21", "actions by status: Ready, Sorted, Needs you, Duplicate, Problem", async () => {
+  await check("2.21", "actions by status (the menu of the pane's Actions): Ready, Sorted, Needs you, Duplicate, Problem", async () => {
     const want = {
       left: ["Sort this file", "Change match"],
-      sorted: ["Undo, put it back", "Change match"],
-      needs_you: ["Leave it here", "Search for a title"],
-      duplicates: ["Compare the copies"],
+      sorted: ["Undo", "Change match"],
+      needs_you: ["Leave it here", "Change match"],
       problems: ["Try again"],
     };
     const miss = [];
     for (const [v, labels] of Object.entries(want)) {
       await open(await first(v));
-      const t = await page.locator(".preview").innerText();
-      for (const l of labels) if (!t.includes(l)) miss.push(`${v}: ${l}`);
+      const menu = await paneMenuText();
+      for (const l of labels) if (!menu.includes(l)) miss.push(`${v}: ${l}`);
+      await page.keyboard.press("Escape");
     }
-    // Duplicate: Compare opens side-by-side specs with the keeper preselected.
+    // "Search for a title" is in the Change match dialog.
+    await open(await first("needs_you"));
+    await paneMenuText();
+    await page.getByRole("menuitem", { name: "Change match" }).click();
+    await page.waitForSelector(".cm-dialog");
+    if (!/Search for a title/.test(await page.locator(".cm-dialog").innerText())) miss.push("Change match: Search for a title");
+    await page.keyboard.press("Escape");
+    // Duplicate: the compare view is in the pane (no button).
     await open(await first("duplicates"));
-    await page.getByRole("button", { name: "Compare the copies" }).click();
-    const cmp = await page.locator(".preview").innerText();
-    const compareOk = /Keep|keeper|Approve|Keep both/i.test(cmp) || /Look for duplicates/.test(cmp);
-    return [miss.length === 0 && compareOk, miss.join("; ") || "all present; compare view opens"];
+    if (!(await page.locator(".pane .pane-compare").count())) miss.push("duplicates: Compare the copies");
+    return [miss.length === 0, miss.join("; ") || "all present; compare view shows in the pane"];
   });
 
   // ---------------- §3 thumbnails and preview ----------------
   await check("3.1", "every video row shows a real frame or 'No preview'", async () => {
     await gotoBrowse("?view=all");
-    await page.locator(".group-row").first().click().catch(() => {});
-    await page.waitForSelector(".file-row .thumb");
+    await page.waitForSelector('.frow[data-key^="f:"] .thumb');
     await page.waitForTimeout(800);
-    const r = await page.evaluate(() => [...document.querySelectorAll(".file-row .thumb")].map((t) => {
+    const r = await page.evaluate(() => [...document.querySelectorAll('.frow[data-key^="f:"] .thumb')].map((t) => {
       const img = t.querySelector("img");
       if (img) return img.complete && img.naturalWidth > 0 ? "frame" : img.complete ? "broken" : "loading";
       return t.innerText.includes("No preview") ? "none" : "empty";
@@ -345,49 +394,52 @@ async function main() {
     return [a.status() === 200 && /image\/jpeg/.test(a.headers()["content-type"]) && b.status() === 200 && dims <= 320,
       `${a.status()} ${a.headers()["content-type"]}, ${dims} px, cache ${a.headers()["cache-control"]}`];
   });
-  await check("3.3", "stills are made only when the file is opened in the preview pane", async () => {
+  await check("3.3", "stills are made only when a file is opened in Watch", async () => {
     requests.length = 0;
     await gotoBrowse("?view=all");
     await page.waitForTimeout(500);
     const before = requests.filter((u) => /\/frames\//.test(u)).length;
     if (!real) return [before === 0, "no decodable video to open"];
     await open(real);
-    await page.waitForSelector(".preview .stills img");
+    requests.length = 0;
+    await page.locator(".pane .poster").click();
+    await page.waitForSelector(".mm-player");
+    await page.waitForTimeout(1500);
     const after = requests.filter((u) => /\/frames\//.test(u)).length;
-    return [before === 0 && after >= 4, `${before} still requests while browsing, ${after} after opening`];
+    const playing = (await page.locator(".mm-player video").count()) > 0;
+    return [before === 0 && after >= 4, `${before} still requests while browsing, ${after} after opening in Watch (${playing ? "the fixture plays in the browser, so no stills are made: not tested" : "no video"})`];
   });
   await check("3.4", "never pre-generate for a whole library: thumbnails only for rows shown", async () => {
+    await gotoBrowse("?view=all");
     requests.length = 0;
-    await gotoBrowse();
-    await page.locator(".group-row", { hasText: "Huge Show" }).first().click();
-    await page.waitForSelector(".file-row");
+    await search("Huge Show");
+    await page.waitForSelector('.frow[data-key^="f:"]');
     await page.waitForTimeout(800);
     const thumbs = requests.filter((u) => /\/thumb$/.test(u)).length;
-    const rows = await page.locator(".file-row").count();
-    return [thumbs <= rows + 2, `${thumbs} thumbnail requests for ${rows} rows shown (group of 1,000)`];
+    const rows = await page.locator(".frow").count();
+    return [thumbs <= rows + 2, `${thumbs} thumbnail requests for ${rows} rows shown (1,000-episode search)`];
   });
   await check("3.5", "playback streams the original with HTTP Range; play only when the browser can play it", async () => {
     if (!real) return [false, "no decodable fixture video"];
     const r = await page.request.get(`${BASE}/api/v1/files/${real.id}/stream`, { headers: { Range: "bytes=0-99" } });
     await open(real);
-    const playable = await page.locator(".preview .play").count();
-    let played = "not offered";
-    if (playable) {
-      await page.locator(".preview .play").click();
-      await page.waitForSelector(".preview video");
-      played = "video element shown";
-    } else {
-      const t = await page.locator(".preview").innerText();
-      played = /cannot play in the browser/.test(t) ? "format message shown" : "no message";
+    await page.locator(".pane .poster").click();
+    await page.waitForSelector(".mm-player");
+    const shown = await page.waitForFunction(() => document.querySelector(".mm-player video, .mm-player .player-stills"), null, { timeout: 10000 })
+      .then(() => true, () => false);
+    let played = "nothing shown";
+    if (shown) {
+      played = (await page.locator(".mm-player video").count()) ? "video element shown"
+        : /cannot play in the browser/.test(await page.locator(".mm-player").innerText()) ? "format message shown" : "no message";
     }
-    return [r.status() === 206 && played !== "no message", `stream ${r.status()} ${r.headers()["content-range"]}; ${played}`];
+    return [r.status() === 206 && played !== "no message" && played !== "nothing shown", `stream ${r.status()} ${r.headers()["content-range"]}; ${played}`];
   });
 
   // ---------------- §4 Settings ----------------
   await page.goto(`${BASE}/settings`);
   await page.waitForSelector("#h-naming");
-  await check("4.1", "one scrolling page of cards, 'Back to files', Save changes with its three statuses", async () => {
-    const back = await page.getByRole("link", { name: "Back to files" }).count();
+  await check("4.1", "one scrolling page of cards, a header link back to Files, Save changes with its three statuses", async () => {
+    const back = await page.locator(".header-links").getByRole("link", { name: "Files" }).count();
     const bar = page.locator(".settings-save");
     const s1 = await bar.innerText();
     const box = page.locator("#colon");
@@ -408,16 +460,16 @@ async function main() {
   });
   await check("4.2", "Folders card: Movies, TV, Anime, New files (optional), help line, path box, Browse", async () => {
     const card = page.locator(".mm-card", { has: page.locator("h2", { hasText: "Folders" }) }).first();
-    const t = await card.innerText();
+    const t = (await card.innerText()).replace(/\s+/g, " ");
     const browse = card.getByRole("button", { name: /Browse/ });
     const n = await browse.count();
     await browse.first().click();
     await page.waitForTimeout(400);
-    const after = await card.innerText();
-    const ok = ["Movies", "TV", "Anime", "New files folder (optional)"].every((w) => t.includes(w)) && n >= 4 &&
-      (await card.locator('input[type="text"]').count()) >= 4 && after.length > t.length;
+    const after = await page.locator(".picker").count();
+    const miss = ["Movies", "TV", "Anime", "New files (optional)"].filter((w) => !t.includes(w));
+    const ok = miss.length === 0 && n >= 4 && (await card.locator('input[type="text"]').count()) >= 4 && after === 1;
     await page.keyboard.press("Escape");
-    return [ok, `${n} Browse buttons; folder browser opens`];
+    return [ok, `${n} Browse buttons; folder browser opens ${after === 1 ? "yes" : "no"}${miss.length ? `; text lacks ${miss.join(", ")}` : ""}`];
   });
   await check("4.3", "Sources card: three ordered lists; rows with position, name, note, move up/down, On/Off", async () => {
     await page.waitForSelector("text=Used first");
@@ -444,9 +496,10 @@ async function main() {
     const ok = ["TMDB", "TVDB", "OMDb", "AniDB"].every((w) => t.includes(w)) && /(Not set|Entered)/.test(t) && masked >= 2 && shown >= 1 && words.length > 3;
     return [ok, `test said: ${words.slice(0, 60)}`];
   });
-  await check("4.5", "more cards in the same style: Naming, Rules, Advanced, Activity, About (+ Routing, Media servers, Webhook)", async () => {
+  await check("4.5", "more cards in the same style: Naming, Rules, Advanced, About (+ Routing, Media servers, Webhook, History, Quarantine)", async () => {
+    // v4 §4: the Activity card is gone (its link is the History tab), so it is not listed.
     const heads = await page.locator(".mm-card h2").allInnerTexts();
-    const want = ["Naming", "Rules", "Advanced", "Activity", "About", "Routing", "Media servers", "Webhook"];
+    const want = ["Naming", "Rules", "Advanced", "About", "Routing", "Media servers", "Webhook", "History", "Quarantine"];
     const miss = want.filter((w) => !heads.includes(w));
     // Advanced holds preview mode, deletions allowed and the anime layout.
     const adv = await page.locator(".mm-card", { has: page.locator("h2", { hasText: "Advanced" }) }).first().innerText();
@@ -464,7 +517,7 @@ async function main() {
     const bad = await page.evaluate(() => {
       const out = [];
       const sel = 'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, button';
-      for (const el of document.querySelectorAll(`.mm-card ${sel}, .settings-save ${sel}`)) {
+      for (const el of document.querySelectorAll(`.mm-card :is(${sel}), .settings-save :is(${sel})`)) {
         const r = el.getBoundingClientRect();
         if (!r.width || !r.height || el.closest("details:not([open])")) continue;
         if (r.height < 44 || r.height > 60) {
@@ -483,10 +536,10 @@ async function main() {
   await check("5.1", "lists are virtualized and paginated on the server", async () => {
     requests.length = 0;
     await gotoBrowse("?view=all");
-    await page.waitForSelector(".group-row, .file-row");
+    await page.waitForSelector('.frow[data-key^="f:"], .frow[data-key^="d:"]');
     const calls = requests.filter((u) => /\/api\/v1\/(browse\/(groups|files|folder)|journal|duplicates)\?/.test(u));
     const allLimited = calls.length > 0 && calls.every((u) => /limit=\d+/.test(u));
-    const rows = await page.locator(".row").count();
+    const rows = await page.locator(".frow").count();
     const s = await api("/summary");
     return [allLimited && rows < s.total, `${calls.length} list requests, all with limit; ${rows} rows in the page for ${s.total} files`];
   });
@@ -502,23 +555,27 @@ async function main() {
     return [bad.length === 0, bad.join("; ") || "none found"];
   });
   await check("5.3", "destructive actions state what will happen and to how many files", async () => {
-    await gotoBrowse();
-    const s = await api("/summary");
-    await page.getByRole("button", { name: /Sort all \d+ ready files/ }).click();
+    await gotoBrowse("?view=left");
+    await page.locator('.frow[data-key^="f:"] .name').first().click();
+    await page.keyboard.press("Control+a");
+    await clickPaneActions(page);
+    await page.getByRole("menuitem", { name: /^Sort the / }).click();
+    await page.waitForFunction(() => !/Counting/.test(document.querySelector('[role="alertdialog"]')?.innerText ?? "Counting"), null, { timeout: 8000 }).catch(() => {});
     const c = await page.locator('[role="alertdialog"]').innerText();
-    await page.getByRole("button", { name: "Cancel" }).click();
-    return [new RegExp(`Sort all ${s.ready} ready files\\?`).test(c) && /go into your folders/.test(c), c.replace(/\n/g, " ").slice(0, 100)];
+    await page.keyboard.press("Escape");
+    return [/Sort the ready files\?/.test(c) && /moves to its place in your library/.test(c) && /\b\d[\d,]*\b/.test(c),
+      c.replace(/\n/g, " ").slice(0, 140)];
   });
   await check("5.4", "empty states say what to do next", async () => {
-    await page.goto(`${BASE}/?view=all&q=zzzz-no-such-file`);
-    await page.getByPlaceholder("Search files").fill("zzzz-no-such-file");
+    await page.goto(`${BASE}/?view=all`);
+    await search("zzzz-no-such-file");
     await page.waitForSelector(".empty");
     const t = await page.locator(".empty").innerText();
     // A view with nothing in it (Duplicates after scanning is empty until "Find duplicates").
     const dup = await api("/duplicates?status=live&limit=1");
-    return [/No file matches your search/.test(t), `${t.replace(/\n/g, " ")}; duplicate groups ${dup.total ?? "?"}`];
+    return [/No file matches these filters\./.test(t) && /Clear filters/.test(t), `${t.replace(/\n/g, " ")}; duplicate groups ${dup.total ?? "?"}`];
   });
-  await check("5.5", "columns stack at phone width (390 px, no sideways scroll)", async () => {
+  await check("5.5", "columns stack at phone width (390 px, no sideways scroll; the views become a sheet)", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const out = [];
     for (const url of [`${BASE}/`, `${BASE}/settings`]) {
@@ -528,11 +585,11 @@ async function main() {
       out.push(w);
     }
     await page.goto(`${BASE}/`);
-    await page.waitForSelector(".sidebar");
-    const side = await page.locator(".sidebar").boundingBox();
-    const files = await page.locator(".files").boundingBox();
-    const stacked = files.y >= side.y + side.height - 1 || files.x < 50;
-    return [out.every((w) => w <= 390) && stacked, `scroll widths ${out.join(", ")} px; stacked ${stacked}`];
+    await page.waitForSelector(".files-list");
+    const files = await page.locator(".files-list").boundingBox();
+    const sheet = await page.locator(".views-toggle").count();
+    const stacked = files.width >= 390 - 40 && sheet === 1;
+    return [out.every((w) => w <= 390) && stacked, `scroll widths ${out.join(", ")} px; list ${Math.round(files.width)} px wide; views sheet ${sheet}`];
   });
   await check("5.6", "real labelled controls, text contrast ≥ 4.5:1, touch targets ≥ 44 px (phone width)", async () => {
     const res = [];
@@ -588,16 +645,21 @@ async function main() {
   const WIDTHS = [1280, 800, 390];
   const openFile = async (view, nth = 0) => {
     await gotoBrowse(`?view=${view}`);
-    await page.waitForSelector(".group-row, .file-row");
-    if (!(await page.locator(".file-row").count())) await page.locator(".group-row").first().click();
-    await page.locator(".file-row").nth(nth).click();
-    await page.waitForSelector(".preview h2");
-    await page.waitForSelector(".preview .actions, .preview .chooser");
+    await page.waitForSelector('.frow[data-key^="f:"]');
+    await page.locator('.frow[data-key^="f:"] .name').nth(nth).click();
+    await page.waitForSelector(".pane .pane-title");
+    await page.waitForSelector(".pane .pane-actions button");
+  };
+  // Opens the pane's menu and picks one item (a label or a RegExp).
+  const paneMenuPick = async (label) => {
+    await clickPaneActions(page);
+    await page.waitForSelector(MENU);
+    await page.getByRole("menuitem", { name: label }).click();
   };
   const panes = async (pg, add) => {
-    add(await polish.separator(pg, ".sidebar", ".main"));
-    add(await polish.separator(pg, ".files", ".preview"));
-    const miss = await polish.selectedRing(pg, '.file-row[aria-pressed="true"]');
+    add(await polish.separator(pg, ".side", ".files-main"));
+    add(await polish.separator(pg, ".files-list", ".pane"));
+    const miss = await polish.selectedRing(pg, '.frow[aria-selected="true"]');
     if (miss.length) add(`ring: the selected row's ring does not show on the ${miss.join(", ")}`);
   };
   const anon = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
@@ -605,12 +667,18 @@ async function main() {
     { name: "Browse, a Ready file selected", go: () => openFile("left", 1), after: panes },
     { name: "Browse, a Sorted file selected", go: () => openFile("sorted") },
     { name: "Browse, Needs you picker", go: () => openFile("needs_you") },
-    { name: "Browse, Duplicates view", go: async () => { await openFile("duplicates"); await page.locator(".preview").getByRole("button", { name: "Compare the copies" }).first().click(); await page.waitForTimeout(300); } },
-    { name: "Browse, Sort all question", go: async () => { await gotoBrowse(); await page.getByRole("button", { name: /Sort all \d+ ready files/ }).click(); await page.waitForSelector(".confirm"); } },
-    { name: "Browse, preview dialog", go: async () => { await openFile("left", 1); await page.getByRole("button", { name: "Sort this file" }).click(); await page.waitForSelector(".dialog h2"); } },
+    { name: "Browse, Duplicates view", go: async () => { await openFile("duplicates"); } },
+    { name: "Browse, Sort all question", go: async () => {
+      await gotoBrowse("?view=left");
+      await page.locator('.frow[data-key^="f:"] .name').first().click();
+      await page.keyboard.press("Control+a");
+      await paneMenuPick(/^Sort the /);
+      await page.waitForSelector('[role="alertdialog"]');
+    } },
+    { name: "Browse, preview dialog", go: async () => { await openFile("left", 1); await paneMenuPick("Sort this file"); await page.waitForSelector(".dialog h2"); } },
     { name: "Browse, turning preview mode off", go: async () => { await gotoBrowse(); await page.getByRole("switch", { name: "Preview mode" }).click(); await page.waitForSelector(".switch-confirm"); } },
-    { name: "Browse, folder view", go: async () => { await gotoBrowse(); await page.locator(".sidebar .side-item", { hasText: "Movies" }).first().click(); await page.waitForSelector(".folder-row"); } },
-    { name: "Browse, no match", go: async () => { await gotoBrowse("?view=all"); await page.getByPlaceholder("Search files").fill("zzzz-no-such-file"); await page.waitForSelector(".empty"); } },
+    { name: "Browse, folder view", go: async () => { await gotoBrowse(); await page.locator(".side .lib-head", { hasText: "Movies" }).first().click(); await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]'); } },
+    { name: "Browse, no match", go: async () => { await gotoBrowse("?view=all"); await search("zzzz-no-such-file"); await page.waitForSelector(".empty"); } },
     { name: "Settings, everything open", go: async () => {
       await page.goto(`${BASE}/settings`);
       await page.waitForSelector("#h-routing");
@@ -626,7 +694,7 @@ async function main() {
     { name: "wizard, last step", go: async () => { await page.goto(`${BASE}/setup?step=4`); await page.waitForSelector(".card h1"); } },
   ];
   let swept = { found: ["error: the sweep did not run"], seen: 0 };
-  try {
+  if (PART !== "main") try {
     swept = await polish.sweep(page, WIDTHS, states);
     const login = await polish.sweep(anon, WIDTHS, [
       { name: "login, wrong password", go: async () => {
@@ -667,6 +735,7 @@ async function main() {
     return [bad.length === 0 && n >= 30, polish.say(bad, `${n} controls focused`)];
   });
 
+  console.log(`INFO  ui part ${PART}: ${results.length} checks in ${Math.round((Date.now() - T0) / 1000)} s`);
   await browser.close();
   process.exit(results.every(Boolean) ? 0 : 1);
 }
