@@ -1355,3 +1355,41 @@ def test_temporary_folder_falls_back_to_the_config_folder(client, admin, data_fo
     assert job["status"] == "done", job
     assert (config_dir / "tmp" / f"export-{job['id']}.mmbackup").is_file()
     assert client.get(f"/api/v1/backup/export/{job['id']}/download").status_code == 200
+
+
+def test_r4_m4_an_import_moves_the_file_under_its_own_uid_when_the_record_uid_is_not_here(tmp_path):
+    """Review 4, R4-M4 (fix pass F): a record from another install carries a uid this database does not have.
+    The import's move keeps the file's own row and uid: the row goes on at the target, the uid is the file's own."""
+    from mediamaster.backup import apply as A
+    from mediamaster.backup import plan as P
+    from mediamaster.db import dispose_db, init_db, new_session
+    from mediamaster.history import Change
+    from mediamaster.models import MediaFile
+    from sqlalchemy import select
+
+    init_db(tmp_path / "config" / "r4m4.db")
+    try:
+        lib = tmp_path / "lib" / "Movies"
+        lib.mkdir(parents=True)
+        src = lib / "incoming" / "x.mkv"
+        make_file(src, 600, 71)
+        target = lib / "X (2001)" / "x.mkv"
+        with new_session() as s:
+            m = MediaFile(path=str(src), unit_path=str(src), unit_kind="file", role="video", dev=src.stat().st_dev,
+                          inode=src.stat().st_ino, size=600, mtime=src.stat().st_mtime, state="planned")
+            s.add(m)
+            s.commit()
+            own_uid, fid = m.uid, m.id
+            foreign = "f0" * 16  # the backup's uid for this file: this database has no row with it
+            ch = Change(s, "b-" + uuid.uuid4().hex, "import", "user", None)
+            ch.ensure()
+            item = P.Item(kind="record", outcome="move", words="", path=str(src), fid=fid, uid=foreign, size=600,
+                          mtime=src.stat().st_mtime, move_to=str(target))
+            state, error, _ = A._move_step(s, ch, 0, item, [lib], {})
+            s.commit()
+            assert state == "done", error
+            row = s.scalar(select(MediaFile).where(MediaFile.id == fid))
+            assert row.path == str(target) and row.uid == own_uid
+            assert target.exists() and not src.exists()
+    finally:
+        dispose_db()

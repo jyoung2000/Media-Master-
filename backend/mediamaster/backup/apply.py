@@ -33,7 +33,7 @@ from mediamaster.backup import rules as R
 from mediamaster.db import new_session
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.history import Change
-from mediamaster.models import Job, JobItem
+from mediamaster.models import Job, JobItem, MediaFile
 from mediamaster.organize import libraries
 from mediamaster.restore import follow
 
@@ -148,8 +148,15 @@ def _move_step(db: Session, ch: Change, ctx_job: int, it: P.Item, allowed: list[
         return "refused", CROSS, "refused_fs"
     st = os.lstat(place)
     follow.make_parents(db, ch, it.fid, Path(target), allowed)
+    # review 4, R4-M4 (fix pass F): a record from another install carries a uid this database does not have. The file
+    # keeps its own row's uid (it follows the file), so the move carries that uid and the row goes on at the target.
+    uid = it.uid
+    if it.fid is not None and db.scalar(select(MediaFile.uid).where(MediaFile.uid == it.uid).limit(1)) is None:
+        own = db.scalar(select(MediaFile.uid).where(MediaFile.id == it.fid))
+        if own:
+            uid = own
     row, ok = follow.move_row(db, ch, fid=it.fid, op="move", place=place, target=target, size=st.st_size,
-                              mtime=st.st_mtime, uid=it.uid)
+                              mtime=st.st_mtime, uid=uid)
     if not ok:
         return "failed", row.error, None
     from mediamaster.organize.apply import _remove_empty_dirs
