@@ -541,11 +541,144 @@ async function main() {
     return [/Breaking Bad/.test(text) && /S01|Season 1|Season 01/.test(text) && /E01|Episode 1|1x01/.test(text) && !!href && /^https?:\/\//.test(href), `block: "${text.slice(0, 120)}"; href ${href}`];
   });
 
-  // Items 5, 6, 7 and 9 (group c) are not written yet: they print as FAIL until they are.
+  // ---- 7. Activity bar on a real job (the long video, compressed from its menu) -------------------
+  const bar = () => page.locator("section.activity");
+  let pauseRes = null; // item 7.2 pauses the encode once, in the middle, and records what it saw
+  let reloadRes = null; // item 7.2 also reloads the page once, mid-job, and measures the bar on each tab
+  const jobsNow = async () => (await (await page.request.get(`${BASE}/api/v1/activity`)).json());
+  let started = false;
+  await check("7.1", "Compress the long video from its menu: the confirmation, then the job in the bar, counting with no percentage first", async () => {
+    // the candidates come from "Check what can be made smaller" (Compress submenu) on the file first
+    const PAUSE = NAMES.pause || "Pause Film";
+    await page.goto(`${BASE}/?q=${encodeURIComponent(PAUSE)}`);
+    await rowOf(PAUSE).waitFor({ timeout: 15000 });
+    await rowOf(PAUSE).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Compress$/ }).first().hover();
+    await page.getByRole("menuitem", { name: /^Check what can be made smaller/ }).first().click();
+    for (let i = 0; i < 120; i++) {
+      const c = await (await page.request.get(`${BASE}/api/v1/browse/files?view=compress&kind=video&limit=20`)).json();
+      if ((c.items || []).some((x) => x.name === PAUSE)) break;
+      await sleep(500);
+    }
+    await page.goto(`${BASE}/?view=compress&kind=video&q=${encodeURIComponent(PAUSE)}`);
+    await rowOf(NAMES.pause || "Pause Film").waitFor({ timeout: 15000 });
+    await rowOf(NAMES.pause || "Pause Film").click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Compress$/ }).first().hover();
+    await page.getByRole("menuitem", { name: /^Compress video/ }).first().click();
+    const dlg = page.locator('[role="alertdialog"], [role="dialog"]').first();
+    await dlg.waitFor();
+    const askText = (await dlg.innerText()).replace(/\s+/g, " ").slice(0, 140);
+    const buttons = await dlg.getByRole("button").allInnerTexts();
+    const go = dlg.getByRole("button", { name: "Compress", exact: true });
+    await go.click();
+    started = true;
+    await bar().locator(".activity-title").waitFor({ timeout: 20000 }).catch(() => {});
+    if (!(await bar().locator(".activity-title").count())) return [false, "no job appeared in the bar within 20 s"];
+    const words = (await bar().locator(".activity-words").innerText()).trim();
+    const pn = await bar().locator('[role="progressbar"]').getAttribute("aria-valuenow");
+    return [pn === null || /Counting/.test(words), `bar "${words}"; valuenow ${pn}; dialog "${askText.slice(0, 60)}" buttons ${JSON.stringify(buttons)}`];
+  });
+  await check("7.2", "the percentage never decreases (sampled every 200 ms) and ends at 100 with the job done", async () => {
+    if (!started) return [false, "7.1 did not start the job"];
+    const seen = [];
+    const t0 = Date.now();
+    let done = false;
+    while (Date.now() - t0 < 150000) {
+      const n = await bar().locator('[role="progressbar"]').count();
+      if (!n) { done = true; break; }
+      const v = await bar().locator('[role="progressbar"]').getAttribute("aria-valuenow");
+      if (v !== null) seen.push(Number(v));
+      // once, in the middle of the encode: Pause, the numbers stop; then, still paused, a reload
+      // (the same job and numbers come back, and the bar sits in the same place on each tab); then Resume
+      if (pauseRes === null && v !== null && Number(v) >= 15 && Number(v) <= 60) {
+        const pauseBtn = bar().getByRole("button", { name: "Pause", exact: true });
+        if (await pauseBtn.count()) {
+          await pauseBtn.click();
+          const t1 = Date.now();
+          const stateIn = await bar().getByRole("button", { name: "Resume", exact: true }).waitFor({ timeout: 3000 }).then(() => Date.now() - t1, () => -1);
+          const p1 = await bar().locator('[role="progressbar"]').getAttribute("aria-valuenow");
+          await sleep(2000);
+          const p2 = await bar().locator('[role="progressbar"]').getAttribute("aria-valuenow");
+          const words = (await bar().locator(".activity-words").innerText()).trim();
+          pauseRes = { stateIn, p1, p2, words, back: false };
+          const title = (await bar().locator(".activity-title").innerText().catch(() => "")).trim();
+          await page.reload();
+          await bar().locator(".activity-title").waitFor({ timeout: 10000 }).catch(() => {});
+          const title2 = (await bar().locator(".activity-title").innerText().catch(() => "")).trim();
+          const v2 = await bar().locator('[role="progressbar"]').getAttribute("aria-valuenow").catch(() => null);
+          const boxes = {};
+          for (const path of ["/", "/history", "/settings"]) {
+            await page.goto(`${BASE}${path}`);
+            await bar().waitFor({ timeout: 10000 }).catch(() => {});
+            const bb = await bar().boundingBox().catch(() => null);
+            boxes[path] = bb ? [Math.round(bb.x), Math.round(bb.y), Math.round(bb.width), Math.round(bb.height)].join(",") : "none";
+          }
+          await page.goto(`${BASE}/`);
+          await bar().waitFor({ timeout: 10000 }).catch(() => {});
+          reloadRes = { same: title === title2, title, title2, v: p2, v2, boxes, sameBox: new Set(Object.values(boxes)).size === 1 };
+          await bar().getByRole("button", { name: "Resume", exact: true }).click();
+          pauseRes.back = await bar().getByRole("button", { name: "Pause", exact: true }).waitFor({ timeout: 5000 }).then(() => true, () => false);
+        } else pauseRes = { none: true };
+      }
+      await sleep(200);
+    }
+    const drop = seen.some((v, i) => i > 0 && v < seen[i - 1]);
+    const dropAt = seen.findIndex((v, i) => i > 0 && v < seen[i - 1]);
+    const around = dropAt < 0 ? "" : `; around the drop ${seen.slice(Math.max(0, dropAt - 3), dropAt + 3).join(",")}`;
+    const reached = seen.length ? seen[seen.length - 1] : -1;
+    // The bar closes when the job ends, so the last sample can be a little under 100: the job record
+    // is what says the end (done, every item and every byte).
+    const act = await jobsNow();
+    const rec = (act.finished_recent || []).find((j) => j.kind === "compress_video");
+    const whole = !!rec && rec.status === "done" && rec.done_items === rec.total_items
+      && (rec.done_bytes === undefined || rec.done_bytes === rec.total_bytes);
+    return [seen.length > 0 && !drop && reached >= 90 && done && whole, `samples ${seen.length}; first ${seen[0]}, last ${reached}; decreased ${drop}${around}; bar gone ${done}; job record ${rec ? rec.status + " " + rec.done_items + "/" + rec.total_items : "none"}`];
+  });
+  await check("7.3", "Pause changes the bar within 1 s for an encode, the numbers stop, and Resume continues them", async () => {
+    // measured inside 7.2, while the encode ran
+    if (!pauseRes || pauseRes.none) return [false, "no Pause button seen while the encode ran between 15 and 60 %"];
+    const ok = pauseRes.stateIn >= 0 && pauseRes.stateIn <= 1000 && pauseRes.p1 === pauseRes.p2 && pauseRes.back;
+    return [ok, `Resume offered after ${pauseRes.stateIn} ms; numbers ${pauseRes.p1} -> ${pauseRes.p2} over 2 s; bar says "${pauseRes.words}"; resumed ${pauseRes.back}`];
+  });
+
+  // ---- 9. Live without reload ----------------------------------------------------------------
+  await check("7.4", "after a reload mid-job the bar shows the same job and numbers, in the same place on all three tabs", async () => {
+    if (!reloadRes) return [false, "no reload was made while the encode ran (7.2 did not reach it)"];
+    const ok = reloadRes.same && reloadRes.sameBox && reloadRes.boxes["/"] !== "none" && (reloadRes.v2 === null || Number(reloadRes.v2) >= Number(reloadRes.v) - 1);
+    return [ok, `job "${reloadRes.title}" -> "${reloadRes.title2}"; percent ${reloadRes.v} -> ${reloadRes.v2}; bar boxes ${JSON.stringify(reloadRes.boxes)}`];
+  });
+
+  await check("9.1", "the sub-header figure and the sidebar count change without a reload when another client deletes a file; the open menu stays open", async () => {
+    await page.goto(`${BASE}/?q=${encodeURIComponent("Old Film")}`);
+    await rowOf(NAMES.old || "Old Film").waitFor();
+    const before = (await page.locator("nav.subheader .fig", { hasText: "Quarantine" }).innerText()).trim();
+    await rowOf(NAMES.old || "Old Film").click({ button: "right" });
+    await menuNames();
+    const other = await ctx.newPage();
+    await other.goto(`${BASE}/login`);
+    const id = await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&q=${encodeURIComponent(NAMES.old || "Old Film")}&limit=5`)).json();
+    const fileId = id.items[0].id;
+    const r = await page.request.post(`${BASE}/api/v1/items/delete?wait=true`, { data: { selection: { ids: [fileId] } } });
+    await other.close();
+    let after = before;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      after = (await page.locator("nav.subheader .fig", { hasText: "Quarantine" }).innerText()).trim();
+      if (after !== before) break;
+      await sleep(300);
+    }
+    const menuOpen = await page.getByRole("menu").count();
+    await closeMenu();
+    // put it back, so later items see the library as it was
+    const q = await (await page.request.get(`${BASE}/api/v1/quarantine?limit=5`)).json();
+    const qid = (q.items || []).find((i) => (i.name || "").startsWith("Old Film"))?.id;
+    if (qid) await page.request.post(`${BASE}/api/v1/quarantine/restore`, { data: { selection: { ids: [qid] } } });
+    return [after !== before && menuOpen > 0 && r.status() < 300, `Quarantine figure "${before}" -> "${after}" (delete answered ${r.status()}); menu open after: ${menuOpen > 0}`];
+  });
+
+  // Items 5, 6, 7 and 9 (group c): 5 and 6 are not written yet and print as FAIL until they are; 7.3 and 7 bar items are partial.
   if (wanted(5)) report("5", "actions from the menu, staying in Files", false, "not written yet");
   if (wanted(6)) report("6", "History tab after the changes", false, "not written yet");
-  if (wanted(7)) report("7", "activity bar during a real job", false, "not written yet");
-  if (wanted(9)) report("9", "live without reload", false, "not written yet");
   await browser.close();
   const passed = results.filter(Boolean).length;
   console.log(`SUMMARY: ${passed} of ${results.length} checks passed (group ${GROUP})`);

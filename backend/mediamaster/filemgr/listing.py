@@ -107,8 +107,10 @@ def _order_expr(order: str, shown):
 
 def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = None,
                  filters: dict | None = None, group: str | None = None,
-                 order: str | None = None, direction: str = "asc"):
-    """The conditions and the joined select for a view. Returns (stmt, conds, shown)."""
+                 order: str | None = None, direction: str = "asc", recursive: bool = False):
+    """The conditions and the joined select for a view. Returns (stmt, conds, shown). A folder
+    lists its own files and subfolders' files are not in it, unless `recursive` (a selection:
+    a folder means everything under it, plan §8.5)."""
     filters = filters or {}
     compress_view = view == "compress"
     conds = V._base("all" if compress_view else view, q)
@@ -123,7 +125,8 @@ def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = 
         shown = V.path_in(prefix)
         rest = func.substr(shown, len(prefix) + 1)
         conds.append(V.in_folder(prefix))
-        conds.append(func.instr(rest, "/") == 0)
+        if not recursive:
+            conds.append(func.instr(rest, "/") == 0)
     conds += filter_conds(db, filters, shown)
     latest = _latest_job()
     stmt = (V._joined(select(MediaFile, V.STATUS, PlanRow, Match, Identity, shown_label(shown),
@@ -182,7 +185,7 @@ def resolve(db: Session, selection: dict, limit: int = 50000) -> list[int]:
         return [int(i) for i in ids if int(i) in found]
     view = selection.get("view") or "all"
     stmt, _conds, shown = listing_stmt(db, view, selection.get("q"), folder=selection.get("folder"),
-                                       filters=selection.get("filters") or {})
+                                       filters=selection.get("filters") or {}, recursive=True)
     stmt = ordered(stmt, None, "asc", shown)
     skip = {int(i) for i in (selection.get("except") or [])}
     out = []

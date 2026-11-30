@@ -14,6 +14,7 @@ from __future__ import annotations
 import http.cookiejar
 import json
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -74,6 +75,15 @@ try:
             for e in range(1, n + 1):
                 distinct(store.copy("mp4", tv / show / f"Season {s:02d}", as_name=f"{tag} S{s:02d}E{e:02d}.mp4"), f"{tag} S{s}E{e}")
     store.copy("long", tv / "Long One" / "Season 01")
+    # A 60-second video for the Pause item: an encode that outlives a click on Pause (generated
+    # here with ffmpeg; the store's `long` fixture encodes in seconds).
+    pause_dir = movies / "Pause Film (2024)"
+    pause_dir.mkdir(parents=True, exist_ok=True)
+    pause_file = pause_dir / "Pause Film (2024).mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=60:size=640x360:rate=25",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=60", "-c:v", "libx264", "-preset", "veryfast",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(pause_file)], check=True, timeout=150)
+    cu.age(pause_file)
     # Waiting outside the library: a file in staging that the first sort will take.
     distinct(store.copy("mkv2", staging, as_name="The Matrix (1999).mkv"), "staged")
 
@@ -115,7 +125,7 @@ try:
         "compress": store.path("mkv2").name, "old": store.path("avi").name,
         "small": store.path("hevc").name, "locked": locked_file.name,
         "dup": dup.name, "broken": "Broken (2020).mkv", "long": store.path("long").name,
-        "series": "Breaking Bad (2008)", "office": "The Office (2005)", "staged": "The Matrix (1999).mkv",
+        "pause": "Pause Film (2024).mkv", "series": "Breaking Bad (2008)", "office": "The Office (2005)", "staged": "The Matrix (1999).mkv",
     }
     (data / "names.json").write_text(json.dumps(names, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"READY {len(rows['items'])} rows, locked {locked_file.name}", flush=True)
