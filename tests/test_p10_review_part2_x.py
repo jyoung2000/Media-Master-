@@ -452,7 +452,6 @@ def test_runner_start_takes_wait():
 # --- A-M3 / B-M5: speech after a restart is left queued with nothing to start it -----------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-M3, B-M5")
 def test_speech_after_a_restart_is_not_left_queued(xdb):
     """recovery.py:111-112 sets speech back to `queued` with no control and no resumer, so it never starts
     and runner.wait on it runs to its timeout."""
@@ -465,7 +464,6 @@ def test_speech_after_a_restart_is_not_left_queued(xdb):
 # --- B-M3: a writer without a resumer comes back paused, and Resume cannot continue it -------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="B-M3")
 def test_maintenance_after_a_restart_follows_its_restart_policy(xdb):
     """maintenance is a writer with restart policy `stopped`; recovery.py:103 tests spec.writer first and
     pauses it."""
@@ -474,7 +472,6 @@ def test_maintenance_after_a_restart_follows_its_restart_policy(xdb):
     assert _status(jid) == "stopped"
 
 
-@pytest.mark.xfail(strict=True, reason="B-M3 (Part 3's writers)")
 def test_delete_paused_by_a_restart_can_be_resumed_or_says_it_stopped(xdb):
     """Only sort and sort_auto register a resumer (organize/apply.py:465). Part 3's delete, rename and
     rename_pattern jobs come back `paused` after a restart, with the words "Resume continues", and Resume

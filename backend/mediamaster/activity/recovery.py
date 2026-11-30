@@ -17,6 +17,7 @@ import os
 import signal
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select, update
@@ -90,17 +91,41 @@ def end_orphan_encoders(wait_seconds: float = 10.0) -> list[int]:
     return ended
 
 
+SPEECH_RESTART_REASON = "The app restarted. Detection starts again by its setting."
+
+
+def _stop_for_restart(db, j: Job, reason: str) -> None:
+    """The job does not continue by itself: it is stopped, as a user's Stop would leave it (its files
+    done stay done, its pending and interrupted items are stopped)."""
+    db.execute(update(JobItem).where(JobItem.job_id == j.id, JobItem.state.in_(("pending", "running")))
+               .values(state="stopped"))
+    j.status, j.reason = "stopped", reason
+    j.finished_at = j.finished_at or datetime.now(UTC)
+
+
 def recover_on_boot() -> dict[str, int]:
-    """Set the states of unfinished jobs after a restart, then rebuild the path claims."""
+    """Set the states of unfinished jobs after a restart, then rebuild the path claims. The restart
+    policy of the kind comes first (B-B3, B-M3): `stopped` stops the job; `continue` (speech) stops it
+    too, and the speech worker starts a new pass by its setting; `paused` pauses it only when the kind
+    has a resumer (or an owner that re-attaches), so that Resume can continue it. Otherwise it stops."""
+    import mediamaster.organize.apply  # noqa: F401 - registers the sort resumers the policy looks at
+
     counts = {"paused": 0, "stopped": 0}
     with new_session() as db:
         for j in db.scalars(select(Job).where(Job.status.in_(("queued", "counting", "running", "pausing",
                                                               "stopping")))).all():
             spec = K.KINDS.get(j.kind)
+            can_resume = j.kind in runner.resumers or j.kind in runner.external_resumers
             if spec is None:
-                j.status, j.reason = "stopped", K.RESTART_STOP_REASON
+                _stop_for_restart(db, j, K.RESTART_STOP_REASON)
                 counts["stopped"] += 1
-            elif spec.writer or spec.restart == "paused":  # the compress queue pauses in every mode
+            elif spec.restart == "stopped":
+                _stop_for_restart(db, j, K.RESTART_STOP_REASON)
+                counts["stopped"] += 1
+            elif spec.restart == "continue":
+                _stop_for_restart(db, j, SPEECH_RESTART_REASON)
+                counts["stopped"] += 1
+            elif can_resume:
                 # The item in progress is pending again (P2-I5): its journal row is settled by history
                 # recovery, and it checks its identity, target and lock again when it runs. An external
                 # job's file is requeued by compress.service.recover().
@@ -108,13 +133,10 @@ def recover_on_boot() -> dict[str, int]:
                            .values(state="pending"))
                 j.status, j.reason = "paused", K.RESTART_REASON
                 counts["paused"] += 1
-            elif spec.restart == "continue":
-                j.status, j.reason = "queued", None  # speech: continues by itself when its setting is on
-            else:
-                j.status, j.reason = "stopped", K.RESTART_STOP_REASON
+            else:  # a paused kind with no resumer yet: Resume could not continue it, so it is stopped
+                _stop_for_restart(db, j, K.RESTART_STOP_REASON)
                 counts["stopped"] += 1
             j.queue_pos = None
-            j.finished_at = None if j.status != "stopped" else j.finished_at
             j.current_path = None
             j.can_pause = False
             j.can_stop = False
