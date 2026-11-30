@@ -3,6 +3,7 @@ import type { SaySo } from "../SaySo";
 import { filtersOf, mediaIdOf, type FilesQuery, type Row } from "./model";
 import type { Sel } from "./selection";
 import type { SideTarget } from "./Sidebar";
+import type { EncoderView } from "../../lib/encoder";
 
 /** What the menu acts on: the selection, or a sidebar folder / library heading / Quarantine (UI_SPEC v4 §2.6). */
 export interface Target {
@@ -12,6 +13,8 @@ export interface Target {
   side?: SideTarget;
   total: number;
   libs: LibInfo;
+  /** This machine's video encoder (UI_SPEC v4 §10): with none, Test and Compress video are disabled with its sentence. */
+  encoder?: EncoderView;
 }
 
 /** The libraries as the menu needs them: each category's folder ids (for the filter), and the paths of
@@ -277,12 +280,14 @@ function compressEntries(t: Target, h: Handlers, bodies: Record<string, unknown>
   const videos = t.rows.length > 0 && t.rows.some((r) => r.kind === "file");
   const restoreable = t.rows.some((r) => r.compress?.state === "compressed");
   const why = noSel ? "Choose files or a folder first." : undefined;
+  // No working video encoder: Test and Compress video say so with the server's sentence (UI_SPEC v4 §10).
+  const noEncoder = t.encoder?.state === "none" ? t.encoder.sentence : undefined;
   return [
     { id: "check", label: "Check what can be made smaller", ...{ disabled: !!why, reason: why }, onSelect: run("/items/check_compress", "Checking") },
-    { id: "test", label: "Test compression", disabled: !!why || pictures, reason: pictures ? "Test is for videos" : why, onSelect: run("/items/test?wait=false", "Testing") },
+    { id: "test", label: "Test compression", disabled: !!why || pictures || !!noEncoder, reason: pictures ? "Test is for videos" : noEncoder ?? why, onSelect: run("/items/test?wait=false", "Testing") },
     {
-      id: "video", label: "Compress video (audio and subtitles untouched)", disabled: !!why || pictures || !videos || !!lockedWhy,
-      reason: lockedWhy ?? (pictures ? "Pictures are optimized, not compressed" : why),
+      id: "video", label: "Compress video (audio and subtitles untouched)", disabled: !!why || pictures || !videos || !!lockedWhy || !!noEncoder,
+      reason: noEncoder ?? lockedWhy ?? (pictures ? "Pictures are optimized, not compressed" : why),
       onSelect: () => askRun({
         title: "Compress the selected videos?", verb: "Compress", noun: "files",
         detail: "Each video is compared with its original, frame by frame, before it replaces it. The original waits in quarantine, so you can restore it. Files that cannot be made smaller are skipped, with the reason.",

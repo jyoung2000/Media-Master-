@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, api, keys, post, type FileDetail, type Libraries } from "../lib/api";
+import { ApiError, api, keys, post, type Capabilities, type FileDetail, type Libraries } from "../lib/api";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
@@ -16,6 +16,7 @@ import { ChangeMatch } from "../components/files/ChangeMatch";
 import { EMPTY, count, selectedRows, type Sel } from "../components/files/selection";
 import { readQuery, type Row } from "../components/files/model";
 import { formatSize } from "../lib/format";
+import { encoderView } from "../lib/encoder";
 
 interface Menu { at: MenuPos; sel: Sel; side?: SideTarget }
 type Dialog =
@@ -49,6 +50,15 @@ export default function Browse() {
   const [sideOpen, setSideOpen] = useState(false);
 
   const libsQ = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+  const capsQ = useQuery({ queryKey: keys.compressCaps, queryFn: () => api<Capabilities>("/compress/capabilities") });
+  const encoder = useMemo(() => encoderView(capsQ.data), [capsQ.data]);
+  // A server that has never looked for an encoder is asked once, as the Compress card does (UI_SPEC v4 §10).
+  const askedLook = useRef(false);
+  useEffect(() => {
+    if (askedLook.current || capsQ.data?.state !== "unknown") return;
+    askedLook.current = true;
+    post<Capabilities>("/compress/capabilities/redetect").then((c) => qc.setQueryData(keys.compressCaps, c)).catch(() => undefined);
+  }, [capsQ.data, qc]);
   const libs: LibInfo = useMemo(() => {
     const ids: Record<string, string> = {};
     const roots = new Set<string>();
@@ -275,12 +285,13 @@ export default function Browse() {
       </div>
       <Pane
         f={f}
+        onClose={() => setSel(EMPTY)}
         sel={sel}
         total={list.total}
         rows={paneRows}
         onActions={(e, next) => openMenu({ x: 0, y: 0, from: e.currentTarget }, next)}
         onWatch={(row) => setWatch(row)}
-        target={{ f, sel, rows: selectedRows(sel), total: list.total, libs }}
+        target={{ f, sel, rows: selectedRows(sel), total: list.total, libs, encoder }}
       />
 
       {menu && (
