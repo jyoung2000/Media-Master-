@@ -162,6 +162,9 @@ def _merge(db: Session, n: MediaFile, g: MediaFile) -> None:
     g.watch_rule_id, g.unit_path, g.unit_kind, g.role = watch_rule_id, unit_path, unit_kind, role
     g.gone_at = None
     g.last_seen_at = last_seen
+    # the scan that merged G is G's sighting now: a restore's candidates are rows first seen after the
+    # file's last place (§5.3 step 3), so a merged row counts as created by this scan (P4-B1)
+    g.first_seen_at = n.first_seen_at
     db.flush()
     for lk in db.scalars(select(Lock).where(Lock.path == old_path)).all():
         lk.path = new_path

@@ -82,7 +82,6 @@ def _scan_touch(s) -> None:
 # --- P4-B1: step 3 takes any identical file the last scan saw, and moves it ---------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P4-B1")
 def test_p4_b1_restore_never_moves_an_older_identical_file_of_another_uid(db, lib):
     """Plan §5.3 step 3: candidates are rows created or merged after the file's last journaled
     place. A file Y that existed before (its own uid, its own history) is not this file. The code
@@ -110,7 +109,6 @@ def test_p4_b1_restore_never_moves_an_older_identical_file_of_another_uid(db, li
         assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
 
 
-@pytest.mark.xfail(strict=True, reason="P4-B2")
 def test_p4_b2_missing_quarantine_copy_never_falls_back_to_the_keeper(db, lib):
     """Plan §5.3 step 2 and §5.8: a file whose chain ends in quarantine is proved by
     quarantine_copy_problem only; a missing or changed copy answers "The copy in quarantine is
@@ -132,6 +130,76 @@ def test_p4_b2_missing_quarantine_copy_never_falls_back_to_the_keeper(db, lib):
         _scan_touch(s)
         before = tree_hashes(lib)
         plans = F.plan(s, [row])
+        if plans[0].state == "ok":
+            F.run(s, plans, title="Restored Film")
+        assert keeper.exists() and tree_hashes(lib) == before, "the keeper was moved"
+        assert plans[0].state == "refused" and plans[0].reason == F.QUARANTINE_BAD
+
+
+def test_p4_b1_variant_three_identical_old_files_move_nothing(db, lib):
+    """Variation of P4-B1: two identical files were there before X (own uids, own history, not
+    touched by a sighting). No candidate was created after X's last place, so nothing is proven and
+    nothing moves: "can't be found", not a guess among the three."""
+    with db() as s:
+        _live(s)
+        for name in ("Old/a.mkv", "Old/b.mkv"):
+            make_file(lib / name, 900, 3)
+            _media(s, lib / name)
+        x = lib / "incoming" / "x.mkv"
+        make_file(x, 900, 3)
+        mx = _media(s, x)
+        row = _move(s, uuid.uuid4().hex, "sort", mx, lib / "X (2001)" / "x.mkv")
+        os.remove(lib / "X (2001)" / "x.mkv")
+        s.get(MediaFile, mx.id).gone_at = utcnow()
+        s.commit()
+        _scan_touch(s)
+        _scan_touch(s)
+        before = tree_hashes(lib)
+        plans = F.plan(s, [row])
+        assert tree_hashes(lib) == before
+        assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
+
+
+def test_p4_b1_variant_identical_file_first_seen_after_the_move_is_a_candidate(db, lib):
+    """Variation of P4-B1, the other side: an identical file that a scan first sees after X's move
+    is a candidate (§5.3 step 3: created after the last place). It is proven by size and
+    fingerprint, so the plan is restorable; the fix must not drop real candidates."""
+    with db() as s:
+        _live(s)
+        x = lib / "incoming" / "x.mkv"
+        make_file(x, 900, 3)
+        mx = _media(s, x)
+        row = _move(s, uuid.uuid4().hex, "sort", mx, lib / "X (2001)" / "x.mkv")
+        os.remove(lib / "X (2001)" / "x.mkv")
+        s.get(MediaFile, mx.id).gone_at = utcnow()
+        s.commit()
+        make_file(lib / "Arrived" / "x-copy.mkv", 900, 3)
+        _media(s, lib / "Arrived" / "x-copy.mkv")  # first seen after the move
+        _scan_touch(s)
+        plans = F.plan(s, [row])
+        assert plans[0].state == "ok", plans[0].reason
+
+
+def test_p4_b2_variant_changed_quarantine_copy_is_refused_even_when_confirmed(db, lib):
+    """Variation of P4-B2: the quarantine copy is still there but changed (same size, other bytes).
+    §5.8: "The copy in quarantine is missing or changed" with no Confirm, even with confirm_changed.
+    The keeper stays where it is."""
+    with db() as s:
+        _live(s)
+        keeper = lib / "Film (2001)" / "Film.mkv"
+        make_file(keeper, 1200, 11)
+        _media(s, keeper)
+        dup = lib / "Film copy" / "Film.mkv"
+        make_file(dup, 1200, 11)
+        md = _media(s, dup)
+        q = lib.parent / ".mediamaster-trash" / "2026-11-30" / "Movies" / "Film copy" / "Film.mkv"
+        row = _move(s, "dup-" + uuid.uuid4().hex, "duplicates", md, q, op="quarantine")
+        s.get(MediaFile, md.id).gone_at = utcnow()
+        s.commit()
+        make_file(q, 1200, 12)  # same size, other content
+        _scan_touch(s)
+        before = tree_hashes(lib)
+        plans = F.plan(s, [row], confirm_changed=True)
         if plans[0].state == "ok":
             F.run(s, plans, title="Restored Film")
         assert keeper.exists() and tree_hashes(lib) == before, "the keeper was moved"

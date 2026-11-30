@@ -218,19 +218,24 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
         if state == "ok":
             return m.path, "ok", []
         if state != "missing":  # a file that is there but changed: not a search (a moved file is missing)
-            return None, state, []
+            return None, state, [m.path]  # the path that answered "changed": the confirm targets it (P4-M3)
     from mediamaster.organize import libraries
 
     allowed = libraries.allowed_roots(db)
     since = db.scalar(select(JournalOp.created_at).where(JournalOp.id.in_(place.row_ids))
                       .order_by(JournalOp.id.desc()))
+    if since is None:  # no journaled place to compare with: no candidate can be shown to be the file
+        return None, "missing", []
+    # §5.3 step 3: a candidate is a row this scan created or merged after the file's last place. The
+    # scan sets first_seen_at to its start time on a new row and on a merged one (updated_at is set by
+    # every scan, so it cannot tell a new sighting from an old one: P4-B1).
     q = select(MediaFile).where(MediaFile.gone_at.is_(None), MediaFile.size == place.size,
-                                MediaFile.uid != uid)
-    if since is not None:
-        q = q.where(MediaFile.updated_at >= since - timedelta(seconds=1))
+                                MediaFile.uid != uid, MediaFile.first_seen_at >= since)
     proven = []
     for m in db.scalars(q):
         if not libraries.is_allowed(Path(m.path), allowed):
+            continue
+        if _has_history(db, m.uid):  # a row with its own journal history is another file's identity
             continue
         if proves(place, m.path) == "ok":
             proven.append(m)
@@ -243,6 +248,14 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
         ranked = sorted(proven, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
         return None, "ambiguous", [m.path for m in ranked]
     return proven[0].path, "ok", []
+
+
+def _in_trash(path: str) -> bool:
+    return f"/{TRASH_DIR}/" in path.replace(os.sep, "/") or path.endswith("/" + TRASH_DIR)
+
+
+def _has_history(db: Session, uid: str) -> bool:
+    return db.scalar(select(JournalOp.id).where(JournalOp.uid == uid).limit(1)) is not None
 
 
 def _ts(d: datetime) -> float:
@@ -375,6 +388,11 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
             fr.size, fr.mtime = place.size, place.mtime
             state = proves(place, place.path)
             place_path = place.path
+            if state != "ok" and _in_trash(place.path):
+                # §5.3 step 2 and §5.8: the proof is the quarantine copy alone. A missing or changed copy
+                # never falls back to a search, which could move the keeper of a removed duplicate (P4-B2).
+                fr.reason = QUARANTINE_BAD
+                continue
             if state != "ok":
                 found, fstate, cands = find(db, s.uid, place)
                 if found is None:
@@ -388,7 +406,7 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                     elif fstate == "quarantine":
                         fr.reason = QUARANTINE_BAD
                     elif fstate == "changed" and confirm_changed:
-                        found = place.path
+                        found = cands[0] if cands else place.path
                     else:
                         fr.reason = NOT_FOUND
                     if found is None:
