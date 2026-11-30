@@ -386,6 +386,7 @@ async function main() {
     // is shown once, through its original (UI_SPEC v4 §2.4). The copy opened is a member the view lists.
     const memIds = new Set((grp?.members || []).map((m) => m.media_file_id));
     await gotoBrowse("?view=duplicates");
+    await page.waitForSelector('.frow[data-key^="f:"]', { timeout: 10000 }).catch(() => {});
     const listed = await page.locator('.frow[data-key^="f:"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-key")));
     const shownKey = listed.find((k) => memIds.has(Number(k.slice(2))));
     const mem = shownKey ? { media_file_id: Number(shownKey.slice(2)) } : null;
