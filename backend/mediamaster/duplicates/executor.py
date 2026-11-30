@@ -735,6 +735,9 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
             raise Refused("Locked: unlock it first, so this copy is left in place; nothing was deleted.")
         left: list[str] = []
         sides = _sidecars_of(p, keeper_path, protected, left)
+        for sc in sides:  # a locked sidecar keeps its copy too (P3-I8)
+            if is_locked(str(sc.path)) is not None:
+                raise Refused(f"Locked: {sc.path.name} is locked, so this copy is left in place; nothing was deleted.")
         victims.append(_Victim(m, p, is_link, 1 if is_link else lst.st_nlink, root, sides,
                                sorted(left)))
     return victims, keeper
@@ -797,7 +800,7 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             if st.st_size != m.size or abs(st.st_mtime - m.mtime) >= 1e-3:
                 raise Refused(f"{v.path.name} changed while deleting; it was left in place.")
             _keeper_still_ok(keeper)
-            if is_locked(str(v.path)) is not None:
+            if is_locked(str(v.path)) is not None or any(is_locked(str(sc.path)) is not None for sc in v.sidecars):
                 raise Refused(f"Locked since the preview: {v.path.name} was left in place.")
             target = _trash_target(v.path, v.root, today) if trash else None
             lst = os.lstat(v.path)
