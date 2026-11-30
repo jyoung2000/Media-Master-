@@ -68,7 +68,7 @@ def test_quarantine_clear_and_purge_are_confirmed_and_run_as_jobs():
     compress = read("components/CompressCard.tsx")
     assert '"/quarantine/cleanup?async=true"' in cards
     assert "ConfirmDialog" in cards and "Clear old files from quarantine" in cards
-    assert '"/purge?async=true"' in compress
+    assert '"/compress/purge?async=true"' in compress  # the route is /api/v1/compress/purge (losses D1)
     assert "Purge now" in compress and "Saved so far" in compress
     assert "saySo" in compress  # the preview dialog (preview mode) runs first
 
