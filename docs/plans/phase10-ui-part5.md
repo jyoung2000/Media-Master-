@@ -73,7 +73,7 @@ The app has three tabs: Files, History and Settings. Files is the whole working 
 
 - **Folders**: four lists (Movies, TV, Anime, New files), add-another, Remove with its question, "New titles go here" radios. Save through `PUT /libraries`; validation messages from the server shown beside the list.
 - **Compress**: the v3 card plus Saved so far and Purge now (confirmation and preview as v3 §10 says; the purge runs as a job).
-- **History**: the number of changes to keep (1 to 100) with its help line.
+- **History**: the number of changes to keep (1 to 50: SPEC.md and the server; UI_SPEC v4 §4 said 100 and was corrected) with its help line.
 - **Quarantine**: on or off with its question; days to keep; what is there now; "Clear old files from quarantine" (confirmation, preview, job).
 - The Advanced card loses the History number and the Quarantine controls; the Activity card is removed.
 - Card style, help lines and the page's one **Save changes** as before.
