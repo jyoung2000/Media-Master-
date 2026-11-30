@@ -53,11 +53,16 @@ const PARTLY = "The restore stopped partway: the original could not be put back 
 const VIDEO_LABEL = "Compress video (audio and subtitles untouched)";
 const IMAGE_LABEL = "Optimize images (lossless)";
 const flat = (t) => t.replace(/\s+/g, " ").trim();
-// MM_UI_PART=a runs items 9.1 to 9.21 and 9.29, 9.30 (the first half, in flow order), b runs 9.22 to 9.28 (the second half, with
-// the polish sweep); unset runs all. check_phase9.sh runs the two halves on two fresh servers.
+// MM_UI_PART=a runs items 9.1 to 9.11 and 9.29, 9.30; b runs 9.12 to 9.21; c runs 9.22 to 9.28 (with
+// the polish sweep, which only c runs); unset runs all. check_phase9.sh runs the three halves on three
+// fresh servers, each under 180 s (part a alone was over 170 s with 23 items).
 const UI_PART = process.env.MM_UI_PART || "all";
-const PART_B = new Set(["9.22", "9.23", "9.24", "9.25", "9.26", "9.27", "9.28"]);
-const inPart = (id) => UI_PART === "all" || (PART_B.has(id) ? UI_PART === "b" : UI_PART === "a");
+const partOf = (id) => {
+  if (id === "9.29" || id === "9.30") return "a";
+  const n = Number(String(id).split(".")[1]);
+  return n >= 22 ? "c" : n >= 12 ? "b" : "a";
+};
+const inPart = (id) => UI_PART === "all" || partOf(id) === UI_PART;
 
 async function main() {
   let browser;
@@ -877,7 +882,7 @@ async function main() {
   if (UI_PART !== "a") {
     // The picture rows of the Pictures view come from a picture scan, which no screen starts (item 9.11).
     await api("/compress/scan?wait=true", { method: "POST", data: { kind: "image" } });
-    try { swept = await polish.sweep(page, WIDTHS, states); } catch (e) { swept.found.push(`error: ${String(e.message || e).split("\n")[0]}`); }
+    try { if (UI_PART === "c" || UI_PART === "all") swept = await polish.sweep(page, WIDTHS, states); } catch (e) { swept.found.push(`error: ${String(e.message || e).split("\n")[0]}`); }
   }
   const screens = `${swept.seen} screens and states at ${WIDTHS.join(", ")} px`;
   await check("9.27", "Compress: every button's label (views, filter chips, Scan, Test, Compress, Restore, dialog buttons) is one line, centred and not clipped, and controls on one row share top and height (1280, 800 and 390 px)", async () => {

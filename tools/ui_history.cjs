@@ -308,7 +308,8 @@ async function main() {
 
   await check("8.14", "switching quarantine off asks first: 'Deletions will be permanent and can't be restored from History.'", async () => {
     await page.goto(`${BASE}/settings`);
-    await page.getByRole("button", { name: "Quarantine", exact: true }).click();
+    // the quarantine switch in the History card (a button.mm-switch labelled Quarantine)
+    await page.locator("button.mm-switch[aria-label='Quarantine']").click();
     const t = await page.getByRole("alertdialog", { name: "Switch quarantine off?" }).innerText();
     await page.getByRole("button", { name: "Keep it on" }).click();
     return [/Deletions will be permanent and can't be restored from History\./.test(t), t.split("\n")[0]];

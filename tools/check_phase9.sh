@@ -243,18 +243,18 @@ PY
   check "20. first-load JS ${js_kb} KB gzipped (≤ 300 KB)" $?
 fi
 
-grep -q 'Spec version 0.7' SPEC.md && grep -qE '^\| 9 \|' SPEC.md && grep -q '^## 18. Compress' SPEC.md \
+grep -q 'Spec version 0.8' SPEC.md && grep -qE '^\| 9 \|' SPEC.md && grep -q '^## 18. Compress' SPEC.md \
   && grep -q 'pyoxipng' docs/dependencies.md && grep -q 'mozjpeg-lossless-optimization' docs/dependencies.md \
   && grep -qi 'pillow' docs/dependencies.md && grep -q '/dev/dri' Dockerfile && grep -q '/dev/dri' unraid/mediamaster.xml \
   && grep -q 'GET /compress/capabilities' SPEC.md
-check "21. docs: SPEC 0.7 with §15 row 9 and §18 Compress; docs/dependencies.md names pyoxipng, mozjpeg-lossless-optimization and Pillow; Dockerfile and the Unraid template mention /dev/dri" $?
+check "21. docs: SPEC 0.8 (which keeps 0.7 rows) with §15 row 9 and §18 Compress; docs/dependencies.md names pyoxipng, mozjpeg-lossless-optimization and Pillow; Dockerfile and the Unraid template mention /dev/dri" $?
 
 T2=$((SECONDS - P2))
 fi
 # ---- 22. browser: Compress UI checklist (plan §7.9; Phase 10 part 6b) -----------------------------
 # Part 3 (CHECK9_PART=3, or unset): tools/ui_compress.cjs in Chromium against a server prepared by
-# tools/ui_compress_prep.py, in two halves on a fresh server each (MM_UI_PART=a: items 9.1 to 9.21, 9.29, 9.30;
-# b: items 9.22 to 9.28), so each half runs well under 180 s. It serves frontend/dist, which part 2
+# tools/ui_compress_prep.py, in three parts on a fresh server each (MM_UI_PART=a: items 9.1 to 9.11, 9.29, 9.30;
+# b: items 9.12 to 9.21; c: items 9.22 to 9.28), so each part runs under 180 s. It serves frontend/dist, which part 2
 # builds. Without Node, Playwright or a Chromium that starts (as on the PC) it prints SKIP, never PASS.
 if [ "$PART" = "all" ] || [ "$PART" = "3" ]; then
 P3=$SECONDS
@@ -271,7 +271,7 @@ else
   if [ $have_pw -eq 0 ]; then
     skip "22. Compress UI checklist ($why; it runs where a browser is available)"
   else
-    for SUB in a b; do
+    for SUB in a b c; do
       # A fresh server, config and generated fixture library for each half (item 18 changed its own),
       # serving the frontend part 2 built. Preview mode is on, nothing is scanned yet.
       UPORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
