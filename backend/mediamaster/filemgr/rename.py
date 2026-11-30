@@ -111,6 +111,8 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
         sp = Path(sc.path)
         sdst = folder / _sidecar_name(src.stem, dst.stem, sp.name)
         if sdst != sp:
+            if os.path.lexists(sdst):  # refused here, not after the video has moved (P3-M5)
+                raise RenameError(f"There is already a file called {sdst.name}.", 409)
             plan.pairs.append((sp, sdst, sc.size))
     for s, d, size in plan.pairs:
         plan.steps.append(Step("move", str(s), str(d), size))
@@ -244,6 +246,11 @@ def plan_folder(db: Session, folder: str, new_name: str, *, check_running=None) 
     for root in libraries.roots(db):
         if Path(root.path) == src:
             raise RenameError("This is one of your library folders; change it in Settings.")
+    from mediamaster.models import WatchRule
+
+    if db.scalar(select(WatchRule.id).where(WatchRule.path == str(src))) is not None:
+        # a New files folder (watch rule) is refused like a library folder: its rule would point at nothing (P3-M9)
+        raise RenameError("This is one of your New files folders; change it in Settings.")
     if not libraries.is_allowed(src, libraries.allowed_roots(db)):
         raise RenameError("That folder is not one of your folders.")
     if A._renameat2 is None:
