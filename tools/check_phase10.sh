@@ -278,7 +278,8 @@ part3() {
   local p=3 a="$WORK/part3a.junit.xml" b="$WORK/part3b.junit.xml" c="$WORK/part3c.junit.xml" out
   local G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py
 tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py
-tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py"
+tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py
+tests/test_p10_fixb_part3.py"
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$a" $G1 \
     >"$WORK/part3a.pytest.log" 2>&1
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$b" \
