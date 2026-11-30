@@ -356,7 +356,7 @@ part4() {
   local d="$WORK/part4d.junit.xml" e="$WORK/part4e.junit.xml" f="$WORK/part4f.junit.xml" out x
   local PYTEST="uv run pytest -p no:cacheprovider -o addopts= -q -W ignore"
   local G5="tests/test_history.py::test_overlap_blocks_the_older_change_and_revert_both_works tests/test_compress_history.py::test_overlap_sort_then_compress tests/test_compress_history.py::test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file tests/test_phase8_review.py::test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping"
-  timeout 175 $PYTEST --junitxml="$a" tests/test_p10_follow.py tests/test_p10_review_part4.py >"$WORK/part4a.log" 2>&1
+  timeout 175 $PYTEST --junitxml="$a" tests/test_p10_follow.py tests/test_p10_review_part4.py tests/test_p10_review_part4_2.py >"$WORK/part4a.log" 2>&1
   timeout 175 $PYTEST --junitxml="$b" tests/test_p10_backup.py >"$WORK/part4b.log" 2>&1
   timeout 175 $PYTEST --junitxml="$c" tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py >"$WORK/part4c.log" 2>&1
   timeout 175 $PYTEST --junitxml="$d" tests/test_p10_activity.py tests/test_p10_sizes.py >"$WORK/part4d.log" 2>&1

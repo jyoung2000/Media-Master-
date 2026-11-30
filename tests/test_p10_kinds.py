@@ -736,7 +736,14 @@ def test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file(org, tmp_pa
     worker._factory = lambda: fake
     assert c.put("/api/v1/speech", json={"enabled": True}).status_code == 200
     assert _wait(lambda: worker.processed >= 3 and worker.state == "idle")
-    jobs = [j for j in runner.snapshot()["finished_recent"] if j["kind"] == "speech"]
+
+    def speech_jobs() -> list[dict]:
+        # the worker reports idle a moment before its job is marked done: the test waits for the job itself
+        snap = runner.snapshot()
+        return [j for j in snap["finished_recent"] + snap["running"] if j["kind"] == "speech"]
+
+    assert _wait(lambda: any(j["status"] == "done" for j in speech_jobs()), timeout=30), speech_jobs()
+    jobs = [j for j in speech_jobs() if j["status"] == "done"]
     assert jobs and jobs[0]["who"] == "automatic" and jobs[0]["status"] == "done", jobs
 
 

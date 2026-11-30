@@ -1044,6 +1044,14 @@ def recover_interrupted(db: Session) -> dict:
         if j.op in ("copy", "hardlink"):  # a copy cut short, or a hard link that fell back to a copy (C-M1),
             _discard_copy_partial(j.dst)  # leaves its `.<name>.mm-partial`: discarded here (plan §3.4)
         if st == "done":
+            if kind(j.batch) == "restore" and j.undoes is not None:
+                # R2-M5 (plan §5.5): the restore's supersede ran in the transaction that did not commit;
+                # the restored row is undone and the file's newer rows superseded, as the restore does
+                from mediamaster.restore.follow import _supersede
+
+                start = db.get(JournalOp, j.undoes)
+                if start is not None:
+                    _supersede(db, start, j.batch)
             if j.op in ("copy", "hardlink", "symlink", "nfo") and j.undoes is None:
                 try:
                     lst = os.lstat(j.dst)

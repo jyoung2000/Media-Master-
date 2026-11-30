@@ -1622,3 +1622,174 @@ def test_r2_m3_a_stopped_restore_is_partial_and_its_done_steps_stay(db, lib):
         assert cs.status == "partial"
         assert (lib / "a" / "x.mkv").exists() and not (lib / "A (2001)" / "x.mkv").exists()
         assert (lib / "B (2001)" / "y.mkv").exists()
+
+
+# --- R2-M4: a revert or an undo job has one activity item per file it plans (plan §3.3) ----------
+
+
+def test_r2_m4_an_undo_job_has_one_item_per_file_it_will_put_back(db, lib):
+    from mediamaster.api.organize_routes import _undo_items
+    from mediamaster.organize.apply import revert_ops
+
+    s0 = lib / "incoming" / "x.mkv"
+    make_file(s0, 250, 41)
+    with db() as s:
+        _live(s)
+        m = _media(s, s0)
+        _move(s, uuid.uuid4().hex, "sort", m, lib / "X (2001)" / "x.mkv")
+        items = _undo_items(s, file_id=m.id)
+        assert len(items) == 1 and items[0][0] == m.id
+        assert items[0][1] == str(lib / "X (2001)" / "x.mkv")
+        assert items[0][2] == 250
+        revert_ops(s, [j for j in s.scalars(select(JournalOp)) if j.status == "done"], kind="undo",
+                   preview=False)
+        assert s0.exists()
+        assert _undo_items(s, file_id=m.id) == []
+
+
+# --- R2-M5: a restore that crashed before its commit is settled with its supersede (plan §5.5) ---
+
+
+def test_r2_m5_recovery_of_a_restore_row_supersedes_the_file_s_newer_rows(db, lib):
+    """A restore was made of a sort and the file was then renamed. The restore's move row is put back to
+    `pending` and the restored row to `done`, the state a crash between the rename and the commit leaves.
+    Recovery settles the restore's row as done and supersedes the newer rename (as the restore does)."""
+    from mediamaster.history import recover_interrupted
+
+    s0 = lib / "incoming" / "x.mkv"
+    make_file(s0, 260, 51)
+    with db() as s:
+        _live(s)
+        m = _media(s, s0)
+        a = _move(s, uuid.uuid4().hex, "sort", m, lib / "X (2001)" / "x.mkv")
+        b = _move(s, uuid.uuid4().hex, "rename", s.get(MediaFile, m.id), lib / "X (2001)" / "X (2001).mkv")
+        start = s.get(JournalOp, a.id)
+        plans = F.plan(s, [start], mode="original")
+        restore_batch = uuid.uuid4().hex
+        F.run(s, plans, title="Restored", batch=restore_batch)
+        r = s.scalar(select(JournalOp).where(JournalOp.batch == restore_batch, JournalOp.undoes == a.id))
+        assert r is not None
+        # the crash state: the restore row is pending, the restored row and the rename are as they were
+        r.status = "pending"
+        s.get(JournalOp, a.id).status = "done"
+        s.get(JournalOp, b.id).status = "done"
+        s.commit()
+        recover_interrupted(s)
+        assert s.get(JournalOp, r.id).status == "done"
+        assert s.get(JournalOp, a.id).status == "undone"
+        assert s.get(JournalOp, b.id).status == "superseded"
+
+
+# --- P4-M1, P4-M3: the variations the second review ran by hand, now tests ---------------------
+
+
+def test_p4_m1_a_revert_revives_only_the_files_whose_revert_ran(db, lib):
+    """Two files were sorted and renamed; one restore put both back (both renames superseded). The restored
+    place of B is then locked, and the restore is reverted. B's revert is refused; only A's revert ran, so
+    only A's superseded rename comes back into effect (P4-M1)."""
+    from mediamaster.filemgr.locks import set_file_lock
+    from mediamaster.organize.apply import revert_ops
+
+    a_src, b_src = lib / "incoming" / "a.mkv", lib / "incoming" / "b.mkv"
+    make_file(a_src, 200, 61)
+    make_file(b_src, 210, 62)
+    with db() as s:
+        _live(s)
+        ma, mb = _media(s, a_src), _media(s, b_src)
+        _move(s, uuid.uuid4().hex, "sort", ma, lib / "A (2001)" / "a.mkv")
+        ra = _move(s, uuid.uuid4().hex, "rename", s.get(MediaFile, ma.id), lib / "A (2001)" / "A2.mkv")
+        _move(s, uuid.uuid4().hex, "sort", mb, lib / "B (2001)" / "b.mkv")
+        rb = _move(s, uuid.uuid4().hex, "rename", s.get(MediaFile, mb.id), lib / "B (2001)" / "B2.mkv")
+        starts = [s.scalar(select(JournalOp).where(JournalOp.media_file_id == m.id, JournalOp.op == "move",
+                                                   JournalOp.undoes.is_(None)).order_by(JournalOp.id))
+                  for m in (ma, mb)]
+        batch = uuid.uuid4().hex
+        plans = F.plan(s, starts, mode="original")
+        assert all(p.state == "ok" for p in plans)
+        F.run(s, plans, title="Restore two", batch=batch)
+        assert s.get(JournalOp, ra.id).status == "superseded"
+        assert s.get(JournalOp, rb.id).status == "superseded"
+        set_file_lock(s, str(b_src), True)  # B's restored place is locked: its revert is refused
+        done_rows = list(s.scalars(select(JournalOp).where(JournalOp.batch == batch, JournalOp.status == "done")))
+        revert_ops(s, done_rows, kind="revert", preview=False)
+        assert s.get(JournalOp, ra.id).status == "done"
+        assert s.get(JournalOp, rb.id).status == "superseded"
+
+
+def test_p4_m3_a_file_changed_after_a_hand_move_is_confirmed_at_its_new_place(db, lib):
+    """X is sorted, moved by hand, and merged by a scan at its new place q (the same identity). Then q is
+    edited (same size, other bytes). The restore answers CHANGED; with Confirm the plan's place is q, and
+    q goes back to its original place (P4-M3)."""
+    rid = _watch_rule(db, lib)
+    s0 = lib / "incoming" / "x.mkv"
+    make_file(s0, 300, 71)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, s0), lib / "X (2001)" / "x.mkv")
+    (lib / "Moved").mkdir()
+    q = lib / "Moved" / "x.mkv"
+    os.rename(lib / "X (2001)" / "x.mkv", q)
+    scan_rule(db, rid)
+    with db() as s:
+        assert _row_at(s, q).uid == s.get(JournalOp, row.id).uid  # the merge kept the identity
+    data = bytearray(q.read_bytes())
+    data[0] ^= 0xFF
+    q.write_bytes(bytes(data))  # the same size, other bytes, a new mtime
+    with db() as s:
+        _live(s)
+        plans = F.plan(s, [s.get(JournalOp, row.id)])
+        assert plans[0].state == "refused" and plans[0].reason == F.CHANGED
+        plans = F.plan(s, [s.get(JournalOp, row.id)], confirm_changed=True)
+        assert plans[0].place == str(q)
+        F.run(s, plans, title="Confirmed", batch=uuid.uuid4().hex)
+    assert s0.exists() and not q.exists()
+
+
+# --- C-M3: a stop during a sidecar's copy fails that row and keeps the rest (plan §3.4) ------------
+
+
+def test_c_m3_a_stop_in_a_sidecar_copy_fails_its_row_and_loses_nothing(db, lib, monkeypatch):
+    """A copy sort of a video with two sidecars. The stop comes during the second sidecar's copy: its row is
+    failed, the video is settled, the stop is raised, and no source file is lost. (The later sidecars of the
+    same loop stay at the source in a copy sort; a re-run never adds them, so they are not lost.)"""
+    from mediamaster.activity.runner import Stopped
+    from mediamaster.models import PlanRow
+    from mediamaster.organize import apply as A
+
+    video = lib / "incoming" / "v.mkv"
+    srt, nfo = lib / "incoming" / "v.srt", lib / "incoming" / "v.nfo"
+    make_file(video, 900, 81)
+    make_file(srt, 50, 82)
+    make_file(nfo, 40, 83)
+    dst_dir = lib / "V (2001)"
+    with db() as s:
+        _live(s)
+        m = _media(s, video)
+        plan = PlanRow(media_file_id=m.id, action="copy", src=str(video), dst=str(dst_dir / "v.mkv"),
+                       sidecars="[]", status="planned")
+        s.add(plan)
+        s.commit()
+        from mediamaster.history import Change
+
+        ch = Change(s, uuid.uuid4().hex, "sort", "user", None)
+        ch.ensure()
+        real_do = A._do
+
+        def stop_on_the_nfo(op, sp, dp, fallback):
+            if Path(sp).suffix == ".nfo":
+                raise Stopped()
+            return real_do(op, sp, dp, fallback)
+
+        monkeypatch.setattr(A, "_do", stop_on_the_nfo)
+        with pytest.raises(Stopped):
+            A._apply_one(ch, plan, m, [lib], "copy",
+                         sidecars=[(srt, dst_dir / "v.srt"), (nfo, dst_dir / "v.nfo")])
+        s.commit()
+        rows = {j.src: j.status for j in s.scalars(select(JournalOp).where(JournalOp.batch == ch.batch))}
+        assert rows[str(srt)] == "done"
+        assert rows[str(nfo)] == "failed"
+        assert s.get(PlanRow, plan.id).status == "applied"
+    assert (dst_dir / "v.mkv").exists() and (dst_dir / "v.srt").exists()
+    assert video.exists() and srt.exists() and nfo.exists()  # a copy: every source is still there
+    assert not (dst_dir / "v.nfo").exists()

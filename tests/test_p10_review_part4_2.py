@@ -1,10 +1,8 @@
 """Phase 10 part 4, second independent review: reproduction tests
-(docs/audits/2026-11-30-phase10-part4-review-2.md).
-
-Each test asserts what the plan (or the review's rule: a file is restored only when proven to be the
-file the record is about; when it cannot be told apart, nothing moves) requires and fails on the code
-as reviewed; it is marked xfail(strict=True) with the finding id. Generated fixtures in tmp_path only.
-Real scans (`scan_rule`) are used wherever the finding depends on what the scan writes."""
+(docs/audits/2026-11-30-phase10-part4-review-2.md). Fix pass D fixed each finding; the reproductions
+that remain here are the regression tests of the findings that did not need a new file. The others
+moved next to their code (tests/test_p10_follow.py, tests/test_p10_backup.py). Generated fixtures in
+tmp_path only. Real scans (`scan_rule`) are used wherever the finding depends on what the scan writes."""
 
 from __future__ import annotations
 

@@ -106,7 +106,13 @@ def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: 
         bus.publish("duplicates", {"status": "changed"})
         return out
 
-    return writer.start(job_kind or kind, title, paths, job, async_=async_)
+    # one item per file the revert plans (R2-M4): the activity bar counts them, and each file is claimed
+    from mediamaster.organize import libraries
+    from mediamaster.organize.apply import plan_revert
+
+    groups = plan_revert(db, ops, libraries.allowed_roots(db))
+    items = [(g.fid, g.inv[0].src, sum(int(i.j.size or 0) for i in g.inv)) for g in groups if not g.refused and g.inv]
+    return writer.start(job_kind or kind, title, paths, job, async_=async_, items=items)
 
 
 @router.post("/history/{change_id}/revert")
