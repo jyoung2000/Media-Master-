@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -76,6 +77,28 @@ def pending_count(db: Session) -> int:
         not_(MediaFile.media_info.like('%"error":%')),
         MediaFile.media_info.like('%"audio_untagged": %'),
         not_(done))) or 0
+
+
+class ModelJob:
+    """The speech model download as a speech_model job (plan §3.8): it shows from the start of the
+    download to its end. No Pause and no Stop; the job body waits for the download's own call, which
+    closes it with the outcome."""
+
+    def __init__(self, who: str) -> None:
+        from mediamaster.activity.runner import runner
+
+        self._ev = threading.Event()
+        self._box: dict = {}
+        self.job = runner.start("speech_model", "Downloading the speech model", who, items=None,
+                                run=self._body, reader_key="speech_model")
+
+    def _body(self, ctx):
+        self._ev.wait()
+        return self._box.get("result")
+
+    def close(self, ok: bool) -> None:
+        self._box["result"] = {"ok": ok}
+        self._ev.set()
 
 
 class SpeechWorker:
@@ -204,18 +227,22 @@ class SpeechWorker:
                 and time.time() - float(st.get("at") or 0) < RETRY_DOWNLOAD_SECONDS):
             self.state, self.message = "failed", st.get("message", "")
             return False
+        forced = self._force_download
         self._force_download = False
         self.state = "downloading"
         self.message = f"Downloading the speech model ({model_mod.size_text()})."
         self._publish()
+        job = ModelJob("you" if forced else "automatic")
         try:
             await model_mod.ensure(self._sched(), models_dir, self._settings.speech_model_url)
         except Exception as exc:  # noqa: BLE001 - SourceError, ValueError, OSError
+            job.close(False)
             msg = getattr(exc, "message", None) or str(exc) or "The download failed."
             self._save_model_state("failed", f"The speech model could not be downloaded: {msg} "
                                              "It is tried again tomorrow, or press Download now.")
             self.state, self.message = "failed", self._model_message()
             return False
+        job.close(True)
         self._save_model_state("ready", "Speech model ready.")
         self.state, self.message = "idle", ""
         return True

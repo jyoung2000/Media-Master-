@@ -389,3 +389,47 @@ def test_optimize_images_run_as_an_optimize_images_job(client, admin, tmp_path):
     states = {i["path"].rsplit("/", 1)[-1]: i["state"]
               for i in client.get(f"/api/v1/jobs/{job['id']}/items").json()["items"]}
     assert states == {"poster.png": "done", "fanart.jpg": "done"} or set(states.values()) <= {"done", "skipped"}
+
+
+# --- dataset refresh (reader; POST /local/datasets/refresh) --------------------------------------
+
+
+def test_dataset_refresh_runs_as_a_job_and_answers_as_before(org, monkeypatch):
+    """The refresh is a dataset_refresh job: no Pause, no Stop; the answer keeps its old fields
+    (outcome and the dataset status) and adds job. The download itself is stubbed here."""
+    from mediamaster.anime import datasets
+
+    c, _ = org
+
+    async def fake_refresh(scheduler, session_factory, config_dir, urls, *, force=False):
+        return {"aod": "fresh", "lists": "fresh"}
+
+    monkeypatch.setattr(datasets, "refresh", fake_refresh)
+    r = c.post("/api/v1/sources/local/datasets/refresh")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["outcome"] == {"aod": "fresh", "lists": "fresh"}
+    assert out["job"]["kind"] == "dataset_refresh" and out["job"]["status"] == "done"
+    assert out["job"]["can_pause"] is False and out["job"]["can_stop"] is False
+
+
+# --- speech model download (reader; no Pause, no Stop) -------------------------------------------
+
+
+def test_speech_model_download_is_a_job_that_ends_with_the_download(org):
+    """The download shows as a speech_model job from its start to its end: no Pause and no Stop
+    controls, and the job ends done (or failed) when the download's own call has ended."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.speech.worker import ModelJob
+
+    c, _ = org
+    mj = ModelJob("you")
+    assert mj.job["kind"] == "speech_model" and mj.job["can_pause"] is False
+    assert mj.job["can_stop"] is False
+    assert runner.job(mj.job["id"])["status"] in ("queued", "counting", "running")
+    mj.close(True)
+    done = runner.wait(mj.job["id"], timeout=10)
+    assert done["status"] == "done", done
+    failed = ModelJob("automatic")
+    failed.close(False)
+    assert runner.wait(failed.job["id"], timeout=10)["result"] == {"ok": False}
