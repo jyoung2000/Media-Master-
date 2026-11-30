@@ -23,7 +23,7 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 |---|---|---|
 | 2 intro | 1280 px: sidebar 240, list flexible, pane 360 | built: `styles.css` (files-screen grid) |
 | 2 intro | 390 px: sidebar becomes a "Views" sheet opened from the header | differs: opened by a "Views and folders" button in the list area (`pages/Browse.tsx:236-239`), not from the header |
-| 2 intro | 390 px: pane becomes a sheet from the bottom | not built: the pane stacks under the list with max-height 50vh (`styles.css` ~797) |
+| 2 intro | 390 px: pane becomes a sheet from the bottom | built now: 390 px sheet from the bottom while a selection exists (`components/files/Pane.tsx:56,101`; `styles_pane.css`); the sheet's Close control needs `onClose` from Browse (see For the merge) |
 | 2.1 | One line under the header: each library's name and total | built: `components/SubHeader.tsx:22-40` |
 | 2.1 | "New files" when set, then "Quarantine" | built: `SubHeader.tsx:22, 43-49` |
 | 2.1 | Each figure is a real button that opens the library or Quarantine in Files | built: `SubHeader.tsx:39, 48, 55` |
@@ -95,14 +95,14 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 2.5 | Matched to block | built: `Pane.tsx:151-168` |
 | 2.5 | "Where it is now"; "Where it was" for an item in History | differs: "Where it was" is not shown in the pane (`Pane.tsx:171`); the History pane shows the file's steps instead |
 | 2.5 | Facts: quality, length, size, audio and subtitle languages | built: `Pane.tsx:176-183` |
-| 2.5 | Facts matched by source and confidence | not built: the source and score come back from `GET /files/{id}` (`lib/api.ts:370-374`) but the pane does not show them |
+| 2.5 | Facts matched by source and confidence | built now: Matched by source and confidence in the facts (`components/files/Pane.tsx:232`) |
 | 2.5 | "Checked and measured" with SSIM, PSNR, frames kept, the refusal reason | differs: the pane shows only the server's test words (`Pane.tsx:184-190`) |
 | 2.5 | The compare view for a duplicate | built now (commit 1984133): `Pane.tsx` renders `DuplicateCompare` for a duplicate file (`d.duplicate_group_id`). Its Keep, Approve and Keep-both buttons belong to that view |
 | 2.5 | Several items: "N items selected", total size, counts by status, locked, Actions | built: `Pane.tsx:90-100`. Counts come from `/selection/summary`, which returns every status as "problem" (see the notes, not fixed here) |
 | 2.5 | No other action buttons in the pane | built: the Actions button (`Pane.tsx`) and the compare view's own buttons |
 | 2.5 | Folder: files, sizes, "Checked …"; Scan is in the menu | built: `Pane.tsx:113-121` |
 | 2.6 | The menu opens on a folder, file, selection, sidebar folder, library heading, quarantine row | built: `FilesList.tsx:411-416`; `Browse.tsx:215-218`; `menu.ts` |
-| 2.6 | The menu opens on History rows | not built: History rows have no menu (`pages/History.tsx:223-240`) |
+| 2.6 | The menu opens on History rows | built now (part 6a: `pages/History.tsx:~279-283`; Show history added in part 5: `History.tsx:325`). Partly: Show history opens the change's pane; per-file history is the pane's Show history of this file |
 | 2.6 | Right-click, Shift+F10, Actions, More actions, long press, More | built: `FilesList.tsx:411, 236-241, 292, 445-447, 187-194, 511` |
 | 2.6 | Touch: a bottom sheet with the same items | built: `components/ContextMenu.tsx:31, 139`; `styles.css` (`.ctx-sheet`) |
 | 2.6 | The browser's menu is suppressed only where this menu opens | built: `FilesList.tsx:412`; `Browse.tsx:216` |
@@ -127,10 +127,10 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 2.6 | Disabled items keep their reason on screen | differs: reasons show for top-level items (`ContextMenu.tsx:169`); a submenu item shows its reason only as a hover title (`ContextMenu.tsx:191`) |
 | 2.7 | TV: series title (year), episode title | built: `Pane.tsx:154-156` |
 | 2.7 | TV: "Season N" (or Specials), "Episode N" or the range | differs: the server's label is shown (`S01E02-E03`, `backend/mediamaster/organize/views.py:300-307`); no "Season N" words, no Specials |
-| 2.7 | Air date when known | not built: the match payload has no air date (`backend/mediamaster/api/organize_routes.py:421-430`) |
-| 2.7 | Anime: absolute episode number and how it was converted | not built: not in the match payload (`organize_routes.py:421-430`) |
+| 2.7 | Air date when known | built now: air date from `episode_ref` (`api/organize_routes.py:399` `_match_extras`; `components/files/Pane.tsx:204`) |
+| 2.7 | Anime: absolute episode number and how it was converted | built now: absolute episode and its conversion from the parsed name and the match note (`organize_routes.py:399`; `Pane.tsx:205-206`) |
 | 2.7 | Movie: title (year) | built: `Pane.tsx:154` |
-| 2.7 | A selected series or season folder: "N of M episodes here" | not built: `FolderPane` has no series block (`Pane.tsx`) |
+| 2.7 | A selected series or season folder: "N of M episodes here" | built now: `GET /folders/series` (`organize_routes.py:427`) and the series block in FolderPane (`Pane.tsx:157`); tests in `tests/test_p10_ui_static_history_settings.py` |
 | 2.7 | Not identified: the reason shown, no links | built: `Pane.tsx:162-168` |
 | 2.7 | Links "View on TMDB" etc., in a new tab with noopener noreferrer | differs: the label is the bare source name ("TMDB") from `backend/mediamaster/filemgr/links.py:105`; new tab and rel are built (`Pane.tsx:157-159`) |
 | 2.7 | Other IDs as links; URLs from `GET /files/{id}` | built: `Pane.tsx:137, 157-159`; `links.py:105`; `lib/api.ts:396` |
@@ -219,7 +219,7 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 8 | Changes of all kinds listed; the last N revertible | built: `components/HistoryPane.tsx:149-155`; `History.tsx:138, 161` |
 | 8 | Title "History"; Export backup and Import backup buttons | built: `History.tsx:147-154` |
 | 8 | Export confirmation text and buttons | built: `History.tsx:267-271`; checked in a browser |
-| 8 | Export says when each library was last checked; "Scan first" | not built: the dialog has neither (`History.tsx:267-271`) |
+| 8 | Export says when each library was last checked; "Scan first" | built now: ExportDialog with the last check of each library and Scan first (`pages/History.tsx:~398-410`) |
 | 8 | Export runs as a job; the download is named with the date | built: `History.tsx:101-113, 177-178`; `backend/mediamaster/api/backup_routes.py:48`. Checked in a browser: a link named `mediamaster-backup-<date>.mmbackup` |
 | 8 | Import: a file picker | built: `History.tsx:152-156`; checked in a browser |
 | 8 | Import preview title "Import a backup from …: N files will change" | built: `components/ImportPreview.tsx:168`; checked in a browser |
@@ -243,27 +243,27 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 8 | Filters: "Can be reverted"; search by name or path | built: `History.tsx:190-198` |
 | 8 | `?file=` and `?folder=` set by Show history | built now for files (1984133 and 3559b6f): Show history on a file fetches the file's uid from `GET /files/{id}` and goes to `?file=<uid>` (it sent the numeric id, so the list was empty). Folders as before |
 | 8 | A file's history oldest to newest, through renames and moves | built: `backend/mediamaster/history.py:477-511` |
-| 8 | "Restore this name and place" on each earlier state | not built: no such control (`HistoryPane.tsx:85-99`) |
+| 8 | "Restore this name and place" on each earlier state | built now: Restore this name and place on each step of a file's history (`components/HistoryPane.tsx`, `fileView` prop; `POST /history/ops/{id}/restore`) |
 | 8 | Empty states: "Nothing has changed yet…" and "No change matches…" | built: `History.tsx:217-218`; checked in a browser |
-| 8 | Keyboard: arrows move the selection; Shift+F10 menu with Revert, Restore, Show history | not built: no arrow handling and no menu (`History.tsx:223-240`) |
+| 8 | Keyboard: arrows move the selection; Shift+F10 menu with Revert, Restore, Show history | built now (part 6a arrows and menu; part 5 entry): arrows at `History.tsx:279-283`; menu at `History.tsx:~320-330` with Revert and Show history. Restore is the Revert entry's label for a restore change |
 | 8 | Pane beside the list, below it on a phone | built: `History.tsx:209`; `styles_history_settings.css:43-44` |
 | 8 | Pane files: name, From → To, size, result, error, Put back or Restore this file | built: `HistoryPane.tsx:69-100`; checked in a browser |
 | 8 | Pane paginated | built: `HistoryPane.tsx:16, 104-108` |
 | 8 | "Now at …, renamed by you on 29 Nov" | differs: "Now at …, changed since <time>" (`HistoryPane.tsx:81-83`) |
 | 8 | Cannot-find and refusal reasons with help | built as the server's text: `HistoryPane.tsx:87`; `backend/mediamaster/restore/follow.py:45-56` |
-| 8 | An ambiguous file lists its candidates | not built: the candidates come back (`backend/mediamaster/api/history_routes.py:195`) but are not shown (`HistoryPane.tsx:85-88`) |
+| 8 | An ambiguous file lists its candidates | partly built: the candidates of a refused restore are listed in the run's summary (`History.tsx` refusedNow block). Picking one is NOT built: the restore route has no `pick` (`restore/follow.py` plan; outside part 5's files) |
 | 8 | Nothing shown as restorable when its plan step would refuse | built: `HistoryPane.tsx:90` (`can_revert`) |
 | 8 | "Superseded: … restored to an earlier place on <date>." | differs: no date; other wording (`HistoryPane.tsx:84`) |
 | 8 | Revert or Restore confirmation with the count | built: `HistoryPane.tsx:112-124`; `History.tsx:254-266`; checked in a browser |
-| 8 | Result summary "put back N, restored N, refused N" | not built: the message is "<title> is done." (`History.tsx:72`) |
+| 8 | Result summary "put back N, restored N, refused N" | built now: `summaryWords` (`pages/History.tsx:~359-368`): "put back N, restored N, refused N" |
 | 8 | A blocked change listed as superseded, with a link to the newer one | differs: a superseded note, no link (`HistoryPane.tsx:54, 84`) |
 | 8.1 | One change per run; "12 compressed" and "340 optimized" counts | built: `HistoryPane.tsx:163-170` (titles from the server) |
 | 8.1 | Chip "Originals cleared" and its pane sentence | differs: the chip is built (`History.tsx:285`); the pane sentence is missing |
 | 8.1 | Restore asks "Restore the original of <name>?" | differs: asks "Restore this file?" (`HistoryPane.tsx:129-130`) |
-| 8.1 | A "Not finished" box with the primary Restore this file | not built: no such box (`HistoryPane.tsx`) |
+| 8.1 | A "Not finished" box with the primary Restore this file | built now: Not finished box with Restore this file (`components/HistoryPane.tsx:~75-90`) |
 | 8.1 | Restore rows: "Compressed file set aside", "Restored", "Compressed file removed" | differs: only "Original set aside" (`HistoryPane.tsx:151`) |
-| 8.1 | Banner sentence on originals, with a link to the Compress screen | not built (`History.tsx:160-171`); the Compress screen is gone (§10) |
-| 8.1 | Empty state for the Compress filter | not built (`History.tsx:215-221`) |
+| 8.1 | Banner sentence on originals, with a link to the Compress screen | built now: banner sentence with a link to the Files compress view `/?view=compress&kind=video` (`pages/History.tsx:~200-206`) |
+| 8.1 | Empty state for the Compress filter | built now: Compress filter empty state (`pages/History.tsx:~264-268`) |
 
 ## §9 The preview dialog
 
@@ -299,9 +299,9 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 10 | Video compression is never called lossless | built: no "lossless" in the video entries (`menu.ts`) |
 | 10 | Videos tab, its explanation, and a layout with the queue card | removed by v4 (§10 heading) |
 | 10 | Encoder strip: the encoder in the server's words, Re-detect | built: `CompressCard.tsx:261-272` |
-| 10 | "CPU mode: slow" chip; "No video encoder" chip; Test and Compress disabled | not built: `CompressCard.tsx:263-268` shows the words only; `menu.ts` does not check the encoder |
+| 10 | "CPU mode: slow" chip; "No video encoder" chip; Test and Compress disabled | built now: CPU mode and No video encoder chips on the Compress card (`components/CompressCard.tsx:~262-270`) from `lib/encoder.ts`. Test and Compress disabled: `canEncodeVideo` is ready; the buttons live on the Files compress view and the menu, not in part 5's files (see For the merge) |
 | 10 | "Checking what this machine can encode with…" | built: `CompressCard.tsx:266` |
-| 10 | The server is asked to look once when the screen opens | not built: no probe request on open (`CompressCard.tsx:31-32, 73-77`) |
+| 10 | The server is asked to look once when the screen opens | built now: asked once when the card opens, if the server has never looked (`components/CompressCard.tsx:46-54`) |
 | 10 | ARIA tabs Videos and Images | removed by v4 (§10 heading); the sidebar views replace them (`Sidebar.tsx:67, 69-71`) |
 | 10 | Toolbar Scan with "Scanning… N files seen" | removed by v4 (§10 heading); Scan is in the menu (`menu.ts`) |
 | 10 | Filter chips Ready, In queue, Done, Skipped, All | built in the Filter submenu with other labels (`menu.ts` `compress` items) |
