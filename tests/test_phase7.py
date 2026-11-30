@@ -35,6 +35,9 @@ def _wait(pred, timeout=10.0):
 
 
 def test_speech_is_off_by_default_and_imports_nothing(client, admin):
+    """Speech off: its engine and its packages are not imported by the app's requests. Modules that an
+    earlier test in the same process imported are not counted (the check is order-independent, FB fix)."""
+    before = set(sys.modules)
     st = client.get("/api/v1/speech").json()
     assert st["enabled"] is False and st["state"] == "off"
     assert st["model"]["ready"] is False and st["model"]["download_bytes"] > 100_000_000
@@ -42,8 +45,8 @@ def test_speech_is_off_by_default_and_imports_nothing(client, admin):
     from mediamaster.config import get_settings
 
     assert not get_settings().models_dir.exists()  # nothing downloaded while off
-    for mod in ("numpy", "onnxruntime", "mediamaster.speech.engine"):
-        assert mod not in sys.modules or mod == "numpy" and "onnxruntime" not in sys.modules
+    imported = set(sys.modules) - before
+    assert not {"onnxruntime", "mediamaster.speech.engine"} & imported, sorted(imported)[:20]
     assert client.get("/api/v1/settings").json()["nfo_write"] is False
     assert client.get("/api/v1/nfo").json() == {"enabled": False, "dry_run": True, "written": 0}
 
