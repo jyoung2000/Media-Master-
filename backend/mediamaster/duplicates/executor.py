@@ -612,7 +612,9 @@ def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None =
     from mediamaster.history import Step
 
     g = db.get(DuplicateGroup, group_id)
-    plan = GroupPlan(group=g, trash=bool(get_setting(db, "duplicate_trash")),
+    # Every duplicate removal goes to quarantine (restorable). The duplicate_trash setting no longer
+    # switches to permanent deletes; the 30-day purge of quarantine is the only path to removal.
+    plan = GroupPlan(group=g, trash=True,
                      today=datetime.now(UTC).strftime("%Y-%m-%d"), job_id=job_id)
     if g is None:
         plan.refused = "There is no such duplicate group."

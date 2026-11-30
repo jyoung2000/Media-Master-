@@ -129,3 +129,101 @@ def summary_by_why(db: Session) -> dict:
     total = db.scalar(select(func.count()).select_from(JournalOp).where(
         JournalOp.op == "quarantine", JournalOp.status.in_(("done", "kept")))) or 0
     return {"recorded": total}
+
+
+CONFIRM_FIRST = "Confirm first: preview these files, then delete them."
+NOT_IN_QUARANTINE = "Not in quarantine, so it was left alone."
+HAS_RECORD = "This file has a record in quarantine; choose it from the quarantine list."
+
+
+def force_delete(db: Session, op_ids: list[int], paths: list[str], *, preview: bool,
+                 token: str | None) -> dict:
+    """Force delete (right-click in Quarantine): remove the chosen quarantined files for good, now,
+    whatever the day limit. `op_ids` are recorded quarantine rows; `paths` are unrecorded files inside a
+    `.mediamaster-trash` folder. Always previews first, whatever the preview mode setting: a real run
+    needs the token of a preview of the same files (the confirm dialog's say-so). Every removal goes
+    through the executor's single deleter, journaled first, in one `cleanup` change. A compress original
+    whose compressed file is not provably in place is kept (it is the only copy)."""
+    import uuid
+
+    from mediamaster.compress.swap import _mark_purged, replacement_problem
+    from mediamaster.duplicates import executor
+    from mediamaster.filemgr.locks import is_locked
+
+    ids = sorted({int(i) for i in op_ids})
+    rows = [j for j in history.rows_by_id(db, ids) if j.op == "quarantine" and j.status == "done"]
+    compress = set(db.scalars(select(ChangeSet.batch).where(
+        ChangeSet.kind == "compress", ChangeSet.batch.in_({j.batch for j in rows})))) if rows else set()
+
+    def recheck(j: JournalOp) -> str | None:
+        return replacement_problem(db, j) if j.batch in compress else None
+
+    hold = {j.id: why for j in rows if (why := recheck(j)) is not None}
+    planned = history.purge_rows(db, rows, preview=None, token=None, trigger="user", preview_title="",
+                                 hold=hold, plan_only=True)
+    steps: list[history.Step] = list(planned["steps"])
+
+    bases = history.trash_bases(db)
+    recorded = set(db.scalars(select(JournalOp.dst).where(
+        JournalOp.op == "quarantine", JournalOp.status.in_(("done", "kept"))))) if paths else set()
+    loose: list[tuple[str, int | None, float | None, str | None]] = []
+    for raw in dict.fromkeys(paths):
+        p = Path(raw)
+        rp = executor._real_location(p) if p.is_absolute() else None
+        size = mtime = None
+        if rp is None or not any(rp.is_relative_to(b) and rp != b for b in bases):
+            why = NOT_IN_QUARANTINE
+        elif raw in recorded or str(rp) in recorded:
+            why = HAS_RECORD
+        elif not os.path.lexists(rp):
+            why = history.GONE_WORDS
+        elif not (rp.is_symlink() or rp.is_file()):
+            why = "Not a file, so it was left alone."
+        else:
+            info = is_locked(str(rp), db)
+            why = info.words if info is not None else None
+            st = os.lstat(rp)
+            size, mtime = st.st_size, st.st_mtime
+        path = str(rp) if rp is not None else raw
+        steps.append(history.Step("delete", path, "", size, "refused" if why else "ok", why))
+        loose.append((path, size, mtime, why))
+
+    if not steps:
+        raise ValueError("Choose files in quarantine to delete.")
+    ok = sum(1 for s in steps if s.will == "ok")
+    if preview:
+        return history.preview_payload(steps, title=f"Delete {ok} {'file' if ok == 1 else 'files'} permanently")
+    if token is None:
+        raise history.StaleToken(CONFIRM_FIRST)
+    if token != history.token_of(steps):
+        raise history.StaleToken(history.STALE)
+
+    ch = history.Change(db, uuid.uuid4().hex, "cleanup", "user")
+    out = history.purge_rows(db, planned["cands"], preview=False, token=None, trigger="user", preview_title="",
+                             ch=ch, after=_mark_purged(db), hold=hold, recheck=recheck, checked=True)
+    done, failed, freed = out["deleted"], out["failed"], out["bytes"]
+    for path, size, mtime, why in loose:
+        if why is not None:
+            continue
+        db.commit()
+        with executor.QUARANTINE_LOCK:
+            if is_locked(path, db) is not None:
+                continue
+            d = ch.journal(None, "delete", path, "", size, mtime)
+            try:
+                executor.purge_quarantined(path, size, mtime, None)
+            except (OSError, executor.RemovalRefused) as exc:
+                d.status, d.error = "failed", str(exc)
+                db.commit()
+                failed += 1
+                continue
+            d.status = "done"
+            db.commit()
+        done += 1
+        freed += size or 0
+    if done:
+        for base in history.trash_bases(db):
+            history._remove_empty_quarantine(ch, base)
+    row = ch.finish(f"Deleted {done} {'file' if done == 1 else 'files'} from quarantine permanently")
+    return {"preview": False, "deleted": done, "failed": failed, "refused": len(steps) - ok, "bytes": freed,
+            "change_id": row.id if row else None}

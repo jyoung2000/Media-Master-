@@ -75,3 +75,78 @@ def test_unrecorded_files_listed_read_only(client, admin, tmp_path):
     assert rows[0]["op_id"] is None and rows[0]["original_path"] is None
     assert stray.read_bytes() == b"x" * 10
     assert client.get("/api/v1/quarantine?why=deleted").json()["total"] == 1
+
+
+# --- Force delete (right-click in Quarantine): always confirmed, only quarantined files ----------------
+
+
+def _items(client):
+    return client.get("/api/v1/quarantine?limit=200").json()["items"]
+
+
+def test_force_delete_needs_a_confirmed_preview(client, admin, tmp_path):
+    _quarantine_some(tmp_path, 2)
+    items = _items(client)
+    body = {"op_ids": [items[0]["op_id"]]}
+    r = client.post("/api/v1/quarantine/delete?preview=false", json=body)
+    assert r.status_code == 409 and "Confirm first" in r.json()["detail"]
+    r = client.post("/api/v1/quarantine/delete?preview=false&preview_token=wrong", json=body)
+    assert r.status_code == 409
+    assert all(os.path.exists(i["quarantine_path"]) for i in items)
+    # no files chosen: refused, nothing happens
+    assert client.post("/api/v1/quarantine/delete", json={}).status_code == 400
+
+
+def test_force_delete_removes_only_the_chosen_file(client, admin, tmp_path):
+    _quarantine_some(tmp_path, 2)
+    items = _items(client)
+    gone, kept = items[0], items[1]
+    body = {"op_ids": [gone["op_id"]]}
+    prev = client.post("/api/v1/quarantine/delete?preview=true", json=body).json()
+    assert prev["preview"] is True and prev["count"] == 1 and prev["refused_count"] == 0
+    assert os.path.exists(gone["quarantine_path"])  # a preview changes nothing
+    r = client.post(f"/api/v1/quarantine/delete?preview=false&preview_token={prev['preview_token']}", json=body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["deleted"] == 1 and out["failed"] == 0
+    assert not os.path.exists(gone["quarantine_path"])
+    assert os.path.exists(kept["quarantine_path"])
+    assert [i["op_id"] for i in _items(client)] == [kept["op_id"]]
+    # it can no longer be restored or deleted again
+    again = client.post("/api/v1/quarantine/delete?preview=true", json=body)
+    assert again.status_code == 400
+
+
+def test_force_delete_changed_file_is_stale(client, admin, tmp_path):
+    _quarantine_some(tmp_path, 1)
+    item = _items(client)[0]
+    body = {"op_ids": [item["op_id"]]}
+    prev = client.post("/api/v1/quarantine/delete?preview=true", json=body).json()
+    with open(item["quarantine_path"], "ab") as fh:
+        fh.write(b"more")
+    r = client.post(f"/api/v1/quarantine/delete?preview=false&preview_token={prev['preview_token']}", json=body)
+    assert r.status_code == 409
+    assert os.path.exists(item["quarantine_path"])
+
+
+def test_force_delete_unrecorded_file_and_never_a_live_file(client, admin, tmp_path):
+    _quarantine_some(tmp_path, 1)
+    stray = tmp_path / ".mediamaster-trash" / "2020-01-01" / "Stray.mkv"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"x" * 10)
+    live = make_file(tmp_path / "Lib" / "Live" / "Live.mkv", 300, 100)
+    outside = {"paths": [str(live), str(tmp_path / ".mediamaster-trash" / ".." / "Lib" / "Live" / "Live.mkv")]}
+    prev = client.post("/api/v1/quarantine/delete?preview=true", json=outside).json()
+    assert prev["count"] == 0 and prev["refused_count"] == 2
+    r = client.post(f"/api/v1/quarantine/delete?preview=false&preview_token={prev['preview_token']}", json=outside)
+    assert r.status_code == 200 and r.json()["deleted"] == 0
+    assert os.path.exists(live)
+    body = {"paths": [str(stray)]}
+    prev = client.post("/api/v1/quarantine/delete?preview=true", json=body).json()
+    assert prev["count"] == 1
+    r = client.post(f"/api/v1/quarantine/delete?preview=false&preview_token={prev['preview_token']}", json=body)
+    assert r.status_code == 200 and r.json()["deleted"] == 1
+    assert not stray.exists()
+    # a recorded quarantine file is not taken by path (it has its own row)
+    rec = _items(client)[0]["quarantine_path"]
+    assert client.post("/api/v1/quarantine/delete?preview=true", json={"paths": [rec]}).json()["count"] == 0

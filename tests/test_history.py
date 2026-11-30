@@ -174,16 +174,16 @@ def test_duplicate_removal_journals_quarantine_before_it_runs(client, dup_lib, m
     assert item["revertible"] is True and item["revert_label"] == "Restore"
 
 
-def test_quarantine_off_journals_permanent_deletes(client, dup_lib):
-    client.patch("/api/v1/settings", json={"duplicate_trash": False})
+def test_quarantine_off_still_quarantines_duplicates(client, dup_lib):
+    client.patch("/api/v1/settings", json={"duplicate_trash": False})  # no longer switches to permanent deletes
     d = _dup(dup_lib)
     assert client.post("/api/v1/duplicates/execute", json={}).json()["executed"] == 1
-    ops = [j for j in _journal() if j.op == "delete"]
+    ops = [j for j in _journal() if j.op == "quarantine"]
     assert {j.src for j in ops} == {str(d["dup"]), str(d["nfo"])}
-    assert all(j.dst == "" and j.hash and j.size for j in ops)
+    assert all(".mediamaster-trash" in j.dst for j in ops)
+    assert not [j for j in _journal() if j.op == "delete"]
     item = changes(client)[0]
-    assert item["revertible"] is False and item["permanent"] is True
-    assert item["why_not"] == "Deleted permanently, can't be restored"
+    assert item["revertible"] is True and item["permanent"] is False
 
 
 def test_quarantine_is_on_by_default(client):

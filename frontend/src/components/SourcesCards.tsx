@@ -185,6 +185,8 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
                       </button>
                       <button type="button" className={on ? "mm-switch on" : "mm-switch"} aria-pressed={on}
                         aria-label={`${info.name} for ${g.title}`}
+                        disabled={on && list.filter((p) => p[1]).length === 1}
+                        title={on && list.filter((p) => p[1]).length === 1 ? `Keep at least one source switched on for ${g.title}.` : undefined}
                         onClick={() => put(g.cat, list.map((x, n) => (n === i ? [x[0], !x[1]] : x)))}>
                         {on ? "On" : "Off"}
                       </button>

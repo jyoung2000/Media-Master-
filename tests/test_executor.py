@@ -290,13 +290,14 @@ def test_unapproved_group_deletes_nothing(lib, db):
 
 
 def test_live_delete_writes_audit(client, lib, db):
-    client.patch("/api/v1/settings", json={"duplicate_trash": False})  # permanent deletion
+    client.patch("/api/v1/settings", json={"duplicate_trash": False})  # the switch no longer makes it permanent
     keep, dup = pair(lib)
     gid = make_group(db, [keep, dup], keep)
     res = run(db, gid)
     assert res.status == "executed" and res.deleted == [str(dup)]
     assert not dup.exists() and keep.read_bytes() == A
-    assert res.freed == len(B)
+    assert res.freed == 0  # moved to quarantine, nothing freed yet
+    assert audit_rows(db)[0].mode == "trashed"
     assert group(db, gid).status == "executed"
 
 

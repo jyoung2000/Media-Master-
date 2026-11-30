@@ -329,6 +329,30 @@ def restore_items(body: ItemsRestoreBody, _: AuthDep, db: DbDep, async_: bool = 
     return _restore(db, kept, body, f"Restored {len(kept)} files", async_=async_, refused_before=refused)
 
 
+class QuarantineDeleteBody(BaseModel):
+    op_ids: list[int] = Field(default_factory=list, max_length=5000)
+    paths: list[str] = Field(default_factory=list, max_length=500)
+
+
+@router.post("/quarantine/delete")
+def delete_quarantine(body: QuarantineDeleteBody, _: AuthDep, db: DbDep, preview: bool = True,
+                      preview_token: str | None = Query(None, max_length=128)):
+    """Force delete chosen quarantined files for good (`op_ids` recorded rows, `paths` unrecorded files in a
+    quarantine folder). Always a preview first, whatever preview mode is: a real run needs preview=false
+    and the token of that preview. Nothing outside a quarantine folder is ever removed."""
+    from mediamaster.filemgr import quarantine as Q
+
+    try:
+        out = Q.force_delete(db, body.op_ids, body.paths, preview=preview, token=preview_token)
+    except history.StaleToken as exc:
+        return refused_response(exc)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    if not out["preview"]:
+        bus.publish("files", {"status": "changed"})
+    return out
+
+
 @router.post("/quarantine/restore")
 def restore_quarantine(body: QuarantineRestoreBody, _: AuthDep, db: DbDep, async_: bool = Query(False, alias="async")):
     """Put files back from quarantine (their own original place, renamed, or to a folder), for

@@ -51,6 +51,24 @@ def test_reorder_and_switch(client, admin):
     assert client.put("/api/v1/sources/music", json=body).status_code == 404
 
 
+def test_switching_off_every_source_is_refused(client, admin):
+    before = [(r["id"], r["enabled"]) for r in client.get("/api/v1/sources").json()["categories"]["movie"]]
+    body = {"sources": [{"id": "tmdb", "enabled": False}, {"id": "omdb", "enabled": False}]}
+    bad = client.put("/api/v1/sources/movie", json=body)
+    assert bad.status_code == 422
+    assert "at least one" in bad.json()["detail"].lower()
+    after = [(r["id"], r["enabled"]) for r in client.get("/api/v1/sources").json()["categories"]["movie"]]
+    assert after == before  # nothing was saved
+
+
+def test_anime_on_local_alone_is_allowed(client, admin):
+    body = {"sources": [{"id": "local", "enabled": True}, {"id": "kitsu", "enabled": False},
+                        {"id": "tmdb", "enabled": False}, {"id": "anilist", "enabled": False},
+                        {"id": "anidb", "enabled": False}, {"id": "jikan", "enabled": False},
+                        {"id": "tvdb", "enabled": False}]}
+    assert client.put("/api/v1/sources/anime", json=body).status_code == 200
+
+
 def test_credentials_encrypted_and_never_echoed(client, admin, config_dir):
     r = client.put("/api/v1/sources/tmdb/credentials", json={"fields": {"api_key": SECRET}})
     assert r.status_code == 200 and SECRET not in r.text

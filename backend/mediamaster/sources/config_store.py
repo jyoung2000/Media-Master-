@@ -38,6 +38,9 @@ def set_order(db: Session, category: str, rows: list[tuple[str, bool]]) -> None:
     ids = [i for i, _ in rows]
     if sorted(ids) != sorted(i for i, _ in current[category]) or len(set(ids)) != len(ids):
         raise ValueError("The list must contain each source for this category exactly once.")
+    if not any(on and SOURCES[sid].built for sid, on in rows):
+        label = {"movie": "Movies", "tv": "TV", "anime": "Anime"}.get(category, category)
+        raise ValueError(f"Keep at least one source switched on for {label}.")
     current[category] = rows
     set_setting(db, ORDER_KEY, {c: [[i, e] for i, e in r] for c, r in current.items()})
 

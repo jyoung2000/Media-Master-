@@ -4,7 +4,7 @@ import { filtersOf, mediaIdOf, type FilesQuery, type Row } from "./model";
 import type { Sel } from "./selection";
 import type { SideTarget } from "./Sidebar";
 import type { EncoderView } from "../../lib/encoder";
-import type { PublicSettings } from "../../lib/api";
+import { post, type PublicSettings } from "../../lib/api";
 import { compressVideoDetail } from "../compress/askText";
 
 /** What the menu acts on: the selection, or a sidebar folder / library heading / Quarantine (UI_SPEC v4 §2.6). */
@@ -339,12 +339,37 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
       .catch((e: unknown) => h.fail(e, { label: "Restore to…", go: () => h.restoreTo(rows) }));
   };
   const recorded = rows.every((r) => r.recorded !== false);
+  // Force delete (removes for good): always a question first, whatever preview mode is; then the server's
+  // preview of exactly these files, and the delete with that preview's token.
+  const forceDelete = () => {
+    const op_ids = rows.map((r) => r.opId).filter((x): x is number => x != null);
+    const paths = rows.filter((r) => r.opId == null).map((r) => r.path);
+    const n = rows.length;
+    h.ask({
+      title: "Delete permanently?", verb: "Permanently delete", noun: n === 1 ? `file "${rows[0].name}"` : `${n} selected files`,
+      detail: "These files are removed from quarantine for good. They can't be restored afterwards.",
+      confirm: "Delete permanently", danger: true, bodies: null,
+      go: () => {
+        const body = { op_ids, paths };
+        post<{ preview_token: string; count: number }>("/quarantine/delete?preview=true", body)
+          .then((prev) => {
+            if (prev.count === 0) throw new Error("None of these files can be deleted now.");
+            return post<{ deleted: number; failed: number; refused: number }>(
+              `/quarantine/delete?preview=false&preview_token=${encodeURIComponent(prev.preview_token)}`, body);
+          })
+          .then((r) => h.done(`Deleted ${r.deleted} ${r.deleted === 1 ? "file" : "files"} permanently`
+            + (r.failed + r.refused ? `; ${r.failed + r.refused} left in quarantine.` : ".")))
+          .catch((e: unknown) => h.fail(e));
+      },
+    });
+  };
   return [
     { id: "restore", label: "Restore", disabled: !recorded, reason: "No record of where this came from", onSelect: () => restore("original") },
     { id: "restore-to", label: "Restore to…", disabled: !recorded, reason: "No record of where this came from", onSelect: () => h.restoreTo(rows) },
     { id: "watch", label: "Watch", disabled: rows.length !== 1, reason: "Watch one file at a time", onSelect: () => one && h.watch(one) },
     { id: "download", label: "Download", disabled: rows.length !== 1, reason: "Download one file at a time", onSelect: () => one && one.opId != null && window.location.assign(`/api/v1/quarantine/${one.opId}/download`) },
     { id: "history", label: "Show history", disabled: rows.length !== 1, reason: "Show history for one file at a time", onSelect: () => one && h.go(`/history?q=${encodeURIComponent(one.name)}`) },
+    { id: "force-delete", label: "Force delete…", disabled: rows.length === 0, reason: "Choose files first", onSelect: forceDelete },
   ];
 }
 
