@@ -789,13 +789,16 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
 
         db = object_session(j)
         here = (follow.here_for(db, j) if db is not None else j.dst) or j.dst
-        inv = _Inverse(j, "move", here, j.src, "move" if redo else "putback",
-                       arrive=j.src, leave=here)
-        if not _parents_allowed(Path(j.src), allowed):
+        # The original place is the change's src rewritten through later folder renames (§5.4, P4-M2):
+        # a folder renamed since goes back under its new name, never its old one.
+        home = follow.original_place(db, j) if db is not None else j.src
+        inv = _Inverse(j, "move", here, home, "move" if redo else "putback",
+                       arrive=home, leave=here)
+        if not _parents_allowed(Path(home), allowed):
             return inv, OUTSIDE
         if not view.unchanged(here, j.size, j.mtime):
             return inv, CHANGED
-        if view.exists(j.src):
+        if view.exists(home):
             return inv, OCCUPIED
         return inv, None
     if j.op in REMOVE_OF:

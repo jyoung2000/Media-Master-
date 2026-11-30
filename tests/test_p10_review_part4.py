@@ -400,3 +400,30 @@ def test_p4_i4_a_sidecar_is_not_moved_when_its_video_is_refused(db, lib):
                 assert moves.get(mv.uid) == "move" and moves.get(ms.uid) == "move"
                 order = [it.seq for it in plan.items if it.uid in (mv.uid, ms.uid)]
                 assert order == sorted(order) and order[0] == next(it.seq for it in plan.items if it.uid == mv.uid)
+
+
+def test_p4_m2_revert_of_a_sort_goes_back_under_a_folder_renamed_since(db, lib):
+    """P4-M2 (plan §5.4): the source folder of a sort was renamed later. Reverting the sort puts the
+    file back under the folder's NEW name (the `movedir` rows rewrite the original place), never
+    re-making the old folder name. The file is at the sort's destination now."""
+    from mediamaster.organize.apply import revert_ops
+
+    with db() as s:
+        _live(s)
+        old = lib / "Old"
+        x = old / "x.mkv"
+        make_file(x, 300, 7)
+        make_file(old / "keep.mkv", 200, 8)
+        mx = _media(s, x)
+        b = uuid.uuid4().hex
+        row = _move(s, b, "sort", mx, lib / "Film (2001)" / "x.mkv")
+        ch = Change(s, uuid.uuid4().hex, "rename", "user", None)
+        ch.ensure()
+        mv = ch.journal(None, "movedir", str(old), str(lib / "New"))
+        os.rename(old, lib / "New")
+        mv.status = "done"
+        s.commit()
+        ch.finish()
+        revert_ops(s, [row], kind="sort", preview=False)
+        assert (lib / "New" / "x.mkv").exists(), "the file did not go back under the folder's new name"
+        assert not old.exists(), "the old folder name was re-made"
