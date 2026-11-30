@@ -237,6 +237,38 @@ def test_identical_files_one_missing_lists_both_and_moves_nothing(db, lib):
         assert tree_hashes(lib) == before
 
 
+def test_a_pick_of_one_identical_copy_is_proven_and_nothing_else_is(db, lib):
+    """Plan §5.8: two identical copies are found; the user picks one, and the plan takes that file only if it
+    is one of the matches and still proven by its size and content. A pick that is not a match, or a match
+    that changed since, is refused with its words, and nothing moves."""
+    with db() as s:
+        a = lib / "a" / "x.mkv"
+        make_file(a, 700, 5)
+        ma = _media(s, a)
+        row = _move(s, uuid.uuid4().hex, "sort", ma, lib / "moved" / "x.mkv")
+        os.remove(lib / "moved" / "x.mkv")
+        s.get(MediaFile, ma.id).gone_at = utcnow()
+        s.commit()
+        f1, f2 = lib / "found1" / "x.mkv", lib / "found2" / "x.mkv"
+        make_file(f1, 700, 5)
+        make_file(f2, 700, 5)
+        _media(s, f1)
+        _media(s, f2)
+        before = tree_hashes(lib)
+        picked = F.plan(s, [row], mode="original", pick={row.id: str(f2)})
+        assert picked[0].state == "ok" and picked[0].place == str(f2), (picked[0].state, picked[0].reason)
+        assert tree_hashes(lib) == before
+        outsider = lib / "elsewhere" / "y.mkv"
+        make_file(outsider, 700, 5)
+        refused = F.plan(s, [row], mode="original", pick={row.id: str(outsider)})
+        assert refused[0].state == "refused" and refused[0].reason == F.PICK_NOT_A_MATCH
+        make_file(f2, 701, 5)  # the match changed since: the size no longer proves it
+        changed = F.plan(s, [row], mode="original", pick={row.id: str(f2)})
+        # f2 is no longer a match (it changed), so the pick is refused; the plan does not quietly use f1
+        assert changed[0].state == "refused" and changed[0].reason == F.PICK_NOT_A_MATCH, changed[0].reason
+        assert changed[0].place != str(f1)
+
+
 def test_deleted_outside_app_says_cannot_find(db, lib):
     with db() as s:
         src = lib / "gone" / "a.mkv"

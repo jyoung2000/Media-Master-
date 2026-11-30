@@ -108,6 +108,17 @@ export default function History() {
     }
   };
 
+  // The user picks the candidate of a file that cannot be told apart (plan §5.8): its restore, with the pick.
+  const pickCandidate = async (opId: number, candidate: string) => {
+    setError(null);
+    try {
+      const r = await saySo<{ job?: Job }>(`/history/ops/${opId}/restore?async=true`, { mode: "original", pick: { [String(opId)]: candidate } });
+      if (r?.job) trackJob(r.job);
+    } catch (e) {
+      setError(errorWords(e));
+    }
+  };
+
   // Revert or Restore a change (through the preview when preview mode is on).
   const [askChange, setAskChange] = useState<HChange | null>(null);
   // the menu of a change: a right click, Shift+F10 or the menu key on its row (UI_SPEC v4 §8)
@@ -228,8 +239,17 @@ export default function History() {
               {refusedNow.slice(0, 10).map((r, i) => (
                 <li key={`${r.path}-${i}`}>
                   <span title={r.path}>{midTrim(r.path, 80)}</span>: {r.reason}
-                  {r.candidates && r.candidates.length > 0 && (
-                    <span className="hs-muted"> Several files match this one: {r.candidates.map((c) => midTrim(c, 60)).join("; ")}.</span>
+                  {r.candidates && r.candidates.length > 0 && r.op_id != null && (
+                    <ul className="hs-plain">
+                      {r.candidates.map((c) => (
+                        <li key={c}>
+                          <button type="button" className="hs-link" disabled={busy}
+                            onClick={() => void pickCandidate(r.op_id as number, c)}>
+                            Restore this one: <span title={c}>{midTrim(c, 70)}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </li>
               ))}
@@ -365,7 +385,7 @@ export default function History() {
   );
 }
 
-type Refused = { path: string; reason: string; candidates?: string[] };
+type Refused = { path: string; reason: string; op_id?: number; candidates?: string[] };
 const LIBRARIES: [keyof Pick<Libraries, "movie" | "tv" | "anime" | "new">, string][] = [
   ["movie", "Movies"], ["tv", "TV"], ["anime", "Anime"], ["new", "New files"],
 ];

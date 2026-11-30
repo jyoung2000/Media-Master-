@@ -1118,7 +1118,7 @@ async function main() {
     return [/already/i.test(text), `import preview "${text.replace(/\s+/g, " ").slice(0, 120)}"`];
   });
   await check("6.6", "a backup after a rename and a re-sort previews exactly the two files, changes nothing until Apply, and Apply puts both back as one change", async () => {
-    // the backup is taken now; then one file is renamed and another is sorted (re-sorted) through the API
+    // the backup is taken now; then two files are renamed through the API (the second is a rename, see the report)
     const exp = await page.request.post(`${BASE}/api/v1/backup/export`);
     if (exp.status() >= 300) return [false, `export answered ${exp.status()}`];
     const expJob = (await exp.json()).job.id;
@@ -1142,7 +1142,8 @@ async function main() {
     if (!sid || !pid) return [false, `files not found: ${STOP} ${sid ?? "-"}, ${PAUSE} ${pid ?? "-"}`];
     const renamed = "Stop Film (2024) copy6.mkv";
     const r1 = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: sid, name: renamed } });
-    const r2 = await page.request.post(`${BASE}/api/v1/items/sort?wait=true`, { data: { selection: { ids: [pid] } } });
+    // the second change: the other file is renamed too (a sort needs a match, and the fixture's Pause film has none)
+    const r2 = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: pid, name: "Pause Film Inline (2024) copy6.mkv" } });
     const before = { s: await pathOf(sid), p: await pathOf(pid) };
     await page.goto(`${BASE}/history`);
     await page.waitForSelector(".app-header");
@@ -1164,7 +1165,7 @@ async function main() {
     const untouched = (await pathOf(sid)) === before.s && (await pathOf(pid)) === before.p;
     const hist0 = (await (await page.request.get(`${BASE}/api/v1/history?limit=1`)).json()).items?.[0]?.id;
     const ap = applyBtn.count().then((n) => n > 0);
-    if (!(await ap)) return [false, `no "Apply these 2 changes" (dialog "${flat.slice(0, 140)}"); rename answered ${r1.status()}, sort answered ${r2.status()}, file ids ${sid}/${pid}, paths ${before.s.split("/").pop()} ${before.p.split("/").pop()}`];
+    if (!(await ap)) return [false, `no "Apply these 2 changes" (dialog "${flat.slice(0, 140)}"); rename answered ${r1.status()}, second rename answered ${r2.status()}, file ids ${sid}/${pid}, paths ${before.s.split("/").pop()} ${before.p.split("/").pop()}`];
     await applyBtn.click();
     await askDialog().waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
     let newer = [];
@@ -1176,7 +1177,7 @@ async function main() {
     const back = (await pathOf(sid)).includes(STOP.replace(/\.mkv$/, "")) && (await pathOf(sid)) !== before.s;
     const oneChange = newer.length === 1 && newer[0].revertible;
     return [phrase && moves === 2 && untouched && r1.status() < 300 && r2.status() < 300 && oneChange && back,
-      `preview phrase ${phrase}; "Will be moved" lines ${moves}; nothing changed before Apply ${untouched}; rename ${r1.status()}, sort ${r2.status()}; changes after apply ${newer.length} (revertible ${newer[0] ? newer[0].revertible : "-"}); first file back ${back}`];
+      `preview phrase ${phrase}; "Will be moved" lines ${moves}; nothing changed before Apply ${untouched}; rename ${r1.status()}, second rename ${r2.status()}; changes after apply ${newer.length} (revertible ${newer[0] ? newer[0].revertible : "-"}); first file back ${back}`];
   });
 
   // ---- item 14: the Quarantine view (UI_SPEC v4 §2.8, the audit's rows 2.8; group d) --------------

@@ -94,9 +94,11 @@ export interface PreviewResult {
   refused_count: number;
   preview_token: string;
   title?: string | null;
+  /** Files a restore refuses, with their op ids; a file that cannot be told apart lists its candidates (plan §5.8). */
+  refused?: Refusal[];
 }
 
-export interface Refusal { path: string; reason: string; op_id: number }
+export interface Refusal { path: string; reason: string; op_id: number; candidates?: string[] }
 
 /** The result of a revert / restore / undo that ran. */
 export interface RevertResult {
