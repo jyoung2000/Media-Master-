@@ -173,9 +173,11 @@ def _recompute(db: Session, rs: list[Root], category: str) -> None:
     _set(db, ALL, "", files=total(folder_keys, f.files), bytes=total(folder_keys, f.bytes))
 
 
-def reconcile_folder(db: Session, folder: str) -> dict[str, Any] | None:
-    """Scan's reconciliation for one folder: walks it (stats only, lists the folder) and compares
-    with the live media rows under it. Called by the scan after it has committed its rows."""
+def reconcile_folder(db: Session, folder: str, listed: list[tuple[str, int]] | None = None) -> dict[str, Any] | None:
+    """Scan's reconciliation for one folder: compares its figures with the live media rows under it.
+    `listed` is the scan's own walk (path, size) of every regular file (B-M4: the folder is not walked
+    twice); without it the folder is walked here (stats only, lists the folder). Called by the scan after
+    it has committed its rows."""
     rs = roots(db)
     r = root_for(rs, folder)
     if r is None or r.path != os.path.normpath(folder):
@@ -183,17 +185,19 @@ def reconcile_folder(db: Session, folder: str) -> dict[str, Any] | None:
     prefix = r.path.rstrip(os.sep) + os.sep
     live = set(db.scalars(select(MediaFile.path).where(func.substr(MediaFile.path, 1, len(prefix)) == prefix,
                                                        MediaFile.gone_at.is_(None))))
-    walk: list[tuple[str, int, bool]] = []
-    for dirpath, _dirs, files in os.walk(r.path):
-        for name in files:
-            full = os.path.join(dirpath, name)
-            try:
-                st = os.lstat(full)
-            except OSError:
-                continue
-            if not os.path.isfile(full) or os.path.islink(full):
-                continue
-            walk.append((full, st.st_size, full in live))
+    if listed is None:
+        listed = []
+        for dirpath, _dirs, files in os.walk(r.path):
+            for name in files:
+                full = os.path.join(dirpath, name)
+                try:
+                    st = os.lstat(full)
+                except OSError:
+                    continue
+                if not os.path.isfile(full) or os.path.islink(full):
+                    continue
+                listed.append((full, st.st_size))
+    walk = [(full, size, full in live) for full, size in listed]
     return reconcile(db, r.key, walk)
 
 

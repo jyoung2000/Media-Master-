@@ -521,7 +521,6 @@ def test_job_event_and_job_object_agree_on_seq(xdb):
 # --- B-M4: the scan walks its folder a second time to reconcile sizes ------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="B-M4")
 def test_scan_lists_its_folder_once(client, admin, tmp_path, monkeypatch):
     """pipeline/scan.py:273 calls sizes.reconcile_folder, which walks the whole folder again (sizes.py:186)
     after the scan's own walk: twice the I/O, with no checkpoint."""
@@ -548,6 +547,31 @@ def test_scan_lists_its_folder_once(client, admin, tmp_path, monkeypatch):
     monkeypatch.setattr(os, "scandir", counting)
     scanmod.scan_rule(new_session, rid, title_index=lambda _s: False)
     assert len(listed) == 1, f"the folder was listed {len(listed)} times"
+
+
+def test_walk_sink_lists_every_regular_file_the_walk_stats(tmp_path):
+    """The walk's sink holds (path, size) of every regular file in the folder, hidden files included, and no
+    symlink, so the folder's figures need no second walk (B-M4). A hidden folder makes the sink incomplete,
+    and the scan then walks the folder itself."""
+    from mediamaster.pipeline.discover import RuleSpec, WalkSink, walk_rule
+
+    make_file(tmp_path / "Film (2020)" / "Film (2020).mkv", 300, seed=1)
+    make_file(tmp_path / ".hidden.part", 40, seed=2)
+    make_file(tmp_path / "notes.txt", 50, seed=3)
+    (tmp_path / "link.txt").symlink_to(tmp_path / "notes.txt")
+    sink = WalkSink()
+    list(walk_rule(RuleSpec(path=tmp_path, stability_seconds=0), time.time(), sink))
+    want = sorted(
+        (os.path.join(dp, n), os.path.getsize(os.path.join(dp, n)))
+        for dp, _d, fs in os.walk(tmp_path) for n in fs if not os.path.islink(os.path.join(dp, n))
+    )
+    assert sorted(sink.files) == want
+    assert sink.complete
+
+    make_file(tmp_path / ".cache" / "x.bin", 10, seed=4)
+    sink = WalkSink()
+    list(walk_rule(RuleSpec(path=tmp_path, stability_seconds=0), time.time(), sink))
+    assert not sink.complete
 
 
 # --- A-I8 / B-I4 (the part with a product effect): a stop of an encode starts a 5 s Timer ---------------------
