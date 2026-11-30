@@ -672,3 +672,59 @@ Docker image: unverified.
 - Phase 10 (part 1): the `?wait=true` response shape (old fields at the top plus `job`) is the plan's choice for keeping older tests; a cleaner break (tests rewritten to read `job.result`) is possible.
 - Phase 10 part 2, open: (a) the `X-Job-Id` header and the `?async=true` body differ on purpose; should every 202 carry `{job}` in its body, with the older tests rewritten? (b) the copy-strategy items and Windows pause are not decided here. (c) `is_locked(path)` in `filemgr/locks.py` returns None for now; Part 3 fills it from the runner's claims.
 - Phase 10 part 2, not verified: a real kill of the process mid-job (restart paths tested by reloading the runner); 50,000 files; Windows (no SIGSTOP); a Pause with a hardware encoder; phone and browser behaviour of the job bar and events (none in part 2).
+
+## Phase 10 part 3 (Haiku 5.5, cloud copy, 2026-11-30)
+
+Commits (local, not pushed; each starts `phase 10 part 3:`): `3d59c48` migration 0013 and models; `69d7c52` identity, scan merge, locks; `b62b9bb` folders; `e187b0f` list API, selection, locks API, quarantine list, prefs, download, links; `01c0a23` download and links tests; `f6ea954` rename; `e9c08cd` delete and the selection actions; `479fa07` quarantine tests; `144cf51` selection and lock tests; `be3dadd` case-rename recovery and rename tests; `6f66e7d` preview, lock option, revert and scan-merge tests; `c9d97b0` check lines and preview-mode test; `4bdabbf` two rewritten assertions (below).
+
+Results: full `pytest tests` on the final tree: 842 passed, 0 failed, 9 skipped (skips from earlier phases, not new). `tools/check_phase10.sh 3`: 63 passed, 0 failed. `tools/check_phase10.sh 2`: 27 passed, 0 failed. `test_single_deleter.py`: 3 passed.
+
+### Decisions (part 3)
+
+- A delete job re-plans its files without the claim check: the job holds its own claims, so the check refused every file. Files a re-plan refuses are now marked `refused` in the job, not `done`.
+- A rename job refuses a file locked after the preview ("Locked since the preview, so it was left in place.").
+- Startup recovery finishes a case-only rename stopped between its two steps (plan §8.2 "is finished"): the second step runs with `rename_noreplace`, and the media rows and locks at the old name move to the new one. Not done for any other row. Chosen so the user's rename is not left at the hidden name.
+- A folder rename killed after the folder moved is finished by recovery through `_follow` (movedir → `move_rows`).
+- `trash_bases` includes the New files folders (watch rules with no library), so their quarantine is listed.
+- `GET`/`PUT /libraries`: the new lists `movie`, `tv`, `anime`, `new` are at the top level, and the old string fields are under `folders` (plan §7 and I10 say "folders as today", and the same keys cannot be both a string and a list).
+- Compress and selection actions are in the same commit as delete (`e9c08cd`), not a separate commit.
+
+### Deviations
+
+- Tests were not written first for the migration and the identity code (the plan says each part writes its tests first); they were written after the code, and they are named as the plan names them.
+- Source link builders are in one module, `filemgr/links.py`, not one module per provider.
+- The duplicates action (`POST /items/duplicates`) is not scoped to the selection; it runs the duplicates pass as before.
+- Images: the nfo journal rows carry no identity (the NFO writer has no file identity to record).
+- `GET /libraries`: the old fields moved under `folders` (see Decisions).
+- `test_lock_added_between_preview_and_apply_refuses` accepts 200 or 409, because the refusal is reported in the job's `refused` list; the file's presence is what it checks.
+
+### Rewritten earlier tests (plan §10.2 says list each one)
+
+Both rewrites only change where the old field is read from. Nothing else in Phase 8 or 9 (revert or overlap) was rewritten.
+
+1. `tests/test_naming_media.py::test_folders_validation_and_browse`, line 77. Old: `assert body["movie"] == str(tmp_path / "Movies") and body["new"] == ""`. New: `assert body["folders"]["movie"] == str(tmp_path / "Movies") and body["folders"]["new"] == ""`.
+2. `tests/test_phase6.py::test_routing_rules_api_validates`, line 186. Old: `assert libs["movie"] == str(lib / "Movies")`. New: `assert libs["folders"]["movie"] == str(lib / "Movies")`.
+
+### Part 2 files changed by part 3
+
+- `backend/mediamaster/activity/runner.py`: one method added, `busy_title(key)` (11 lines), used by folder removal (plan §7). Nothing else in `activity/`, `sizes.py`, `events.py` or `api/activity_routes.py` changed.
+
+### Open questions (part 3)
+
+- The positive case of the pattern rename (an identified file is renamed to its pattern name) is not tested: it needs a matched library, and no fixture for one exists in this part. The test covers the skips only (not identified, locked) and the refusal with nothing to rename.
+- Startup finishing a case-only rename without asking (above): keep it, or leave it for the user to see as a failed row?
+- Folder rename on a system without `renameat2` is refused with the plan's words; it is not done by copy.
+- Part 2 open item (c): `is_locked(path)` reads the lock table only. Claims of running jobs come from the runner's `claimed_by` at the action level (`_claim_check`), not from `is_locked`.
+
+### Not verified (part 3)
+
+- A real process kill (the kill tests raise a `BaseException` at the same step); no kill of the server process.
+- Windows; 50,000 files (only the 5,000-row scale fixture ran); a real Unraid quarantine on another drive (the cross-drive refusal is coded, not tested).
+- The Files screen against these endpoints (Part 5 and 6).
+
+### For Part 4
+
+- Identity in every journal row this part writes: `uid`, `dev`, `inode`, `size`, `mtime`, `fingerprint` via `filemgr/identity.py` (`identity_for`, `journal_fields`, `proves`). Compress originals use `orig-` uids; folder moves use `dir:<dev>-<inode>` with `movedir`.
+- `movedir` and `move` rows from a case-only rename are journaled with the same uid; `history._finish_case_rename` and `_follow` handle `movedir`.
+- The restore route is `api/history_routes.py` (`POST /history/{id}/revert`, `POST /history/ops/{op_id}/revert`); the quarantine list is `filemgr/quarantine.py`.
+- `is_locked` call sites: `filemgr/rename.py` (plan_one), `filemgr/delete.py` (plan_items), `api/filemgr_actions.py` (rename body, pattern rename, delete), `duplicates/executor.py`, `compress/swap.py`, `organize/nfo.py`, `organize/apply.py` (`_check_one`).
