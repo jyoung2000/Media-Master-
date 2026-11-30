@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -299,12 +300,13 @@ def items_sort(body: Common, _: AuthDep, db: DbDep) -> dict:
 
 
 @router.post("/items/scan")
-def items_scan(body: Common, _: AuthDep, db: DbDep, response: Response, wait: bool = Query(False)) -> dict:
+def items_scan(body: Common, _: AuthDep, db: DbDep, response: Response, wait: bool = Query(False),
+               confirm_empty: bool = Query(False)) -> dict:
     """Scan a folder (its watch rule) or re-read a selection's folders. Changes no file. A job (plan §8.5):
     it answers at once with `{job}` (202) and the activity bar shows it; `?wait=true` holds the answer
     until the job ends (at most 170 s) for callers that want the finished job."""
     from mediamaster.models import WatchRule
-    from mediamaster.pipeline.scan import scan_rule
+    from mediamaster.pipeline.scan import empty_question, scan_rule
 
     sel = body.selection or {}
     folder = sel.get("folder")
@@ -320,9 +322,14 @@ def items_scan(body: Common, _: AuthDep, db: DbDep, response: Response, wait: bo
     if not rules:
         raise _bad("That folder is not one of your folders.", status.HTTP_409_CONFLICT)
     rid = sorted(rules, key=lambda r: len(r.path))[-1].id
+    if not confirm_empty:  # R6-I4: an empty folder is asked about first (409 needs_confirm), never scanned silently
+        question = empty_question(new_session, rid)
+        if question:
+            return JSONResponse(status_code=status.HTTP_409_CONFLICT,
+                                content={"detail": "needs_confirm", "question": question})
 
     def body_fn(ctx):
-        stats = scan_rule(new_session, rid, ctx=ctx)
+        stats = scan_rule(new_session, rid, ctx=ctx, confirm_empty=confirm_empty)
         ctx.set_result(stats.__dict__ if hasattr(stats, "__dict__") else {})
 
     job = runner.start("scan", f"Scanning {Path(folder).name}", who="you", run=body_fn,

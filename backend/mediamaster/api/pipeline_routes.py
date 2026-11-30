@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
@@ -247,21 +248,30 @@ def delete_watch_rule(rule_id: int, request: Request, _: AuthDep, db: DbDep) -> 
 
 
 @router.post("/watch-rules/{rule_id}/scan", status_code=status.HTTP_202_ACCEPTED)
-async def scan_watch_rule(rule_id: int, request: Request, _: AuthDep, wait: bool = False) -> dict:
-    """Start a scan. With ``wait=true`` the scan runs to completion and its counts are returned."""
+async def scan_watch_rule(rule_id: int, request: Request, _: AuthDep, wait: bool = False,
+                          confirm_empty: bool = False) -> dict:
+    """Start a scan. With ``wait=true`` the scan runs to completion and its counts are returned. `confirm_empty`
+    (R6-I4): an empty folder is scanned when the user confirms; otherwise the answer is 409 needs_confirm."""
+    from mediamaster.pipeline.scan import empty_question
+
     with new_session() as db:
         _get_rule(db, rule_id)
     if is_scanning(rule_id):
         raise HTTPException(status.HTTP_409_CONFLICT, "This folder is already being scanned")
+    if not confirm_empty:
+        question = empty_question(new_session, rule_id)
+        if question:
+            return JSONResponse(status_code=status.HTTP_409_CONFLICT,
+                                content={"detail": "needs_confirm", "question": question})
     svc = _service(request)
     if wait:
         try:
-            stats = await asyncio.to_thread(svc.scan_now, rule_id)
+            stats = await asyncio.to_thread(svc.scan_now, rule_id, "you", confirm_empty)
         except ScanBusy:
             raise HTTPException(status.HTTP_409_CONFLICT, "This folder is already being scanned") from None
         return {"status": "finished", "stats": stats.to_dict()}
     try:
-        job = svc.scan_background(rule_id)
+        job = svc.scan_background(rule_id, "you", confirm_empty)
     except ScanBusy:
         raise HTTPException(status.HTTP_409_CONFLICT, "This folder is already being scanned") from None
     return {"status": "started", "job": job}

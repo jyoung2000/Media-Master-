@@ -204,7 +204,7 @@ def test_g_offline_folder_keeps_uid_match_and_lock_and_a_restore_asked_meanwhile
         scan_rule(db, r2)
     with db() as s:
         plan = _restore(db, row)
-    assert plan.state == "refused" and plan.reason == F.UNCHECKED.format(folder=str(lib)), plan.reason
+    assert plan.state == "refused" and plan.reason == F.UNCHECKED.format(folder=F._blocking_folders([str(lib)])) + " " + F.LIFTED_BY_SETTINGS, plan.reason
     assert tree_hashes(w2) == before_backup, "the restore asked meanwhile moved or changed the backup"
     os.rename(offline, lib)
     scan_rule(db, r1)
@@ -299,7 +299,7 @@ def test_g_a_missing_folder_marks_nothing_and_sets_no_time(db, tmp_path):
         before = s.get(WatchRule, r).last_scan_started_at
     away = tmp_path / "away"
     os.rename(w, away)  # the folder is not there (an unmounted share)
-    with pytest.raises(FolderUnavailable, match="is not there or is empty. If its disk is offline, nothing was changed."):
+    with pytest.raises(FolderUnavailable, match="is not there or is empty. If its disk is offline, connect it and scan again."):
         scan_rule(db, r)
     with db() as s:
         assert s.scalar(select(func.count()).select_from(MediaFile).where(MediaFile.gone_at.is_not(None))) == 0

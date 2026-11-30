@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.filemgr.locks import is_locked, locks_under, path_under
+from mediamaster.filemgr.locks import is_locked, locked_inside_by_inode, locks_under, path_under
 from mediamaster.history import Step
 from mediamaster.models import Lock, MediaFile, utcnow
 
@@ -146,7 +146,7 @@ def check_folder_now(db: Session, src: str, claimed=None) -> None:
     """The folder rename's checks at run time (P3-I2): inside the folders, no lock on it or a parent or
     below it, and no claim by another job."""
     _inside_folders(db, Path(src))
-    if is_locked(src, db) is not None or locks_under(db, src):
+    if is_locked(src, db) is not None or locks_under(db, src) or locked_inside_by_inode(db, src) is not None:
         raise RenameError("Locked since the preview, so it was left in place.", 409)
     title = claimed(src) if claimed is not None else None
     if title:
@@ -263,6 +263,10 @@ def plan_folder(db: Session, folder: str, new_name: str, *, check_running=None) 
     below = locks_under(db, str(src))
     if below:
         raise RenameError(f"Something inside this folder is locked: {Path(below[0].path).name}. "
+                          "Unlock it first.", 409)
+    by_inode = locked_inside_by_inode(db, str(src))  # R6-M4: a locked file moved in by hand
+    if by_inode is not None:
+        raise RenameError(f"Something inside this folder is locked: {Path(by_inode.path).name}. "
                           "Unlock it first.", 409)
     if check_running is not None:
         title = check_running(str(src))

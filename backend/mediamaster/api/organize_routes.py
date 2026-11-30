@@ -169,22 +169,31 @@ def delete_library(lib_id: int, _: AuthDep, db: DbDep) -> Response:
 
 
 @router.post("/libraries/{lib_id}/scan")
-async def scan_library(lib_id: int, request: Request, _: AuthDep, wait: bool = False) -> dict:
-    """Tidy in place: scan the folder now (otherwise weekly, SPEC §3.1)."""
+async def scan_library(lib_id: int, request: Request, _: AuthDep, wait: bool = False,
+                       confirm_empty: bool = False) -> dict:
+    """Tidy in place: scan the folder now (otherwise weekly, SPEC §3.1). `confirm_empty` (R6-I4): an empty folder
+    is scanned when the user confirms; otherwise the answer is 409 needs_confirm."""
+    from mediamaster.pipeline.scan import empty_question
+
     with new_session() as db:
         rule = db.scalar(select(WatchRule).where(WatchRule.library_id == lib_id))
         if rule is None:
             raise _bad("Organize in place is off for this folder.")
         rid = rule.id
+    if not confirm_empty:
+        question = empty_question(new_session, rid)
+        if question:
+            return JSONResponse(status_code=status.HTTP_409_CONFLICT,
+                                content={"detail": "needs_confirm", "question": question})
     svc = request.app.state.watch_service
     if wait:
         try:
-            stats = await asyncio.to_thread(svc.scan_now, rid)
+            stats = await asyncio.to_thread(svc.scan_now, rid, "you", confirm_empty)
         except ScanBusy:
             raise _bad("This folder is already being scanned", status.HTTP_409_CONFLICT) from None
         return {"status": "finished", "stats": stats.to_dict()}
     try:
-        job = svc.scan_background(rid)
+        job = svc.scan_background(rid, "you", confirm_empty)
     except ScanBusy:
         # Compatibility (plan §3.9, P2-M1): this route answered 200 "started" while the folder was being
         # scanned; the answer is still that, with the running scan's job (null when none is found).

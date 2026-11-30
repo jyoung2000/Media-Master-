@@ -26,7 +26,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mediamaster.filemgr.locks import refresh_lock_inode
-from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, lock_may_be_copies, merge_moved
+from mediamaster.filemgr.merge import (
+    adoptable_uid,
+    copy_back_proof,
+    copy_uids_for,
+    gone_for_good,
+    lock_may_be_copies,
+    merge_moved,
+)
 from mediamaster.models import MediaFile, ParsedNameRow, WatchRule, new_uid
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
 from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, WalkSink, walk_rule
@@ -64,8 +71,15 @@ class FolderUnavailable(RuntimeError):
     The scan does not complete: it marks nothing gone and sets no time."""
 
 
+class FolderEmpty(FolderUnavailable):
+    """fix pass H (R6-I4): the folder is there, can be listed and is empty, while the library holds live rows of it.
+    Only a scan the user asks for, with `confirm_empty`, may go on (the timer never confirms). The route answers 409
+    `needs_confirm` with these words."""
+
+
 def _folder_words(path: Path) -> str:
-    return f"{path} is not there or is empty. If its disk is offline, nothing was changed."
+    return (f"{path} is not there or is empty. If its disk is offline, connect it and scan again. "
+            "If you emptied it yourself, scan it again and confirm.")
 
 
 def _check_folder(db: Session, rule_id: int, path: Path) -> None:
@@ -74,9 +88,10 @@ def _check_folder(db: Session, rule_id: int, path: Path) -> None:
         raise FolderUnavailable(_folder_words(path))
 
 
-def _check_empty(db: Session, rule_id: int, path: Path) -> None:
-    """After a walk that saw no file: a folder that cannot be listed, or is empty while the library holds live rows of
-    it, is not scanned (the listing is read only in that case, so a normal scan lists the folder once)."""
+def _check_empty(db: Session, rule_id: int, path: Path, confirm_empty: bool = False) -> None:
+    """After a walk that saw no file: a folder that cannot be listed, or is empty while it holds rows, is not scanned
+    (the listing is read only in that case, so a normal scan lists the folder once). An empty folder that can be
+    listed is scanned when the user confirmed it (fix pass H, R6-I4): its rows are then marked gone."""
     try:
         with os.scandir(path) as entries:
             empty = next(entries, None) is None
@@ -84,8 +99,26 @@ def _check_empty(db: Session, rule_id: int, path: Path) -> None:
         raise FolderUnavailable(_folder_words(path)) from None
     if empty and db.scalar(select(MediaFile.id).where(MediaFile.watch_rule_id == rule_id,
                                                       MediaFile.gone_at.is_(None)).limit(1)) is not None:
-        raise FolderUnavailable(_folder_words(path))
+        if not confirm_empty:
+            raise FolderEmpty(_folder_words(path))
 
+
+def empty_question(session_factory: Callable[[], Session], rule_id: int) -> str | None:
+    """fix pass H (R6-I4): the words of the 409 `needs_confirm` answer when a scan of this folder would be refused as
+    empty, else None. It lists the one folder (no library is walked) and only when that folder is empty."""
+    with session_factory() as db:
+        rule = db.get(WatchRule, rule_id)
+        if rule is None or not os.path.isdir(rule.path):
+            return None
+        try:
+            with os.scandir(rule.path) as entries:
+                if next(entries, None) is not None:
+                    return None
+        except OSError:
+            return None
+        has_rows = db.scalar(select(MediaFile.id).where(MediaFile.watch_rule_id == rule_id,
+                                                        MediaFile.gone_at.is_(None)).limit(1)) is not None
+        return _folder_words(Path(rule.path)) if has_rows else None
 
 _locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -166,6 +199,7 @@ class _Batch:
         st = self.stats
         st.files += 1
         row = existing.get(str(e.path))
+        kept_fp: tuple[str, str] | None = None  # R6-M1: a fingerprint proven now, kept on the row
         if row is not None and row.gone_at is not None and gone_for_good(self.db, row.uid):
             # The file this row stood for went to quarantine (or was deleted) and is not coming back
             # here: its row keeps its uid, lock and history at a placeholder path, and the new file
@@ -193,10 +227,16 @@ class _Batch:
         elif not _same_key(row, e):
             st.changed += 1
             if row.size == e.size and abs(row.mtime - e.mtime) < 1e-3 and (row.dev, row.inode) != (e.dev, e.inode):
-                refresh_lock_inode(self.db, str(e.path), e.dev, e.inode)  # rule L1: a copy-back of a locked file
+                # rule L1 (R6-M1): a copy-back of a locked file keeps its lock only when the content is proven
+                # now, by the fingerprint the row stored (size and mtime alone never move a lock's inode)
+                kept_fp = copy_back_proof(self.db, row, str(e.path))
+                if kept_fp is not None:
+                    refresh_lock_inode(self.db, str(e.path), e.dev, e.inode)
         row.watch_rule_id = self.rule_id
         row.unit_path, row.unit_kind, row.role = str(u.path), u.kind, e.role
         _apply_stat(row, e)
+        if kept_fp is not None:
+            row.fingerprint, row.fingerprint_key = kept_fp
         row.gone_at = None
         row.last_seen_at = row.updated_at = now
         return row, True
@@ -261,6 +301,7 @@ def scan_rule(
     threshold: int = DEFAULT_ANIME_THRESHOLD,
     title_index: Callable[[str], bool] | None = None,
     ctx: Any = None,
+    confirm_empty: bool = False,
 ) -> ScanStats:
     """Scan one watch rule. Raises ScanBusy if that rule is already scanning. `ctx` (a job context,
     Phase 10) is told how many files the walk has seen and checkpoints between units."""
@@ -294,7 +335,7 @@ def scan_rule(
                 seen.update(str(m.path) for m in unit.members)
                 batch.add(unit)
             if not seen:
-                _check_empty(db, rule_id, spec.path)  # rule I2: an empty folder that holds rows is not scanned
+                _check_empty(db, rule_id, spec.path, confirm_empty)  # rule I2: an empty folder that holds rows is not scanned
             batch.flush()
             stats.gone = _mark_gone(db, rule_id, seen)
             db.commit()

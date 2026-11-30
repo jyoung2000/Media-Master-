@@ -288,7 +288,7 @@ def test_deleted_outside_app_says_cannot_find(db, lib):
     os.remove(lib / "placed" / "a.mkv")
     with db() as s:
         plans = F.plan(s, [s.get(JournalOp, row_id)])
-        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=str(lib))
+        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=F._blocking_folders([str(lib)])) + " " + F.LIFTED_BY_SETTINGS
     scan_rule(db, rid)  # the scan that marked it gone started before the mark: fix pass F asks for one more
     with db() as s:
         plans = F.plan(s, [s.get(JournalOp, row_id)])
@@ -1202,7 +1202,9 @@ def test_moved_outside_app_needs_scan_then_restores(db, lib):
         os.rename(lib / "Film (2001)" / "Film.mkv", elsewhere)
         plans = F.plan(s, [s.get(JournalOp, row.id)])
         assert plans[0].state != "ok"
-        assert plans[0].reason == f"mediaMaster can't find this file yet. Scan {lib}, then try again.", plans[0].reason
+        # fix pass H (R6-I4): the folder is named with its reason, and the Settings sentence follows
+        assert plans[0].reason == (f"mediaMaster can't find this file yet. Scan {lib} (not scanned since this change), "
+                                   "then try again. Switching a folder off in Settings also lifts it."), plans[0].reason
     scan_rule(db, rid)
     with db() as s:
         _live(s)
@@ -1902,7 +1904,7 @@ def test_r3_b1_hand_move_not_scanned_yet_answers_scan_first_and_moves_nothing(db
         _live(s)
         fr = _restore_first(s, row)
         assert fr.state == "refused"
-        assert fr.reason == F.UNCHECKED.format(folder=str(lib))
+        assert fr.reason == F.UNCHECKED.format(folder=F._blocking_folders([str(lib)])) + " " + F.LIFTED_BY_SETTINGS
     assert tree_hashes(lib) == before
 
 
@@ -1951,7 +1953,7 @@ def test_r3_b1_moved_to_another_watched_folder_restored_once_both_are_scanned(db
     with db() as s:
         plans = F.plan(s, [s.get(JournalOp, row_id)])
         # fix pass G (R5-M1): the scan that set the gone mark already ran on lib, so the words say "again"
-        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED_AGAIN.format(folder=f"{lib}, {b}"), plans[0].reason
+        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED_AGAIN.format(folder=F._blocking_folders([str(lib), str(b)])) + " " + F.LIFTED_BY_SETTINGS, plans[0].reason
     assert (b / "Film" / "x.mkv").exists() and not (lib / "incoming" / "x.mkv").exists()
     scan_rule(db, ra)  # fix pass F: the first scan of the source started before the mark; both must start after it
     scan_rule(db, rb)

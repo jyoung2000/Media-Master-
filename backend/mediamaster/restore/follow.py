@@ -47,11 +47,13 @@ AMBIGUOUS = "This may be one of these files: {list}. Choose which to restore."
 PICK_NOT_A_MATCH = "That file is not one of the files that match this one."
 PICK_NOT_PROVEN = "The file you chose has changed since that change, so it can't be restored."
 CHANGED = "This file was changed after that change. Confirm that this is the file to restore its name and place."
+ANOTHER = "Another file is at this place now; it is not the file that change moved."
 QUARANTINE_BAD = "The copy in quarantine is missing or changed, so it can't be restored."
 DELETED = "This was deleted permanently and can't be restored."
 REMOVED = "mediaMaster removed this copy; the original is still at {src}."
 OCCUPIED = "Something else is at the original place, so this file is not restored."
 UNCHECKED = "mediaMaster can't find this file yet. Scan {folder}, then try again."
+LIFTED_BY_SETTINGS = "Switching a folder off in Settings also lifts it."
 UNCHECKED_AGAIN = ("mediaMaster can't find this file yet. Scan {folder} again (a scan that was already running "
                    "does not count), then try again.")
 TOO_MANY = "More than 50 files have this size, and none of the first 50 checked matches this one."
@@ -212,6 +214,20 @@ def proves(place: Place, path: str, *, full_hash_ok: bool = False) -> str:
     return "changed"
 
 
+def _other_file(db: Session, place: Place, path: str) -> bool:
+    """Fix pass H (R6-I2): the file at the place has another inode than the journal recorded for the place, and
+    another size: it is a different file put there, not the record's file edited (that one stays "changed")."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if place.size is None or st.st_size == place.size:
+        return False
+    j = db.scalar(select(JournalOp).where(JournalOp.id.in_(place.row_ids), JournalOp.dev.is_not(None),
+                                          JournalOp.inode.is_not(None)).order_by(JournalOp.id.desc()).limit(1))
+    return j is not None and (st.st_dev, st.st_ino) != (j.dev, j.inode)
+
+
 def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str]]:
     """§5.3 step 3, fix pass F rule 2. Returns (path or None, state, paths). Never walks a folder.
 
@@ -234,6 +250,8 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
         if state == "missing":
             # R3-B1: the record's own row is live and its file is not there. Only a scan can say where it is.
             return None, "unchecked", [_folder_of(db, m.path)]
+        if state == "changed" and _other_file(db, place, m.path):  # R6-I2: not the file: no confirm offered
+            state = "other"
         return None, state, [m.path]  # a file that is there but changed: the confirm targets that path (P4-M3)
     since = db.scalar(select(JournalOp.created_at).where(JournalOp.id.in_(place.row_ids))
                       .order_by(JournalOp.id.desc()))
@@ -274,6 +292,23 @@ def _folder_of(db: Session, path: str) -> str:
             if under(path, lib.path) and (best is None or len(lib.path) > len(best)):
                 best = lib.path
     return best or os.path.dirname(path)
+
+
+def _blocking_folders(paths: list[str]) -> str:
+    """Fix pass H (R6-I4): each folder that blocks the restore, with why: a folder that is not there or is empty
+    (its scan is refused), or one not scanned since the change."""
+    out = []
+    for p in paths:
+        if not os.path.isdir(p):
+            why = "not there or is empty"
+        else:
+            try:
+                with os.scandir(p) as entries:
+                    why = "not there or is empty" if next(entries, None) is None else "not scanned since this change"
+            except OSError:
+                why = "not there or is empty"
+        out.append(f"{p} ({why})")
+    return ", ".join(out)
 
 
 def _unscanned_rules(db: Session, since: datetime) -> list[WatchRule]:
@@ -481,9 +516,11 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                                                          _lock_words(db, cands)) if x)
                     elif fstate in ("unchecked", "unchecked_again"):
                         words = UNCHECKED_AGAIN if fstate == "unchecked_again" else UNCHECKED
-                        fr.reason = words.format(folder=", ".join(cands))
+                        fr.reason = f"{words.format(folder=_blocking_folders(cands))} {LIFTED_BY_SETTINGS}"
                     elif fstate == "toomany":
                         fr.reason = TOO_MANY
+                    elif fstate == "other":  # R6-I2: a different file is at the place: refused, no confirm
+                        fr.reason = ANOTHER
                     elif fstate == "changed" and not confirm_changed:
                         fr.reason = CHANGED
                     elif fstate == "quarantine":

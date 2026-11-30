@@ -9,7 +9,7 @@ Fix pass G (review 5) removed the content-only merge: content alone never identi
   and, when g has a valid stored fingerprint, the fingerprint of n's file computed now equals it. Exactly one such g,
   and n is the only row this scan created with that inode. Other live rows with that inode (hard links whose files
   are still at their paths) do not count. Nothing is walked: one indexed lookup per created row.
-- L2 (`lock_may_be_copies`): when a locked file's row is gone, every fresh live row of the scanned folder with the
+- L2 (`lock_may_be_copies`, fix pass H: every enabled folder, at the end of every scan): when a locked file's row is gone, every fresh live row with the
   same size and the same fingerprint gets a lock of its own, with a note. A user's Unlock of such a lock is
   remembered, so no later scan adds it again.
 
@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from mediamaster.duplicates.hashing import fingerprint as _fp
 from mediamaster.duplicates.hashing import stat_key
-from mediamaster.models import JournalOp, Lock, LockDismissed, MediaFile, ParsedNameRow, utcnow
+from mediamaster.models import JournalOp, Lock, LockDismissed, MediaFile, ParsedNameRow, WatchRule, utcnow
 
 COPY_OPS = ("copy", "hardlink", "symlink")
 STEP_OPS = ("move", "quarantine", "restore", "rollback", "swap_in", "aside", "delete", "movedir",
@@ -175,25 +175,64 @@ def _merge(db: Session, n: MediaFile, g: MediaFile) -> None:
     db.flush()
 
 
-def _pair_for(db: Session, n: MediaFile, scan_start: datetime) -> MediaFile | None:
-    """I1: the one gone-or-moved row g that n's file is, or None. Each test is one indexed lookup; a fingerprint is
-    read only when that lookup finds another row with a valid fingerprint."""
-    if n.uid is None or not _fresh(db, n):
+CHUNK = 500  # ids or paths per IN list (fix pass H, R6-M3)
+
+
+def _chunks(seq: list) -> list[list]:
+    return [seq[k:k + CHUNK] for k in range(0, len(seq), CHUNK)]
+
+
+def _journal_fp(db: Session, uid: str) -> str | None:
+    """The fingerprint the newest step of this uid recorded (every move the app makes records one)."""
+    return db.scalar(select(JournalOp.fingerprint).where(
+        JournalOp.uid == uid, JournalOp.op.in_(STEP_OPS), JournalOp.fingerprint.is_not(None))
+        .order_by(JournalOp.id.desc()).limit(1))
+
+
+def proof_fingerprint(db: Session, m: MediaFile) -> str | None:
+    """Fix pass H (R6-M2): the fingerprint that proves m's identity: its row's valid stored one, else the one its
+    newest journal row recorded, else None."""
+    if fp_valid(m):
+        return m.fingerprint
+    return _journal_fp(db, m.uid) if m.uid else None
+
+
+def _candidates(db: Session, rows: list[MediaFile]) -> dict[tuple, list[MediaFile]]:
+    """The rows that share a (dev, inode) with one of `rows`: one query per chunk, none when no inode is known."""
+    inodes = sorted({r.inode for r in rows if r.inode is not None})
+    out: dict[tuple, list[MediaFile]] = {}
+    for part in _chunks(inodes):
+        for g in db.scalars(select(MediaFile).where(MediaFile.inode.in_(part))):
+            out.setdefault((g.dev, g.inode), []).append(g)
+    return out
+
+
+def _pair_for(db: Session, n: MediaFile, scan_start: datetime, cands: list[MediaFile]) -> MediaFile | None:
+    """I1: the one gone-or-moved row g that n's file is, or None. `cands` are the rows with n's (dev, inode). The
+    fingerprint that proves g is its row's valid one or the one of its newest journal row (R6-M2). With none, g
+    may still merge when it has no lock and no journal history: then only dev, inode, size and mtime prove it. A
+    row with a lock or history and no fingerprint never merges (L1 still protects a locked file by inode)."""
+    if n.uid is None:
         return None
     proving: list[MediaFile] = []
     now_fp: str | None = None
     now_done = False
-    for g in db.scalars(select(MediaFile).where(MediaFile.dev == n.dev, MediaFile.inode == n.inode,
-                                                MediaFile.id != n.id, MediaFile.uid != n.uid)):
-        if not _eligible_gone(db, g) or g.size != n.size or abs(g.mtime - n.mtime) >= MTIME_TOLERANCE:
+    for g in cands:
+        if g.id == n.id or g.uid == n.uid or g.size != n.size or abs(g.mtime - n.mtime) >= MTIME_TOLERANCE:
             continue
-        if fp_valid(g):
+        if not _eligible_gone(db, g):
+            continue
+        gfp = proof_fingerprint(db, g)
+        if gfp is None:
+            if _has_lock(db, g.path) or _has_history(db, g.uid):
+                continue
+        else:
             if not now_done:
                 now_fp, now_done = fp_now(n.path), True
-            if now_fp is None or now_fp != g.fingerprint:
+            if now_fp is None or now_fp != gfp:
                 continue
         proving.append(g)
-    if len(proving) != 1:
+    if len(proving) != 1 or not _fresh(db, n):
         return None
     twins = db.scalar(select(func.count()).select_from(MediaFile).where(
         MediaFile.first_seen_at == scan_start, MediaFile.dev == n.dev, MediaFile.inode == n.inode))
@@ -201,54 +240,117 @@ def _pair_for(db: Session, n: MediaFile, scan_start: datetime) -> MediaFile | No
 
 
 def merge_moved(db: Session, scan_start: datetime) -> int:
-    """I1 (fix pass G): each row this scan created (first_seen_at equal to the scan's start) takes the place of the
-    one row of another uid whose file it is (see `_pair_for`). Nothing is walked. Returns the merges."""
+    """I1 (fix pass G, batched in fix pass H): each row this scan created (first_seen_at equal to the scan's start)
+    takes the place of the one row of another uid whose file it is (see `_pair_for`). Rows are read in chunks and
+    their candidates by one inode query per chunk, so a scan of 50,000 new files costs about 200 queries here, not
+    four per file. Nothing is walked. Returns the merges."""
     merged = 0
-    for n_id in list(db.scalars(select(MediaFile.id).where(MediaFile.first_seen_at == scan_start))):
-        n = db.get(MediaFile, n_id)
-        if n is None or n.gone_at is not None:
-            continue
-        g = _pair_for(db, n, scan_start)
-        if g is not None:
-            _merge(db, n, g)
-            merged += 1
-            db.flush()
+    ids = list(db.scalars(select(MediaFile.id).where(MediaFile.first_seen_at == scan_start).order_by(MediaFile.id)))
+    for part in _chunks(ids):
+        rows = list(db.scalars(select(MediaFile).where(MediaFile.id.in_(part)).order_by(MediaFile.id)))
+        cands = _candidates(db, rows)
+        for n in rows:
+            if n.gone_at is not None or (n.dev, n.inode) not in cands:
+                continue
+            if not any(g.id != n.id for g in cands[(n.dev, n.inode)]):
+                continue
+            g = _pair_for(db, n, scan_start, cands[(n.dev, n.inode)])
+            if g is not None:
+                _merge(db, n, g)
+                merged += 1
+                db.flush()
+                # the merge changed g's identity: read the candidates again for the rows still to come
+                rest = [r for r in rows if r.id > n.id and r.gone_at is None]
+                cands = _candidates(db, rest) if rest else {}
     db.flush()
     return merged
 
 
-def _dismissed(db: Session, locked_uid: str | None, copy_uid: str | None) -> bool:
-    return db.scalar(select(LockDismissed.id).where(LockDismissed.locked_uid == locked_uid,
-                                                   LockDismissed.copy_uid == copy_uid).limit(1)) is not None
+def copy_back_proof(db: Session, row: MediaFile, path: str) -> tuple[str, str] | None:
+    """Rule L1 (fix pass H, R6-M1): a locked row's lock follows a new inode at its path only when the content is the
+    same: the fingerprint computed now equals the row's valid stored one. Size and mtime alone prove nothing. Returns
+    (fingerprint, stat key) to store on the row, or None."""
+    if not fp_valid(row) or db.scalar(select(Lock.id).where(Lock.path == path, Lock.kind == "file").limit(1)) is None:
+        return None
+    now = fp_now(path)
+    if now is None or now != row.fingerprint:
+        return None
+    try:
+        return now, stat_key(os.lstat(path))
+    except OSError:
+        return None
+
+
+def _dismissed_set(db: Session, locked_uid: str) -> set[str]:
+    return set(db.scalars(select(LockDismissed.copy_uid).where(LockDismissed.locked_uid == locked_uid)))
 
 
 def lock_may_be_copies(db: Session, rule_id: int) -> int:
-    """L2 (fix pass G): at the end of a completed scan of the rule's folder. For each file lock whose row is gone
-    (one query), every fresh live row of this folder with the same size and the same fingerprint, computed now,
-    gets a lock of its own with the note. A locked row without a valid stored fingerprint proves nothing, so its
-    lock adds nothing (R5-M2); a zero-byte file is never a copy of another (every empty file has the same content).
-    A copy the user unlocked is remembered (LockDismissed) and is not locked again. Returns the locks added."""
+    """L2, at the end of every completed scan (fix pass H, R6-I1). Three steps:
+
+    1. A locked row of the scanned folder without a valid stored fingerprint gets one, computed once, while its file
+       is at its path (R6-M5: locks made before fix pass G carry none).
+    2. For each file lock whose row is gone (one query), every fresh live row of ANY enabled watch folder with the
+       same size whose fingerprint, computed now (or the one stored, when it is valid), equals the locked row's valid
+       fingerprint, gets a lock of its own with a note. A copy's fingerprint computed now is stored on the copy, so a
+       later scan reads it once (R6-M3). The rows are checked in one pass per lock, not one query each.
+    3. Rows already holding a lock or history, and copies the user unlocked (LockDismissed), are skipped.
+
+    A zero-byte file is never a copy of another (every empty file has the same content). Returns the locks added."""
+    # 1. (R6-M5)
+    for lk, m in db.execute(select(Lock, MediaFile).join(MediaFile, MediaFile.path == Lock.path).where(
+            Lock.kind == "file", MediaFile.gone_at.is_(None), MediaFile.watch_rule_id == rule_id)).all():
+        if m.size and not fp_valid(m) and not os.path.islink(m.path):
+            try:
+                st = os.lstat(m.path)
+            except OSError:
+                continue
+            fp = fp_now(m.path) if os.path.isfile(m.path) else None
+            if fp is not None:
+                m.fingerprint, m.fingerprint_key = fp, stat_key(st)
+    # 2.
+    rules = set(db.scalars(select(WatchRule.id).where(WatchRule.enabled.is_(True)))) | {rule_id}
     pairs = db.execute(select(Lock, MediaFile).join(MediaFile, MediaFile.path == Lock.path).where(
         Lock.kind == "file", MediaFile.gone_at.is_not(None))).all()
     added = 0
     for lk, g in pairs:
         if g.uid is None or g.size == 0 or not fp_valid(g):
             continue
-        for x in db.scalars(select(MediaFile).where(
-                MediaFile.size == g.size, MediaFile.gone_at.is_(None), MediaFile.watch_rule_id == rule_id,
-                MediaFile.uid != g.uid).order_by(MediaFile.id)):
-            if not _fresh(db, x) or _dismissed(db, g.uid, x.uid):
+        cands = list(db.scalars(select(MediaFile).where(
+            MediaFile.size == g.size, MediaFile.gone_at.is_(None), MediaFile.watch_rule_id.in_(rules),
+            MediaFile.uid != g.uid).order_by(MediaFile.id)))
+        if not cands:
+            continue
+        busy: set[str] = set()
+        locked_paths: set[str] = set()
+        for part in _chunks([c.uid for c in cands if c.uid]):
+            busy |= set(db.scalars(select(JournalOp.uid).where(JournalOp.uid.in_(part)).distinct()))
+        for part in _chunks([c.path for c in cands]):
+            locked_paths |= set(db.scalars(select(Lock.path).where(Lock.path.in_(part))))
+        dismissed = _dismissed_set(db, g.uid)
+        for x in cands:
+            if x.uid in busy or x.path in locked_paths or x.uid in dismissed:
                 continue
-            now = fp_now(x.path)
-            if now is None or now != g.fingerprint:
-                continue
-            try:
-                st = os.lstat(x.path)
+            if fp_valid(x):
+                now = x.fingerprint  # computed once for this stat (a valid stored one)
+                try:
+                    st = os.lstat(x.path)
+                except OSError:
+                    continue
+            else:
+                now = fp_now(x.path)
+                try:
+                    st = os.lstat(x.path)
+                except OSError:
+                    continue
+                if now is None:
+                    continue
                 x.fingerprint, x.fingerprint_key = now, stat_key(st)
-            except OSError:
+            if now != g.fingerprint:
                 continue
             db.add(Lock(path=x.path, kind="file", dev=st.st_dev, inode=st.st_ino, uid=x.uid,
                         may_be_of=g.uid, note=_lock_note(g.path), created_at=utcnow()))
+            locked_paths.add(x.path)
             db.flush()
             added += 1
     db.flush()

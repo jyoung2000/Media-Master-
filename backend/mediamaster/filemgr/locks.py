@@ -11,6 +11,7 @@ A lock changes no file and is not a History change, so it needs no preview (plan
 from __future__ import annotations
 
 import os
+import stat as stat_mod
 from dataclasses import dataclass
 
 from sqlalchemy import delete, select
@@ -162,6 +163,36 @@ def locks_under(db: Session, path: str) -> list[Lock]:
         lk for lk in db.scalars(select(Lock).where(path_under(Lock.path, prefix)))
         if lk.path != path
     ]
+
+
+def locked_inside_by_inode(db: Session, folder: str) -> Lock | None:
+    """Fix pass H (R6-M4, rule L1 (b)): a file lock whose file (by dev and inode) is now inside `folder` while its
+    stored path is not (a file moved in by hand, before any scan). `locks_under` misses it. Only the folder itself is
+    read, and only when a file lock lies outside it: one stat per entry, so a folder without such a lock costs one
+    query. Returns the lock, or None."""
+    prefix = folder.rstrip("/") + "/"
+    outside = {(lk.dev, lk.inode): lk for lk in db.scalars(select(Lock).where(
+        Lock.kind == "file", Lock.dev.is_not(None), Lock.inode.is_not(None),
+        ~path_under(Lock.path, prefix), Lock.path != folder))}
+    if not outside:
+        return None
+    stack = [folder]
+    while stack:
+        here = stack.pop()
+        try:
+            with os.scandir(here) as entries:
+                for e in entries:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat_mod.S_ISDIR(st.st_mode):
+                        stack.append(e.path)
+                    elif (st.st_dev, st.st_ino) in outside:
+                        return outside[(st.st_dev, st.st_ino)]
+        except OSError:
+            continue
+    return None
 
 
 def path_under(column, prefix: str):

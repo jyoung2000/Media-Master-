@@ -95,7 +95,6 @@ def test_r6_b1_a_revert_moves_a_locked_file_from_where_its_chain_left_it(db, lib
 # --- R6-I1: L2 looks only in the scanned folder, so a locked file moved to another disk stays unlocked -----------
 
 
-@pytest.mark.xfail(strict=True, reason="R6-I1: L2 checks only the folder being scanned, so destination-first order misses it")
 def test_r6_i1_a_locked_file_moved_to_another_disk_is_unlocked_when_the_destination_is_scanned_first(db, tmp_path):
     """A locked file is moved by hand to a watch folder on another filesystem (simulated, test-only: the row's and the
     lock's stored dev and inode are rewritten, `_other_filesystem`). The destination folder is scanned first: its new
@@ -126,11 +125,13 @@ def test_r6_i1_a_locked_file_moved_to_another_disk_is_unlocked_when_the_destinat
 
 def _replace_at(path: Path, size: int, seed: int) -> None:
     """By hand: the file at `path` is deleted and another file (other bytes, other size) is put at the same name."""
-    path.unlink()
-    make_file(path, size, seed)
+    # the new file is made beside the old one and renamed over it: the old inode is still in use while the new one
+    # is made, so the new file has another inode (a delete-then-create can reuse the freed inode on ext4 and tmpfs)
+    tmp = path.with_name(path.name + ".new")
+    make_file(tmp, size, seed)
+    os.replace(tmp, path)
 
 
-@pytest.mark.xfail(strict=True, reason="R6-I2: the import proves the uid's row against the row's own stat, not the record's")
 def test_r6_i2_an_import_moves_a_different_file_that_sits_at_the_uid_rows_path(db, lib):
     """The backup says file U was at "Old (2001)/x.mkv" with size 3000 and a fingerprint. Since then U was sorted to
     "X (2001)/x.mkv", and then that file was replaced by hand with another file (4500 bytes, other bytes). The scan
@@ -167,7 +168,6 @@ def test_r6_i2_an_import_moves_a_different_file_that_sits_at_the_uid_rows_path(d
         f"the import would move {items[0].path} (4500 bytes, other bytes) as the record's 3000-byte file")
 
 
-@pytest.mark.xfail(strict=True, reason="R6-I2: a file with another inode, size and bytes is offered as 'changed' and moved on confirm")
 def test_r6_i2_a_restore_confirm_moves_a_different_file_put_at_the_place(db, lib):
     """Sorted file X (2001)/x.mkv is replaced by hand with another file (other inode, size and bytes). The restore
     says "This file was changed after that change. Confirm …", which tells the user it is the same file, edited. The
@@ -179,7 +179,7 @@ def test_r6_i2_a_restore_confirm_moves_a_different_file_put_at_the_place(db, lib
     _replace_at(placed, 4500, 632)
     scan_rule(db, rid)
     fr = _plan(db, sort_row)
-    assert fr.reason == F.CHANGED  # the words as they stand
+    assert fr.reason == F.ANOTHER  # fix pass H (R6-I2): another file, and no confirm is offered
     _restore(db, sort_row, confirm_changed=True)
     assert placed.exists() and not (lib / "incoming" / "x.mkv").exists(), (
         "the confirm moved a different file (another inode, size and bytes) as the sorted file")
@@ -217,7 +217,6 @@ def test_r6_i3_unlock_of_a_file_locked_through_a_stale_inode_does_nothing(db, tm
 # --- R6-I4: an emptied (or offline) folder blocks every step-2 restore, and the words send the user to a scan that fails
 
 
-@pytest.mark.xfail(strict=True, reason="R6-I4: the restore tells the user to scan a folder whose scan is refused by I2")
 def test_r6_i4_a_folder_emptied_on_purpose_blocks_restores_with_words_that_cannot_be_followed(db, lib, tmp_path):
     """W1 is a second watch folder. The user empties it on purpose (its last file deleted by hand). Rule I2 refuses
     every scan of W1 from then on ("… is not there or is empty …"), with no way to confirm the scan. A sorted file
@@ -236,13 +235,14 @@ def test_r6_i4_a_folder_emptied_on_purpose_blocks_restores_with_words_that_canno
     with pytest.raises(FolderUnavailable):
         scan_rule(db, r1)
     fr = _plan(db, sort_row)
-    assert "is not there or is empty" in (fr.reason or ""), f"the restore says: {fr.reason!r}"
+    # fix pass H (R6-I4): the words name each blocking folder with why, and say that switching it off lifts it
+    assert f"{w1} (not there or is empty)" in (fr.reason or ""), f"the restore says: {fr.reason!r}"
+    assert "Switching a folder off in Settings also lifts it." in (fr.reason or "")
 
 
 # --- R6-M1: a different file with the same size and mtime at a locked path takes the lock's inode ------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R6-M1: refresh_lock_inode compares size and mtime only, not the locked file's fingerprint")
 def test_r6_m1_a_same_size_same_mtime_file_at_the_locked_path_takes_the_locks_inode(db, tmp_path):
     """a.mkv is locked (the lock stores a fingerprint). By hand: a.mkv is moved to W2, and another file with the same
     size and mtime (other bytes) is put at a.mkv. The scan of W1 sees "same size and mtime, new inode" at the locked
@@ -270,7 +270,6 @@ def test_r6_m1_a_same_size_same_mtime_file_at_the_locked_path_takes_the_locks_in
 # --- R6-M4: a folder rename sees locks by path only, so a locked file moved into the folder by hand moves with it --
 
 
-@pytest.mark.xfail(strict=True, reason="R6-M4: plan_folder checks locks_under by path; a file locked by its inode inside is missed")
 def test_r6_m4_a_folder_rename_moves_a_locked_file_moved_into_it_by_hand(db, lib):
     """x.mkv in the library is locked. The user moves it by hand into "Show" (same filesystem) and, before any scan,
     renames "Show" in the app. `is_locked(x)` at its new path answers locked (L1, by inode), but `plan_folder`
@@ -298,7 +297,6 @@ def test_r6_m4_a_folder_rename_moves_a_locked_file_moved_into_it_by_hand(db, lib
 # --- R6-M2: inode reuse with the same size and mtime and no stored fingerprint carries history (the I1 deviation) --
 
 
-@pytest.mark.xfail(strict=True, reason="R6-M2: without a valid stored fingerprint, I1 merges on (dev, inode), size and mtime alone")
 def test_r6_m2_inode_reuse_with_same_size_and_mtime_carries_the_history_to_another_file(db, lib):
     """Sorted file X (uid U, history, no stored fingerprint: scans store none) is deleted by hand. Another file N
     (other bytes) is created in the library with X's size and mtime and gets X's freed inode (simulated, test-only:

@@ -797,12 +797,14 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
         if not _parents_allowed(Path(j.src), allowed):
             return inv, OUTSIDE
         from mediamaster.db import new_session
-        from mediamaster.filemgr.locks import locks_under
+        from mediamaster.filemgr.locks import locked_inside_by_inode, locks_under
 
         with new_session() as db:
             below = locks_under(db, j.dst)
-        if below:
-            return inv, f"Something inside is locked: {Path(below[0].path).name}. Unlock it first."
+            by_inode = None if below else locked_inside_by_inode(db, j.dst)  # R6-M4
+        if below or by_inode is not None:
+            name = Path((below or [by_inode])[0].path).name
+            return inv, f"Something inside is locked: {name}. Unlock it first."
         return inv, None
     # R6-B1: move and swap_in check where the file is now (their branches below), not the journal's paths.
     if j.op not in ("mkdir", "rmdir", "nfo", "unnfo", "move", "swap_in") and (

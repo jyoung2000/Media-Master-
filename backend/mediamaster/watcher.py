@@ -95,7 +95,7 @@ class WatchService:
 
     # --- scanning --------------------------------------------------------
 
-    def start_scan(self, rule_id: int, who: str = "you") -> dict:
+    def start_scan(self, rule_id: int, who: str = "you", confirm_empty: bool = False) -> dict:
         """Start a scan as a job (Phase 10, plan §3.8: a reader on the folder) and return the job at
         once. Raises ScanBusy when the folder is already being scanned, LookupError when the rule
         does not exist."""
@@ -116,7 +116,7 @@ class WatchService:
 
             bus.publish("scan", {"rule_id": rule_id, "status": "started"})
             try:
-                stats = scan_rule(self._sf, rule_id, threshold=self._threshold, ctx=ctx)
+                stats = scan_rule(self._sf, rule_id, threshold=self._threshold, ctx=ctx, confirm_empty=confirm_empty)
             except Stopped:
                 bus.publish("scan", {"rule_id": rule_id, "status": "stopped"})
                 raise
@@ -136,19 +136,19 @@ class WatchService:
         except JobBusy as exc:
             raise ScanBusy(str(exc)) from None
 
-    def scan_now(self, rule_id: int, who: str = "you") -> ScanStats:
+    def scan_now(self, rule_id: int, who: str = "you", confirm_empty: bool = False) -> ScanStats:
         """Run a scan as a job and wait for it (raises ScanBusy / LookupError). A paused scan returns
         what it has counted so far."""
         from mediamaster.activity.runner import runner
 
-        job = self.start_scan(rule_id, who)
+        job = self.start_scan(rule_id, who, confirm_empty)
         done = runner.wait(job["id"])
         result = done.get("result") or {}
         return ScanStats(**{k: v for k, v in result.items() if k in ScanStats.__dataclass_fields__})
 
-    def scan_background(self, rule_id: int, who: str = "you") -> dict:
+    def scan_background(self, rule_id: int, who: str = "you", confirm_empty: bool = False) -> dict:
         """Start a scan and answer with its job at once (the route answers 202)."""
-        return self.start_scan(rule_id, who)
+        return self.start_scan(rule_id, who, confirm_empty)
 
     async def _scan_quiet(self, rule_id: int, who: str = "you") -> ScanStats | None:
         """The timer's scan: starts the job and waits for it without holding a worker thread (P2-M5)."""

@@ -71,6 +71,7 @@ OUTCOMES = ("already", "move", "match", "not_found", "in_quarantine", "ambiguous
 EXPIRED = "This preview has expired. Upload the backup again."
 NOT_FOUND = "This file is in the backup but mediaMaster can't find it."
 UNCHECKED = "This folder has not been checked since the backup was made. Scan first."
+CHANGED = "This file changed since the backup, so it stays where it is."
 IN_QUARANTINE = "In Quarantine now. Restore it from the Quarantine view."
 NOT_IN_BACKUP = "Not in the backup. Left as it is."
 LOCKED = "Locked: unlock it first."
@@ -233,6 +234,7 @@ class _Ctx:
     claimed: set[int] = field(default_factory=set)
     job_id: int | None = None  # the job that plans (an apply's own claims are not "in use")
     targets: set[str] = field(default_factory=set)
+    changed: dict[str, str] = field(default_factory=dict)  # R6-I2: uid -> a file found at its path that is not the record's
 
     def unchecked_roots(self) -> set[int]:
         """Folders not checked since the backup was made (plan §6.7, "Scan first")."""
@@ -287,14 +289,27 @@ def _proves(ctx: _Ctx, size: int | None, mtime: float | None, fp: str | None, pa
     return bool(fp) and _fingerprint(ctx, path, row) == fp
 
 
+def _proves_record(ctx: _Ctx, rec: dict, path: str, row: MediaFile | None) -> bool:
+    """Fix pass H (R6-I2, plan §6.5): the file at `path` is the record's file when its size equals the record's and
+    its fingerprint, computed now (or stored for this very stat), equals the record's. An equal mtime proves nothing
+    here: a different file can carry the same mtime, and the row's own stat is not the record's."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or rec.get("size") is None or st.st_size != rec["size"]:
+        return False
+    fp = rec.get("fingerprint")
+    return bool(fp) and _fingerprint(ctx, path, row) == fp
+
+
 def _locate(ctx: _Ctx, rec: dict) -> _Found | None:
     """Steps 1 and 2 of plan §6.5 for one record. Never walks; returns None when neither proves it."""
     db = ctx.db
     if ctx.trusted and rec.get("dev") is not None and rec.get("inode") is not None:
         for row in db.scalars(select(MediaFile).where(MediaFile.dev == rec["dev"], MediaFile.inode == rec["inode"],
                                                       MediaFile.gone_at.is_(None))):
-            if row.id not in ctx.claimed and _proves(ctx, rec["size"], rec["mtime"], rec["fingerprint"],
-                                                     row.path, row):
+            if row.id not in ctx.claimed and _proves_record(ctx, rec, row.path, row):
                 return _Found(row.path, row.id)
     row = db.scalar(select(MediaFile).where(MediaFile.uid == rec["uid"]))
     start = db.scalar(select(JournalOp).where(
@@ -307,15 +322,28 @@ def _locate(ctx: _Ctx, rec: dict) -> _Found | None:
     if place is not None and place.ended is None:
         if not options or place.path != options[0][0]:
             options.append((place.path, place.size, place.mtime, place.fingerprint, None))
+    # The app's own journal place proves the file it placed (a compress swap changes the bytes, §6.5); the row's stat
+    # after a scan proves nothing (R6-I2), so the row is proven by the record's size and fingerprint only.
+    app_place = place.path if place is not None and place.ended is None else None
     for path, size, mtime, fp, owner in options:
         fid = db.scalar(select(MediaFile.id).where(MediaFile.path == path)) or (row.id if row is not None else None)
         if _in_trash(path):
             if follow.proves(follow.Place(path, size, mtime, fp), path) == "ok":
                 return _Found(path, fid, trash=True)
             continue
-        if _proves(ctx, size, mtime, fp, path, owner):
+        if _proves_record(ctx, rec, path, owner) or (
+                path == app_place and _proves(ctx, place.size, place.mtime, place.fingerprint, path, owner)):
             return _Found(path, fid)
+        if _is_file(path):  # R6-I2: a file is at the recognised path, and it is not the record's
+            ctx.changed.setdefault(rec["uid"], path)
     return None
+
+
+def _is_file(path: str) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _nearest(path: str) -> str:
@@ -639,6 +667,10 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
             for c in ambiguous[p.n]:
                 if c.fid is not None:
                     ctx.claimed.add(c.fid)  # the candidates are not "in no backup" either
+        elif p.rec["uid"] in ctx.changed:  # R6-I2: listed with words, and never moved
+            outcomes[p.n] = Item(kind="record", outcome="refused_changed", words=CHANGED,
+                                 path=ctx.changed[p.rec["uid"]], uid=p.rec["uid"], size=p.rec["size"],
+                                 root_id=p.root.id)
         else:
             outcomes[p.n] = _not_found(ctx, p.rec, p.root)
     items: list[Item] = [_rule_item(s) for s in sections if s["ticked"]]

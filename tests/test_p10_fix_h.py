@@ -1,0 +1,105 @@
+"""Phase 10 fix pass H tests (review 6): the way out of an emptied folder (R6-I4), with the fixtures of the review's
+reproduction module. Each finding has its own test module or table; this one holds the I4 tests."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+from mediamaster.db import new_session
+from mediamaster.models import LibraryRoot, MediaFile
+from mediamaster.pipeline import scan as S
+from p10_fixtures import make_file
+from sqlalchemy import select
+from test_p10_review_part4_6 import db, lib  # noqa: F401  (fixtures)
+from test_p10_review_part4_5 import _watch
+
+
+def _gone(db_factory, path) -> bool:  # noqa: D103
+    with db_factory() as s:
+        row = s.scalar(select(MediaFile).where(MediaFile.path == str(path)))
+        return row is not None and row.gone_at is not None
+
+
+# --- R6-I4 (a): the refusal says what to do -----------------------------------------------------------------------
+
+
+def test_i4_refusal_words_say_what_to_do(tmp_path):
+    words = S._folder_words(tmp_path / "W1")
+    assert words == (f"{tmp_path / 'W1'} is not there or is empty. If its disk is offline, connect it and scan again. "
+                     "If you emptied it yourself, scan it again and confirm.")
+
+
+# --- R6-I4 (b): a user's scan confirms an empty folder; the timer never does ---------------------------------------
+
+
+def test_i4_timer_scan_of_an_emptied_folder_is_still_refused(db, tmp_path):
+    w1 = tmp_path / "W1"
+    r1 = _watch(db, w1)
+    old = make_file(w1 / "old.mkv", 300, 701)
+    S.scan_rule(db, r1)
+    old.unlink()  # emptied on purpose
+    with pytest.raises(S.FolderEmpty) as exc:
+        S.scan_rule(db, r1)  # the timer: no confirm
+    assert "scan it again and confirm" in str(exc.value)
+    with db() as s:
+        assert s.scalar(select(MediaFile).where(MediaFile.path == str(old))).gone_at is None
+
+
+def test_i4_confirmed_scan_of_an_empty_folder_marks_its_rows_gone(db, tmp_path):
+    w1 = tmp_path / "W1"
+    r1 = _watch(db, w1)
+    old = make_file(w1 / "old.mkv", 300, 702)
+    S.scan_rule(db, r1)
+    old.unlink()
+    stats = S.scan_rule(db, r1, confirm_empty=True)
+    assert stats.gone == 1
+    assert _gone(db, old)
+
+
+def test_i4_confirm_does_not_pass_a_missing_folder(db, tmp_path):
+    w1 = tmp_path / "W1"
+    r1 = _watch(db, w1)
+    old = make_file(w1 / "old.mkv", 300, 703)
+    S.scan_rule(db, r1)
+    shutil.move(str(w1), str(tmp_path / "W1-away"))  # the disk is offline: the folder is not there
+    with pytest.raises(S.FolderUnavailable) as exc:
+        S.scan_rule(db, r1, confirm_empty=True)
+    assert not isinstance(exc.value, S.FolderEmpty)
+    assert "connect it and scan again" in str(exc.value)
+    with db() as s:
+        assert s.scalar(select(MediaFile).where(MediaFile.path == str(old))).gone_at is None
+
+
+def test_i4_route_asks_with_409_then_a_confirmed_scan_runs(client, admin, tmp_path):
+    import compress_util as cu  # the library helper of the other Phase 10 route tests
+
+    base = cu.library(client, tmp_path)
+    movies = base["movie"]
+    with new_session() as s:
+        ids = {r.category: r.id for r in s.scalars(select(LibraryRoot))}
+    f = make_file(movies / "A (2001)" / "A (2001).mkv", 500, 704)
+    r = client.post(f"/api/v1/libraries/{ids['movie']}/scan?wait=true")
+    assert r.status_code == 200, r.text
+    shutil.rmtree(movies / "A (2001)")  # emptied on purpose
+    r = client.post(f"/api/v1/libraries/{ids['movie']}/scan")
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["detail"] == "needs_confirm"
+    assert "If you emptied it yourself, scan it again and confirm." in body["question"]
+    r = client.post(f"/api/v1/libraries/{ids['movie']}/scan?wait=true&confirm_empty=true")
+    assert r.status_code == 200, r.text
+    assert _gone(new_session, f)
+
+
+def test_i4_restore_words_name_the_folder_and_its_reason(db, tmp_path):
+    from mediamaster.restore import follow as F
+
+    assert F._blocking_folders([str(tmp_path / "missing")]) == f"{tmp_path / 'missing'} (not there or is empty)"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert F._blocking_folders([str(empty)]) == f"{empty} (not there or is empty)"
+    full = tmp_path / "full"
+    full.mkdir()
+    make_file(full / "a.mkv", 10, 705)
+    assert F._blocking_folders([str(full)]) == f"{full} (not scanned since this change)"

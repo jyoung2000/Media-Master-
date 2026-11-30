@@ -159,7 +159,7 @@ def _offline_world(db, lib, tmp_path, *, lock: bool = True, renamed: bool = Fals
     offline = tmp_path / "offline"
     os.rename(lib, offline)  # the library disk is offline: its folder is not there
     for _ in range(2):  # the timer scans every folder, twice; the library's scan is refused (fix pass G, I2)
-        with pytest.raises(FolderUnavailable, match="is not there or is empty. If its disk is offline, nothing was changed."):
+        with pytest.raises(FolderUnavailable, match="is not there or is empty. If its disk is offline, connect it and scan again."):
             scan_rule(db, r1)
         scan_rule(db, r2)
     return r1, r2, row, x, uid, w2 / "x.mkv", copy_uid, offline
