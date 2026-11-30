@@ -26,11 +26,16 @@ from sqlalchemy.orm import Session
 from mediamaster import post
 from mediamaster.duplicates import executor
 from mediamaster.history import TRASH_DIR, Change, Step
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import JournalOp, MediaFile, PlanRow, WatchRule, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
 
 log = logging.getLogger(__name__)
+
+
+LOCKED = "Locked: unlock it first."
+LOCKED_SINCE = "Locked since the preview, so it was left in place."
 
 
 class ApplyError(Exception):
@@ -200,13 +205,16 @@ class PlannedSort:
     sidecars: list[tuple[Path, Path]]
 
 
-def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path]) -> str | None:
-    """The checks a sort runs before it touches anything; the reason it would refuse."""
+def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path], running: bool = False) -> str | None:
+    """The checks a sort runs before it touches anything; the reason it would refuse. A lock is
+    checked when the sort is planned and again when it runs (plan §8.1)."""
     src, dst = Path(plan.src), Path(plan.dst)
     if m.path != plan.src:
         return "The file moved since the plan was made; it will be planned again."
     if not libraries.is_allowed(src, allowed) or not libraries.is_allowed(dst, allowed):
         return "The file or its destination is outside your folders."
+    if is_locked(plan.src) is not None:
+        return LOCKED_SINCE if running else LOCKED
     try:
         st = os.stat(src)
     except OSError as exc:
@@ -474,7 +482,7 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
                sidecars: list[tuple[Path, Path]] | None = None) -> None:
     db = ch.db
     src, dst = Path(plan.src), Path(plan.dst)
-    reason = _check_one(plan, m, allowed)
+    reason = _check_one(plan, m, allowed, running=True)
     if reason is not None:
         raise ApplyError(reason)
     st = os.stat(src)
@@ -666,6 +674,9 @@ def _parents_allowed(p: Path, allowed: list[Path]) -> bool:
 def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, str | None]:
     """How to reverse one journal row, and why it would be refused (None: it can run)."""
     redo = j.undoes is not None  # this row was itself a reversal: reversing it re-does
+    if j.op not in ("mkdir", "rmdir", "nfo", "unnfo") and (
+            (j.src and is_locked(j.src) is not None) or (j.dst and is_locked(j.dst) is not None)):
+        return _Inverse(j, j.op, j.dst, j.src, "putback", leave=j.dst), LOCKED
     if j.op == "move":
         inv = _Inverse(j, "move", j.dst, j.src, "move" if redo else "putback",
                        arrive=j.src, leave=j.dst)

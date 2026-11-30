@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mediamaster.models import EpisodeRow, Identity, JournalOp, Match, MediaFile, PlanRow, utcnow
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
 
@@ -197,6 +198,9 @@ def write_one(db: Session, path: Path, content: str, fid: int, batch: str,
         return EXISTS
     if not libraries.is_allowed(path, allowed) or not path.parent.is_dir():
         return "The folder is outside your folders or gone; nothing was written."
+    video = db.get(MediaFile, fid) if fid is not None else None
+    if is_locked(str(path)) is not None or (video is not None and is_locked(video.path, db) is not None):
+        return "Locked: unlock it first."
     j = JournalOp(batch=batch, media_file_id=fid, op="nfo", src="", dst=str(path),
                   status="pending", created_at=utcnow())
     db.add(j)

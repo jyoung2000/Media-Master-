@@ -44,6 +44,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mediamaster.duplicates.hashing import fingerprint
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import (
     DeletionAudit,
     DuplicateGroup,
@@ -729,6 +730,8 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
             raise Refused("At least one copy must remain: a copy marked for deletion is the "
                           "keeper itself; nothing was deleted.")
         seen.add(rp)
+        if is_locked(str(p)) is not None:  # plan §8.1: a locked copy is never removed (the keeper may be)
+            raise Refused("Locked: unlock it first, so this copy is left in place; nothing was deleted.")
         left: list[str] = []
         sides = _sidecars_of(p, keeper_path, protected, left)
         victims.append(_Victim(m, p, is_link, 1 if is_link else lst.st_nlink, root, sides,
@@ -793,6 +796,8 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             if st.st_size != m.size or abs(st.st_mtime - m.mtime) >= 1e-3:
                 raise Refused(f"{v.path.name} changed while deleting; it was left in place.")
             _keeper_still_ok(keeper)
+            if is_locked(str(v.path)) is not None:
+                raise Refused(f"Locked since the preview: {v.path.name} was left in place.")
             target = _trash_target(v.path, v.root, today) if trash else None
             lst = os.lstat(v.path)
             j = ch.journal(m.media_file_id, gone_op, str(v.path), str(target or ""), m.size,

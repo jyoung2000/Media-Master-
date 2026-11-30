@@ -36,6 +36,8 @@ from sqlalchemy.orm import Session, aliased
 from mediamaster.compress import ACTIVE, PART_SUFFIX, human, keep_days, plural
 from mediamaster.duplicates import executor
 from mediamaster.history import NOT_RUN, UNCLEAR, Change, Step
+from mediamaster.filemgr.identity import ORIG_PREFIX, uid_at
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, LibraryRoot, MediaFile, utcnow
 from mediamaster.organize import libraries
 from mediamaster.organize.apply import ApplyError, rename_noreplace
@@ -106,6 +108,8 @@ def plan_jobs(db: Session, *, kind: str, candidate_ids: list[int] | None = None,
             why = "The file is no longer there; scan again."
         elif not libraries.is_allowed(Path(c.path), allowed):
             why = "This file is outside your folders."
+        elif is_locked(c.path, db) is not None:
+            why = "Locked: unlock it first."
         elif c.id in active:
             why = "Already in the queue."
         elif c.state == "done":
@@ -202,6 +206,8 @@ def swap(db: Session, ch: Change, job: CompressJob) -> tuple[JournalOp, JournalO
         raise SwapFailed("This file is outside your folders.")
     if final != src and os.path.lexists(final):
         raise SwapFailed(f"A file named {final.name} is already there, so nothing was replaced.")
+    if is_locked(str(src), db) is not None:
+        raise SwapFailed("Locked: unlock it first.")
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     target = executor._trash_target(src, root, today)
     if not libraries.inside_roots(target.parent.parent):
@@ -219,6 +225,8 @@ def swap(db: Session, ch: Change, job: CompressJob) -> tuple[JournalOp, JournalO
     except OSError as exc:
         raise SwapFailed(f"The new file could not be read ({exc.strerror or exc}); nothing was moved.") from None
     fid = _fid(db, str(src))
+    if is_locked(str(src), db) is not None:
+        raise SwapFailed("Locked: unlock it first.")
     job.status = "swapping"
     db.commit()  # no write transaction is held while waiting for the lock
     with executor.QUARANTINE_LOCK:  # no purge or Restore of this file runs between the renames
@@ -228,7 +236,9 @@ def swap(db: Session, ch: Change, job: CompressJob) -> tuple[JournalOp, JournalO
 def _swap_locked(db: Session, ch: Change, job: CompressJob, src: Path, part: Path, final: Path, target: Path,
                  st: os.stat_result, fp: str, pst: os.stat_result, pfp: str,
                  fid: int | None) -> tuple[JournalOp, JournalOp]:
-    q = ch.journal(fid, "quarantine", str(src), str(target), st.st_size, st.st_mtime, hash=fp, unit=job.id)
+    file_uid = uid_at(db, str(src))  # plan §5.2: the original's own identity is orig-<uid>
+    q = ch.journal(fid, "quarantine", str(src), str(target), st.st_size, st.st_mtime, hash=fp, unit=job.id,
+                   uid=ORIG_PREFIX + file_uid if file_uid else None)
     job.op_id, job.batch, job.change_id = q.id, ch.batch, ch.id
     db.commit()
     try:
@@ -244,7 +254,8 @@ def _swap_locked(db: Session, ch: Change, job: CompressJob, src: Path, part: Pat
     db.commit()
     # From here the original is in quarantine: an error that is not handled below is settled
     # from the disk by the caller (settle), which puts the original back or finishes the swap.
-    s = ch.journal(fid, "swap_in", str(part), str(final), pst.st_size, pst.st_mtime, hash=pfp, unit=job.id)
+    s = ch.journal(fid, "swap_in", str(part), str(final), pst.st_size, pst.st_mtime, hash=pfp, unit=job.id,
+                   uid=file_uid)
     try:
         rename_noreplace(part, final)
     except (OSError, ApplyError) as exc:
@@ -546,7 +557,8 @@ def drop_asides(db: Session, ch: Change, unit: int | None) -> int:
                                  .order_by(JournalOp.id))):
             if not os.path.lexists(a.dst):
                 continue
-            d = ch.journal(a.media_file_id, "swap_out", a.dst, "", a.size, a.mtime, hash=a.hash, unit=unit)
+            d = ch.journal(a.media_file_id, "swap_out", a.dst, "", a.size, a.mtime, hash=a.hash, unit=unit,
+                           uid=a.uid)
             try:
                 executor.remove_compressed_output(a.dst, a.size, a.mtime, a.hash, (q.src, q.size, q.mtime, q.hash),
                                                   bases)

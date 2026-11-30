@@ -27,6 +27,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
+from mediamaster.filemgr.identity import AUTO, journal_fields
 from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, iso_utc, utcnow
 from mediamaster.settings_store import get_setting
 
@@ -208,13 +209,21 @@ class Change:
 
     def journal(self, fid: int | None, op: str, src: str, dst: str, size: int | None = None,
                 mtime: float | None = None, *, hash: str | None = None, undoes: int | None = None,
-                status: str = "pending", error: str | None = None, unit: int | None = None) -> JournalOp:
+                status: str = "pending", error: str | None = None, unit: int | None = None,
+                uid: object = AUTO) -> JournalOp:
         """Write one journal row (committed: journaled before it runs, SPEC §13 rule 5).
-        `unit` (Phase 9) is the compress job the row belongs to."""
+        `unit` (Phase 9) is the compress job the row belongs to. The identity (Phase 10 part 3,
+        plan §5.2) is recorded here: `uid` is given by the caller only when it is not the file
+        at `src` (the compress original's `orig-` uid); otherwise it is worked out from the row
+        reversed, the copy's new uid, or the media_file row at `src`. Never from `fid`."""
         self.ensure()
+        reversed_row = self.db.get(JournalOp, undoes) if undoes is not None else None
+        ident = journal_fields(self.db, op, src, dst, undoes_row=reversed_row, uid=uid,
+                               size=size, mtime=mtime, fp=None, hash_=hash)
         j = JournalOp(batch=self.batch, media_file_id=fid, op=op, src=src, dst=dst, size=size,
-                      mtime=mtime, status=status, error=error, created_at=utcnow(), hash=hash,
-                      undoes=undoes, unit=unit)
+                      mtime=mtime, status=status, error=error, created_at=utcnow(),
+                      hash=hash if hash is not None else ident["fingerprint"],
+                      undoes=undoes, unit=unit, **ident)
         self.db.add(j)
         self.db.commit()
         return j
@@ -627,7 +636,7 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
             if s.reason == GONE_WORDS:
                 j.status, j.error = "purged", s.reason
             else:  # something else sits at the quarantine path: reported, left alone, not retried
-                ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash,
+                ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, uid=j.uid,
                            status="refused", error=s.reason, unit=j.unit)
                 j.status, j.error = "kept", s.reason
             db.commit()
@@ -638,7 +647,8 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
             if j.status != "done" or (recheck is not None and recheck(j) is not None):
                 db.commit()
                 continue  # restored or no longer provably replaced meanwhile: left as it is
-            d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit)
+            d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit,
+                           uid=j.uid)
             try:
                 executor.purge_quarantined(j.dst, j.size, j.mtime, j.hash,
                                            full_hash_ok=j.batch in backfilled)
