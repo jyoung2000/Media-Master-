@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from sqlalchemy import Integer, String, and_, cast, exists, func, not_, or_, select
 from sqlalchemy.orm import Session
 
+from mediamaster.activity.runner import Stopped
 from mediamaster.events import bus
 from mediamaster.models import MediaFile, SpeechDetection, iso_utc, utcnow
 from mediamaster.settings_store import get_setting, set_setting
@@ -98,6 +99,41 @@ class ModelJob:
 
     def close(self, ok: bool) -> None:
         self._box["result"] = {"ok": ok}
+        self._ev.set()
+
+
+class SpeechPassJob:
+    """One pass over the untagged tracks as a speech job (plan §3.8): reader, automatic, open-ended.
+    The pass's own loop checkpoints between files through `ctx` (Pause waits in a worker thread, Stop
+    raises there); the job body waits for the pass to end. At most one pass job runs at a time."""
+
+    def __init__(self, who: str) -> None:
+        from mediamaster.activity.runner import JobBusy, runner
+
+        self._ev = threading.Event()
+        self._started = threading.Event()
+        self._box: dict = {}
+        self.ctx = None
+        self.job = None
+        try:
+            self.job = runner.start("speech", "Detecting spoken language", who, items=None,
+                                    run=self._body, reader_key="speech", busy="refuse")
+        except JobBusy:
+            return
+        self._started.wait(5)
+
+    def _body(self, ctx):
+        self.ctx = ctx
+        self._started.set()
+        self._ev.wait()
+        if self._box.get("stopped"):
+            from mediamaster.activity.runner import Stopped
+
+            raise Stopped()
+        return {"processed": self._box.get("processed", 0)}
+
+    def finish(self, processed: int, stopped: bool = False) -> None:
+        self._box.update(processed=processed, stopped=stopped)
         self._ev.set()
 
 
@@ -260,23 +296,40 @@ class SpeechWorker:
     async def _drain(self) -> None:
         after = 0
         skip: set[int] = set()
-        while True:
-            if not await asyncio.to_thread(self._enabled):
-                return
-            with self._sf() as db:
-                ids = list(db.scalars(_candidates_query(after)))
-            if not ids:
-                self.state, self.message = "idle", ""
-                return
-            for fid in ids:
-                after = fid
-                if fid in skip:
-                    continue
-                self.state = "working"
-                done = await asyncio.get_running_loop().run_in_executor(self._pool, self._process, fid)
-                if not done:
-                    skip.add(fid)
-                await asyncio.sleep(0)
+        pass_job: SpeechPassJob | None = None
+        processed = 0
+        stopped = False
+        try:
+            while True:
+                if not await asyncio.to_thread(self._enabled):
+                    return
+                with self._sf() as db:
+                    ids = list(db.scalars(_candidates_query(after)))
+                if not ids:
+                    self.state, self.message = "idle", ""
+                    return
+                if pass_job is None:
+                    pass_job = SpeechPassJob("automatic")
+                for fid in ids:
+                    after = fid
+                    if fid in skip:
+                        continue
+                    ctx = pass_job.ctx if pass_job is not None else None
+                    if ctx is not None:
+                        await asyncio.to_thread(ctx.checkpoint)  # Pause waits here; Stop raises here
+                        ctx.seen(processed + 1)
+                    self.state = "working"
+                    done = await asyncio.get_running_loop().run_in_executor(self._pool, self._process, fid)
+                    processed += 1
+                    if not done:
+                        skip.add(fid)
+                    await asyncio.sleep(0)
+        except Stopped:  # the pass job was stopped: the rows so far are kept, nothing else changes
+            stopped = True
+            self.state, self.message = "idle", ""
+        finally:
+            if pass_job is not None and pass_job.job is not None:
+                pass_job.finish(processed, stopped=stopped)
 
     def _load(self):
         if self._detector is None:

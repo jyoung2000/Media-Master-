@@ -169,7 +169,8 @@ test_optimize_images_run_as_an_optimize_images_job test_dataset_refresh_runs_as_
 test_speech_model_download_is_a_job_that_ends_with_the_download
 test_processor_pass_is_an_identify_job_then_a_sort_auto_job
 test_a_probe_is_a_job_only_when_it_runs_longer_than_the_threshold
-test_rename_is_refused_while_another_running_job_claims_the_file"
+test_rename_is_refused_while_another_running_job_claims_the_file
+test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file"
 part2() {
   # Two pytest calls, each under the limit: the activity, events, sizes, migration and compress files
   # (with the single-deleter test), then the kinds converted in the completion run and the footprint.

@@ -694,3 +694,34 @@ def test_rename_is_refused_while_another_running_job_claims_the_file(org, tmp_pa
         runner.wait(holder["id"], timeout=20)
     r = c.post("/api/v1/items/rename", json={"id": fid, "name": "Renamed.2010.mkv"})
     assert r.status_code == 200, r.text
+
+
+# --- spoken-language detection (reader; continues by itself when its setting is on) ----------
+
+
+def test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file(org, tmp_path, monkeypatch):
+    """A pass over untagged tracks is one speech job (automatic); each file is a checkpoint, so Pause
+    and Stop act between files; the job ends when the pass ends."""
+    import shutil
+    import sys as _sys
+
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg / ffprobe not installed")
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_phase7 import FakeDetector, _video, _wait  # noqa: E402
+
+    from mediamaster.activity.runner import runner
+
+    c, _ = org
+    staging, lib = tmp_path / "staging", tmp_path / "lib"
+    for n in ("Alpha (2001).mkv", "Beta (2002).mkv", "Gamma (2003).mkv"):
+        _video(staging / n, [None])
+    body = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime", staging)
+    assert c.post(f"/api/v1/watch-rules/{body['new_rule_id']}/scan?wait=true").status_code == 202
+    fake = FakeDetector({n: ("fra", 0.9) for n in ("Alpha (2001).mkv", "Beta (2002).mkv", "Gamma (2003).mkv")})
+    worker = c.app.state.speech_worker
+    worker._factory = lambda: fake
+    assert c.put("/api/v1/speech", json={"enabled": True}).status_code == 200
+    assert _wait(lambda: worker.processed >= 3 and worker.state == "idle")
+    jobs = [j for j in runner.snapshot()["finished_recent"] if j["kind"] == "speech"]
+    assert jobs and jobs[0]["who"] == "automatic" and jobs[0]["status"] == "done", jobs
