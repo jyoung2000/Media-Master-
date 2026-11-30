@@ -548,6 +548,8 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
     j.op, j.status = ran, "done"
     db.commit()
     moved = ran == "move"
+    from mediamaster.activity.runner import Stopped
+
     for sp, dp in (sidecars if sidecars is not None else _sidecar_moves(plan, allowed)):
         if not sp.exists() or os.path.lexists(dp) or not libraries.is_allowed(dp, allowed):
             continue
@@ -564,6 +566,13 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
                     row.unit_path = str(dst)
         except (OSError, ApplyError) as exc:  # the video is sorted; a sidecar never undoes that
             sj.status, sj.error = "failed", _plain(exc)
+        except Stopped:  # a stop during a sidecar's copy (C-M3): the row is failed, the video settled
+            sj.status, sj.error = "failed", "Stopped before this file was finished."
+            db.commit()
+            plan.status, plan.reason = "applied", None
+            _settle_sorted(db, m, str(dst) if moved else None)
+            db.commit()
+            raise
         db.commit()
     plan.status, plan.reason = "applied", None
     _settle_sorted(db, m, str(dst) if moved else None)
