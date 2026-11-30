@@ -376,3 +376,40 @@ def test_long_job_that_finishes_last_is_in_finished_recent(config_dir, tmp_path)
     finally:
         runner.shutdown(timeout=10)
         dispose_db()
+
+
+# --- P3-M2 (deterministic form): a Stop the user asked for, pending when the app closes, stays a stop -------
+
+def test_stop_pending_at_shutdown_stays_stopped(tmp_path):
+    """Part 2's cross-check (P2-I4 variation): a writer the user is stopping (status `stopping`) when the app
+    closes was paused like the others, so its Stop was lost at the restart. The shutdown's own stop is not
+    the user's: a writer without a user Stop still ends paused."""
+    import threading
+
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import dispose_db, init_db
+
+    init_db(tmp_path / "shut.db")
+    gate = threading.Event()
+    try:
+        def body(ctx):
+            for item in ctx.items():
+                gate.wait(5)
+                ctx.checkpoint()
+                ctx.done(item)
+            return {}
+
+        items = [(None, str(make_file(tmp_path / "a" / f"f{i}.bin", 10, seed=i)), 10) for i in range(3)]
+        job = runner.start("sort", "Stop pending", items=items, lock_keys=["lr:77"], run=body)
+        end = __import__("time").monotonic() + 5
+        while runner.job(job["id"])["status"] not in ("running", "counting") and __import__("time").monotonic() < end:
+            __import__("time").sleep(0.02)
+        runner.stop(job["id"])
+        assert runner.job(job["id"])["status"] == "stopping"
+        gate.set()
+        runner.shutdown(timeout=10)
+        assert runner.job(job["id"])["status"] == "stopped"
+    finally:
+        gate.set()
+        runner.shutdown(timeout=10)
+        dispose_db()

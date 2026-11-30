@@ -118,6 +118,7 @@ class Ctl:
     encoder_pid: int | None = None  # the recorded encoder of the current encode or sample
     suspended: bool = False
     pause_started: float | None = None
+    user_stop: bool = False  # the user asked Stop (not the shutdown): a stop pending at shutdown stays a stop (P3-M2)
     stop_wait_pid: int | None = None  # a pid just sent SIGSTOP: pause() waits for it outside the lock (A-M1)
     paused_total: float = 0.0
     discarding: bool = False
@@ -503,7 +504,7 @@ class JobRunner:
                 self._queue.remove(ctl.job_id)
             # A writer that the app closes is not stopped: it ends paused with its items still pending,
             # so the next start-up resumes it (plan §3.4). Its item in progress goes back to pending.
-            keep = ctl.shutting and ctl.writer and status == "stopped"
+            keep = ctl.shutting and ctl.writer and status == "stopped" and not ctl.user_stop
             if keep:
                 status, reason = "paused", K.RESTART_REASON
             pending_left = 0
@@ -756,6 +757,7 @@ class JobRunner:
                         f"{row['files_left'] or 0} waiting files leave the queue. Files that are already "
                         "done stay done.")
                 ctl.stop_req = True
+                ctl.user_stop = True
                 if ctl.suspended:  # SIGCONT before SIGTERM: a suspended process does not act on it
                     _signal(ctl.encoder_pid or 0, signal.SIGCONT)
                     ctl.suspended = False
@@ -775,6 +777,7 @@ class JobRunner:
                         f"{row['files_left'] or 0} waiting files leave the queue. Files that are already "
                         "done stay done.")
                 ctl.stop_req = True
+                ctl.user_stop = True
                 if ctl.paused:
                     ctl.resume.set()
                 self._persist(job_id, status="stopping")
@@ -906,7 +909,10 @@ class JobRunner:
                     # which is closing): its row is settled now, so no waiter waits for it (restart rules).
                     row = self._row(ctl.job_id)
                     if row is not None and row["status"] not in TERMINAL:
-                        if ctl.writer:
+                        if ctl.user_stop:  # the user's Stop wins over the restart pause (P3-M2)
+                            self._persist(ctl.job_id, status="stopped", reason="Stopped.",
+                                          can_pause=False, can_stop=False)
+                        elif ctl.writer:
                             self._persist(ctl.job_id, status="paused", reason=K.RESTART_REASON,
                                           can_pause=False, can_stop=True)
                         else:
@@ -1219,7 +1225,7 @@ class JobRunner:
             unfinished = db.scalars(select(Job).where(Job.status.in_(UNFINISHED)).order_by(Job.id)).all()
             finished = db.scalars(select(Job).where(
                 Job.status.in_(TERMINAL), or_(Job.finished_at.is_(None), Job.finished_at >= cutoff))
-                .order_by(Job.id.desc()).limit(20)).all()
+                .order_by(Job.finished_at.desc(), Job.id.desc()).limit(20)).all()  # by finish time (P3-M4)
             rows = [self._job_dict(db, j) for j in unfinished]
             finished_recent = [self._job_dict(db, j) for j in finished]
             sizes_rows = sizes.snapshot(db)
