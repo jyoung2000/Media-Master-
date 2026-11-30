@@ -379,7 +379,7 @@ p4_group() {  # p4_group LETTER: one pytest call for one group; writes WORK/part
   case "$letter" in
     a) files="tests/test_p10_follow.py tests/test_p10_review_part4.py tests/test_p10_review_part4_2.py tests/test_p10_review_part4_3.py tests/test_p10_review_part4_4.py" ;;
     b) files="tests/test_p10_backup.py" ;;
-    c) files="tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py tests/test_p10_fix_g.py tests/test_p10_review_part4_5.py tests/test_p10_review_part4_6.py tests/test_p10_fix_h.py" ;;
+    c) files="tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py tests/test_p10_fix_g.py tests/test_p10_review_part4_5.py tests/test_p10_review_part4_6.py tests/test_p10_fix_h.py tests/test_p10_review_part4_7.py tests/test_p10_fix_i.py" ;;
     d) files="tests/test_p10_activity.py tests/test_p10_sizes.py" ;;
     e) files="$G5" ;;
     f) files="tests/test_single_deleter.py" ;;

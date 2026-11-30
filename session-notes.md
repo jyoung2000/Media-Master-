@@ -1334,3 +1334,8 @@ A delete in preview mode asks the Files question first, then opens the preview d
 - for the UI: a restore answer `state` "other" is the refused reason "Another file is at this place now; it is not the file that change moved." (no confirm). The unchecked words now name each folder with its reason and end with "Switching a folder off in Settings also lifts it."
 - Limit, not fixed: a restore whose folder was scanned, but where the scan marked the row gone, still says "not scanned since this change" until the folder is scanned again (the gone mark is later than the scan's start). The words are true and the user can follow them.
 - Limit, not fixed: an inode reused by a different file with another size counts as an edited file ("changed", with confirm) in the restore.
+
+## Phase 10 fix pass I (Haiku 5.5, cloud copy, 2026-11-30; commits `phase 10 fix I:`; review 7 in `docs/audits/2026-11-30-phase10-part4-review-7.md`)
+
+### Decisions
+- **R7-I1 (L2 also when a scan creates a row).** `merge.missing_locked_files` lists the file locks whose file is not at the lock's path (one lstat each, the rows' valid fingerprints), asked once per scan by `_Batch`; `lock_new_copies` locks a new row of the batch whose size matches and whose fingerprint, computed now, equals the locked row's, in the same flush and transaction. A new row on the lock's (dev, inode) is left to L1 and the merge, and a lock on a row stops the merge (`_fresh`). Batched: no file lock or no missing one costs one lock-table query per scan and no fingerprint. Test: `test_p10_review_part4_7.py` (both orders, five planners), `test_p10_fix_i.py` (5,000 new files, 10 batches: one missing-files query, no fingerprint).

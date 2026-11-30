@@ -32,7 +32,9 @@ from mediamaster.filemgr.merge import (
     copy_uids_for,
     gone_for_good,
     lock_may_be_copies,
+    lock_new_copies,
     merge_moved,
+    missing_locked_files,
 )
 from mediamaster.models import MediaFile, ParsedNameRow, WatchRule, new_uid
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
@@ -168,6 +170,8 @@ class _Batch:
         # Phase 10 part 3 (plan §5.1): the rows this scan creates carry this time as first_seen_at.
         self.scan_start = scan_start or _now_dt()
         self.copy_uids: dict[str, str] = {}
+        self.created: list[MediaFile] = []  # the rows this batch creates (fix pass I, R7-I1)
+        self.missing: list | None = None  # the locked files not at their paths, asked once per scan
 
     def add(self, u: ReleaseUnit) -> None:
         self.units.append(u)
@@ -189,6 +193,13 @@ class _Batch:
         self.copy_uids = copy_uids_for(db, [p for p in paths if p not in existing])
         for u in self.units:
             self._unit(u, existing, now)
+        if self.created:
+            # fix pass I (R7-I1): a new row that is a copy of a locked file that is not at its path is locked now,
+            # in this transaction, so no planner sees it unlocked. Asked once per scan; no lock, no extra query.
+            if self.missing is None:
+                self.missing = missing_locked_files(db)
+            lock_new_copies(db, self.created, self.missing)
+        self.created = []
         db.commit()
         db.expunge_all()
         self.units.clear()
@@ -223,6 +234,7 @@ class _Batch:
                 row = MediaFile(path=str(e.path), first_seen_at=self.scan_start, state="discovered",
                                 uid=uid or new_uid())
                 self.db.add(row)
+                self.created.append(row)
             st.new += 1
         elif not _same_key(row, e):
             st.changed += 1

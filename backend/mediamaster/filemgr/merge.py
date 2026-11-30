@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import func, select
@@ -386,3 +387,84 @@ def _lock_may_be_copies(db: Session, rule_id: int) -> int:
             added += 1
     db.flush()
     return added
+
+
+@dataclass(frozen=True)
+class MissingLock:
+    """A file lock whose own file is not at its path, as plain values (a scan keeps it after the session expires)."""
+    path: str
+    dev: int | None
+    inode: int | None
+    uid: str | None
+    size: int
+    fingerprint: str
+
+
+def missing_locked_files(db: Session) -> list[MissingLock]:
+    """Fix pass I (R7-I1): the file locks whose own file is not at the lock's path (gone, or another inode there),
+    each with its row's valid fingerprint. One query, and one lstat per such lock. Empty when no file lock exists.
+    A scan asks once (`_Batch` caches the answer), so a lock whose file was moved by hand to another disk is still
+    known while the destination's new files are created."""
+    out: list[MissingLock] = []
+    for lk, m in db.execute(select(Lock, MediaFile).join(MediaFile, MediaFile.path == Lock.path).where(
+            Lock.kind == "file")).all():
+        if not fp_valid(m):
+            continue
+        try:
+            st = os.lstat(lk.path)
+            here = (st.st_dev, st.st_ino) == (lk.dev, lk.inode) and lk.dev is not None
+        except OSError:
+            here = False
+        if not here:
+            out.append(MissingLock(lk.path, lk.dev, lk.inode, m.uid, m.size, m.fingerprint))
+    return out
+
+
+def lock_new_copies(db: Session, created: list[MediaFile], missing: list[MissingLock]) -> int:
+    """Fix pass I (R7-I1, rule L2 at the creation of a row): a row this scan creates whose file has the size of a
+    missing locked file, and whose fingerprint, computed now, equals that row's valid fingerprint, gets the lock
+    "This may be the locked file ..." in the same transaction that creates it. A row on the locked file's (dev,
+    inode) is left to rule L1 and to the merge. Returns the locks added."""
+    if not created or not missing:
+        return 0
+    by_size: dict[int, list[MissingLock]] = {}
+    for ml in missing:
+        if ml.size:
+            by_size.setdefault(ml.size, []).append(ml)
+    added = 0
+    for row in created:
+        pairs = by_size.get(row.size or 0)
+        if not pairs or row.gone_at is not None or row.uid is None or row.path is None:
+            continue
+        try:
+            st = os.lstat(row.path)
+        except OSError:
+            continue
+        if not os.path.isfile(row.path) or os.path.islink(row.path):
+            continue
+        now = None
+        for ml in pairs:
+            if ml.uid == row.uid or ml.path == row.path or (st.st_dev, st.st_ino) == (ml.dev, ml.inode):
+                continue
+            if _dismissed(db, ml.uid, row.uid):
+                continue
+            if now is None:
+                now = fp_now(row.path)
+                if now is None:
+                    break
+                row.fingerprint, row.fingerprint_key = now, stat_key(st)
+            if now != ml.fingerprint:
+                continue
+            db.add(Lock(path=row.path, kind="file", dev=st.st_dev, inode=st.st_ino, uid=row.uid,
+                        may_be_of=ml.uid, note=_lock_note(ml.path), created_at=utcnow()))
+            db.flush()
+            added += 1
+            break
+    return added
+
+
+def _dismissed(db: Session, locked_uid: str | None, copy_uid: str) -> bool:
+    if locked_uid is None:
+        return False
+    return db.scalar(select(LockDismissed.id).where(LockDismissed.locked_uid == locked_uid,
+                                                   LockDismissed.copy_uid == copy_uid).limit(1)) is not None

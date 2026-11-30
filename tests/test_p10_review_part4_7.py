@@ -75,7 +75,6 @@ def _moved_to_other_disk(db, tmp_path):
 # --- R7-I1: destination first, the moved locked file is free until the source folder is scanned -------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R7-I1: rule L2 runs only for locks whose row is already gone")
 def test_r7_i1_a_locked_file_moved_to_another_disk_is_free_between_the_two_scans(db, tmp_path):
     """The destination folder is scanned first (a New files folder is, and the processor runs right after it). The
     locked row in W1 is still live, so L2 does nothing, and the file at W2/x.mkv is not locked: Delete's planner
@@ -89,7 +88,6 @@ def test_r7_i1_a_locked_file_moved_to_another_disk_is_free_between_the_two_scans
         f"the locked file moved to another disk is free until its source folder is scanned (refusals: {refused})")
 
 
-@pytest.mark.xfail(strict=True, reason="R7-I1: a copy that got history in the window is never locked by L2")
 def test_r7_i1_an_app_action_in_the_window_leaves_the_locked_file_unlocked_for_good(db, tmp_path):
     """As above; in the window the app renames the file (a sort by the processor does the same: any journal row).
     Then W1 is scanned: the locked row goes gone, and L2 skips every candidate with history, so the file is never
@@ -101,6 +99,68 @@ def test_r7_i1_an_app_action_in_the_window_leaves_the_locked_file_unlocked_for_g
     scan_rule(db, r1)
     scan_rule(db, r2)
     assert _locked(db, dst.with_name("renamed.mkv")), "the locked file stays unlocked after both folders are scanned"
+
+
+
+@pytest.mark.parametrize("order", ["destination_first", "source_first"])
+@pytest.mark.parametrize("action", ["delete", "rename", "sort", "compress_plan", "duplicate_removal"])
+def test_r7_i1_the_moved_locked_file_is_refused_straight_after_the_destination_scan(db, tmp_path, action, order):
+    """Fix pass I (R7-I1): the locked file moved by hand to another disk is locked when the destination's scan creates
+    its row, so each planner refuses it at once, in either scan order (in the source-first order the end-of-scan pass
+    does it)."""
+    from mediamaster.compress import swap as SW
+    from mediamaster.duplicates import executor as X
+    from mediamaster.models import CompressCandidate, PlanRow, utcnow
+    from mediamaster.organize import apply as A
+    from mediamaster.filemgr import rename as RN
+    from dup_util import fake_probe, make_group
+    from mediamaster.models import DuplicateMember
+
+    r1, r2, dst = _moved_to_other_disk(db, tmp_path)
+    if order == "destination_first":
+        scan_rule(db, r2)
+    else:
+        scan_rule(db, r1)
+        scan_rule(db, r2)
+    assert _locked(db, dst), "the moved locked file is not locked after its destination scan"
+    keeper = dst.with_name("keeper.mkv")  # the same bytes as the locked file, in the destination folder
+    if action == "duplicate_removal":
+        make_file(keeper, 5000, 901)  # the same bytes; make_group records it (not scanned)
+    with db() as s:
+        m = _row(s, dst)
+        mid = m.id
+        if action == "delete":
+            from mediamaster.filemgr import delete as D
+
+            items = D.plan_items(s, [mid])
+            refused = items[0].reason
+        elif action == "rename":
+            with pytest.raises(RN.RenameError) as exc:
+                RN.plan_one(s, m, "Other.mkv")
+            refused = str(exc.value)
+        elif action == "sort":
+            m.state = "planned"
+            s.add(PlanRow(media_file_id=mid, action="move", src=str(dst), dst=str(tmp_path / "lib" / "X (2001)" / "x.mkv"),
+                          sidecars="[]", status="planned"))
+            s.commit()
+            ps = A.plan_sort(s, [mid])
+            refused = ps[0].reason
+        elif action == "compress_plan":
+            s.add(CompressCandidate(kind="video", path=str(dst), size=m.size, mtime=m.mtime, verdict="ready",
+                                    state="ready", out_ext="mkv", scanned_at=utcnow()))
+            s.commit()
+            cid = s.scalar(select(CompressCandidate.id).where(CompressCandidate.path == str(dst)))
+            _steps, _cands, bad = SW.plan_jobs(s, kind="video", candidate_ids=[cid])
+            refused = bad[0]["reason"] if bad else None
+        else:
+            gid = make_group(s, [keeper], keeper)  # the keeper's group; the locked file joins it as a member
+            st = os.stat(dst)
+            s.add(DuplicateMember(group_id=gid, media_file_id=mid, path=str(dst), size=st.st_size, mtime=st.st_mtime,
+                                  dev=st.st_dev, inode=st.st_ino, fingerprint=fingerprint(dst), link_target=None,
+                                  action="delete"))
+            s.commit()
+            refused = X.plan_group(s, gid, fake_probe).refused
+    assert refused and "ocked" in refused, f"{action} did not refuse the locked file: {refused!r}"
 
 
 # --- R7-I2: an Undo of a link or copy sort leaves live rows for the copies it removed -------------------------------
