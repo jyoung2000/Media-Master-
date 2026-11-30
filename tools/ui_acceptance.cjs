@@ -257,7 +257,8 @@ async function main() {
   });
   await check("2.14", "select a row opens its pane; arrows move; Enter runs the single file's primary action (Watch); '/' focuses search", async () => {
     await gotoBrowse("?view=left");
-    const rows = page.locator('.frow[data-key^="f:"]');
+    // The first Ready row: a copy still waiting to be taken (or a duplicate copy) has no Watch action.
+    const rows = page.locator('.frow[data-key^="f:"]', { hasText: "Ready" });
     await rows.first().locator(".name").click();
     await page.waitForSelector(".pane .pane-title");
     const t1 = await page.locator(".pane .pane-title").innerText();
@@ -269,6 +270,8 @@ async function main() {
       return [false, `${t1}; ArrowDown did not move the pane (focus on ${at})`];
     }
     const t2 = await page.locator(".pane .pane-title").innerText();
+    await page.keyboard.press("ArrowUp");  // back to the Ready file, whose primary action is Watch
+    await page.waitForFunction((t) => document.querySelector(".pane .pane-title")?.textContent === t, t1, { timeout: 4000 }).catch(() => {});
     await page.keyboard.press("Enter");  // Enter on a file: Watch (UI_SPEC v4 §2.4)
     await page.waitForSelector(".mm-player");
     const watching = await page.locator(".mm-player").getAttribute("aria-label");
