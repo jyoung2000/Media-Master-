@@ -53,11 +53,19 @@ def _alive(pid: int) -> bool:
     return True
 
 
+# The part files of encoders that survived SIGKILL (an encoder in uninterruptible I/O). Compress recovery
+# leaves these jobs and files alone; set by end_orphan_encoders, read by compress_service_recover.
+SURVIVING_PARTS: set[str] = set()
+
+
 def end_orphan_encoders(wait_seconds: float = 10.0) -> list[int]:
     """Kill each encoder a job recorded that still runs, is an ffmpeg, names that job's part file and
     started when it was recorded (a reused pid is not the job's). A job with no recorded part file
-    kills nothing (plan §3.4, P2-I6). Returns the pids it ended. Only on Linux (/proc)."""
+    kills nothing (plan §3.4, P2-I6). Returns the pids it ended. Only on Linux (/proc).
+    An encoder still alive after the wait (an uninterruptible I/O survives SIGKILL) is not returned:
+    it is logged, its part file goes into SURVIVING_PARTS, and nothing else is done to it."""
     ended: list[int] = []
+    SURVIVING_PARTS.clear()
     if not os.path.isdir("/proc"):
         return ended
     with new_session() as db:
@@ -86,6 +94,11 @@ def end_orphan_encoders(wait_seconds: float = 10.0) -> list[int]:
         deadline = time.monotonic() + wait_seconds
         while _alive(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
+        if _alive(pid):
+            SURVIVING_PARTS.add(part)
+            log.error("the encoder %s left by the last run is still alive after SIGKILL; it is not counted as "
+                      "ended, and its part file %s and its job are left alone", pid, part)
+            continue
         ended.append(pid)
         log.warning("ended the encoder %s left by the last run", pid)
     return ended
@@ -178,4 +191,4 @@ def recover_interrupted_session(fn: Callable) -> Any:
 
 def compress_service_recover(mod) -> Any:
     with new_session() as db:
-        return mod.recover(db)
+        return mod.recover(db, keep_parts=frozenset(SURVIVING_PARTS))

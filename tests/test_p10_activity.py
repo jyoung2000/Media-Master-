@@ -377,6 +377,47 @@ def test_encoder_killed_before_recover(activity_db):
             proc.wait()
 
 
+def test_encoder_still_alive_after_kill_is_left_alone(activity_db, monkeypatch):
+    """An encoder that survives SIGKILL (uninterruptible I/O) is not counted as ended, and start-up leaves its
+    part file and its compress job as they are (R4-M2). The liveness check is monkeypatched to say it runs."""
+    if not os.path.isdir("/proc") or not hasattr(signal, "SIGKILL"):
+        pytest.skip("POSIX only: the encoder check reads /proc")
+    from mediamaster.activity import recovery
+    from mediamaster.compress import service as compress_service
+    from mediamaster.models import CompressJob
+
+    part = activity_db / "stuck.mkv.part"
+    part.write_bytes(b"partial encode")
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", "ffmpeg", str(part)])
+    job_id = 987_655  # an id no other test uses
+    try:
+        with new_session() as db:
+            cj = CompressJob(kind="video", candidate_id=0, path=str(activity_db / "stuck.mkv"),
+                             out_path=str(activity_db / "stuck.mkv"), part_path=str(part), status="running",
+                             src_bytes=10, src_mtime=0.0, created_at=_now())
+            db.add(cj)
+            db.commit()
+            cid = cj.id
+            db.add(Job(id=job_id, kind="compress_video", status="running", detail="x", title="x",
+                       created_at=_now(), params=json.dumps({"encoder_pid": proc.pid, "part_path": str(part)})))
+            db.commit()
+        monkeypatch.setattr(recovery, "_alive", lambda pid: True)  # still running after SIGKILL
+        ended = recovery.end_orphan_encoders(wait_seconds=0.2)
+        assert ended == [], ended
+        assert str(part) in recovery.SURVIVING_PARTS
+        recovery.compress_service_recover(compress_service)
+        with new_session() as db:
+            cj = db.get(CompressJob, cid)
+            assert cj.status == "running" and cj.part_path == str(part), (cj.status, cj.part_path)
+            assert db.get(Job, job_id).status == "running"
+        assert part.read_bytes() == b"partial encode"
+    finally:
+        recovery.SURVIVING_PARTS.clear()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
 def test_earlier_endpoints_keep_their_answers(client, admin):
     """The sort route keeps its old answer: the preview answer is unchanged (nothing runs), and
     ?async=true answers with the job at once, carrying its id and kind."""

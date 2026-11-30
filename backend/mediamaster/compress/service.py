@@ -1544,12 +1544,14 @@ def _last_block(text: str) -> str:
 # --- startup recovery (plan §1.8) -----------------------------------------------------------------
 
 
-def recover(db: Session) -> dict:
+def recover(db: Session, keep_parts: frozenset[str] | set[str] = frozenset()) -> dict:
     """Before Phase 8's recover_interrupted: settle jobs left `swapping` from the disk
     (swap.settle: only renames, nothing deleted), put jobs left `running` / `verifying` back
     in the queue and remove their recorded `.part` (only that path; folders are never swept),
     clear Tests that were running. An unclear swap fails its job and touches nothing; its
-    original stays restorable while it is whole in quarantine, and is never purged."""
+    original stays restorable while it is whole in quarantine, and is never purged.
+    A job whose part file is in `keep_parts` has an encoder that survived SIGKILL: it is left
+    alone (status and part file), so nothing is removed under a process that still writes it."""
     out = {"swapping": 0, "requeued": 0, "tests": 0}
     allowed = libraries.allowed_roots(db)
     requeue: list[CompressJob] = []
@@ -1574,6 +1576,9 @@ def recover(db: Session) -> dict:
             db.commit()
     requeue += list(db.scalars(select(CompressJob).where(CompressJob.status.in_(("running", "verifying")))))
     for job in requeue:
+        if job.part_path and job.part_path in keep_parts:
+            log.error("compress recovery: job %s left alone: its encoder is still alive", job.id)
+            continue
         if job.part_path:
             try:  # under QUARANTINE_LOCK, only while it is not the only copy (swap.part_removable)
                 if not swap.discard_part(db, job, allowed):
