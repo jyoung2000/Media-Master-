@@ -571,6 +571,32 @@ One line per finding id: fixed and how (commit), or left and why. Commits start 
 - P3-M10: fixed. Required names may name their file; the rename and delete files each have their preview test (62f5083).
 
 
+### Phase 10 fix pass C (Haiku 5.5, cloud copy, 2026-11-30)
+
+The Part 4 review (`docs/audits/2026-11-30-phase10-part4-review.md`): one line per finding id. Commits start `phase 10 fix C:`.
+
+- P4-B1: fixed (075caaf). A restore's candidates are rows first seen after the file's last place (`first_seen_at`, set by the merging scan on a merged row too), never `updated_at`. Tests: the review's test, plus three identical old files (nothing moves) and an identical file first seen after the move (still a candidate).
+- P4-B2: fixed (075caaf). A chain ending in quarantine answers QUARANTINE_BAD before any search. Test: a changed copy is refused even with confirm.
+- P4-I1: fixed (16ba541). Import target checked with `libraries.is_allowed` (resolved) at plan and again before the move; words OUTSIDE.
+- P4-I2: fixed (7b77d84). Both restore routes for a change call `_check` (window and why_not). `/quarantine/restore` and the Files selection form are not windowed (plan 8.4). Test: 409 on both.
+- P4-I3: fixed (16e5720). Lock on the target read whether or not it exists; locks and claims checked again per file at run time. Test.
+- P4-I4: fixed (03f71ec). Videos are planned before sidecars; a sidecar whose video is not a move or already is left out (left_out); a sidecar's run is refused if its video did not move. Test: locked video, sidecar not moved.
+- P4-M1: fixed (3b548ef). Revive limited to the files whose revert ran. No test yet (needs a restore with one refused group).
+- P4-M2: fixed (2f203ed). Move revert targets `original_place` (renamed folders followed). Test. Full form (revert through follow.plan and run) not done.
+- P4-M3: fixed in code (075caaf): find returns the path that answered "changed", and confirm targets it. No test yet.
+- P4-M4: partly fixed (3d5433e). Header counts above 300 000 files or 10 000 rules are refused before any record is read; surplus records refused. Open: streaming the records into the plan or a spool table, so memory does not grow with the cap.
+- P4-M5: fixed (2490707). The brief's not-found case after a broken chain.
+- C-I1: fixed (3e0ee33). Preflight and run check the claims of victims and sidecars; the removal job's own claims are excluded (GroupPlan.job_id). Test: the review's test; the duplicate tests still pass.
+- C-M1: fixed (6f22411). Recovery discards the partial of a pending hardlink row.
+- C-M2: fixed (cdf64bf). A queued Phase 8 clear rechecks the window and the day limit per row at run time. Test. Compress rows keep their own rule.
+- C-M3: fixed (e81419f). A Stop in a sidecar's copy fails its row and settles the video. No test yet (needs a stop inside a sidecar copy).
+- Rewritten Phase 8/9 tests: #1, #3, #4 allowed as they are. #2 (`test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping`) is kept, and a live run is added in `test_undo_after_a_newer_move_follows_the_file_live` (d1698a3): the file ends at its original place.
+- Check script: part 4 names `tests/test_p10_review_part4.py` (d1698a3 area, 20f3505); every `tests/test_p10_*.py` is named.
+- Restore jobs have one item per planned file (722e96b); `restore` is in the per-kind accuracy and pause tests.
+- Flake seen once: `test_p10_kinds.py::test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file` failed in a combined run; it passed alone, before and after these commits.
+
+Check results (this clone, 2 CPUs shared): `check_phase10.sh 4`: SUMMARY 74 passed, 0 failed, 0 skipped (106 s). `3`: 65 passed, 0 failed, 0 skipped (91 s). `2`: 46 passed, 0 failed, 0 skipped (124 s). `check_phase8.sh`: 53 passed, 0 failed, 0 skipped (225 s). `check_phase9.sh`: 95 passed, 0 failed, 1 skipped (330 s; the skip is item 11, VMAF, no libvmaf in this ffmpeg).
+
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |
