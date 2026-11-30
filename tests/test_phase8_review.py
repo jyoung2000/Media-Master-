@@ -321,10 +321,13 @@ def test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping(world_clie
         db.add(JournalOp(batch="newer-touch", op="move", src=p["dst"], dst=p["dst"] + ".x",
                          status="done", created_at=utcnow()))
         db.commit()
-    for url in (f"/api/v1/files/{p['file_id']}/undo", f"/api/v1/journal/{op_id}/undo",
-                f"/api/v1/journal/{op_id}/undo?whole_batch=true"):
+    # Phase 10 part 4 (plan §5.5): the overlap refusal is replaced. The undo follows the file by
+    # its chain and is not refused for the newer change; a preview shows it and changes nothing.
+    for url in (f"/api/v1/files/{p['file_id']}/undo?preview=true", f"/api/v1/journal/{op_id}/undo?preview=true",
+                f"/api/v1/journal/{op_id}/undo?whole_batch=true&preview=true"):
         r = c.post(url)
-        assert r.status_code == 409 and "newer change" in r.json()["detail"], (url, r.text)
+        assert r.status_code == 200 and r.json()["preview"] is True, (url, r.text)
+    assert Path(p["dst"]).exists()
     with new_session() as db:
         db.execute(sa.delete(JournalOp).where(JournalOp.batch == "newer-touch"))
         db.execute(sa.delete(ChangeSet).where(ChangeSet.batch == "newer-touch"))

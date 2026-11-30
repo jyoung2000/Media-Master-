@@ -696,11 +696,19 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
             (j.src and is_locked(j.src) is not None) or (j.dst and is_locked(j.dst) is not None)):
         return _Inverse(j, j.op, j.dst, j.src, "putback", leave=j.dst), LOCKED
     if j.op == "move":
-        inv = _Inverse(j, "move", j.dst, j.src, "move" if redo else "putback",
-                       arrive=j.src, leave=j.dst)
+        # Phase 10 part 4 (plan §5.3): the file is where its chain says it is now, which is its
+        # dst unless a later move, rename or folder rename took it elsewhere.
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.restore import follow
+
+        db = object_session(j)
+        here = (follow.here_for(db, j) if db is not None else j.dst) or j.dst
+        inv = _Inverse(j, "move", here, j.src, "move" if redo else "putback",
+                       arrive=j.src, leave=here)
         if not _parents_allowed(Path(j.src), allowed):
             return inv, OUTSIDE
-        if not view.unchanged(j.dst, j.size, j.mtime):
+        if not view.unchanged(here, j.size, j.mtime):
             return inv, CHANGED
         if view.exists(j.src):
             return inv, OCCUPIED
@@ -741,20 +749,26 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
             return inv, Q_OCCUPIED
         return inv, None
     if j.op == "swap_in":  # Phase 9: remove the compressed file that took the original's name
-        inv = _Inverse(j, "swap_out", j.dst, "", "swap_out", leave=j.dst)
-        if not libraries.is_allowed(Path(j.dst), allowed):
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.restore import follow
+
+        db = object_session(j)
+        here = (follow.here_for(db, j) if db is not None else j.dst) or j.dst
+        inv = _Inverse(j, "swap_out", here, "", "swap_out", leave=here)
+        if not libraries.is_allowed(Path(here), allowed):
             return inv, NEW_OUTSIDE
-        if not view.exists(j.dst):
+        if not view.exists(here):
             # Already gone: nothing to remove, and the original can come back (Phase 9 fix
             # pass; refusing here left the original in quarantine with no way back).
             return inv, None
-        if not view.unchanged(j.dst, j.size, j.mtime):
+        if not view.unchanged(here, j.size, j.mtime):
             return inv, NEW_CHANGED
-        if j.hash and view.real(j.dst) and not os.path.islink(j.dst):
+        if j.hash and view.real(here) and not os.path.islink(here):
             from mediamaster.duplicates.hashing import fingerprint
 
             try:
-                if fingerprint(Path(j.dst)) != j.hash:
+                if fingerprint(Path(here)) != j.hash:
                     return inv, NEW_CHANGED
             except OSError:
                 return inv, NEW_CHANGED
@@ -901,15 +915,16 @@ def _remove_left_folders(ch: Change, g: _Group, left: list[str], allowed: list[P
         db.commit()
 
 
-def _aside_of(g: _Group, j: JournalOp) -> str:
-    """Phase 9: where this Restore sets the compressed file aside ("" when it is already gone)."""
+def _aside_of(g: _Group, j: JournalOp, here: str) -> str:
+    """Phase 9: where this Restore sets the compressed file aside ("" when it is already gone).
+    `here` is where the compressed file is now (Phase 10 part 4: its chain, §5.6)."""
     from mediamaster.compress import swap
 
     q = next((i.j for i in g.inv if i.j.op == "quarantine"), None)
-    return swap.aside_path(q, j.dst, j.unit) if q is not None and os.path.lexists(j.dst) else ""
+    return swap.aside_path(q, here, j.unit) if q is not None and os.path.lexists(here) else ""
 
 
-def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str) -> None:
+def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str, here: str) -> None:
     """Phase 9: reverse a `swap_in` by setting the compressed file aside in quarantine (a
     rename beside the original's quarantine copy), only while it is unchanged since the swap
     and the group's original is still whole in quarantine. Nothing is removed here: the file
@@ -920,13 +935,13 @@ def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str) -> None:
         raise ApplyError(NO_ORIGINAL)
     if not aside:
         return  # already gone (planned that way): nothing to set aside
-    if not libraries.is_allowed(Path(j.dst), allowed):
+    if not libraries.is_allowed(Path(here), allowed):
         raise ApplyError(NEW_OUTSIDE)
-    if executor.compressed_output_problem(j.dst, j.size, j.mtime, j.hash) is not None:
+    if executor.compressed_output_problem(here, j.size, j.mtime, j.hash) is not None:
         raise ApplyError(NEW_CHANGED)
     if executor.quarantine_copy_problem(q.dst, q.size, q.mtime, q.hash) is not None:
         raise ApplyError(executor.ORIGINAL_NOT_SAFE)
-    rename_noreplace(Path(j.dst), Path(aside))  # never over another file
+    rename_noreplace(Path(here), Path(aside))  # never over another file
 
 
 def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
@@ -1081,15 +1096,19 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             j.status = "undoing"
             db.commit()
             if j.op == "swap_in":  # Phase 9: set aside (src = its place, dst = where it waits)
-                aside = _aside_of(g, j)
-                row = ch.journal(g.fid, "aside", j.dst, aside, j.size, j.mtime, hash=j.hash, undoes=j.id,
+                here = inv.src  # Phase 10 part 4: where the compressed file is now (its chain)
+                aside = _aside_of(g, j, here)
+                row = ch.journal(g.fid, "aside", here, aside, j.size, j.mtime, hash=j.hash, undoes=j.id,
                                  unit=j.unit)
-                _swap_out(j, g, allowed, aside)
+                _swap_out(j, g, allowed, aside, here)
             else:
                 row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore", "movedir") else j.src,
                                  inv.dst if inv.op in ("move", "restore", "movedir") else j.dst,
                                  j.size, j.mtime, hash=j.hash, undoes=j.id, unit=j.unit)
-                _undo_step(j, Path(j.src), Path(j.dst), allowed)
+                if inv.op == "move":  # Phase 10 part 4: from where the file is now (plan §5.3)
+                    _undo_step(j, Path(inv.dst), Path(inv.src), allowed)
+                else:
+                    _undo_step(j, Path(j.src), Path(j.dst), allowed)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
             j.status = prev  # nothing was changed by the failed step
             msg = OCCUPIED if isinstance(exc, FileExistsError) else (
@@ -1214,6 +1233,13 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     from mediamaster.history import mark_reverted
 
     mark_reverted(db, batches, row.id if row else None)
+    # Phase 10 part 4 (plan §5.5): reverting a restore brings the rows it superseded back in effect.
+    from mediamaster.restore import follow
+
+    for b in batches:
+        cs = change_of(db, b)
+        if cs is not None and cs.kind == "restore":
+            follow.revive(db, b)
     # Changes whose rows came back into effect (an Undo was reverted) are live again.
     back = _REVIVED.pop(id(db), set())
     for b in back - batches:

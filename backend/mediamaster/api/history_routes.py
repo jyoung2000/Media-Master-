@@ -7,6 +7,7 @@ preview=false and the preview's token."""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from mediamaster import history
@@ -84,29 +85,19 @@ def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: 
 def revert_change(change_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
                   preview_token: str | None = None, with_newer: bool = False):
     """Revert a sort / undo, or restore removed duplicates from quarantine, as one new
-    change. With with_newer=true, every newer change that touched the same files is
-    reverted first, newest first ("Revert both")."""
+    change. `with_newer` is accepted and ignored (Phase 10 part 4, plan §5.5): a file moved
+    by a newer change is followed to where it is now."""
     cs = _get(db, change_id)
-    window = history.window_ids(db)
     try:
-        _check(db, cs, window)
-        paths = history.touched(db, cs.batch)
-        newer = history.blockers(db, cs, paths)
-        chain = [cs]
-        if newer:
-            if not with_newer:
-                raise history.blocked_refusal(newer)
-            chain = history.chain_of(db, cs, paths)
-            for c in chain:
-                _check(db, c, window)
+        _check(db, cs, history.window_ids(db))
     except history.HistoryRefused as exc:
         return refused_response(exc)
     # Phase 9: restoring compressed files is a restore too (the originals come back).
-    kind = "restore" if all(c.kind in ("duplicates", "compress") for c in chain) else "revert"
+    # Phase 10 part 4: no overlap refusal; with_newer is accepted and ignored (plan §5.5). Each
+    # file is followed by its chain to where it is now.
+    kind = "restore" if cs.kind in ("duplicates", "compress") else "revert"
     title = (f"Restored: {cs.title}" if kind == "restore" else f"Reverted: {cs.title}")
-    if len(chain) > 1:
-        title += f" (and {len(chain) - 1} newer)"
-    return _run(db, _done_ops(db, [c.batch for c in chain]), kind=kind, preview=preview,
+    return _run(db, _done_ops(db, [cs.batch]), kind=kind, preview=preview,
                 token=preview_token, title=title)
 
 
@@ -133,9 +124,6 @@ def revert_op(op_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
         ops = [j]
     try:
         _check(db, cs, history.window_ids(db))
-        newer = history.blockers(db, cs, history.touched(db, cs.batch, ops))
-        if newer:
-            raise history.blocked_refusal(newer)
     except history.HistoryRefused as exc:
         return refused_response(exc)
     from pathlib import Path
@@ -145,3 +133,74 @@ def revert_op(op_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
     kind = "restore" if cs.kind in ("duplicates", "compress") else "revert"
     title = f"Restored {name} from quarantine" if kind == "restore" else f"Put back {name}"
     return _run(db, ops, kind=kind, preview=preview, token=preview_token, title=title)
+
+
+# --- Phase 10 part 4: restore that follows the file (plan §5.4, §5.5, §5.8) ----------------
+
+
+class RestoreBody(BaseModel):
+    mode: str = Field("original", pattern="^(original|renamed|to_folder)$")
+    folder: str | None = Field(None, max_length=4096)
+    confirm_changed: bool = False
+    preview: bool | None = None
+    preview_token: str | None = None
+
+
+class QuarantineRestoreBody(RestoreBody):
+    op_ids: list[int] = Field(default_factory=list, max_length=5000)
+
+
+def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str):
+    from mediamaster.restore import follow
+
+    plans = follow.plan(db, starts, mode=body.mode, folder=body.folder, confirm_changed=body.confirm_changed)
+    steps = [fr.step() for fr in plans]
+    refused = [{"path": fr.place, "reason": fr.reason, "op_id": fr.start.id,
+                "candidates": fr.candidates} for fr in plans if fr.state == "refused"]
+    if history.wants_preview(db, body.preview):
+        return history.preview_payload(steps, title=title, refused=refused)
+    try:
+        history.check_token(db, steps, body.preview_token)
+    except history.StaleToken as exc:
+        return refused_response(exc)
+    if not any(fr.state == "ok" for fr in plans):
+        return refused_response(history.HistoryRefused(
+            refused[0]["reason"] if refused else "There is nothing to restore.", refused=refused))
+    out = follow.run(db, plans, title=title)
+    bus.publish("files", {"status": "undone"})
+    bus.publish("history", {"status": "changed"})
+    return {**out, "preview": False, "refused": refused}
+
+
+@router.post("/history/ops/{op_id}/restore")
+def restore_op(op_id: int, body: RestoreBody, _: AuthDep, db: DbDep):
+    """Restore this file to the name and place it had (or renamed, or to a folder), from wherever
+    it is now (plan §5.4). One restore change."""
+    from pathlib import Path
+
+    from mediamaster.restore.follow import STEP_OPS
+
+    j = db.get(JournalOp, op_id)
+    if j is None or j.op not in STEP_OPS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no such operation.")
+    name = Path(j.src or j.dst).name
+    return _restore(db, [j], body, f"Restored {name}")
+
+
+@router.post("/history/{change_id}/restore")
+def restore_change(change_id: int, body: RestoreBody, _: AuthDep, db: DbDep):
+    """Restore every file of a change to its earlier state, from wherever each one is now."""
+    from mediamaster.restore.follow import own_rows
+
+    cs = _get(db, change_id)
+    starts = list(own_rows(db, cs.batch).values())
+    return _restore(db, starts, body, f"Restored: {cs.title}")
+
+
+@router.post("/quarantine/restore")
+def restore_quarantine(body: QuarantineRestoreBody, _: AuthDep, db: DbDep):
+    """Put files back from quarantine (their own original place, renamed, or to a folder), for
+    any recorded quarantine row still in quarantine, inside the window or not (plan §8.4)."""
+    rows = list(db.scalars(select(JournalOp).where(JournalOp.id.in_(body.op_ids), JournalOp.op == "quarantine",
+                                                   JournalOp.status == "done").order_by(JournalOp.id)))
+    return _restore(db, rows, body, f"Restored {len(rows)} files from quarantine")
