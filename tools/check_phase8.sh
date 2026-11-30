@@ -178,7 +178,7 @@ prepare() {
   DATA="$dir/data"
   timeout 120 "$PY" tools/make_fixtures.py "$DATA/fx" --no-video --duplicates >"$dir.fix.log" 2>&1 || return 2
   grep -q '"duplicates": "made"' "$DATA/fx/manifest.json" 2>/dev/null || return 2
-  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$dir/config" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
+  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$dir/config" MEDIAMASTER_DATA_DIR="$dir/appdata" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
     MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$STUB/tmdb/3" \
     MEDIAMASTER_TVMAZE_BASE_URL="$STUB/tvmaze" MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
     MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \

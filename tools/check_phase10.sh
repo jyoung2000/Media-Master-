@@ -461,7 +461,7 @@ part6a_group() {
   stub="http://127.0.0.1:$(cat "$stub_port" 2>/dev/null)"
   PORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   BASE="http://127.0.0.1:$PORT"
-  env -u MEDIAMASTER_LIVE -u TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$dir/config" MEDIAMASTER_BROWSE_ROOTS="$data" \
+  env -u MEDIAMASTER_LIVE -u TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$dir/config" MEDIAMASTER_DATA_DIR="$dir/appdata" MEDIAMASTER_BROWSE_ROOTS="$data" \
     MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_COMPRESS_PROBE_AT_START=true \
     MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$stub/tmdb/3" MEDIAMASTER_TVMAZE_BASE_URL="$stub/tvmaze" \
     MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \

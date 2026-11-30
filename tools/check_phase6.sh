@@ -160,7 +160,7 @@ timeout -k 5 300 "$PY" tests/fake_metadata_server.py "$WORK/stub.port" --scale >
 STUB_PID=$!
 for _ in $(seq 1 40); do [ -s "$WORK/stub.port" ] && break; sleep 0.25; done
 STUB="http://127.0.0.1:$(cat "$WORK/stub.port" 2>/dev/null)"
-"${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
+"${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_DATA_DIR="$WORK/appdata" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
   MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$STUB/tmdb/3" \
   MEDIAMASTER_TVMAZE_BASE_URL="$STUB/tvmaze" MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
   MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \

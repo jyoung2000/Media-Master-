@@ -197,7 +197,7 @@ P2=$SECONDS
 PORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 BASE="http://127.0.0.1:$PORT"
 DATA="$WORK/data"; mkdir -p "$DATA"
-"${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
+"${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_DATA_DIR="$WORK/appdata" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
   MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
   MEDIAMASTER_COMPRESS_PROBE_AT_START=true MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
   timeout -k 5 170 "$ROOT/.venv/bin/mediamaster" >"$WORK/server.log" 2>&1 &
@@ -277,7 +277,7 @@ else
       UPORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
       UBASE="http://127.0.0.1:$UPORT"
       UDATA="$WORK/ui-data-$SUB"; mkdir -p "$UDATA"
-      "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/ui-config-$SUB" MEDIAMASTER_BROWSE_ROOTS="$UDATA" \
+      "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/ui-config-$SUB" MEDIAMASTER_DATA_DIR="$WORK/ui-data-$SUB" MEDIAMASTER_BROWSE_ROOTS="$UDATA" \
         MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_PORT="$UPORT" MEDIAMASTER_HOST=127.0.0.1 \
         MEDIAMASTER_COMPRESS_PROBE_AT_START=true MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
         timeout -k 5 300 "$ROOT/.venv/bin/mediamaster" >"$WORK/ui-server-$SUB.log" 2>&1 &
