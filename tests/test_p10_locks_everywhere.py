@@ -837,10 +837,114 @@ class NfoRow(Row):
         return Out(True, "; ".join(res["notes"]) or None)
 
 
+class BackupImportRow(SortedBase):
+    """Backup import (backup/plan.py builds the plan, backup/apply.py `_move_step` runs a move). The record says the file
+    was at "Old (2001)/x.mkv"; the import would move it there from where it is now."""
+
+    def late_lock(self, col: str) -> None:
+        if col == "dst":  # the folder the import would move the file into
+            with self.sf() as s:
+                set_folder_lock(s, str(self.w.lib / "Old (2001)"), True)
+                s.commit()
+            return
+        super().late_lock(col)
+
+    def record(self, s) -> dict:
+        from mediamaster.duplicates.hashing import fingerprint
+
+        m = _row(s, self.f)
+        return {"type": "file", "uid": m.uid, "parent_uid": None, "name": "x.mkv", "category": "movie",
+                "root": str(self.w.lib), "rel": "Old (2001)/x.mkv", "status": "applied", "match": None,
+                "size": m.size, "mtime": m.mtime, "fingerprint": fingerprint(self.f), "dev": None, "inode": None,
+                "locked": False, "locked_by": None}
+
+    def plan(self, s) -> Out:
+        from mediamaster.backup import format as BF
+        from mediamaster.backup import plan as P
+
+        rec = self.record(s)
+        header = {"type": "header", "format": "mediamaster-backup", "version": 1,
+                  "created_at": "2026-11-30T00:00:00.000Z", "app_version": "0.0.1", "install_id": "abc",
+                  "counts": {"files": 1, "rules": 0},
+                  "roots": [{"category": "movie", "path": str(self.w.lib), "new_titles": False,
+                             "organize_in_place": True, "deletions_allowed": False}]}
+        BF.check_file(rec, {str(self.w.lib)})
+        rec["path"] = BF.rebuild_path(str(self.w.lib), rec["rel"])
+        plan = P.build(s, BF.Backup(header=header, files=[rec], rules=[]), file_sha="0" * 64)
+        items = [it for it in plan.items if it.kind == "record" and it.uid == rec["uid"]]
+        assert items, "the plan has no item for the record"
+        it = items[0]
+        return Out(it.outcome != "move", it.words, it)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.backup import apply as BA
+        from mediamaster.organize import libraries
+
+        ch = Change(s, uuid.uuid4().hex, "import", "user", "t")
+        ch.ensure()
+        state, words, _how = BA._move_step(s, ch, 0, out.obj, libraries.allowed_roots(s), {})
+        return Out(state != "done", words)
+
+
+class CopyRestoreRow(Row):
+    """History restore of a sort that COPIED (or hard-linked) the file: the restore removes the copy the sort made
+    (its original stays). The lock is on the copy."""
+
+    op_name = "copy"
+    cols = ("file", "folder", "maybe")
+
+    def build(self, col: str | None = None) -> None:
+        import shutil
+
+        w = self.w
+        self.home = w.file("incoming/x.mkv")
+        w.scan()
+        self.f = w.lib / "X (2001)" / "x.mkv"
+        with self.sf() as s:
+            m = _row(s, self.home)
+            self.mid = m.id
+            ch = Change(s, uuid.uuid4().hex, "sort", "user", None)
+            ch.ensure()
+            j = ch.journal(m.id, self.op_name, str(self.home), str(self.f), m.size, m.mtime)
+            self.f.parent.mkdir(parents=True)
+            if self.op_name == "copy":
+                shutil.copy2(self.home, self.f)
+            else:
+                os.link(self.home, self.f)
+            j.status = "done"
+            s.commit()
+            ch.finish()
+            self.sort_id = j.id
+        if col == "inode":
+            _lock(self.sf, self.home)  # a hard link is the same file: the lock holds the copy through its inode
+
+    def late_lock(self, col: str) -> None:
+        if col != "inode":
+            lock_path(self.sf, col, self.f)
+
+    def plan(self, s) -> Out:
+        plans = F.plan(s, [s.get(JournalOp, self.sort_id)])
+        return Out(plans[0].state != "ok", plans[0].reason, plans)
+
+    def run(self, s, out: Out) -> Out:
+        batch = uuid.uuid4().hex
+        res = F.run(s, out.obj, title="Restored", batch=batch)
+        if res["done"]:
+            return Out(False)
+        why = s.scalar(select(JournalOp.error).where(JournalOp.batch == batch, JournalOp.status.in_(("refused", "failed"))))
+        return Out(True, why)
+
+
+class LinkRestoreRow(CopyRestoreRow):
+    op_name = "hardlink"
+    cols = ("file", "folder", "inode", "maybe")
+
+
 ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow,
                          CompressPlanRow, OptimizePlanRow, SwapRow, OptimizeSwapRow, DuplicateRow,
                          RevertRow, UndoFileRow, UndoBatchRow, RestoreRow, ItemsRestoreRow, QuarantineRestoreRow,
-                         QuarantineRevertRow, FolderRevertRow, NfoRow]
+                         QuarantineRevertRow, FolderRevertRow, NfoRow,
+                         BackupImportRow, CopyRestoreRow, LinkRestoreRow]
 
 # Cells that do not apply, with the reason.
 SKIP: dict[tuple[str, str], str] = {}

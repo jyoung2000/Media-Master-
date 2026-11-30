@@ -763,6 +763,13 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
         if fr.op in REMOVE_OF.values():  # case 13: the copy the sort made is removed (its original stays)
             from mediamaster.duplicates import executor
 
+            if is_locked(place, db) is not None:  # rule L1: checked again when the run reaches the copy
+                ch.journal(s.media_file_id, fr.op, s.src, place, fr.size, fr.mtime, status="refused", error=LOCKED,
+                           uid=fr.uid or s.uid)
+                failed += 1
+                db.commit()
+                mark(fr, "refused", LOCKED)
+                continue
             row = ch.journal(s.media_file_id, fr.op, s.src, place, fr.size, fr.mtime, uid=fr.uid,
                              undoes=s.id if s.status == "done" else None, status="pending")
             try:
