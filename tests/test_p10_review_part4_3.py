@@ -127,8 +127,9 @@ def test_r3_b1_a_later_copy_is_not_restored_while_the_records_own_row_is_unscann
 # --- R3-I1: a file moved by hand between two watched folders loses uid and lock if the target scans first --
 
 
-@pytest.mark.xfail(strict=True, reason="R3-I1")
-def test_r3_i1_a_locked_file_moved_to_another_watched_folder_keeps_its_lock_whatever_the_scan_order(db, tmp_path):
+@pytest.mark.parametrize("dest_first", [True, False], ids=["destination-first", "source-first"])
+def test_r3_i1_a_locked_file_moved_to_another_watched_folder_keeps_its_lock_whatever_the_scan_order(
+        db, tmp_path, dest_first):
     """Plan §5.1: a file moved between two watched folders keeps its row, uid, lock and history. The
     merge only pairs rows created by the *same* scan with rows already gone. When the destination folder
     is scanned first, the new row is created while the old row is still live (no pair); when the source
@@ -154,8 +155,12 @@ def test_r3_i1_a_locked_file_moved_to_another_watched_folder_keeps_its_lock_what
         uid = _row(s, a / "Film" / "x.mkv").uid
     (b / "Film").mkdir()
     os.rename(a / "Film" / "x.mkv", b / "Film" / "x.mkv")
-    scan_rule(db, rb)  # the destination folder's timer fires first
-    scan_rule(db, ra)
+    if dest_first:  # the destination folder's timer fires first
+        scan_rule(db, rb)
+        scan_rule(db, ra)
+    else:
+        scan_rule(db, ra)
+        scan_rule(db, rb)
     with db() as s:
         assert _row(s, b / "Film" / "x.mkv").uid == uid, "the file got a new uid (no merge)"
         assert is_locked(str(b / "Film" / "x.mkv"), s) is not None, "the lock stayed on the old path"

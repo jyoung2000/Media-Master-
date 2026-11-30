@@ -86,13 +86,27 @@ def _excluded(db: Session, uids: list[str]) -> set[str]:
 
 
 def merge_moved(db: Session, scan_start: datetime) -> int:
-    """Merge the rows this scan created into the gone rows they prove to be. Returns the merges."""
-    ns = db.scalars(select(MediaFile).where(MediaFile.first_seen_at == scan_start)).all()
-    if not ns:
-        return 0
+    """Merge the new rows into the gone rows they prove to be. Returns the merges.
+
+    The new rows (N) are the rows this scan created and every live row without journal history that was
+    first seen at or after the earliest `last_seen_at` of a gone row (R3-I1). A file moved by hand between
+    two watched folders is then merged whichever folder is scanned first: its new row may come from the
+    earlier scan. The same uniqueness rule decides: one G and one N prove each other, anything else is not
+    merged."""
     gs = db.scalars(select(MediaFile).where(MediaFile.gone_at.is_not(None),
                                             MediaFile.first_seen_at != scan_start)).all()
     if not gs:
+        return 0
+    cutoff = min((g.last_seen_at for g in gs if g.last_seen_at is not None), default=scan_start)
+    with_history = select(JournalOp.uid).where(JournalOp.uid.is_not(None)).distinct()
+    ns = list(db.scalars(select(MediaFile).where(MediaFile.first_seen_at == scan_start)).all())
+    seen_ids = {n.id for n in ns}
+    for n in db.scalars(select(MediaFile).where(MediaFile.gone_at.is_(None), MediaFile.first_seen_at >= cutoff,
+                                                MediaFile.uid.not_in(with_history))).all():
+        if n.id not in seen_ids:
+            ns.append(n)
+            seen_ids.add(n.id)
+    if not ns:
         return 0
     excluded = _excluded(db, [g.uid for g in gs])
     by_size: dict[int, list[MediaFile]] = defaultdict(list)
