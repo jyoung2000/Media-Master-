@@ -18,7 +18,7 @@ from mediamaster.auth import AuthDep, DbDep
 from mediamaster.db import new_session
 from mediamaster.events import bus
 from mediamaster.models import ChangeSet, JournalOp
-from mediamaster.organize.apply import ApplyError, revert_ops
+from mediamaster.organize.apply import ApplyError, RevertRefused, revert_ops
 
 router = APIRouter(prefix="/api/v1")
 
@@ -93,7 +93,10 @@ def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: 
     """A revert or a restore of these rows. A preview answers at once; a run is a job (`job_kind`,
     Phase 10 part 4): the job plans again with its own claims, checks the token and runs."""
     if history.wants_preview(db, preview):
-        return revert_ops(db, ops, kind=kind, preview=True, token=token, title=title)
+        try:
+            return revert_ops(db, ops, kind=kind, preview=True, token=token, title=title)
+        except RevertRefused as exc:  # nothing to revert (R2-I2): the answer says so, as a 409
+            return refused_response(exc)
     ids = [o.id for o in ops]
     paths = [p for o in ops for p in (o.src, o.dst)]
 

@@ -1793,3 +1793,15 @@ def test_c_m3_a_stop_in_a_sidecar_copy_fails_its_row_and_loses_nothing(db, lib, 
     assert (dst_dir / "v.mkv").exists() and (dst_dir / "v.srt").exists()
     assert video.exists() and srt.exists() and nfo.exists()  # a copy: every source is still there
     assert not (dst_dir / "v.nfo").exists()
+
+
+def test_r2_i2_a_preview_of_nothing_to_revert_is_a_409_with_the_words(db, lib):
+    """The History route's preview of a change with nothing left to revert answers 409 with the words
+    (it used to answer an empty preview, or fail)."""
+    from mediamaster.api import history_routes as HR
+    from mediamaster.organize.apply import NOTHING_TO_REVERT
+
+    with db() as s:
+        resp = HR._run(s, [], kind="revert", preview=True, token=None, title="Revert")
+        assert resp.status_code == 409
+        assert NOTHING_TO_REVERT.encode() in resp.body
