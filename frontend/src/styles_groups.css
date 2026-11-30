@@ -1,0 +1,18 @@
+/* Series group rows in status views (UI_SPEC v4 §2.4). A group row is one row of ROW_H (56 px), as a file
+   row is. Its title is "Series · N files · M sorted": one line at desktop width, at most two at phone
+   width (then an ellipsis; the whole text is on hover). Colours and selection come from styles.css. */
+.frow.group-row { grid-template-columns: minmax(0, 1fr); }
+.group-row .group-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.group-chev {
+  flex: none; width: 36px; min-width: 36px; height: 44px; min-height: 44px; padding: 0;
+  border: 0; background: none; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer;
+}
+/* the chevron and the row's More button share one height (UI_SPEC v4 §5.8), 44 px: a touch target */
+.group-row .more-btn { height: 44px; min-height: 44px; }
+/* the title wraps to two lines at phone width ("Series · N files · M sorted" in 390 px), then an ellipsis */
+.group-title {
+  flex: 1; min-width: 0; overflow: hidden; line-height: 1.3; color: var(--text); font-weight: 600;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+/* the files of an open group are indented under its title row */
+.frow.is-child .cell-name { padding-left: 28px; }

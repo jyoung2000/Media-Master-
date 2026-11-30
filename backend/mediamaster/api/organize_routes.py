@@ -266,8 +266,12 @@ def preview_templates(body: PreviewBody, _: AuthDep) -> dict:
 
 @router.get("/browse/groups")
 def browse_groups(_: AuthDep, db: DbDep, view: View = "left", q: str | None = None,
+                  status: str | None = None, kind: str | None = None, library: str | None = None,
+                  locked: str | None = None, compress: str | None = None,
                   limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
-    return views.list_groups(db, view, q, limit, offset)
+    """The series groups of a status view (UI_SPEC v4 §2.4), under the same filters as the list."""
+    filters = _filters(status, kind, library, locked, compress)
+    return views.list_groups(db, view, q, limit, offset, filters=filters)
 
 
 def _filters(status: str | None, kind: str | None, library: str | None, locked: str | None,

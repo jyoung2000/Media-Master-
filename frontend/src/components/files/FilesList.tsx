@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueries } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
 import { StatusChip } from "../Status";
 import { Thumb } from "./Thumb";
 import { EMPTY, click, count, isSelected, selectAll, selectedRows, type Mode, type Sel } from "./selection";
-import { folderRow, fromServer, listSearch, STATUS_VIEWS, type FilesQuery, type Row, type ServerRow, type CompressFacts } from "./model";
+import { folderRow, fromServer, groupRow, listSearch, STATUS_VIEWS, type FilesQuery, type GroupItem, type Row, type ServerRow, type CompressFacts } from "./model";
+import "../../styles_groups.css";
 
 export const ROW_H = 56;
+
+/** The status views list their files in series groups (UI_SPEC v4 §2.4). */
+const GROUP_VIEWS = new Set(["left", "needs_you", "sorted", "duplicates", "problems"]);
 
 /** The anchor a menu opens at: the pointer's place, or an element's corner. */
 export interface MenuAt { x: number; y: number; from: HTMLElement | null }
@@ -40,11 +44,26 @@ export function FilesList(p: ListProps) {
   const { f, sel, setSel } = p;
   const quarantine = f.view === "quarantine";
   const compressView = f.view === "compress";
+  const grouped = GROUP_VIEWS.has(f.view) && !f.folder && !quarantine && !compressView;
   const [search, setSearch] = useState(f.q);
   useEffect(() => setSearch(f.q), [f.q]);
+  // The series groups the user opened (UI_SPEC v4 §2.4): a long series is one row until it is opened.
+  // Closed again when the view or a filter changes, as the selection is.
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const scopeKey = `${f.view}|${f.q}|${f.status}|${f.kind}|${f.library}|${f.locked}|${f.compress}`;
+  useEffect(() => setOpen(new Set()), [scopeKey]);
+  const toggleGroup = (gk: string, want?: boolean) =>
+    setOpen((prev) => {
+      const on = want ?? !prev.has(gk);
+      if (on === prev.has(gk)) return prev;
+      const next = new Set(prev);
+      if (on) next.add(gk);
+      else next.delete(gk);
+      return next;
+    });
 
   const q = useInfiniteQuery<AnyPage, Error>({
-    queryKey: [...keys.browse, "list", quarantine ? "quarantine" : f.folder ? "folder" : "files", f.folder, f.view, f.q, f.order, f.dir, f.status, f.kind, f.library, f.locked, f.compress, f.why],
+    queryKey: [...keys.browse, "list", quarantine ? "quarantine" : f.folder ? "folder" : grouped ? "groups" : "files", f.folder, f.view, f.q, f.order, f.dir, f.status, f.kind, f.library, f.locked, f.compress, f.why],
     initialPageParam: 0,
     queryFn: async ({ pageParam }): Promise<AnyPage> => {
       if (quarantine) {
@@ -53,6 +72,10 @@ export function FilesList(p: ListProps) {
         if (f.why) qs.set("why", f.why);
         const pg = await api<QuarantinePage>(`/quarantine?${qs.toString()}`);
         return { items: pg.items, total: pg.total, folders: undefined, quarantine: pg.items };
+      }
+      if (grouped) {
+        const gp = await api<GroupPage>(`/browse/groups?${listSearch(f, Number(pageParam), 50)}`);
+        return { items: [], total: gp.total, files: gp.files, groups: gp.items };
       }
       const base = listSearch(f, Number(pageParam), 50);
       if (f.folder) {
@@ -63,18 +86,46 @@ export function FilesList(p: ListProps) {
       return { items: pg.items, total: pg.total };
     },
     getNextPageParam: (last, pages) => {
-      const loaded = pages.reduce((n, pg) => n + pg.items.length, 0);
+      const loaded = pages.reduce((n, pg) => n + (pg.groups ?? pg.items).length, 0);
       return loaded < last.total ? loaded : undefined;
     },
   });
 
+  // The files of each opened group, under the same view, q and filters: every page, 200 at a time.
+  const openKeys = useMemo(() => (grouped ? [...open] : []), [open, grouped]);
+  const childQs = useQueries({
+    queries: openKeys.map((gk) => ({
+      queryKey: [...keys.browse, "group", gk, f.view, f.q, f.order, f.dir, f.status, f.kind, f.library, f.locked, f.compress],
+      queryFn: () => groupFiles(f, gk),
+    })),
+  });
+  // A signature of the opened groups' data: the rows are rebuilt when it changes, not on every render
+  const childSig = openKeys.map((gk, i) => `${gk}:${childQs[i]?.dataUpdatedAt ?? 0}`).join("|");
+
   const rows: Row[] = useMemo(() => {
     const pages = q.data?.pages ?? [];
     if (quarantine) return pages.flatMap((pg) => (pg.items as QuarantineItem[]).map(quarantineRow));
+    if (grouped) {
+      // a series group is one row; its files follow it, indented, while it is open
+      const out: Row[] = [];
+      for (const pg of pages) {
+        for (const g of pg.groups ?? []) {
+          if (g.file) { out.push(fromServer(g.file)); continue; }
+          out.push(groupRow(g));
+          if (open.has(g.key)) {
+            const i = openKeys.indexOf(g.key);
+            for (const it of (i >= 0 ? childQs[i]?.data : undefined) ?? []) out.push({ ...fromServer(it), groupKey: g.key });
+          }
+        }
+      }
+      return out;
+    }
     const folders = pages[0]?.folders ? pages[0].folders.map(folderRow) : [];
     return [...folders, ...pages.flatMap((pg) => (pg.items as ServerRow[]).map((it) => fromServer(it)))];
-  }, [q.data, quarantine]);
-  const fileTotal = q.data?.pages[0]?.total ?? 0;
+  }, [q.data, quarantine, grouped, open, childSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  // In a status view the total is the files under the groups; the page's total is the number of groups
+  const fileTotal = q.data?.pages[0]?.files ?? q.data?.pages[0]?.total ?? 0;
+  const groupCount = grouped ? q.data?.pages[0]?.total ?? 0 : 0;
   const folderCount = q.data?.pages[0]?.folders?.length ?? 0;
   const total = fileTotal + folderCount;
   useEffect(() => p.onLoaded(rows, total), [rows, total]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -201,7 +252,7 @@ export function FilesList(p: ListProps) {
     window.clearTimeout(pressTimer.current);
     pressTimer.current = window.setTimeout(() => {
       setTouchMode(true);
-      const next = isSelected(sel, row.key) ? sel : click(sel, rows, row, "ctrl");
+      const next = onOf(row) ? sel : click(sel, rows, row, "ctrl");
       setSel(next);
       if (navigator.vibrate) navigator.vibrate(10);
       // the finger lifts on the menu that opened under it: that touch must not click a menu item
@@ -211,6 +262,15 @@ export function FilesList(p: ListProps) {
     }, 500);
   };
   const endTouch = () => window.clearTimeout(pressTimer.current);
+
+  // A row is selected by its own key, or by its group's row when it sits in a selected group; a group
+  // left out of an "all" selection leaves its files out too (UI_SPEC v4 §2.4)
+  const onOf = (row: Row): boolean => {
+    const gk = row.groupKey ? `G:${row.groupKey}` : null;
+    if (gk && sel.all && sel.except.includes(gk)) return false;
+    if (gk && !sel.all && sel.rows[gk]) return true;
+    return isSelected(sel, row.key) || !!sel.rows[row.key];
+  };
 
   // --- keyboard --------------------------------------------------------------------------
   const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -226,7 +286,10 @@ export function FilesList(p: ListProps) {
       else setSel({ ...sel, cursor: target.key });
       focusRow(Math.max(0, Math.min(rows.length - 1, to)));
     };
-    if (k === "ArrowDown" || k === "ArrowUp") {
+    if ((k === "ArrowRight" || k === "ArrowLeft") && row?.kind === "group" && !mod && !e.shiftKey) {
+      e.preventDefault();
+      toggleGroup(row.groupKey as string, k === "ArrowRight");
+    } else if (k === "ArrowDown" || k === "ArrowUp") {
       e.preventDefault();
       move(k === "ArrowDown" ? i + 1 : i - 1, e.shiftKey);
     } else if (k === "Home") { e.preventDefault(); move(0, e.shiftKey); }
@@ -243,19 +306,20 @@ export function FilesList(p: ListProps) {
       else setSel(EMPTY);
     } else if (k === "Enter" && row) {
       e.preventDefault();
-      if (row.kind === "folder") p.onOpenFolder(row.path);
+      if (row.kind === "group") toggleGroup(row.groupKey as string);
+      else if (row.kind === "folder") p.onOpenFolder(row.path);
       else if (row.kind === "file") p.onWatch(row);
-    } else if (k === "F2" && row && !quarantine) {
+    } else if (k === "F2" && row && !quarantine && row.kind !== "group") {
       e.preventDefault();
       p.onRename(row);
     } else if (k === "Delete" && row) {
       e.preventDefault();
-      p.onDelete(isSelected(sel, row.key) ? selectedRows(sel) : [row]);
+      p.onDelete(onOf(row) ? selectedRows(sel) : [row]);
     } else if ((k === "F10" && e.shiftKey) || k === "ContextMenu") {
       e.preventDefault();
       const node = grid.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row?.key ?? "")}"]`);
       const r = node?.getBoundingClientRect();
-      const next = row && !isSelected(sel, row.key) ? click(sel, rows, row, "plain") : sel;
+      const next = row && !onOf(row) ? click(sel, rows, row, "plain") : sel;
       p.onMenu({ x: (r?.left ?? 0) + 24, y: (r?.bottom ?? 0), from: node ?? null }, next);
     } else if (k === "/" ) {
       e.preventDefault();
@@ -293,6 +357,64 @@ export function FilesList(p: ListProps) {
   const filtered = chips.length > 0 || !!f.q;
 
   const rowTouchOn = touchMode;
+
+  /** A series group row (UI_SPEC v4 §2.4): one ROW_H row with the title line "Series · N files · M sorted",
+   * a chevron that opens and closes it, and the same selection, menu and touch as a file row. */
+  const groupRowNode = (row: Row, i: number, selected: boolean) => {
+    const gk = row.groupKey as string;
+    const isOpen = open.has(gk);
+    const allSorted = (row.files ?? 0) > 0 && row.sortedFiles === row.files;
+    return (
+      <div
+        key={row.key}
+        role="row"
+        aria-selected={selected}
+        aria-expanded={isOpen}
+        aria-rowindex={i + 1}
+        data-key={row.key}
+        data-index={i}
+        tabIndex={-1}
+        className={`frow group-row${selected ? " is-selected" : ""}${allSorted ? " is-sorted" : ""}${sel.cursor === row.key ? " is-cursor" : ""}`}
+        style={{ top: i * ROW_H, height: ROW_H }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (rowTouchOn) { setSel(click(sel, rows, row, "ctrl")); return; }
+          clickRow(row, e);
+        }}
+        onDoubleClick={() => toggleGroup(gk)}
+        onPointerDown={(e) => { if (e.pointerType === "touch") startTouch(row, e.clientX, e.clientY); }}
+        onPointerUp={endTouch}
+        onPointerLeave={endTouch}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const next = onOf(row) ? sel : click(sel, rows, row, "plain");
+          if (next !== sel) setSel(next);
+          p.onMenu({ x: e.clientX, y: e.clientY, from: null }, next);
+        }}
+      >
+        {rowTouchOn && <span className="row-check" aria-hidden="true">{selected ? "☑" : "☐"}</span>}
+        <div role="gridcell" className="cell-name group-cell">
+          <button type="button" className="group-chev" aria-expanded={isOpen} aria-label={`${isOpen ? "Close" : "Open"} ${row.name}`}
+            onClick={(e) => { e.stopPropagation(); toggleGroup(gk); }}>
+            {isOpen ? "▾" : "▸"}
+          </button>
+          <span className="group-title" title={row.name}>
+            {`${row.name} · ${plural(row.files ?? 0, "file", "files")} · ${row.sortedFiles ?? 0} sorted`}
+          </span>
+          <button type="button" className="more-btn" aria-label={`More actions for ${row.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              const next = onOf(row) ? sel : click(sel, rows, row, "plain");
+              setSel(next);
+              const r = e.currentTarget.getBoundingClientRect();
+              p.onMenu({ x: r.right, y: r.bottom, from: e.currentTarget }, next);
+            }}>
+            ⋯
+          </button>
+        </div>
+      </div>
+    );
+  };
   const cols = compressView ? "minmax(0,1fr) 120px 96px 88px 72px" : quarantine ? "minmax(0,1fr) 84px 190px" : "minmax(0,1fr) 100px 72px 100px";
 
   return (
@@ -302,6 +424,7 @@ export function FilesList(p: ListProps) {
           <h1 id="files-title" className="list-title">{title}</h1>
           <span className="list-count muted" aria-live="polite">
             {q.isPending ? "Loading…" : plural(fileTotal, "file", "files")}
+            {grouped && !q.isPending ? `, in ${plural(groupCount, "group", "groups")}` : ""}
             {folderCount > 0 ? `, ${plural(folderCount, "folder", "folders")}` : ""}
           </span>
           {selectedCount > 0 && (
@@ -409,7 +532,8 @@ export function FilesList(p: ListProps) {
           >
             {rows.slice(first, last).map((row, j) => {
               const i = first + j;
-              const on = isSelected(sel, row.key) || (!!sel.rows[row.key]);
+              const on = onOf(row);
+              if (row.kind === "group") return groupRowNode(row, i, on);
               const sorted = row.status === "sorted" || (row.kind === "folder" && !!row.folderCount && row.folderSorted === row.folderCount);
               const renamingHere = p.renaming?.key === row.key;
               return (
@@ -421,7 +545,7 @@ export function FilesList(p: ListProps) {
                   data-key={row.key}
                   data-index={i}
                   tabIndex={-1}
-                  className={`frow${on ? " is-selected" : ""}${sorted ? " is-sorted" : ""}${row.locked ? " is-locked" : ""}${sel.cursor === row.key ? " is-cursor" : ""}`}
+                  className={`frow${on ? " is-selected" : ""}${sorted ? " is-sorted" : ""}${row.locked ? " is-locked" : ""}${sel.cursor === row.key ? " is-cursor" : ""}${row.groupKey ? " is-child" : ""}`}
                   style={{ top: i * ROW_H, height: ROW_H, gridTemplateColumns: cols }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -438,7 +562,7 @@ export function FilesList(p: ListProps) {
                   onPointerLeave={endTouch}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    const next = isSelected(sel, row.key) ? sel : click(sel, rows, row, "plain");
+                    const next = onOf(row) ? sel : click(sel, rows, row, "plain");
                     if (next !== sel) setSel(next);
                     p.onMenu({ x: e.clientX, y: e.clientY, from: null }, next);
                   }}
@@ -471,7 +595,7 @@ export function FilesList(p: ListProps) {
                     </span>
                     {!renamingHere && (
                       <button type="button" className="more-btn" aria-label={`More actions for ${row.name}`}
-                        onClick={(e) => { e.stopPropagation(); const next = isSelected(sel, row.key) ? sel : click(sel, rows, row, "plain"); setSel(next); const r = e.currentTarget.getBoundingClientRect(); p.onMenu({ x: r.right, y: r.bottom, from: e.currentTarget }, next); }}>
+                        onClick={(e) => { e.stopPropagation(); const next = onOf(row) ? sel : click(sel, rows, row, "plain"); setSel(next); const r = e.currentTarget.getBoundingClientRect(); p.onMenu({ x: r.right, y: r.bottom, from: e.currentTarget }, next); }}>
                         ⋯
                       </button>
                     )}
@@ -550,6 +674,19 @@ export function FilesList(p: ListProps) {
   );
 }
 
+/** GET /browse/groups: one page of the series groups of a status view, with the files under them. */
+export interface GroupPage { items: GroupItem[]; total: number; files: number; limit: number; offset: number }
+
+/** Every file of one series group in the view (GET /browse/files?group=...), 200 at a time. */
+async function groupFiles(f: FilesQuery, gk: string): Promise<ServerRow[]> {
+  const out: ServerRow[] = [];
+  for (;;) {
+    const pg = await api<Page<ServerRow>>(`/browse/files?${listSearch(f, out.length, 200)}&group=${encodeURIComponent(gk)}`);
+    out.push(...pg.items);
+    if (pg.items.length === 0 || out.length >= pg.total) return out;
+  }
+}
+
 export interface FolderEntry { name: string; path: string; count: number; sorted: number }
 export interface FolderPage { path: string; folders: FolderEntry[]; files: Page<ServerRow> }
 /** One page of the list, whichever endpoint answered it. */
@@ -558,6 +695,9 @@ export interface AnyPage {
   total: number;
   folders?: FolderEntry[];
   quarantine?: QuarantineItem[];
+  /** A status view: the page's series groups, and the files under all of them (`total` is the groups) */
+  groups?: GroupItem[];
+  files?: number;
 }
 export interface QuarantinePage extends Page<QuarantineItem> {}
 export interface QuarantineItem {

@@ -76,7 +76,7 @@ export function listSearch(f: FilesQuery, offset: number, limit: number): string
 /** A row of the list, whatever it is (a file, a folder, a picture to optimize, a quarantined file). */
 export interface Row {
   key: string;
-  kind: "file" | "folder" | "image" | "quarantine";
+  kind: "file" | "folder" | "image" | "quarantine" | "group";
   id: number | null; // media file id (files); null for folders and pictures
   candidateId: number | null; // compress candidate (pictures and compress rows)
   opId: number | null; // journal op (quarantine rows)
@@ -91,6 +91,12 @@ export interface Row {
   compress: CompressFacts | null;
   folderCount?: number;
   folderSorted?: number;
+  /** A series group row (kind "group", UI_SPEC v4 §2.4): its key for GET /browse/groups and the
+   * selection (`groups`). A file row inside an open group carries the key of its group. */
+  groupKey?: string;
+  /** A group row: its file count and how many of them are sorted (the title row's words). */
+  files?: number;
+  sortedFiles?: number;
   recorded?: boolean;
   why?: string;
   kept?: string;
@@ -163,6 +169,38 @@ export function folderRow(f: { name: string; path: string; count: number; sorted
     compress: null,
     folderCount: f.count,
     folderSorted: f.sorted,
+  };
+}
+
+/** One series group of GET /browse/groups (organize/views.py list_groups). `file` is set for a group of
+ * one file, which is shown as its file row. */
+export interface GroupItem {
+  key: string;
+  title: string;
+  count: number;
+  sorted: number;
+  file: ServerRow | null;
+}
+
+export function groupRow(g: GroupItem): Row {
+  return {
+    key: `G:${g.key}`,
+    kind: "group",
+    id: null,
+    candidateId: null,
+    opId: null,
+    path: g.title,
+    name: g.title,
+    sub: "",
+    status: null,
+    size: null,
+    changed: null,
+    locked: false,
+    lockedBy: null,
+    compress: null,
+    groupKey: g.key,
+    files: g.count,
+    sortedFiles: g.sorted,
   };
 }
 
