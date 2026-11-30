@@ -84,6 +84,7 @@ def _rename_body(kind: str, title: str, plan_fn, lock: bool):
     """A job body that applies the plan and marks each item done or refused."""
 
     def body(ctx):
+        from mediamaster.filemgr.locks import is_locked
         from mediamaster.history import Change
 
         with new_session() as db:
@@ -94,6 +95,8 @@ def _rename_body(kind: str, title: str, plan_fn, lock: bool):
                 try:
                     pairs = plan_fn(db, item)
                     for mid, src, dst, size in pairs:
+                        if is_locked(src, db) is not None:  # a lock added after the preview
+                            raise RN.RenameError("Locked since the preview, so it was left in place.", 409)
                         RN.apply_pair(ch, mid, Path(src), Path(dst), size)
                         if lock and mid == item["media_file_id"]:
                             set_file_lock(db, dst, True)
@@ -251,15 +254,20 @@ def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) 
     def dbody(ctx):
         from mediamaster.history import Change
 
+        pending = list(ctx.items())  # this job holds its own claims, so no claim check here
         with new_session() as d2:
-            fresh = DEL.plan_items(d2, [it.media.id for it in accepted], check_running=_claim_check)
+            fresh = DEL.plan_items(d2, [it.media.id for it in accepted])
             ch = Change(d2, uuid.uuid4().hex, "remove", "user", title)
             ch.ensure()
             moved, refused = DEL.run_items(ch, fresh, ctx=ctx)
             ch.finish(DEL.title_for(moved), None)
             ctx.set_result({"change_batch": ch.batch, "moved": moved, "refused": refused})
-            for item in ctx.items():
-                ctx.done(item, "done")
+            why = {r["path"]: r["reason"] for r in refused}
+            for item in pending:
+                if item["path"] in why:
+                    ctx.done(item, "refused", why[item["path"]])
+                else:
+                    ctx.done(item, "done")
 
     return _run("delete", title, job_items, dbody, wait, [it.media.path for it in accepted])
 
