@@ -925,3 +925,71 @@ Built vs named, after this pass: every id of `check_phase10.sh 4` is built and p
 - History: `with_newer` is ignored; `window_ids` and `why_not` give NOT_REVERTIBLE_RESTORE and NOT_KIND for restore changes.
 - Job kinds: `backup_export` (`POST /backup/export`, `GET /backup/export/{job_id}/download`), `backup_plan` (`POST /backup/import`, `POST /backup/import/{plan_job_id}/plan`), `backup_import` (`POST /backup/import/apply`). Outcome keys: the thirteen of plan §3.1 (see `backup/plan.py`).
 - `GET /history?file=<uid>&folder=<path>` and `now_at` / `superseded` on the change list are NOT built.
+
+## Phase 10 part 5, first half (Haiku 5.5, cloud copy, 2026-11-30)
+
+Scope: UI_SPEC v4 §1 to §2 (shell, sub-header, activity bar, Files, menu, pane, Quarantine view, the Compress screen's removal and redirects), the polish rule in `styles.css`, `tests/test_p10_ui_static.py`, and `part5` in `tools/check_phase10.sh`. History and Settings are the other run's (not edited, except SaySo, the two polling cards below). Commits (in order): `4fa3960` routes and shell; `73e4af5` events, activity snapshot, sub-header, activity bar (and the library filter takes several ids); `2371053` folder listing takes the ordering and filters, file rows carry `changed`; `388954b` the Files screen (sidebar, list, selection, menu, pane, player); `7a53eab` styles and empty states; `c4140f9` phone sheet; `22a3d09` static tests and check lines; `1e8fc28` submenus stay open; `1abd8ca` extension question, rename keys.
+
+### Decisions (part 5, first half)
+
+- The shell is one layout route (`components/Shell.tsx`): header, `SubHeader`, `ActivityBar`, `<Outlet/>`. `HeaderLinks` is NavLink-based and takes an optional, ignored `here` so the other run's pages still compile.
+- Library figures and library filters: the `library` filter takes a comma list of LibraryRoot ids (`filemgr/listing.py`). New files is a watch rule, not a library folder, so it opens by its folder path (`/?folder=`), and its menu is for one folder only.
+- Folder lists take the same `order`, `dir` and filters as the views (`/browse/folder`, `organize/views.py` `folder_view`). Each file row carries `changed` (seconds since the epoch) for the Changed column.
+- Preview apply: `SaySo` now sends `preview` and `preview_token` in the body as well as the query, because the `/items/*` routes read the body model (`Common`, `RenameBody`) and the Phase 8 routes read the query. Other routes ignore the extra fields.
+- Calls: `/items/*` with `?wait=false` (their `wait` default is true, which blocks up to 170 s); history, quarantine and duplicates with `?async=true`; `/libraries/{id}/scan?wait=false`.
+- Events: `lib/events.ts` tracks `epoch` and `seq` on every event; a changed epoch, a gap, `resync` or a reconnect refetches `GET /activity` and the lists. `job` and `sizes` are written into the cache (`lib/activity.ts`); progress is never refetched.
+- Polling removed (it was not in this part's list, but the rule says nothing polls): `SourcesCards.tsx` (budget every 30 s) and `ExtrasCards.tsx` (speech every 3 s while busy) now refresh on the `sources` and `speech` events. Both files are outside the other run's list.
+- The Compress screen is deleted (`pages/Compress.tsx`); `/compress` redirects to `/?view=compress&kind=video` (or `kind=image` for `tab=images`). Its candidate list is the compress view of Files (`view=compress`, state and saving columns); its queue is the activity bar; its totals go to Settings (other run).
+- Quality choice: the Compress menu items use the Settings preset (no quality radio in the menu). Pictures: `candidate_ids` in the selection.
+- `formatSize` shows three significant digits everywhere (`96.0 GB`, `1.84 TB`), as UI_SPEC v4 §2.1 asks. The History and Settings pages get this too.
+- Dead components removed: `PreviewPane.tsx` (its player moved to `files/Player.tsx`, its pane to `files/Pane.tsx`) and `DuplicatesBar.tsx`. `DuplicateCompare.tsx` has no importer now and is kept for Part 6 to decide (UI_SPEC v4 §2.5 asks for the compare view of a duplicate in the pane; not built).
+- Layout: the 1280 px grid is 240 px sidebar, flexible list, 360 px pane (`styles.css`, `.files-screen`). At 1100 px the pane goes under the list; at 760 px and below the views and folders are a sheet opened by a button in the list header.
+
+### Deviations from UI_SPEC v4 (part 5, first half)
+
+- **Change match** (menu, one file) is shown disabled with "Change the match from the Needs you or Problems view for now." The review UI is not in this screen.
+- **Remove the approved duplicates** calls the global `POST /duplicates/execute?async=true` (the executor's own choice of approved groups), not a selection.
+- **Undo** calls `POST /files/{id}/undo?async=true`; its result line says only "started".
+- **Compress menu**: no quality choice in the menu; no per-run preset.
+- **Folder selections with several folders** are not offered (the resolver takes one folder). Several files and folders together: the folder rows are left out of the action.
+- **Ctrl+A in a folder view** selects the loaded files; folders are not selected in the "all" mode.
+- **Watch and Download on touch**: the long press opens the sheet; the touch selection bar has Done and More only.
+- **Pictures to optimize** shows in the views only when the count is above zero (not when the tools could optimize them).
+- **Scan from the menu and the sidebar** calls `POST /items/scan?wait=false`, but that route has no `wait` parameter and waits up to 170 s on the server; the request stays open until the scan ends (the bar shows the job meanwhile). Open question for Part 3 (see below).
+- **The Quarantine header** says when files leave in general words, not the exact date per row (the row shows "Removed" and the kept words from `GET /quarantine`).
+- **Restore to…** opens `FolderPicker` (imported from `components/FoldersCard.tsx`; the other run must keep that export).
+- **Player**: the stills and "This format cannot play in the browser" are shown when the `<video>` element fails; the browser's own "can play" report is not asked before.
+
+### Open questions (part 5, first half)
+
+- `POST /items/scan` has no `wait` parameter and blocks until its job ends (up to 170 s). Part 3's route should answer at once (`?wait=false` or 202) like the other `/items/*`.
+- Folder views and the sidebar: the list of a folder is ordered and filtered on the server now; the pane's "Checked and measured" for a compressed file reads only the row's compress facts (`test.words`), not Phase 9's stored quality result. Decide with Part 6.
+- Extension question on a folder rename does not apply (folders have no extension).
+- The sidebar's "Locked" count and the two compress counts are three extra small requests on each invalidation of `["browse"]`; cheap at the fixture size, unmeasured at 50,000 files.
+
+### Polish rule, checked (computed styles, built page, 1280 and 390 px)
+
+Read with `getComputedStyle` on the built page (34 controls on Files at 1280 px, 13 at 390 px; 21 and 84 on History and Settings): every `button`, `.btn`, `.fig`, `.side-item`, `.chip`, `.ctx-item` has `white-space: nowrap` (the sub-header figures excepted: they wrap at phone width by design), all four border sides are set where a border style is set, `button` height 40 px at 1280 px and 44 px at 390 px (coarse pointers and phone width), `scrollWidth` equals the window width on all three tabs at 390 px (no sideways scroll). Not measured: the clipping of menus at the window edge (the menu flips up or left in the browser runs; screenshots looked right).
+
+### Not verified (part 5, first half)
+
+- No browser run of the full checklist (that is Part 6). Checked in Chromium on the fixture server: the Files screen at 1280 and 390 px; a click, Ctrl-click, right-click menu and its Filter and Compress submenus; Ctrl+A and Shift+ArrowUp; the sorted, quarantine and compress empty states; the `/compress` redirect; a delete to quarantine through the confirmation, the preview dialog and Apply, then the Quarantine view and its menu; an inline rename with the extension question and the preview; Lock through the menu; Look for duplicates from the menu.
+- Not run: Pause, Resume and Stop on a real long job; the Stop question; the box selection by mouse (code only); the long press on touch; the Jobs list with several jobs; the live progress line while a real job runs (the events are wired, not watched).
+- The History and Settings pages still render their own `<header>` inside the shell until the other run removes it (see the merge list below).
+
+### For Part 6 (selectors, text and keys)
+
+- Header: `nav.header-links` (Files, History, Settings). Sub-header: `nav.subheader button.fig` (text "TV 2.11 MB", "Quarantine …", "Not checked yet"). Activity bar: `section.activity` with `role=progressbar` (`aria-valuenow` absent while counting), buttons Pause, Resume, Stop, Jobs; `#jobs-list` (`role=region`, "Jobs"); live text in `div[aria-live=polite]` inside the bar.
+- Keys: F8 focuses the bar (`section.activity`, tabindex -1). Files list: `div.list-rows[role=rowgroup]` takes arrows, Shift+arrows, Ctrl+arrows, Home, End, Ctrl+Space, Ctrl+A, Escape, Enter, F2, Delete, Shift+F10, `/`. Rows: `div.frow[role=row][aria-selected]`.
+- Menu: `div.ctx-menu[role=menu]`, items `button[role=menuitem]` (submenus `.ctx-sub`). Pane: `aside.pane`; "Actions" buttons inside it and in `.list-selected`.
+- Quarantine: `/?view=quarantine`, its empty text "Quarantine is empty. Files you delete…".
+- Player: `div.mm-player[role=dialog]` with `video.player-video`.
+
+### Merge list for the orchestrator (the other run's files and shared files)
+
+1. `pages/History.tsx` and `pages/Settings.tsx` each render `<div className="app"><header className="app-header">…</header>…`. Remove the `<header>` (and the nested `app` wrapper, if its CSS needs it) so the shell's header is the only one.
+2. `pages/History.tsx` links to `/compress` in its banner ("Compress screen"): the redirect works, but the link should say Files or the compress view.
+3. `components/FoldersCard.tsx` must keep exporting `FolderPicker` (Files imports it).
+4. `components/CompressCard.tsx` and the Settings page are unchanged here; the Settings Totals card, the Quarantine card and the History card are the other run's.
+5. `lib/events.ts` is mine; the other run must not add listeners there (they can call `qc.invalidateQueries` through the query keys in `lib/api.ts`).
+6. `lib/api.ts` gained `keys.activity`, `keys.sizes`, `keys.files`, `keys.folderFiles`, `keys.selection`, `keys.pane`, and the `Job`, `SizeRow`, `Activity`, `SizesView` types.
