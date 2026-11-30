@@ -602,8 +602,10 @@ function RenameField(props: { value: string; lock: boolean; onChange: (v: string
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
         onKeyDown={(e) => {
+          // The keys belong to the name field: the list must not read them (Enter would watch the file).
+          e.stopPropagation();
           if (e.key === "Enter") { e.preventDefault(); props.onSave(); }
-          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); props.onCancel(); }
+          if (e.key === "Escape") { e.preventDefault(); props.onCancel(); }
         }}
         onBlur={() => props.onSave()}
         onFocus={(e) => e.currentTarget.select()}

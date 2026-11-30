@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, keys, post, type Libraries } from "../lib/api";
+import { ApiError, api, keys, post, type Libraries } from "../lib/api";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
@@ -19,7 +19,7 @@ interface Menu { at: MenuPos; sel: Sel; side?: SideTarget }
 type Dialog =
   | { kind: "delete"; rows: Row[]; what: string; count: number }
   | { kind: "restore-to"; rows: Row[] }
-  | { kind: "ext"; row: Row; name: string }
+  | { kind: "ext"; row: Row; name: string; lock: boolean; question: string }
   | { kind: "scan-done" }
   | null;
 
@@ -137,16 +137,28 @@ export default function Browse() {
     }
     setRenaming({ key: row.key, value: row.name, lock: true, row });
   };
+  const sendRename = (row: Row, name: string, lock: boolean, confirmExtension: boolean) => {
+    const body = row.kind === "folder"
+      ? { folder: row.path, name, lock }
+      : { id: row.id, name, lock, confirm_extension: confirmExtension };
+    run(`/items/rename?wait=false`, body)
+      .then(() => say(`Renamed to ${name}.`))
+      .catch((e: unknown) => {
+        // A change of extension is asked first (plan §8.2): the server's question, then the same rename confirmed.
+        if (e instanceof ApiError && e.status === 409 && e.message.startsWith("Change the extension") && !confirmExtension) {
+          setDialog({ kind: "ext", row, name, lock, question: e.message });
+          return;
+        }
+        fail(e);
+      });
+  };
   const commitRename = () => {
     const r = renaming;
     if (!r) return;
     setRenaming(null);
     const name = r.value.trim();
     if (!name || name === r.row.name) return;
-    const body = r.row.kind === "folder" ? { folder: r.row.path, name, lock: r.lock } : { id: r.row.id, name, lock: r.lock };
-    run(`/items/rename?wait=false`, body)
-      .then(() => say(`Renamed to ${name}.`))
-      .catch(fail);
+    sendRename(r.row, name, r.lock, false);
   };
 
   const lockTarget = (t: Target, locked: boolean) => {
@@ -269,6 +281,19 @@ export default function Browse() {
           </p>
           <p>You can restore them from Quarantine until they are cleared. Nothing is removed for good here.</p>
           <p className="muted">Total size {formatSize(dialog.rows.reduce((s, r) => s + (r.size ?? 0), 0))}.</p>
+        </ConfirmDialog>
+      )}
+
+      {dialog?.kind === "ext" && (
+        <ConfirmDialog
+          title="Change the file extension?"
+          confirm="Change the extension"
+          cancel="Keep the name"
+          danger
+          onConfirm={() => { const d = dialog; setDialog(null); sendRename(d.row, d.name, d.lock, true); }}
+          onCancel={() => setDialog(null)}
+        >
+          <p>{dialog.question}</p>
         </ConfirmDialog>
       )}
 
