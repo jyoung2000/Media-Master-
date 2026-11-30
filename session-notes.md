@@ -1218,3 +1218,20 @@ All 30 items are kept (30 before, 30 after). Format per item: old wording (title
 
 Items 9.14 is the only one left unchanged in its wording and its checks.
 
+
+## Phase 10 part 6b: check results and open defects (Haiku 5.5, cloud copy, 2026-11-30)
+
+- `tools/check_phase10.sh 6b`: SUMMARY 3 passed, 0 failed, 0 skipped in 551 s. The three rewritten checklists each run under 180 s; a failing item passes only when it is a recorded loss in `docs/audits/2026-11-30-phase10-ui-losses.md` (16 Phase 6, 2 Phase 8, 22 Phase 9 ids).
+- Browser checklists: Phase 8 20 items (18 pass, 8.15 and 8.18 fail); Phase 9 30 items (8 pass, 22 fail, all losses or defects listed); Phase 6 42 items (26 pass, 16 fail). Phase 6 item 4.1 failed once under load and passed on rerun; it is not a loss.
+- Changes to the checks in this part: `check_phase6.sh` takes `CHECK6_UI_PART`; `check_phase9.sh` runs the browser step in three halves (`CHECK9_UI_PART`: a = 9.1 to 9.11, 9.21, 9.29, 9.30; b = 9.12 to 9.20; c = 9.22 to 9.28) and item 21 expects SPEC 0.8; `ui_compress.cjs` part b runs the folder and video scans first.
+- Full run of checks 0 to 9 on this machine (before the Phase 8 and Compress fixes above; checks 8 and 9 re-run for their browser steps only):
+  - check 0: SUMMARY 16 passed, 1 failed, 1 deferred. The failure is pytest's own teardown (`KeyError` in `tmp_path` teardown, pytest 9.2.0 from the lock), after the tests pass. Not reproduced on one test file. Not a Part 6b change.
+  - check 1: 3 passed, 1 failed (the same pytest teardown error).
+  - check 2: 17 passed, 1 failed, 1 skipped. The failing item is the Sources and API keys render check.
+  - check 3: 16 passed, 3 failed. "render check built" fails: `frontend/render-check/render.tsx` imports `../src/components/PreviewPane`, which Part 5 removed. The same render build breaks checks 2, 3 and 7. The fix belongs to the frontend run (render-check is under `frontend/`).
+  - check 4: 12 passed, 0 failed, 1 skipped. check 5: 15 passed, 0 failed.
+  - check 6: 46 passed, 16 failed (the recorded Phase 6 losses), 2 deferred.
+  - check 7: 24 passed, 1 failed (the render check, as in check 3), 1 skipped, 1 deferred.
+  - check 8: 50 passed, 3 failed (the recorded losses 8.15 and 8.18, and 8.14, which was a locator ambiguity; fixed in `tools/ui_history.cjs`).
+  - check 9: 68 passed, 28 failed, 1 skipped in 646 s (part 1 352 s under load; part 3 timed out on a single half of 23 items, now split three ways).
+- Not verified in a browser on this machine: every Phase 6, 8 and 9 item that needs a real long job or touch input (see the losses file).
