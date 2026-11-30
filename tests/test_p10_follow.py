@@ -1212,6 +1212,8 @@ def test_history_file_and_folder_filters_and_now_at(db, lib):
         uid = ch["m"].uid
         items = history.list_changes(s, file=uid)["items"]
         assert [c["kind"] for c in items] == ["sort", "rename", "sort_auto"], items
+        # a change's files: several uids separated by commas list the changes of any of them
+        assert [c["id"] for c in history.list_changes(s, file=f"{uid},no-such-uid")["items"]] == [c["id"] for c in items]
         assert [c["kind"] for c in history.list_changes(s, folder=str(lib / "Other"))["items"]] == ["sort_auto"]
         first = history.change_detail(s, s.scalar(select(ChangeSet).where(ChangeSet.batch == ch["batches"][0])))
         assert first["ops"][0]["now_at"] == str(lib / "Other" / "Film (2001).mkv"), first["ops"][0]

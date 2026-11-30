@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, type CompressStatus, type Libraries, type SizesView } from "../lib/api";
 import {
   errorWords, exportBackup, historyPath, jobEnded, quarantineSummaryKey, seedJob, uploadBackup, useJob,
-  backupDownloadPath, type HChange, type HistoryList, type Job, type QuarantineSummary,
+  backupDownloadPath, type HChange, type HChangeDetail, type HistoryList, type Job, type QuarantineSummary,
 } from "../lib/api_history_settings";
 import { formatSize, midTrim, relativeTime, exactTime } from "../lib/format";
 import { useSaySo } from "../components/SaySo";
@@ -93,6 +93,19 @@ export default function History() {
     setError(null);
     setRefusedNow([]);
     setMessage(`${job.title ?? "Working"}… Progress is in the activity bar.`);
+  };
+
+  // Show history (UI_SPEC v4 §8): the tab filters to the change's file or files (`?file=` takes a comma list).
+  const showFilesOf = async (c: HChange) => {
+    setError(null);
+    try {
+      const d = await api<HChangeDetail>(`/history/${c.id}?limit=200&offset=0`);
+      const uids = [...new Set(d.ops.map((o) => o.uid).filter((u): u is string => !!u))];
+      if (uids.length === 0) { setError("This change has no file to show its history for."); return; }
+      setFilter("file", uids.join(","));
+    } catch (e) {
+      setError(errorWords(e));
+    }
   };
 
   // Revert or Restore a change (through the preview when preview mode is on).
@@ -321,8 +334,9 @@ export default function History() {
           at={rowMenu.at}
           onClose={() => setRowMenu(null)}
           entries={[
-            ...(rowMenu.c.revertible ? [{ id: "revert", label: rowMenu.c.revert_label || "Revert", onSelect: () => setAskChange(rowMenu.c) }] : []),
-            { id: "history", label: "Show history", onSelect: () => setSelected(rowMenu.c.id) },
+            ...(rowMenu.c.revertible && rowMenu.c.revert_label !== "Restore" ? [{ id: "revert", label: "Revert", onSelect: () => setAskChange(rowMenu.c) }] : []),
+            ...(rowMenu.c.revertible && rowMenu.c.revert_label === "Restore" ? [{ id: "restore", label: "Restore", onSelect: () => setAskChange(rowMenu.c) }] : []),
+            { id: "history", label: "Show history", onSelect: () => showFilesOf(rowMenu.c) },
           ] as MenuEntry[]}
         />
       )}

@@ -474,12 +474,14 @@ def change_json(cs: ChangeSet, window: set[int]) -> dict:
 def list_changes(db: Session, *, kind: str | None = None, revertible: bool | None = None,
                  q: str | None = None, limit: int = 50, offset: int = 0, file: str | None = None,
                  folder: str | None = None) -> dict:
-    """`file` (a uid) lists every change of that file, oldest first, through its renames and moves (the
-    rows carry the uid); `folder` lists the changes that touched a file under that folder (plan §7.4)."""
+    """`file` (a uid, or several uids separated by commas: a change's files) lists every change of those
+    files, oldest first, through their renames and moves (the rows carry the uid); `folder` lists the
+    changes that touched a file under that folder (plan §7.4)."""
     window = window_ids(db)
     conds = []
     if file:
-        conds.append(ChangeSet.batch.in_(select(JournalOp.batch).where(JournalOp.uid == file)))
+        uids = [u for u in file.split(",") if u][:200]
+        conds.append(ChangeSet.batch.in_(select(JournalOp.batch).where(JournalOp.uid.in_(uids))))
     if folder:
         f = folder.rstrip("/") or "/"
 

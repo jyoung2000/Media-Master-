@@ -27,7 +27,7 @@ router = APIRouter(prefix="/api/v1")
 def list_history(_: AuthDep, db: DbDep, kind: str | None = Query(None, max_length=80),
                  revertible: bool | None = None, q: str | None = Query(None, max_length=200),
                  limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                 file: str | None = Query(None, max_length=32, description="a file's uid: every change of it, oldest first"),
+                 file: str | None = Query(None, max_length=6500, description="a file's uid, or several separated by commas: every change of them, oldest first"),
                  folder: str | None = Query(None, max_length=4096, description="changes that touched a file under this folder")) -> dict:
     """The changes, newest first. `with_newer` is accepted and ignored on every route (plan §5.5).
     Each change says `superseded` (a later restore passed some of its files); each file step with
