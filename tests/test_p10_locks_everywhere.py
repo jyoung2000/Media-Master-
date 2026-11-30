@@ -50,10 +50,11 @@ from mediamaster.models import (
 )
 from mediamaster.organize import apply as A
 from mediamaster.pipeline.scan import scan_rule
+from mediamaster.restore import follow as F
 from dup_util import fake_probe, make_group
 from p10_fixtures import make_file
 from sqlalchemy import select
-from test_p10_review_part4_5 import _live, _lock, _row, _watch
+from test_p10_review_part4_5 import _live, _lock, _move, _row, _watch
 
 COLS = ("file", "folder", "inode", "maybe", "late", "dst")
 
@@ -77,6 +78,7 @@ class World:
             s.add(LibraryRoot(category="movie", path=str(self.lib), organize_in_place=True, deletions_allowed=True))
             s.commit()
             _live(s)
+            s.commit()
         self.rid = _watch(self.sf, self.lib)
         self.seed = 7000
 
@@ -148,7 +150,7 @@ class Row:
         self.f: Path = None  # type: ignore[assignment]
 
     # -- to override
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         raise NotImplementedError
 
     def plan(self, s) -> Out:
@@ -204,7 +206,7 @@ class SortRow(Row):
     action = "move"
     cols = ("file", "folder", "inode", "maybe", "dst")
 
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         w = self.w
         self.f = w.file("incoming/x.mkv")
         w.scan()
@@ -251,7 +253,7 @@ class SortLinkRow(SortRow):
 class RenameRow(Row):
     cols = ("file", "folder", "inode", "maybe")
 
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         self.f = self.w.file("Film/Film.mkv")
         self.w.scan()
         self.mid = self.w.row(self.f).id
@@ -281,8 +283,8 @@ class PatternRow(RenameRow):
     """Rename to the folder pattern (POST /items/rename_pattern): the route plans with `is_locked`, `plan_one` and the
     job runs `check_now` for each pair."""
 
-    def build(self) -> None:
-        super().build()
+    def build(self, col: str | None = None) -> None:
+        super().build(col)
         with self.sf() as s:
             ident = Identity(category="movie", kind="movie", source="tmdb", ext_id="603", title="Stop Film", year=2024,
                              external_ids=json.dumps({"tmdb": "603"}), updated_at=utcnow())
@@ -315,7 +317,7 @@ class FolderRenameRow(Row):
 
     cols = ("file", "folder", "inode", "maybe")
 
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         w = self.w
         self.f = w.file("Show/s.mkv", 400)
         self.outside = w.file("x.mkv", 3000)
@@ -357,7 +359,7 @@ class FolderRenameRow(Row):
 class DeleteRow(Row):
     cols = ("file", "folder", "inode", "maybe")
 
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         self.f = self.w.file("Film/Film.mkv")
         self.w.scan()
         self.mid = self.w.row(self.f).id
@@ -383,7 +385,7 @@ class CompressPlanRow(Row):
     kind = "video"
     rel = "Film/Film.mkv"
 
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         self.f = self.w.file(self.rel)
         st = os.lstat(self.f)
         with self.sf() as s:
@@ -423,7 +425,7 @@ class SwapRow(Row):
     rel = "Film/Film.mkv"
     kind = "video"
 
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         self.f = self.w.file(self.rel)
         self.part = self.f.with_name(self.f.stem + ".mm-compress.part")
         self.part.write_bytes(b"\0" * 1500)
@@ -469,7 +471,7 @@ class OptimizeSwapRow(SwapRow):
 class DuplicateRow(Row):
     cols = ("file", "folder", "inode", "maybe")
 
-    def build(self) -> None:
+    def build(self, col: str | None = None) -> None:
         w = self.w
         keeper = w.file("Film/Film.mkv", 3000)
         self.f = w.file("Copy/Film copy.mkv", 3000)
@@ -498,8 +500,301 @@ class DuplicateRow(Row):
         return Out(True, res.reason)
 
 
+# --- rows that follow a file through History: revert, undo, restore --------------------------------------------------
+
+
+class SortedBase(Row):
+    """A file sorted by the app (incoming/x.mkv -> X (2001)/x.mkv, journaled) and then locked as the column says.
+    inode: locked first (its lock keeps the old path), then sorted: only the inode holds the lock.
+    late:  sorted, renamed by the app (X (2001)/X.mkv), THEN locked; the action is for the earlier change (the sort).
+    dst:   a folder lock on the folder the file goes back to."""
+
+    cols = ("file", "folder", "inode", "maybe", "late", "dst")
+
+    def build(self, col: str | None = None) -> None:
+        w = self.w
+        self.home = w.file("incoming/x.mkv")
+        w.scan()
+        if col == "inode":
+            _lock(self.sf, self.home)
+        with self.sf() as s:
+            m = _row(s, self.home)
+            self.mid, self.uid = m.id, m.uid
+            self.sort_op = _move(s, "sort", m, w.lib / "X (2001)" / "x.mkv")
+            self.sort_id = self.sort_op.id
+        self.f = w.lib / "X (2001)" / "x.mkv"
+        if col == "late":
+            with self.sf() as s:
+                _move(s, "rename", _row(s, self.f), w.lib / "X (2001)" / "X.mkv")
+            self.f = w.lib / "X (2001)" / "X.mkv"
+
+    def late_lock(self, col: str) -> None:
+        if col == "inode":
+            return  # locked in `build`, before the app moved it
+        if col == "late":
+            col = "file"
+        if col == "dst":
+            with self.sf() as s:
+                set_folder_lock(s, str(self.home.parent), True)
+                s.commit()
+            return
+        lock_path(self.sf, col, self.f)
+
+    def op(self, s) -> JournalOp:
+        return s.get(JournalOp, self.sort_id)
+
+
+class RevertRow(SortedBase):
+    def plan(self, s) -> Out:
+        from mediamaster.organize.apply import plan_revert
+
+        g = plan_revert(s, [self.op(s)])
+        return Out(g[0].refused is not None, g[0].refused)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.organize.apply import RevertRefused, revert_ops
+
+        try:
+            res = revert_ops(s, [self.op(s)], kind="revert")
+        except RevertRefused as exc:
+            return Out(True, exc.refused[0]["reason"])
+        if res["refused"] and not (res["put_back"] + res["restored"] + res["redone"]):
+            return Out(True, res["refused"][0]["reason"])
+        return Out(False)
+
+
+class UndoFileRow(SortedBase):
+    def plan(self, s) -> Out:
+        from mediamaster.organize.apply import ApplyError, RevertRefused, undo_file
+
+        try:
+            res = undo_file(s, self.mid, preview=True)
+        except (ApplyError, RevertRefused) as exc:
+            return Out(True, str(exc) if not isinstance(exc, RevertRefused) else exc.refused[0]["reason"])
+        bad = [o for o in res["ops"] if o["will"] == "refused"]
+        return Out(bool(bad), bad[0]["reason"] if bad else None)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.organize.apply import ApplyError, RevertRefused, undo_file
+
+        try:
+            res = undo_file(s, self.mid)
+        except RevertRefused as exc:
+            return Out(True, exc.refused[0]["reason"])
+        except ApplyError as exc:
+            return Out(True, str(exc))
+        if res["refused"] and not (res["put_back"] + res["restored"] + res["redone"]):
+            return Out(True, res["refused"][0]["reason"])
+        return Out(False)
+
+
+class UndoBatchRow(SortedBase):
+    def plan(self, s) -> Out:
+        from mediamaster.organize.apply import undo_batch
+
+        res = undo_batch(s, self.op(s).batch, preview=True)
+        bad = [o for o in res.get("ops", []) if o["will"] == "refused"] or res.get("refused") or []
+        reason = bad[0].get("reason") if bad else None
+        return Out(bool(bad), reason)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.organize.apply import undo_batch
+
+        res = undo_batch(s, self.op(s).batch)
+        if res.get("refused") and not res.get("undone_files"):
+            return Out(True, res["refused"][0]["reason"])
+        return Out(False)
+
+
+class RestoreRow(SortedBase):
+    """History restore: follow.plan / follow.run of the sort row (put the file back where it was)."""
+
+    def plan(self, s) -> Out:
+        plans = F.plan(s, [self.op(s)])
+        return Out(plans[0].state != "ok", plans[0].reason, plans)
+
+    def run(self, s, out: Out) -> Out:
+        batch = uuid.uuid4().hex
+        res = F.run(s, out.obj, title="Restored", batch=batch)
+        if res["done"]:
+            return Out(False)
+        why = s.scalar(select(JournalOp.error).where(JournalOp.batch == batch, JournalOp.status == "refused"))
+        return Out(True, why)
+
+
+class ItemsRestoreRow(SortedBase):
+    """POST /items/restore for the selected file (the route plans with follow.plan and says why in `refused`)."""
+
+    def plan(self, s) -> Out:
+        s.commit()
+        r = self.w.client.post("/api/v1/items/restore", json={"selection": {"ids": [self.mid]}, "preview": True})
+        body = r.json()
+        if r.status_code == 409:
+            refused = (body.get("detail") or body).get("refused") if isinstance(body.get("detail"), dict) else body.get("refused")
+            reason = (refused or [{}])[0].get("reason") or str(body)
+            return Out(True, reason)
+        assert r.status_code == 200, r.text
+        bad = body.get("refused") or []
+        return Out(bool(bad), bad[0]["reason"] if bad else None)
+
+    def run(self, s, out: Out) -> Out:
+        s.commit()
+        r = self.w.client.post("/api/v1/items/restore?async=false", json={"selection": {"ids": [self.mid]}, "preview": False})
+        if r.status_code >= 400:
+            return Out(True, r.text)
+        body = r.json()
+        moved = self.home.exists()
+        return Out(not moved, json.dumps(body)[:300])
+
+
+class QuarantineBase(Row):
+    """A file the app moved to quarantine (journaled `quarantine` row) and then locked as the column says.
+    inode: locked first (its lock keeps the old path), then quarantined.
+    late:  its folder was renamed by the app after the delete, then the renamed folder was locked.
+    dst:   a folder lock on the folder the file goes back to."""
+
+    cols = ("file", "folder", "inode", "maybe", "late", "dst")
+
+    def build(self, col: str | None = None) -> None:
+        from datetime import UTC, datetime
+
+        from mediamaster.duplicates import executor as X
+        from mediamaster.organize.apply import rename_noreplace
+
+        w = self.w
+        self.orig = w.file("Film/Film.mkv")
+        w.scan()
+        if col == "inode":
+            _lock(self.sf, self.orig)
+        with self.sf() as s:
+            m = _row(s, self.orig)
+            root = s.scalar(select(LibraryRoot))
+            target = X._trash_target(self.orig, root, datetime.now(UTC).strftime("%Y-%m-%d"))
+            ch = Change(s, uuid.uuid4().hex, "remove", "user", None)
+            ch.ensure()
+            j = ch.journal(m.id, "quarantine", str(self.orig), str(target), m.size, m.mtime)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            rename_noreplace(self.orig, target)
+            j.status = "done"
+            m.gone_at = utcnow()
+            s.commit()
+            ch.finish()
+            self.mid, self.qid = m.id, j.id
+        self.f = target
+        self.target_folder = self.orig.parent
+        if col == "late":
+            new = w.lib / "Film 2"
+            with self.sf() as s:
+                ch = Change(s, uuid.uuid4().hex, "rename", "user", "t")
+                ch.ensure()
+                RN.apply_folder(ch, self.orig.parent, new)
+                ch.finish()
+            self.target_folder = new
+
+    def late_lock(self, col: str) -> None:
+        if col == "inode":
+            return
+        if col in ("late", "dst"):
+            with self.sf() as s:
+                set_folder_lock(s, str(self.target_folder), True)
+                s.commit()
+            return
+        lock_path(self.sf, col, self.f)
+
+    def op(self, s) -> JournalOp:
+        return s.get(JournalOp, self.qid)
+
+
+class QuarantineRestoreRow(QuarantineBase):
+    """Restore a file from quarantine (follow.plan / follow.run; also POST /quarantine/restore)."""
+
+    def plan(self, s) -> Out:
+        plans = F.plan(s, [self.op(s)])
+        return Out(plans[0].state != "ok", plans[0].reason, plans)
+
+    def run(self, s, out: Out) -> Out:
+        batch = uuid.uuid4().hex
+        res = F.run(s, out.obj, title="Restored", batch=batch)
+        if res["done"]:
+            return Out(False)
+        why = s.scalar(select(JournalOp.error).where(JournalOp.batch == batch, JournalOp.status == "refused"))
+        return Out(True, why)
+
+
+class QuarantineRevertRow(QuarantineBase):
+    """Undo / revert of the delete (the reversal of a `quarantine` row)."""
+
+    def plan(self, s) -> Out:
+        from mediamaster.organize.apply import plan_revert
+
+        g = plan_revert(s, [self.op(s)])
+        return Out(g[0].refused is not None, g[0].refused)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.organize.apply import RevertRefused, revert_ops
+
+        try:
+            res = revert_ops(s, [self.op(s)], kind="revert")
+        except RevertRefused as exc:
+            return Out(True, exc.refused[0]["reason"])
+        if res["refused"] and not (res["put_back"] + res["restored"] + res["redone"]):
+            return Out(True, res["refused"][0]["reason"])
+        return Out(False)
+
+
+class FolderRevertRow(Row):
+    """Revert of a folder rename (a `movedir` row): the folder goes back to its old name. The lock is on a file inside."""
+
+    cols = ("file", "folder", "inode", "maybe")
+
+    def build(self, col: str | None = None) -> None:
+        w = self.w
+        self.f = w.file("Show/s.mkv", 400)
+        self.outside = w.file("x.mkv", 3000)
+        w.scan()
+        self.old = w.lib / "Show"
+        self.new = w.lib / "Show 2"
+        with self.sf() as s:
+            ch = Change(s, uuid.uuid4().hex, "rename", "user", "t")
+            ch.ensure()
+            RN.apply_folder(ch, self.old, self.new)
+            ch.finish()
+            self.jid = s.scalar(select(JournalOp.id).where(JournalOp.op == "movedir"))
+        self.f = self.new / "s.mkv"
+
+    def late_lock(self, col: str) -> None:
+        if col == "folder":
+            with self.sf() as s:
+                set_folder_lock(s, str(self.w.lib), True)
+                s.commit()
+        elif col == "inode":
+            _lock(self.sf, self.outside)
+            os.rename(self.outside, self.new / "x.mkv")
+        else:
+            lock_path(self.sf, col, self.f)
+
+    def plan(self, s) -> Out:
+        from mediamaster.organize.apply import plan_revert
+
+        g = plan_revert(s, [s.get(JournalOp, self.jid)])
+        return Out(g[0].refused is not None, g[0].refused)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.organize.apply import RevertRefused, revert_ops
+
+        try:
+            res = revert_ops(s, [s.get(JournalOp, self.jid)], kind="revert")
+        except RevertRefused as exc:
+            return Out(True, exc.refused[0]["reason"])
+        if res["refused"] and not (res["put_back"] + res["restored"] + res["redone"]):
+            return Out(True, res["refused"][0]["reason"])
+        return Out(False)
+
+
 ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow,
-                         CompressPlanRow, OptimizePlanRow, SwapRow, OptimizeSwapRow, DuplicateRow]
+                         CompressPlanRow, OptimizePlanRow, SwapRow, OptimizeSwapRow, DuplicateRow,
+                         RevertRow, UndoFileRow, UndoBatchRow, RestoreRow, ItemsRestoreRow, QuarantineRestoreRow,
+                         QuarantineRevertRow, FolderRevertRow]
 
 # Cells that do not apply, with the reason.
 SKIP: dict[tuple[str, str], str] = {}
@@ -523,7 +818,7 @@ def _check_refused(w: World, row: Row, out: Out, before: dict) -> None:
 def test_lock_at_plan_time(world, row_cls, col):
     """The lock is there when the action is planned: the planner refuses (or skips) the file, with words."""
     row = row_cls(world)
-    row.build()
+    row.build(col)
     row.late_lock(col)
     before = world.snap()
     with world.sf() as s:
@@ -538,7 +833,7 @@ def test_lock_between_plan_and_run(world, row_cls, col):
     """Plan first (the file is free), add the lock, then run the plan: the executor refuses, with words.
     (Column inode is not run this way: a file moved by hand makes the plan stale, "moved since the plan".)"""
     row = row_cls(world)
-    row.build()
+    row.build(col)
     with world.sf() as s:
         out = row.plan(s)
         assert not out.refused, f"the free file was refused at plan time: {out.words}"
