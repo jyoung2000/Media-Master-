@@ -142,7 +142,6 @@ def _rows(db) -> dict:
     return {(r["scope"], r["key"]): r for r in sizes.snapshot(db)}
 
 
-@pytest.mark.xfail(strict=True, reason="B-B2")
 def test_delete_from_a_library_folder_takes_the_file_from_the_folder(xdb):
     """With quarantine off, a duplicate removal journals `delete` with src in the library
     (duplicates/executor.py:790). The hook (sizes.py:277) takes it from quarantine instead of the folder."""
@@ -162,7 +161,6 @@ def test_delete_from_a_library_folder_takes_the_file_from_the_folder(xdb):
         db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="B-B2")
 def test_rollback_inside_the_library_is_a_move_not_a_restore(xdb):
     """A `rollback` whose src and dst are both in the library (an Undo step put back,
     organize/apply.py:985; Part 3's case-only rename put back, filemgr/rename.py:167) is a move inside the

@@ -17,6 +17,7 @@ Reading sizes lists no directory: `snapshot` reads the table only.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -198,21 +199,47 @@ def reconcile_folder(db: Session, folder: str) -> dict[str, Any] | None:
 
 _IN = ("quarantine", "aside")
 _OUT = ("restore", "rollback", "delete", "swap_out")
+_TRASH = ".mediamaster-trash"  # history.TRASH_DIR: the quarantine folder next to each root (B-B2)
+
+
+def in_trash(path: str) -> bool:
+    """True when a path is inside a quarantine folder. A `delete` or `rollback` row takes its file out
+    of quarantine only when its src is there; otherwise the src is a library file (B-B2)."""
+    return _TRASH in re.split(r"[\\/]", path or "")
+
+
+def _leave(db: Session, rs: list[Root], path: str, size: int) -> None:
+    if in_trash(path):
+        quarantine_remove(db, size)
+    else:
+        remove(db, path, size, rs)
+
+
+def _arrive(db: Session, rs: list[Root], path: str, size: int) -> None:
+    if in_trash(path):
+        quarantine_add(db, size)
+    else:
+        add(db, path, size, rs)
 
 
 def recount_quarantine(db: Session) -> None:
     """Set the quarantine figure from the journal, with the same rules as the hook: a quarantine or
     aside row that was ever done is in quarantine (a restore later changes its status, not the
-    fact that it was done); a restore, rollback, delete or swap_out that is done takes one out."""
-    from sqlalchemy import func
+    fact that it was done); a restore, rollback, delete or swap_out that is done takes one out when
+    its src is in a quarantine folder (B-B2)."""
+    from sqlalchemy import func, or_
 
     files = bytes_ = 0
-    for op, statuses, sign in ((_IN, ("done", "undone", "purged", "kept"), 1),
-                               (_OUT, ("done",), -1)):
-        f, b = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
-            JournalOp.op.in_(op), JournalOp.status.in_(statuses))).one()
-        files += sign * (f or 0)
-        bytes_ += sign * int(b or 0)
+    f, b = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
+        JournalOp.op.in_(_IN), JournalOp.status.in_(("done", "undone", "purged", "kept")))).one()
+    files += int(f or 0)
+    bytes_ += int(b or 0)
+    trash = (JournalOp.src.like(f"%/{_TRASH}/%"), JournalOp.src.like(f"%\\{_TRASH}\\%"),
+             JournalOp.src.like(f"{_TRASH}/%"), JournalOp.src.like(f"{_TRASH}\\%"))
+    f, b = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
+        JournalOp.op.in_(_OUT), JournalOp.status == "done", or_(*trash))).one()
+    files -= int(f or 0)
+    bytes_ -= int(b or 0)
     _set(db, QUARANTINE, "", files=int(files), bytes=int(bytes_))
 
 
@@ -270,12 +297,12 @@ def _apply_row(db: Session, rs: list[Root], j: JournalOp) -> None:
         size = size if size is not None else _stat_size(dst)
         remove(db, src, size or 0, rs)
         quarantine_add(db, size or 0)
-    elif op in ("restore", "rollback"):  # out of quarantine, to the original's place (dst)
-        quarantine_remove(db, size or 0)
+    elif op in ("restore", "rollback"):  # a move: out of its src's place, into its dst's place (B-B2)
+        _leave(db, rs, src, size or 0)
         if dst:
-            add(db, dst, size or 0, rs)
-    elif op in ("delete", "swap_out"):  # removed from quarantine for good (src is in quarantine)
-        quarantine_remove(db, size or 0)
+            _arrive(db, rs, dst, size or 0)
+    elif op in ("delete", "swap_out"):  # removed from where it was: quarantine, or a library folder (B-B2)
+        _leave(db, rs, src, size or 0)
     elif op == "swap_in":  # Phase 9: the compressed .part renamed into place; the .part was not counted
         size = size if size is not None else _stat_size(dst)
         add(db, dst, size or 0, rs)
