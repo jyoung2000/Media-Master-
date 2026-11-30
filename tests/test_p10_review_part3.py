@@ -202,7 +202,6 @@ def _capture_queue(monkeypatch):
     return seen
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I5")
 def test_optimize_acts_on_the_selection_and_honours_body_preview(client, admin, tmp_path, monkeypatch):
     """api/filemgr_actions.py:398-413: images have no media_file row, so the selection never matches a
     picture and the route falls back to every image candidate in the library; and `preview` /
@@ -234,7 +233,6 @@ def test_optimize_acts_on_the_selection_and_honours_body_preview(client, admin, 
         assert seen["preview"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I5")
 def test_compress_honours_preview_in_the_body(client, admin, tmp_path, monkeypatch):
     """POST /items/compress {selection, preview: true}: the body's preview must reach Phase 9's
     queue_jobs (filemgr_actions.py:381-395 reads it from the query string only)."""
@@ -259,7 +257,6 @@ def test_compress_honours_preview_in_the_body(client, admin, tmp_path, monkeypat
 # --- P3-I6: "Look for duplicates" on a selection is neither scoped nor a job ------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I6")
 def test_duplicates_action_is_a_job_on_the_selection(client, admin, tmp_path):
     """Prompt §L: `POST /items/duplicates` looks for duplicates in the selection, as a `duplicates_scan`
     job. filemgr_actions.py:323-330 imports `run_scan` from `duplicates/scan.py`, which has no such

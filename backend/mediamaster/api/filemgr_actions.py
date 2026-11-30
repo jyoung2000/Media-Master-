@@ -322,13 +322,25 @@ def items_scan(body: Common, _: AuthDep, db: DbDep) -> dict:
 
 
 @router.post("/items/duplicates")
-def items_duplicates(body: Common, _: AuthDep, db: DbDep) -> dict:
-    """Look for duplicates (a duplicates_scan job; it reads, it removes nothing). The scan covers the
-    library's duplicate candidates as the Duplicates screen does; see session-notes.md (Deviations)."""
-    from mediamaster.duplicates.scan import run_scan
+def items_duplicates(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
+    """Look for duplicates in the selection, as a `duplicates_scan` job (prompt §L, P3-I6). It reads and
+    removes nothing; an incremental scan around the selected files (duplicates/scan.py `scan`)."""
+    from mediamaster.duplicates.scan import scan
 
-    out = run_scan(db)
-    return {"scanned": True, **out}
+    ids = _ids_of(db, body.selection)
+    if not ids:
+        raise _bad("Choose files to look for duplicates of.")
+
+    def dbody(ctx):
+        with new_session() as d2:
+            out = scan(d2, file_ids=ids, ctx=ctx)
+        ctx.set_result(out)
+        return out
+
+    job = runner.start("duplicates_scan", f"Looking for duplicates of {len(ids)} files", who="you", run=dbody)
+    if wait:
+        job = runner.wait(job["id"], timeout=170)
+    return {"job": job, "job_id": job.get("id")}
 
 
 class CompressSel(BaseModel):
@@ -370,7 +382,8 @@ def items_test(body: CompressSel, _: AuthDep, db: DbDep, wait: bool = Query(True
     from mediamaster.api.compress_routes import TestBody, test
 
     ids = _ids_of(db, body.selection)
-    cids = _video_candidate_ids(db, ids, limit=20)
+    all_cids = _video_candidate_ids(db, ids)
+    cids = all_cids[:20]
     if not cids:
         raise _bad("Choose videos to test.")
     kw = {}
@@ -378,13 +391,17 @@ def items_test(body: CompressSel, _: AuthDep, db: DbDep, wait: bool = Query(True
         kw["preset"] = body.preset
     if body.codec:
         kw["codec"] = body.codec
-    return test(TestBody(candidate_ids=cids, **kw), _, db, wait=wait)
+    out = test(TestBody(candidate_ids=cids, **kw), _, db, wait=wait)
+    if isinstance(out, dict):  # the answer says how many of the selection were not tested (P3-M8)
+        out["left_out"] = len(all_cids) - len(cids)
+    return out
 
 
 @router.post("/items/compress")
 def items_compress(body: CompressSel, _: AuthDep, db: DbDep, preview: bool | None = None,
                    preview_token: str | None = None, wait: bool = Query(False)):
-    """Compress the selection's videos (Phase 9's queue, one job per run)."""
+    """Compress the selection's videos (Phase 9's queue, one job per run). `preview` and `preview_token`
+    are read from the body, as every other /items action reads them (the query is an alias) (P3-I5)."""
     from mediamaster.api.compress_routes import JobsBody, queue_jobs
 
     ids = _ids_of(db, body.selection)
@@ -396,24 +413,40 @@ def items_compress(body: CompressSel, _: AuthDep, db: DbDep, preview: bool | Non
         kw["preset"] = body.preset
     if body.codec:
         kw["codec"] = body.codec
-    return queue_jobs(JobsBody(kind="video", candidate_ids=cids, **kw), _, db, preview=preview,
-                      preview_token=preview_token, wait=wait)
+    return queue_jobs(JobsBody(kind="video", candidate_ids=cids, **kw), _, db,
+                      preview=body.preview if body.preview is not None else preview,
+                      preview_token=body.preview_token or preview_token, wait=wait)
+
+
+def _image_candidate_ids(db, sel: dict | None) -> list[int]:
+    """The image candidates a selection names: explicit `candidate_ids` (the compress view lists them), or
+    the candidates at the paths of the selected media rows. Images have no media row of their own (plan
+    §8.6), so nothing else is taken (P3-I5: never every image of the library)."""
+    sel = sel or {}
+    explicit = [int(i) for i in (sel.get("candidate_ids") or [])]
+    if explicit:
+        return list(db.scalars(select(CompressCandidate.id).where(
+            CompressCandidate.kind == "image", CompressCandidate.id.in_(explicit))))
+    ids = _ids_of(db, sel)
+    if not ids:
+        return []
+    paths = list(db.scalars(select(MediaFile.path).where(MediaFile.id.in_(ids))))
+    if not paths:
+        return []
+    return list(db.scalars(select(CompressCandidate.id).where(
+        CompressCandidate.kind == "image", CompressCandidate.path.in_(paths))))
 
 
 @router.post("/items/optimize")
 def items_optimize(body: CompressSel, _: AuthDep, db: DbDep, preview: bool | None = None,
                    preview_token: str | None = None, wait: bool = Query(False)):
-    """Optimize the selection's pictures (Phase 9's image queue)."""
+    """Optimize the selection's pictures (Phase 9's image queue). Only the selection; with nothing chosen
+    the answer is 400 (P3-I5)."""
     from mediamaster.api.compress_routes import JobsBody, queue_jobs
 
-    ids = _ids_of(db, body.selection)
-    cids = list(db.scalars(select(CompressCandidate.id).where(
-        CompressCandidate.kind == "image", CompressCandidate.path.in_(
-            db.scalars(select(MediaFile.path).where(MediaFile.id.in_(ids))).all()))))
-    if not cids:
-        cids = list(db.scalars(select(CompressCandidate.id).where(CompressCandidate.kind == "image")))
+    cids = _image_candidate_ids(db, body.selection)
     if not cids:
         raise _bad("Choose pictures to optimize.")
-    return queue_jobs(JobsBody(kind="image", candidate_ids=cids), _, db, preview=preview,
-                      preview_token=preview_token, wait=wait)
-
+    return queue_jobs(JobsBody(kind="image", candidate_ids=cids), _, db,
+                      preview=body.preview if body.preview is not None else preview,
+                      preview_token=body.preview_token or preview_token, wait=wait)
