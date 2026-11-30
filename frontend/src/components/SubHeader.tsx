@@ -43,7 +43,7 @@ export function SubHeader() {
   const q = find("quarantine", "");
   figures.push({
     key: "quarantine",
-    text: `Quarantine ${formatSize(q?.bytes ?? 0)}`,
+    text: q ? `Quarantine ${formatSize(q.bytes)}` : "Quarantine",
     hint: `Quarantine: ${q?.files ?? 0} files waiting to be cleared or restored`,
     go: "/?view=quarantine",
   });

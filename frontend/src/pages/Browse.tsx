@@ -127,6 +127,12 @@ export default function Browse() {
         .then(() => { say("Left here. It stays as it is until its folder changes."); refresh(); })
         .catch(fail);
     },
+    showHistory: (row) => {
+      if (row.id == null) return;
+      api<FileDetail>(`/files/${row.id}`)
+        .then((d) => go(d.uid ? `/history?file=${encodeURIComponent(d.uid)}` : `/history?q=${encodeURIComponent(row.name)}`))
+        .catch(fail);
+    },
     plain: (path, label) => {
       post(path)
         .then(() => { say(`${label}: started.`); refresh(); })

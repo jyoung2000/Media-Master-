@@ -128,7 +128,7 @@ export function Sidebar(props: {
                       onContextMenu={(e) => onMenu({ row: { ...row, id: null, key: `d:${f.path}` } }, e)}
                     >
                       <span className="folder-name">{shortPath(f.path)}</span>
-                      <span className="count">{r ? `${r.files.toLocaleString()} · ${formatSize(r.bytes)}` : "0 · 0 B"}</span>
+                      <span className="count">{r ? `${r.files.toLocaleString()} · ${formatSize(r.bytes)}` : "Not counted yet"}</span>
                       <span className="folder-when muted">{when}</span>
                     </Link>
                   </li>

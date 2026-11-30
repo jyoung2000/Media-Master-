@@ -772,7 +772,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 6px;
   box-shadow: 0 8px 24px rgba(20, 24, 31, 0.18); display: flex; flex-direction: column;
 }
-.ctx-sub .ctx-item { min-height: 36px; }
+@media (pointer: coarse), (max-width: 600px) { .ctx-sub .ctx-item { min-height: 44px; } }
 .ctx-sheet {
   overflow: auto; max-height: 80vh;
   top: auto !important; left: 0 !important; right: 0; bottom: 0; min-width: 0; max-width: none; width: 100%;
@@ -828,3 +828,12 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .cm-search .cm-year { width: 88px; }
 .cm-search button { min-height: 44px; }
 .pane-compare h3 { font-size: 0.95rem; margin: 12px 0 6px; }
+
+/* Phone width and touch: 44 px targets (UI_SPEC v4 §5). The More button of a row, the search box, links
+ * that act, and a checkbox or radio take their label as the target (the whole row is clickable). */
+@media (pointer: coarse), (max-width: 600px) {
+  .more-btn { min-width: 44px; min-height: 44px; }
+  input:not([type="checkbox"]):not([type="radio"]) { min-height: 44px; }
+  .link-btn, .hs-link, .link, a:not(.btn):not(.nav-link):not(.side-item) { min-height: 44px; display: inline-flex; align-items: center; }
+  label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 44px; display: flex; align-items: center; gap: 8px; }
+}

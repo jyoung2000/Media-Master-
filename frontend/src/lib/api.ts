@@ -344,6 +344,8 @@ export interface Candidate {
 
 export interface FileDetail {
   id: number;
+  /** The file's uid: History's `file` filter takes it (every change of the file, oldest first). */
+  uid?: string;
   path: string;
   category: string | null;
   size: number;

@@ -56,6 +56,8 @@ export interface Handlers {
   leave: (row: Row) => void;
   /** A plain request that changes no file (Try again): no preview, no question. */
   plain: (path: string, label: string) => void;
+  /** Show history of one file: by its uid (History's ?file=), read from the file's detail. */
+  showHistory: (row: Row) => void;
 }
 
 const LOCKED = "Locked: unlock it first";
@@ -212,7 +214,8 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
     ...off(rows.length > 1 ? "Show history for one file or folder at a time" : undefined),
     onSelect: () => {
       if (!row) return;
-      h.go(row.kind === "folder" ? `/history?folder=${encodeURIComponent(row.path)}` : `/history?file=${row.id}`);
+      if (row.kind === "folder") h.go(`/history?folder=${encodeURIComponent(row.path)}`);
+      else h.showHistory(row);
     },
   });
   items.push({

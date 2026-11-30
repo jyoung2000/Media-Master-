@@ -55,7 +55,8 @@ export function selectAll(sel: Sel, rows: Row[]): Sel {
 }
 
 export function isSelected(sel: Sel, key: string): boolean {
-  if (sel.all) return !sel.except.includes(key) && key.startsWith("f:");
+  // Every loaded row counts, folders and pictures too: the count of "N selected" includes them.
+  if (sel.all) return !sel.except.includes(key);
   return !!sel.rows[key];
 }
 

@@ -274,7 +274,7 @@ export function FilesList(p: ListProps) {
   const filtered = chips.length > 0;
 
   const rowTouchOn = touchMode;
-  const cols = compressView ? "minmax(0,1fr) 96px 84px 96px 128px 84px" : quarantine ? "minmax(0,1fr) 84px 96px 150px" : "minmax(0,1fr) 110px 84px 110px";
+  const cols = compressView ? "minmax(0,1fr) 120px 96px 88px 72px" : quarantine ? "minmax(0,1fr) 84px 190px" : "minmax(0,1fr) 100px 72px 100px";
 
   return (
     <section className="files-list" aria-labelledby="files-title">
@@ -354,7 +354,7 @@ export function FilesList(p: ListProps) {
           <div role="columnheader" aria-sort={ariaSort("size")}>
             <button type="button" className="col-btn" onClick={() => setOrder("size")}>Size{arrow("size")}</button>
           </div>
-          {!quarantine && (
+          {!quarantine && !compressView && (
             <div role="columnheader" aria-sort={ariaSort("changed")}>
               <button type="button" className="col-btn" onClick={() => setOrder("changed")}>Changed{arrow("changed")}</button>
             </div>
@@ -462,7 +462,7 @@ export function FilesList(p: ListProps) {
                     <div role="gridcell" className="cell-saving">{savingText(row.compress)}</div>
                   )}
                   <div role="gridcell" className="cell-size">{row.size != null ? formatSize(row.size) : ""}</div>
-                  {!quarantine && (
+                  {!quarantine && !compressView && (
                     <div role="gridcell" className="cell-changed muted">{row.changed ? relativeTime(new Date(row.changed * 1000).toISOString()) : ""}</div>
                   )}
                   {quarantine && (
