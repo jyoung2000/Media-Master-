@@ -1,5 +1,6 @@
 """ORM models. Phase 0: setting, user, session. Phase 1: watch_rule, media_file, parsed_name."""
 
+import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
@@ -78,6 +79,11 @@ class WatchRule(Base):
     last_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+def new_uid() -> str:
+    """A file's identity (Phase 10 part 3, plan §5.1): 32 hex characters, random."""
+    return uuid.uuid4().hex
+
+
 class MediaFile(Base):
     __tablename__ = "media_file"
     __table_args__ = (
@@ -86,6 +92,9 @@ class MediaFile(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # Phase 10 part 3 (0013): the file's identity; a sidecar's parent_uid is its video's uid.
+    uid: Mapped[str] = mapped_column(String(32), unique=True, default=new_uid, nullable=False)
+    parent_uid: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
     watch_rule_id: Mapped[int | None] = mapped_column(
         ForeignKey("watch_rule.id", ondelete="SET NULL"), index=True, nullable=True
     )
@@ -191,6 +200,26 @@ class LibraryRoot(Base):
     path: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     organize_in_place: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     deletions_allowed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Phase 10 part 3 (0013): `folders` (a folder the user chose) or `routing` (a destination the
+    # routing rules created); new_titles marks the folder that new titles of its category go to.
+    origin: Mapped[str] = mapped_column(String(10), default="folders", nullable=False)
+    new_titles: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class Lock(Base):
+    """A lock on a file or a folder (Phase 10 part 3, plan §8.1). `path` is unique; a folder lock
+    covers everything below it. A file lock keeps its uid and moves with the file."""
+
+    __tablename__ = "lock"
+    __table_args__ = (Index("ix_lock_dev_inode", "dev", "inode"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    path: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(6), nullable=False)  # file | folder
+    dev: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    inode: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uid: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -327,6 +356,13 @@ class JournalOp(Base):
     undoes: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     # Phase 9: the compress job a row belongs to (groups one file's rows for History).
     unit: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # Phase 10 part 3 (0013): the file's identity at journal time (plan §5.2). `uid` is 40 long
+    # because `orig-` plus 32 hex is 37 characters; a `movedir` row carries `dir:<dev>-<inode>`.
+    uid: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    dev: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    inode: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    __table_args__ = (Index("ix_journal_op_uid_id", "uid", "id"), Index("ix_journal_op_op_id", "op", "id"))
 
 
 class ChangeSet(Base):
