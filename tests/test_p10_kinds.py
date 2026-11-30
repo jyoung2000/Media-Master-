@@ -433,3 +433,56 @@ def test_speech_model_download_is_a_job_that_ends_with_the_download(org):
     failed = ModelJob("automatic")
     failed.close(False)
     assert runner.wait(failed.job["id"], timeout=10)["result"] == {"ok": False}
+
+
+# --- the processor's two jobs: identify (reader) and sort_auto (writer) -------------------------
+
+
+def test_processor_pass_is_an_identify_job_then_a_sort_auto_job(org, tmp_path):
+    """The automatic pass shows as two jobs, both `automatic`: identify (a reader) and sort_auto (a
+    writer, only while preview mode is off). Each ends done."""
+    from mediamaster.activity.runner import runner
+
+    c, _ = org
+    staging, lib = tmp_path / "in", tmp_path / "lib"
+    staging.mkdir()
+    (staging / "The.Inception.2010.mkv").write_bytes(b"i" * 4096)
+    f = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime", staging)
+    c.post(f"/api/v1/watch-rules/{f['new_rule_id']}/scan?wait=true")
+    assert c.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    run(c)
+    jobs = c.get("/api/v1/jobs?limit=50").json()["items"]
+    ident = [j for j in jobs if j["kind"] == "identify"]
+    auto = [j for j in jobs if j["kind"] == "sort_auto"]
+    assert ident and ident[0]["who"] == "automatic"
+    assert auto and auto[0]["who"] == "automatic"
+    assert runner.wait(ident[0]["id"], timeout=60)["status"] == "done"
+
+
+# --- probes: a request that runs past two seconds is shown as a probe job (plan §3.8) ------------
+
+
+def test_a_probe_is_a_job_only_when_it_runs_longer_than_the_threshold(org):
+    import asyncio
+
+    from mediamaster.activity import probe
+    from mediamaster.activity.runner import runner
+
+    async def quick():
+        return "quick"
+
+    async def slow():
+        await asyncio.sleep(0.6)
+        return "slow"
+
+    async def main():
+        before = {j["id"] for j in runner.snapshot()["finished_recent"]}
+        assert await probe.run_probe("Checking a quick thing", quick(), threshold=0.2) == "quick"
+        assert await probe.run_probe("Checking a slow thing", slow(), threshold=0.2) == "slow"
+        return before
+
+    before = asyncio.run(main())
+    kinds = [j for j in runner.snapshot()["finished_recent"] if j["id"] not in before]
+    slow_jobs = [j for j in kinds if j["title"] == "Checking a slow thing"]
+    assert slow_jobs and slow_jobs[0]["kind"] == "probe" and slow_jobs[0]["can_pause"] is False
+    assert not [j for j in kinds if j["title"] == "Checking a quick thing"]
