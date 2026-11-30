@@ -190,14 +190,14 @@ async function main() {
     // Scan is the sidebar's (one folder at a time, until every folder is checked); then the
     // menu's Check what can be made smaller on every file of the library fills the compress views.
     for (let i = 0; i < 8; i++) {
-      await openView("view=compress&kind=video");
+      await openView("view=all");
       const scan = page.locator(".side").getByRole("button", { name: "Scan", exact: true });
       if (!(await scan.count())) break;
       await scan.first().click();
       await sleep(400);
       await actIdle().catch(() => {});
     }
-    await openView("view=compress&kind=video");
+    await openView("view=all");
     await page.locator(".list-rows").focus();
     await page.keyboard.press("Control+a");
     await page.locator(".list-selected").getByRole("button", { name: "Actions" }).click();

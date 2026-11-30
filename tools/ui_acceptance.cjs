@@ -226,8 +226,9 @@ async function main() {
     return [ok && text.includes("Goes to "), `${r.sub.slice(0, 40)} | ${s.sub.slice(0, 30)} | ${d.sub.slice(0, 30)} | ${n.sub.slice(0, 30)}`];
   });
   await check("2.11", "folder views: the list title, folders first with their file count (\"N files\", UI_SPEC v4 §2.3 and §2.4: no breadcrumb, no sorted / total), then files", async () => {
-    await gotoBrowse();
-    await page.locator(".side .lib-head", { hasText: "New files" }).first().click();
+    // The New files heading opens its folder (`?folder=`); the folder rows are the All files view's (the default view is Left to sort).
+    const libsNow = await api("/libraries");
+    await gotoBrowse(`?view=all&folder=${encodeURIComponent(libsNow.new[0].path)}`);
     await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]');
     const folder = page.locator('.frow[data-key^="d:"]').first();
     const hasFolder = (await folder.count()) > 0;
@@ -353,6 +354,7 @@ async function main() {
   await check("2.21", "actions by status (the menu of the pane's Actions): Ready, Sorted, Needs you, Duplicate, Problem", async () => {
     // The duplicate groups come from "Look for duplicates" (POST /duplicates/scan); the fixture's second copy has the same bytes.
     await page.request.post(`${BASE}/api/v1/duplicates/scan`);
+    for (let i = 0; i < 40 && !(await api("/duplicates?status=live&limit=1")).items?.length; i++) await page.waitForTimeout(250);
     const want = {
       left: ["Sort this file", "Change match"],
       sorted: ["Undo", "Change match"],
