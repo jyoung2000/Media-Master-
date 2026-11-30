@@ -58,7 +58,6 @@ def _rename_folder(s, folder: Path, name: str) -> None:
 # --- P3-I1: a folder rename rewrites rows and locks of other folders (LIKE without ESCAPE, case-blind) ----
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I1")
 def test_folder_rename_leaves_rows_and_locks_of_a_like_named_folder(db, lib):
     """`move_rows` (filemgr/rename.py:127,131) matches with `startswith`, i.e. LIKE 'prefix%' with no
     ESCAPE: `_` is a wildcard and SQLite's LIKE ignores case. Renaming `a_b` moves the row and the lock
@@ -78,7 +77,6 @@ def test_folder_rename_leaves_rows_and_locks_of_a_like_named_folder(db, lib):
         assert is_locked(str(other), s) is not None, "aXb/y.mkv lost its lock to the rename of a_b"
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I1")
 def test_folder_rename_next_to_a_case_twin_keeps_the_app_startable(db, lib):
     """On Linux `Show` and `show` are two folders. Renaming `Show` also matches `show/` (case-blind
     LIKE); both rows become `Series/a.mkv`, the unique index on media_file.path refuses the flush after
@@ -105,7 +103,6 @@ def test_folder_rename_next_to_a_case_twin_keeps_the_app_startable(db, lib):
 # --- P3-I2: a folder rename inside a locked folder is not refused -------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I2")
 def test_folder_rename_inside_a_locked_folder_refused(db, lib):
     """plan_folder (filemgr/rename.py:209) asks `locks_under(src)` only: locks at or below the folder.
     A folder lock on a parent covers everything under it (plan §8.1), so renaming a subfolder of a
@@ -123,7 +120,6 @@ def test_folder_rename_inside_a_locked_folder_refused(db, lib):
 # --- P3-I3: a file rename does not check the real path against the configured folders ---------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I3")
 def test_rename_refuses_a_file_whose_real_path_left_the_folders(client, admin, tmp_path):
     """SPEC §13 / prompt rule: resolve real paths and check they are inside the configured folders before
     every write. plan_one (filemgr/rename.py:85-116) has no such check (the delete has one,
@@ -353,7 +349,6 @@ def test_sort_into_a_path_claimed_by_a_compress_item_is_refused(config_dir, tmp_
 # --- P3-M4 (P2-M6 variation): finished_recent is the last 20 by id, not the last 20 finished ----------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-M4")
 def test_long_job_that_finishes_last_is_in_finished_recent(config_dir, tmp_path):
     """activity/runner.py:1173 orders finished jobs by `Job.id desc`: a long scan started first and
     finished last is missing from `finished_recent` once 20 later-started jobs have finished."""

@@ -95,8 +95,8 @@ def _rename_body(kind: str, title: str, plan_fn, lock: bool):
                 try:
                     pairs = plan_fn(db, item)
                     for mid, src, dst, size in pairs:
-                        if is_locked(src, db) is not None:  # a lock added after the preview
-                            raise RN.RenameError("Locked since the preview, so it was left in place.", 409)
+                        # a lock, a real path or a claim that changed since the preview refuses the item (P3-I2/I3)
+                        RN.check_now(db, src, dst, claimed=lambda p: runner.claimed_by(p, ctx.job_id))
                         RN.apply_pair(ch, mid, Path(src), Path(dst), size)
                         if lock and mid == item["media_file_id"]:
                             set_file_lock(db, dst, True)
@@ -137,6 +137,7 @@ def items_rename(body: RenameBody, _: AuthDep, db: DbDep, wait: bool = Query(Tru
                 ch.ensure()
                 for item in ctx.items():
                     try:
+                        RN.check_folder_now(d2, str(src), claimed=lambda p: runner.claimed_by(p, ctx.job_id))
                         RN.apply_folder(ch, src, dst)
                         ctx.done(item, "done")
                     except RN.RenameError as exc:

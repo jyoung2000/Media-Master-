@@ -92,6 +92,7 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
     dst = folder / name
     if src.name == name:
         raise RenameError("That is already the name.")
+    _inside_folders(db, src, dst)
     if is_locked(str(src), db) is not None:
         raise RenameError("Locked: unlock it first.", 409)
     if check_running is not None:
@@ -114,6 +115,40 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
     for s, d, size in plan.pairs:
         plan.steps.append(Step("move", str(s), str(d), size))
     return plan
+
+
+def _inside_folders(db: Session, src: Path, dst: Path | None = None) -> None:
+    """The real path of the source (and target) must be inside a folder of the library (P3-I3): a folder
+    replaced by a symlink to a place outside the folders must not be renamed through it."""
+    from mediamaster.organize import libraries
+
+    allowed = libraries.allowed_roots(db)
+    for p in (src, dst):
+        if p is not None and not libraries.is_allowed(p, allowed):
+            raise RenameError("This file is outside your folders.")
+
+
+def check_now(db: Session, src: str, dst: str, claimed=None) -> None:
+    """The checks a rename runs again when its job runs, for each pair (sidecars too): the real path, the
+    lock on the source, and a claim by another running job (`claimed(path)` gives its title). Raises
+    RenameError, which marks the item refused; nothing is written before it (P3-I2, P3-I3, P3-M5)."""
+    _inside_folders(db, Path(src), Path(dst))
+    if is_locked(src, db) is not None:
+        raise RenameError("Locked since the preview, so it was left in place.", 409)
+    title = claimed(src) if claimed is not None else None
+    if title:
+        raise RenameError(f"In use by a running job: {title}. Wait or stop it.", 409)
+
+
+def check_folder_now(db: Session, src: str, claimed=None) -> None:
+    """The folder rename's checks at run time (P3-I2): inside the folders, no lock on it or a parent or
+    below it, and no claim by another job."""
+    _inside_folders(db, Path(src))
+    if is_locked(src, db) is not None or locks_under(db, src):
+        raise RenameError("Locked since the preview, so it was left in place.", 409)
+    title = claimed(src) if claimed is not None else None
+    if title:
+        raise RenameError(f"In use by a running job: {title}. Wait or stop it.", 409)
 
 
 def rename_title(old: str, new: str) -> str:
@@ -206,6 +241,8 @@ def plan_folder(db: Session, folder: str, new_name: str, *, check_running=None) 
         raise RenameError("That folder is not one of your folders.")
     if A._renameat2 is None:
         raise RenameError("This system can't rename a folder safely here, so the folder was not renamed.")
+    if is_locked(str(src), db) is not None:  # a folder lock on a parent covers this folder too (P3-I2)
+        raise RenameError("A lock covers this folder: unlock it first.", 409)
     below = locks_under(db, str(src))
     if below:
         raise RenameError(f"Something inside this folder is locked: {Path(below[0].path).name}. "
