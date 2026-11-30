@@ -152,3 +152,19 @@ def test_folder_rename_revert_puts_it_back(client, admin, tmp_path):
     assert client.post(f"/api/v1/history/{cid}/revert", json={}).status_code == 200
     assert os.path.exists(tmp_path / "Lib" / "Film 4" / "Film 4.mkv")
     assert not os.path.exists(tmp_path / "Lib" / "Film Four")
+
+
+def test_preview_mode_changes_nothing(client, admin, tmp_path):
+    ids = _rows(tmp_path)
+    _apply_mode(client)
+    lib = tmp_path / "Lib"
+    before = tree_hashes(lib)
+    d = client.post("/api/v1/items/delete", json={"selection": {"ids": ids}, "preview": True})
+    assert d.status_code == 200 and d.json()["preview"] is True
+    r = client.post("/api/v1/items/rename", json={"id": ids[0], "name": "Preview.mkv", "preview": True})
+    assert r.status_code == 200 and r.json()["preview"] is True
+    f = client.post("/api/v1/items/rename", json={"folder": str(lib / "Film 2"), "name": "Film Two",
+                                                  "preview": True})
+    assert f.status_code == 200 and f.json()["preview"] is True
+    assert tree_hashes(lib) == before
+    assert client.get("/api/v1/history").json()["items"] == []

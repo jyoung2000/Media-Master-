@@ -214,7 +214,99 @@ PYEOF
   FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
   SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
 }
-part3() { not_built 3; }
+PART3_TESTS="test_0013_upgrade_and_downgrade test_case_insensitive_clash_refused_but_self_allowed
+test_case_only_rename_killed_between_steps_is_finished test_case_only_rename_two_steps
+test_compress_duplicates_delete_act_on_exactly_selection test_compress_facts_join_by_path
+test_compress_swap_writes_orig_identity_and_swap_in_identity test_copy_row_uid_adopted_by_scan
+test_download_headers_attachment_and_filename_star test_empty_folders_removed test_file_and_folder_rename
+test_files_folder_mixed_and_whole_view_go_to_quarantine test_folder_rename_kill_recovers_rows_and_locks
+test_folder_rename_locked_inside_refused test_folder_rename_revert_puts_it_back
+test_folder_rename_without_renameat2_refused test_forbidden_names_refused test_history_revert_puts_it_back
+test_images_only_in_compress_views test_journal_row_before_rename test_journaled_before_move test_kept_words
+test_list_pagination_and_filters test_lock_added_between_preview_and_apply_refuses
+test_lock_follows_file_through_scan_merge test_lock_option_locks test_locked_file_and_locked_folder_untouched
+test_locked_items_refused test_migration_backfill_and_downgrade_with_routing_folders
+test_moved_outside_app_is_merged_after_scan test_nested_duplicate_and_cross_category_refused_with_names
+test_new_episode_goes_to_second_tv_folder test_new_title_goes_to_new_titles_folder
+test_non_http_value_never_returned test_nothing_overwritten test_ordering_and_each_filter_on_scale_fixture
+test_path_outside_roots_refused test_pattern_rename_on_selection_and_folder_only_identified_unlocked
+test_prefs_round_trip test_preview_mode_changes_nothing test_preview_token_applies_exactly_previewed_operations
+test_quarantined_or_deleted_identity_never_merged test_range_gives_206 test_remove_folder_refused_while_job_runs
+test_same_inode_reuse_is_not_a_merge test_scan_moved_file_keeps_row_uid_and_lock
+test_sidecar_and_purge_rows_carry_their_own_uid test_sidecar_has_own_uid_and_parent_uid
+test_sidecar_uid_not_video_uid_in_chain test_sidecars_follow test_sort_rename_and_folder_rename_write_identity
+test_source_url_builders test_tidy_never_moves_between_tv_folders test_two_identical_files_one_missing_not_carried
+test_two_movies_and_two_tv_folders_round_trip test_unknown_id_404 test_unlock_then_handled_again
+test_unrecorded_files_listed_read_only test_view_query_with_filters_and_exceptions_equals_listing
+test_works_with_deletions_allowed_off"
+part3() {
+  local p=3 a="$WORK/part3a.junit.xml" b="$WORK/part3b.junit.xml" c="$WORK/part3c.junit.xml" out
+  local G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py
+tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py
+tests/test_p10_download_links.py tests/test_p10_migration.py"
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$a" $G1 \
+    >"$WORK/part3a.pytest.log" 2>&1
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$b" \
+    tests/test_p10_activity.py tests/test_p10_sizes.py >"$WORK/part3b.pytest.log" 2>&1
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$c" \
+    tests/test_single_deleter.py >"$WORK/part3c.pytest.log" 2>&1
+  for x in "$a" "$b" "$c"; do
+    if [ ! -s "$x" ]; then
+      fail "part $p: pytest wrote no junit file for $(basename "$x" .junit.xml) (logs in $WORK)"
+      return
+    fi
+  done
+  out="$(PART3_TESTS="$PART3_TESTS" uv run python - "$a" "$b" "$c" "$p" <<'PYEOF'
+import os, sys, xml.etree.ElementTree as ET
+xmls, part = sys.argv[1:4], sys.argv[4]
+required = os.environ["PART3_TESTS"].split()
+cases = {}
+for xml_path in xmls:
+    for tc in ET.parse(xml_path).iter("testcase"):
+        base = tc.get("name", "").split("[")[0]
+        cls = tc.get("classname", "")
+        kind, msg = "pass", ""
+        for child in tc:
+            if child.tag in ("failure", "error"):
+                kind, msg = "fail", (child.get("message") or child.text or "")
+            elif child.tag == "skipped" and kind != "fail":
+                kind, msg = "skip", child.get("message") or ""
+        cases.setdefault((cls, base), []).append((kind, msg))
+def status_of(name):
+    rows = [r for k, rs in cases.items() for r in rs if k[1] == name]
+    if not rows:
+        return "missing", ""
+    if any(k == "fail" for k, _ in rows):
+        return "fail", next(m for k, m in rows if k == "fail")
+    if all(k == "skip" for k, _ in rows):
+        return "skip", next(m for k, m in rows if k == "skip")
+    return "pass", ""
+for name in required:
+    st, msg = status_of(name)
+    if st == "pass":
+        print(f"PASS  part {part}: {name}")
+    elif st == "skip":
+        print(f"SKIP  part {part}: {name}: {msg or 'skipped by the test'}")
+    elif st == "missing":
+        print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
+    else:
+        print(f"FAIL  part {part}: {name}: " + " ".join(msg.split())[:300])
+for label, prefix in (("tests/test_p10_activity.py", "tests.test_p10_activity"),
+                      ("tests/test_p10_sizes.py", "tests.test_p10_sizes"),
+                      ("tests/test_single_deleter.py", "tests.test_single_deleter")):
+    rows = [(k, rs) for k, rs in cases.items() if k[0].startswith(prefix)]
+    n = sum(len(rs) for _c, rs in rows)
+    if rows and all(k == "pass" for _c, rs in rows for k, _m in rs):
+        print(f"PASS  part {part}: {label} ({n} tests)")
+    else:
+        print(f"FAIL  part {part}: {label}: " + ("not run" if not rows else "a test failed"))
+PYEOF
+)"
+  printf '%s\n' "$out"
+  PASSES=$((PASSES + $(printf '%s\n' "$out" | grep -c '^PASS')))
+  FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
+  SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
+}
 part4() { not_built 4; }
 part5() { not_built 5; }
 part6a() { not_built 6a; }
