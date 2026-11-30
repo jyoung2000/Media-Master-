@@ -276,7 +276,12 @@ def plan_sort(db: Session, file_ids: list[int] | None = None, *,
         reason = _check_one(plan, m, allowed)
         if reason is None and os.path.lexists(plan.dst):
             reason = EXISTS
-        out.append(PlannedSort(plan, m, reason, _sidecar_moves(plan, allowed) if reason is None else []))
+        sides = _sidecar_moves(plan, allowed) if reason is None else []
+        for sp, dp in sides:  # a locked sidecar holds its video back, at the plan as at the run (P3-I8, rule L1)
+            if is_locked(str(sp)) is not None or is_locked(str(dp)) is not None:
+                reason, sides = f"Locked: {sp.name} is locked, so the file was left in place.", []
+                break
+        out.append(PlannedSort(plan, m, reason, sides))
     return out
 
 
@@ -527,7 +532,7 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
         raise ApplyError(reason)
     # A locked sidecar holds its video back, before anything is journaled (P3-I8): the pair moves together.
     for sp, _dp in (sidecars if sidecars is not None else _sidecar_moves(plan, allowed)):
-        if is_locked(str(sp)) is not None:
+        if is_locked(str(sp)) is not None or is_locked(str(_dp)) is not None:
             raise ApplyError(f"Locked: {sp.name} is locked, so the file was left in place.")
     st = os.stat(src)
     _makedirs(ch, m.id, dst.parent, allowed)

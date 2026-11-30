@@ -114,7 +114,7 @@ def run_items(ch, items: list[Item], ctx=None) -> tuple[int, list[dict]]:
             if st.st_size != m.size or abs(st.st_mtime - m.mtime) >= 1e-3:
                 refused.append({"path": m.path, "reason": "This file changed since the dialog opened, so it was left in place."})
                 continue
-            if is_locked(m.path, db) is not None:
+            if is_locked(m.path, db) is not None or any(is_locked(sc.path, db) is not None for sc in it.sidecars):
                 refused.append({"path": m.path, "reason": "Locked since the preview, so it was left in place."})
                 continue
         except OSError:

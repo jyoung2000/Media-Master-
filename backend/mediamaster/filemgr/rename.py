@@ -111,6 +111,8 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
         sp = Path(sc.path)
         sdst = folder / _sidecar_name(src.stem, dst.stem, sp.name)
         if sdst != sp:
+            if is_locked(str(sp), db) is not None:  # the pair goes together: a locked sidecar holds the video back
+                raise RenameError(f"Locked: {sp.name} is locked, so nothing was renamed. Unlock it first.", 409)
             if os.path.lexists(sdst):  # refused here, not after the video has moved (P3-M5)
                 raise RenameError(f"There is already a file called {sdst.name}.", 409)
             plan.pairs.append((sp, sdst, sc.size))
@@ -140,6 +142,13 @@ def check_now(db: Session, src: str, dst: str, claimed=None) -> None:
     title = claimed(src) if claimed is not None else None
     if title:
         raise RenameError(f"In use by a running job: {title}. Wait or stop it.", 409)
+
+
+def check_pairs_now(db: Session, pairs, claimed=None) -> None:
+    """`check_now` for every (src, dst) pair of one rename (video and sidecars) BEFORE the first one is renamed, so a
+    locked sidecar does not leave the video renamed alone (rule L1)."""
+    for src, dst in pairs:
+        check_now(db, str(src), str(dst), claimed)
 
 
 def check_folder_now(db: Session, src: str, claimed=None) -> None:

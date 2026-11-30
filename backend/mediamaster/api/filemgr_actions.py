@@ -95,9 +95,11 @@ def _rename_body(kind: str, title: str, plan_fn, lock: bool):
             for item in ctx.items():
                 try:
                     pairs = plan_fn(db, item)
+                    # a lock, a real path or a claim that changed since the preview refuses the item (P3-I2/I3);
+                    # every pair is checked before the first one is renamed
+                    RN.check_pairs_now(db, [(s_, d_) for _m, s_, d_, _z in pairs],
+                                       claimed=lambda p: runner.claimed_by(p, ctx.job_id))
                     for mid, src, dst, size in pairs:
-                        # a lock, a real path or a claim that changed since the preview refuses the item (P3-I2/I3)
-                        RN.check_now(db, src, dst, claimed=lambda p: runner.claimed_by(p, ctx.job_id))
                         RN.apply_pair(ch, mid, Path(src), Path(dst), size)
                         if lock and mid == item["media_file_id"]:
                             set_file_lock(db, dst, True)

@@ -744,8 +744,8 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict], job
             raise Refused("Locked: unlock it first, so this copy is left in place; nothing was deleted.")
         left: list[str] = []
         sides = _sidecars_of(p, keeper_path, protected, left)
-        for sc in sides:  # a locked sidecar keeps its copy too (P3-I8)
-            if is_locked(str(sc.path)) is not None:
+        for sc in sides:  # a locked sidecar keeps its copy too (P3-I8); so does a lock where a subtitle would go
+            if is_locked(str(sc.path)) is not None or (sc.move_to is not None and is_locked(str(sc.move_to)) is not None):
                 raise Refused(f"Locked: {sc.path.name} is locked, so this copy is left in place; nothing was deleted.")
         for path in [p] + [sc.path for sc in sides]:  # plan §3.4: a path a running job claims is in use (C-I1)
             busy = _claimed(path, job_id)
@@ -774,6 +774,13 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             title = f"Deleted {removed} {what} of {label} permanently"
         ch.finish(title, status)
 
+    # Rule L1: the locks again, before the first file moves (a subtitle moves before any copy is removed)
+    for v in victims:
+        if is_locked(str(v.path)) is not None or any(
+                is_locked(str(sc.path)) is not None or (sc.move_to is not None and is_locked(str(sc.move_to)) is not None)
+                for sc in v.sidecars):
+            finish()
+            return _stale(db, g, f"Locked since the preview: {v.path.name} was left in place.", res)
     # §8.5.6 first half: subtitles the keeper lacks move to its stem. A failure here aborts
     # the group before anything is removed.
     for v in victims:

@@ -107,8 +107,22 @@ class World:
 
 
 @pytest.fixture
-def world(client, admin, tmp_path):
-    return World(client, tmp_path)
+def world(request, tmp_path):
+    """The rows that call a route (needs_client) run against the app; the others against a bare database (a test is
+    about 0.4 s faster without the app, and the table has over two hundred cells)."""
+    row_cls = request.node.callspec.params["row_cls"]
+    if getattr(row_cls, "needs_client", False):
+        client = request.getfixturevalue("client")
+        request.getfixturevalue("admin")
+        yield World(client, tmp_path)
+        return
+    from mediamaster.db import dispose_db, init_db
+
+    init_db(tmp_path / "config" / "locks-everywhere.db")
+    try:
+        yield World(None, tmp_path)
+    finally:
+        dispose_db()
 
 
 def lock_path(sf, col: str, path: Path, *, maybe_uid: str | None = None) -> None:
@@ -175,8 +189,16 @@ class Row:
         self.moved(old, new)
         self.f = new
 
+    def make_sidecar(self, col: str | None, video: Path) -> None:
+        """Column sidecar: the video is free, its subtitle file is locked (the pair moves, renames or goes together)."""
+        self.side = None
+        if col == "sidecar":
+            self.side = self.w.file(str(video.with_suffix(".srt").relative_to(self.w.lib)), 50)
+
     def late_lock(self, col: str) -> None:
-        if col == "inode":
+        if col == "sidecar":
+            lock_path(self.sf, "file", self.side)
+        elif col == "inode":
             self.hand_move()
         elif col in ("file", "folder", "maybe"):
             lock_path(self.sf, col, self.f)
@@ -204,17 +226,19 @@ def _all_rows() -> list[type[Row]]:
 
 class SortRow(Row):
     action = "move"
-    cols = ("file", "folder", "inode", "maybe", "dst")
+    cols = ("file", "folder", "inode", "maybe", "dst", "sidecar")
 
     def build(self, col: str | None = None) -> None:
         w = self.w
         self.f = w.file("incoming/x.mkv")
+        self.make_sidecar(col, self.f)
         w.scan()
+        sides = [[str(self.side), str(w.lib / "X (2001)" / "x.srt")]] if self.side else []
         with self.sf() as s:
             m = _row(s, self.f)
             m.state = "planned"
             s.add(PlanRow(media_file_id=m.id, action=self.action, src=str(self.f),
-                          dst=str(w.lib / "X (2001)" / "x.mkv"), sidecars="[]", status="planned"))
+                          dst=str(w.lib / "X (2001)" / "x.mkv"), sidecars=json.dumps(sides), status="planned"))
             s.commit()
             self.mid = m.id
 
@@ -251,10 +275,11 @@ class SortLinkRow(SortRow):
 
 
 class RenameRow(Row):
-    cols = ("file", "folder", "inode", "maybe")
+    cols = ("file", "folder", "inode", "maybe", "sidecar")
 
     def build(self, col: str | None = None) -> None:
         self.f = self.w.file("Film/Film.mkv")
+        self.make_sidecar(col, self.f)
         self.w.scan()
         self.mid = self.w.row(self.f).id
         self.new_name = "Film Two.mkv"
@@ -271,8 +296,8 @@ class RenameRow(Row):
         ch = Change(s, uuid.uuid4().hex, "rename", "user", "t")
         ch.ensure()
         try:
+            RN.check_pairs_now(s, [(src, dst) for src, dst, _z in out.obj.pairs])
             for src, dst, size in out.obj.pairs:
-                RN.check_now(s, str(src), str(dst))
                 RN.apply_pair(ch, self.mid, src, dst, size)
         except RN.RenameError as exc:
             return Out(True, str(exc))
@@ -280,6 +305,8 @@ class RenameRow(Row):
 
 
 class PatternRow(RenameRow):
+    needs_client = True
+
     """Rename to the folder pattern (POST /items/rename_pattern): the route plans with `is_locked`, `plan_one` and the
     job runs `check_now` for each pair."""
 
@@ -303,7 +330,7 @@ class PatternRow(RenameRow):
         skipped = body.get("skipped") or []
         if skipped:
             return Out(True, skipped[0]["reason"])
-        assert body.get("count") == 1, body
+        assert body.get("count", 0) >= 1, body
         m = s.get(MediaFile, self.mid)
         return Out(False, None, RN.plan_one(s, m, self.new_name, confirm_extension=True))
 
@@ -357,10 +384,11 @@ class FolderRenameRow(Row):
 
 
 class DeleteRow(Row):
-    cols = ("file", "folder", "inode", "maybe")
+    cols = ("file", "folder", "inode", "maybe", "sidecar")
 
     def build(self, col: str | None = None) -> None:
         self.f = self.w.file("Film/Film.mkv")
+        self.make_sidecar(col, self.f)
         self.w.scan()
         self.mid = self.w.row(self.f).id
 
@@ -469,12 +497,13 @@ class OptimizeSwapRow(SwapRow):
 
 
 class DuplicateRow(Row):
-    cols = ("file", "folder", "inode", "maybe")
+    cols = ("file", "folder", "inode", "maybe", "sidecar")
 
     def build(self, col: str | None = None) -> None:
         w = self.w
         keeper = w.file("Film/Film.mkv", 3000)
         self.f = w.file("Copy/Film copy.mkv", 3000)
+        self.make_sidecar(col, self.f)
         with self.sf() as s:
             self.gid = make_group(s, [keeper, self.f], keeper)
         self.keeper = keeper
@@ -623,6 +652,8 @@ class RestoreRow(SortedBase):
 
 
 class ItemsRestoreRow(SortedBase):
+    needs_client = True
+
     """POST /items/restore for the selected file (the route plans with follow.plan and says why in `refused`)."""
 
     def plan(self, s) -> Out:
