@@ -181,7 +181,7 @@ def reconcile_folder(db: Session, folder: str) -> dict[str, Any] | None:
     if r is None or r.path != os.path.normpath(folder):
         return None
     prefix = r.path.rstrip(os.sep) + os.sep
-    live = set(db.scalars(select(MediaFile.path).where(MediaFile.path.startswith(prefix),
+    live = set(db.scalars(select(MediaFile.path).where(func.substr(MediaFile.path, 1, len(prefix)) == prefix,
                                                        MediaFile.gone_at.is_(None))))
     walk: list[tuple[str, int, bool]] = []
     for dirpath, _dirs, files in os.walk(r.path):

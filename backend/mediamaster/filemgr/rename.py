@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.filemgr.locks import is_locked, locks_under
+from mediamaster.filemgr.locks import is_locked, locks_under, path_under
 from mediamaster.history import Step
 from mediamaster.models import Lock, MediaFile, utcnow
 
@@ -124,11 +124,11 @@ def move_rows(db: Session, old: str, new: str) -> None:
     """Rewrite every media row and every lock at or below `old` to `new` (a folder rename, or its
     revert). `old` itself is matched as well (a file rename uses the same rule for its own row)."""
     prefix = old.rstrip("/") + "/"
-    for r in db.scalars(select(MediaFile).where(MediaFile.path.startswith(prefix))):
+    for r in db.scalars(select(MediaFile).where(path_under(MediaFile.path, prefix))):
         r.path = new.rstrip("/") + "/" + r.path[len(prefix):]
         if r.unit_path and r.unit_path.startswith(prefix):
             r.unit_path = new.rstrip("/") + "/" + r.unit_path[len(prefix):]
-    for lk in db.scalars(select(Lock).where(Lock.path.startswith(prefix))):
+    for lk in db.scalars(select(Lock).where(path_under(Lock.path, prefix))):
         lk.path = new.rstrip("/") + "/" + lk.path[len(prefix):]
     for r in db.scalars(select(MediaFile).where(MediaFile.path == old)):
         r.path = new
