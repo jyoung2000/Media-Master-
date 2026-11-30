@@ -206,6 +206,9 @@ if [ -n "$FIRST_GODZILLA" ]; then
   mkdir -p "$DATA/lib/Movies/Duplicate Pair (2000)" "$DATA/lib/Movies/Duplicate Pair (2000) copy"
   cp "$FIRST_GODZILLA" "$DATA/lib/Movies/Duplicate Pair (2000)/Duplicate Pair (2000).mkv"
   cp "$FIRST_GODZILLA" "$DATA/lib/Movies/Duplicate Pair (2000) copy/Duplicate Pair (2000).mkv"
+  # A library root waits 60 s after a file's last change before it is taken (the stability window):
+  # the pair is backdated so the UI does not see it as still copying.
+  touch -d '10 minutes ago' "$DATA/lib/Movies/Duplicate Pair (2000)/Duplicate Pair (2000).mkv" "$DATA/lib/Movies/Duplicate Pair (2000) copy/Duplicate Pair (2000).mkv"
   c -o /dev/null -X POST "$BASE/api/v1/libraries/1/scan?wait=true"
 fi
 # Two parts, one after the other, on the same server: §2 to §5.6 (main), then the layout sweep

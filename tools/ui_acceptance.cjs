@@ -382,10 +382,16 @@ async function main() {
     // Duplicate: the compare view is in the pane (no button).
     // A copy of a live group: its compare view is the group's members (UI_SPEC v4 §2.5)
     const grp = (await api("/duplicates?status=live&limit=1&members=true")).items?.[0];
-    const mem = grp?.members?.[0];
+    // The Duplicates view lists a group's copies that have their own row; a sorted hard link or copy
+    // is shown once, through its original (UI_SPEC v4 §2.4). The copy opened is a member the view lists.
+    const memIds = new Set((grp?.members || []).map((m) => m.media_file_id));
     await gotoBrowse("?view=duplicates");
-    if (process.env.UI_ACCEPT_DEBUG) console.log("DBG", JSON.stringify({ id: grp?.id, n: grp?.members?.length, mem }).slice(0, 400));
-    if (!mem) { miss.push(`duplicates: no live group (${grp ? "no members" : "no group"}; ${scanNote})`); return [false, miss.join("; ")]; }
+    const listed = await page.locator('.frow[data-key^="f:"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-key")));
+    const shownKey = listed.find((k) => memIds.has(Number(k.slice(2))));
+    const mem = shownKey ? { media_file_id: Number(shownKey.slice(2)) } : null;
+    if (process.env.UI_ACCEPT_DEBUG) console.log("DBG", JSON.stringify({ id: grp?.id, n: grp?.members?.length, mem, listed }).slice(0, 400));
+    if (!grp) { miss.push(`duplicates: no live group (${scanNote})`); return [false, miss.join("; ")]; }
+    if (!mem) { miss.push(`duplicates: no member of live group ${grp.id} is listed in view=duplicates (rows ${listed.slice(0, 5).join(",")})`); return [false, miss.join("; ")]; }
     await page.locator(`.frow[data-key="f:${mem.media_file_id}"] .name`).click({ timeout: 5000 }).catch(async () => {
       const keys = await page.locator(".frow").evaluateAll((els) => els.slice(0, 5).map((e) => e.getAttribute("data-key")));
       miss.push(`duplicates: member ${mem.media_file_id} not in view=duplicates (rows ${keys.join(",")}; view ${page.url()})`);
