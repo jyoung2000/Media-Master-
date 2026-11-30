@@ -740,7 +740,8 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .pane-title { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
 .pane-empty { margin: 24px 0; }
 .pane-player { display: block; }
-.poster { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; overflow: hidden; background: #14181f; padding: 0; }
+.poster { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; overflow: hidden; background: #14181f; padding: 4px; } /* the frame keeps the picture 4 px in from the button's edge (UI_SPEC v4 §5) */
+.poster img { border-radius: 6px; }
 .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 52px; height: 52px; border-radius: 999px; background: rgba(255,255,255,0.9); color: #161a20; display: grid; place-items: center; font-size: 20px; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 13px; }
@@ -799,7 +800,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 
 /* --- responsive: one column at phone width, no sideways scroll --- */
 @media (max-width: 1100px) {
-  .files-screen { grid-template-columns: 200px minmax(0, 1fr); }
+  .files-screen { grid-template-columns: 240px minmax(0, 1fr); } /* the sidebar keeps its width: "Videos to make smaller" and its count fit on one line (5.7) */
   .pane { grid-column: 1 / -1; max-height: 50vh; }
 }
 .views-toggle { display: none; }
@@ -847,5 +848,8 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 }
 
 /* A focused control paints its ring above its neighbours (UI_SPEC v4 §5, focus rings on all four sides). */
-.side-item:focus-visible, .search input:focus-visible, .frow:focus-visible { position: relative; z-index: 1; }
+.side-item:focus-visible, .search input:focus-visible, .list-search input:focus-visible, .frow:focus-visible { position: relative; z-index: 1; }
+/* The rows of a list are absolute and full width: they paint over the list's own outline, so the ring is drawn
+ * again on top of them (the outline stays for the ring's geometry). */
 .list-rows:focus-visible { outline-offset: -3px; }
+.list-rows:focus-visible::after { content: ""; position: absolute; inset: 1px; border: 2px solid var(--ring); pointer-events: none; z-index: 2; }

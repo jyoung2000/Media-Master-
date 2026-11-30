@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, keys } from "../lib/api";
 import { useSaveRegistry } from "../lib/saveRegistry";
 import FoldersCard from "../components/FoldersCard";
+import "../styles_history_settings.css"; // the cards' rows and radio buttons (Settings imports it too; the wizard loads on its own)
 
 const SourcesCards = lazy(() => import("../components/SourcesCards"));
 

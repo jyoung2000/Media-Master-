@@ -677,10 +677,12 @@ async function main() {
   // ---------------- §5 polish: buttons inline, borders complete (tools/ui_polish.cjs) ----------------
   // One sweep measures every state below at 1280, 800 and 390 px; the next four items read it.
   const WIDTHS = [1280, 800, 390];
-  const openFile = async (view, nth = 0) => {
+  // readyOnly: the nth Ready row (a copy in a duplicate group has no Sort action, UI_SPEC v4 §2.6).
+  const openFile = async (view, nth = 0, readyOnly = false) => {
     await gotoBrowse(`?view=${view}`);
     await page.waitForSelector('.frow[data-key^="f:"]');
-    await page.locator('.frow[data-key^="f:"] .name').nth(nth).click();
+    const rows = readyOnly ? page.locator('.frow[data-key^="f:"]', { hasText: "Ready" }) : page.locator('.frow[data-key^="f:"]');
+    await rows.locator(".name").nth(nth).click();
     await page.waitForSelector(".pane .pane-title");
     await page.waitForSelector(".pane .pane-actions button");
   };
@@ -709,7 +711,7 @@ async function main() {
       await paneMenuPick(/^Sort the /);
       await page.waitForSelector('[role="alertdialog"]');
     } },
-    { name: "Browse, preview dialog", go: async () => { await openFile("left", 1); await paneMenuPick("Sort this file"); await page.waitForSelector(".dialog h2"); } },
+    { name: "Browse, preview dialog", go: async () => { await openFile("left", 0, true); await paneMenuPick("Sort this file"); await page.waitForSelector(".dialog h2"); } },
     { name: "Browse, turning preview mode off", go: async () => { await gotoBrowse(); await page.getByRole("switch", { name: "Preview mode" }).click(); await page.waitForSelector(".switch-confirm"); } },
     { name: "Browse, folder view", go: async () => {
       // Below the sidebar's width the folders sit behind the Views and folders toggle (UI_SPEC v4 §5): open it first.
