@@ -722,8 +722,9 @@ async function main() {
       await gotoBrowse();
       const toggle = page.locator(".views-toggle");
       if (await toggle.isVisible() && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-      // A folder entry (UI_SPEC v4 §2.3) opens the folder's view; a library heading opens the library's filter.
-      await page.locator(".side .folder-item", { hasText: "Movies" }).first().click().catch(() => page.locator(".side .folder-item").first().click());
+      // The Movies folder in All files (as item 2.11 opens a folder; the sidebar's folder link keeps the default Left view, which Movies has none of).
+      const libsNow = await api("/libraries");
+      await page.goto(`${BASE}/?view=all&folder=${encodeURIComponent(libsNow.movie[0].path)}`);
       await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]'); } },
     { name: "Browse, no match", go: async () => { await gotoBrowse("?view=all"); await search("zzzz-no-such-file"); await page.waitForSelector(".empty"); } },
     { name: "Settings, everything open", go: async () => {
