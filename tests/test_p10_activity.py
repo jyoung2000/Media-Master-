@@ -186,6 +186,8 @@ def test_pause_on_kind_that_cannot_pause_is_refused(activity_db):
 
 
 def test_queue_order_and_writer_exclusion(activity_db):
+    """Runner-level test (queue order, writer exclusion, Stop of a queued job): the bodies are made up on purpose, so the
+    test is about the runner, not about a kind. Kinds with real bodies are in test_p10_kinds.py."""
     root = activity_db / "q"
     gate = threading.Event()
     started: list[str] = []
@@ -252,6 +254,8 @@ def test_stop_asks_preview_tokens(activity_db):
 
 
 def test_path_claims_refuse_writers(activity_db):
+    """Runner-level test (claims, claims of a folder above a file, claims ended with the job): the body is made up on
+    purpose. The real kinds that claim are tested in test_p10_kinds.py and test_p10_rename.py."""
     root = activity_db / "c"
     gate = threading.Event()
     f = make_file(root / "claimed.bin", 100, seed=5)
@@ -278,7 +282,8 @@ def test_path_claims_refuse_writers(activity_db):
 
 def test_paused_job_releases_locks(activity_db):
     """A paused writer releases its folder's lock; another writer on it runs meanwhile; Resume takes
-    the lock again and the paused job finishes after the other one."""
+    the lock again and the paused job finishes after the other one. Runner-level: the bodies are made up on
+    purpose (the lock is the subject, not a kind); each kind's own pause is in test_p10_kinds.py."""
     root = activity_db / "p"
     a = runner.start("sort", "A", "you", items=_items(4, root / "a"), lock_keys=["lr:7"], run=_move_body(0.05))
     aid = a["id"]
