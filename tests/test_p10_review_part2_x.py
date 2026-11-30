@@ -443,7 +443,6 @@ def test_compress_queue_is_visible_to_a_filter_on_kinds_that_change_files():
 # --- A-M4: runner.start has no wait= parameter -----------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-M4")
 def test_runner_start_takes_wait():
     """The prompt's signature is start(kind, title, who, items, params, lock_keys, wait=False)."""
     assert "wait" in inspect.signature(runner.start).parameters
@@ -487,7 +486,6 @@ def test_delete_paused_by_a_restart_can_be_resumed_or_says_it_stopped(xdb):
 # --- B-M2: the job object's seq is overwritten by the bus seq in a job event ----------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="B-M2")
 def test_job_event_and_job_object_agree_on_seq(xdb):
     """runner.py:257 puts the job's own `seq` (never written: always 0) in the job object; events.py:53 sets
     the bus seq on every dict event under the same name. GET /jobs/{id} says 0 where the event says 1234."""
@@ -541,7 +539,6 @@ def test_scan_lists_its_folder_once(client, admin, tmp_path, monkeypatch):
 # --- A-I8 / B-I4 (the part with a product effect): a stop of an encode starts a 5 s Timer ---------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-I8, B-I4 (stop timer)")
 def test_stop_of_an_encode_starts_no_timer():
     """CompressService._terminate (compress/service.py:265) starts a threading.Timer on every stop, so a
     thread lives 5 s after each Stop; test_no_timer_while_idle does not cover this source."""

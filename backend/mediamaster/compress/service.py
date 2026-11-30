@@ -262,9 +262,11 @@ class CompressService:
             except OSError:
                 pass
         proc.terminate()
-        timer = threading.Timer(5.0, lambda p=proc: p.poll() is None and p.kill())
-        timer.daemon = True
-        timer.start()
+        try:  # the caller waits for the encoder's end; no timer thread outlives the stop (A-I8)
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     def _load_act_of(self, db: Session) -> None:
         """After a restart: the queued compress jobs of each unfinished activity job (its params)."""

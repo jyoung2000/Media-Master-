@@ -261,7 +261,7 @@ class JobRunner:
             "pause_words": pause_words, "stop_words": stop_words,
             "stop_asks": bool(spec and spec.stop_asks and ctl is not None and ctl.discarding),
             "reason": job.reason, "queue_pos": job.queue_pos, "change_batch": job.change_batch,
-            "result": json.loads(job.result) if job.result else None, "seq": job.seq or 0,
+            "result": json.loads(job.result) if job.result else None,
             "created_at": iso_utc(job.created_at), "started_at": iso_utc(job.started_at),
             "finished_at": iso_utc(job.finished_at),
         }
@@ -310,7 +310,7 @@ class JobRunner:
     def start(self, kind: str, title: str, who: str = "you", *, items: list[tuple[int | None, str, int]] | None = None,
               params: dict[str, Any] | None = None, lock_keys: list[str] | tuple[str, ...] = (),
               run: Callable[[JobContext], Any] | None = None, reader_key: str | None = None,
-              busy: str = "queue", change_batch: str | None = None) -> dict[str, Any]:
+              busy: str = "queue", change_batch: str | None = None, wait: bool = False) -> dict[str, Any]:
         """Create the job and its items, and start it as soon as its locks are free. Returns the
         job object. `items` None means open-ended (a walk): the total is never known.
         `busy="refuse"` raises JobBusy instead of waiting when a reader of this kind is running on
@@ -353,6 +353,8 @@ class JobRunner:
             self._dispatch()
             self._positions()
         self._publish(job_id)
+        if wait:  # the prompt's wait=True: block until the job is settled, as wait() means it (A-M4)
+            return self.wait(job_id)
         return self._row(job_id) or {}
 
     def running_reader(self, kind: str, reader_key: str) -> dict[str, Any] | None:
