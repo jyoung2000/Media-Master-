@@ -7,9 +7,10 @@ from __future__ import annotations
 import os
 
 from p10_fixtures import make_file
+from test_p10_identity import db  # noqa: F401  (the identity tests fixture)
 
 from mediamaster.db import new_session
-from mediamaster.filemgr.locks import is_locked
+from mediamaster.filemgr.locks import is_locked, set_file_lock
 from mediamaster.models import LibraryRoot, MediaFile, utcnow
 
 
@@ -78,3 +79,29 @@ def test_unlock_then_handled_again(client, admin, tmp_path):
     r = client.post("/api/v1/items/delete", json={"selection": {"ids": [ids["Locked"]]}, "preview": False})
     assert r.status_code == 200, r.text
     assert not os.path.exists(tmp_path / "Lib" / "Locked" / "Locked.mkv")
+
+
+def test_lock_follows_file_through_scan_merge(db, tmp_path):
+    """A locked file moved between two watched folders: the scan merges it, and the lock moves with it."""
+    from sqlalchemy import select
+
+    from mediamaster.models import Lock
+    from mediamaster.pipeline.scan import scan_rule
+    from test_p10_identity import _rule
+
+    a, b = tmp_path / "watch_a", tmp_path / "watch_b"
+    f = make_file(a / "Movie.2001.1080p.mkv", 4096, seed=7)
+    b.mkdir()
+    ra, rb = _rule(db, a), _rule(db, b)
+    scan_rule(db, ra)
+    with db() as s:
+        set_file_lock(s, str(f), True)
+        s.commit()
+    os.rename(f, b / f.name)
+    scan_rule(db, ra)
+    scan_rule(db, rb)
+    with db() as s:
+        assert s.scalar(select(Lock).where(Lock.path == str(b / f.name))) is not None
+        assert s.scalar(select(Lock).where(Lock.path == str(f))) is None
+    with new_session() as s:
+        assert is_locked(str(b / f.name), s) is not None

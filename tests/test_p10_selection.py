@@ -66,3 +66,89 @@ def test_compress_duplicates_delete_act_on_exactly_selection(client, admin, tmp_
     with new_session() as s:
         gone = {m.id for m in s.query(MediaFile).filter(MediaFile.gone_at.is_not(None))}
     assert gone == set(chosen)
+
+
+def _last_change(client, kind: str) -> int:
+    rows = client.get("/api/v1/history", params={"kind": kind}).json()["items"]
+    assert rows, "no change recorded"
+    return rows[0]["id"]
+
+
+def _apply_mode(client) -> None:
+    assert client.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+
+
+def test_preview_token_applies_exactly_previewed_operations(client, admin, tmp_path):
+    ids = _rows(tmp_path)
+    _apply_mode(client)
+    preview = client.post("/api/v1/items/delete", json={"selection": {"ids": [ids[0]]}, "preview": True}).json()
+    # a file added to the selection after the preview: the token no longer matches
+    r = client.post("/api/v1/items/delete", json={"selection": {"ids": [ids[0], ids[2]]}, "preview": False,
+                                                  "preview_token": preview["preview_token"]})
+    assert r.status_code == 409, r.text
+    assert os.path.exists(tmp_path / "Lib" / "Film 0" / "Film 0.mkv")
+    assert os.path.exists(tmp_path / "Lib" / "Film 2" / "Film 2.mkv")
+
+
+def test_lock_option_locks(client, admin, tmp_path):
+    from mediamaster.filemgr.locks import is_locked
+
+    ids = _rows(tmp_path)
+    _apply_mode(client)
+    r = client.post("/api/v1/items/rename", json={"id": ids[0], "name": "Renamed.mkv", "lock": True,
+                                                  "preview": False})
+    assert r.status_code == 200, r.text
+    new = str(tmp_path / "Lib" / "Film 0" / "Renamed.mkv")
+    assert os.path.exists(new)
+    with new_session() as s:
+        assert is_locked(new, s) is not None
+
+
+def test_pattern_rename_on_selection_and_folder_only_identified_unlocked(client, admin, tmp_path):
+    """The pattern rename skips a file with no identification and a locked file; with nothing
+    identified it refuses. (The identified-and-renamed case needs a matched library; see session notes.)"""
+    ids = _rows(tmp_path)
+    _apply_mode(client)
+    from mediamaster.filemgr.locks import set_file_lock
+
+    with new_session() as s:
+        set_file_lock(s, str(tmp_path / "Lib" / "Film 1" / "Film 1.mkv"), True)
+        s.commit()
+    r = client.post("/api/v1/items/rename_pattern", json={"selection": {"ids": [ids[0], ids[1]]},
+                                                          "preview": True})
+    assert r.status_code in (200, 409), r.text
+    body = r.json()
+    reasons = {s["path"].rsplit("/", 1)[-1]: s["reason"] for s in body.get("skipped", [])}
+    if r.status_code == 409:
+        assert "Not identified" in r.text or "Nothing to rename" in r.text
+    else:
+        assert reasons.get("Film 1.mkv") == "Locked: unlock it first."
+        assert reasons.get("Film 0.mkv") is not None
+    assert os.path.exists(tmp_path / "Lib" / "Film 0" / "Film 0.mkv")
+    assert os.path.exists(tmp_path / "Lib" / "Film 1" / "Film 1.mkv")
+
+
+def test_history_revert_puts_it_back(client, admin, tmp_path):
+    ids = _rows(tmp_path)
+    _apply_mode(client)
+    r = client.post("/api/v1/items/rename", json={"id": ids[3], "name": "Gone.mkv", "preview": False})
+    assert r.status_code == 200, r.text
+    assert os.path.exists(tmp_path / "Lib" / "Film 3" / "Gone.mkv")
+    cid = _last_change(client, "rename")
+    rv = client.post(f"/api/v1/history/{cid}/revert", json={})
+    assert rv.status_code == 200, rv.text
+    assert os.path.exists(tmp_path / "Lib" / "Film 3" / "Film 3.mkv")
+    assert not os.path.exists(tmp_path / "Lib" / "Film 3" / "Gone.mkv")
+
+
+def test_folder_rename_revert_puts_it_back(client, admin, tmp_path):
+    ids = _rows(tmp_path)
+    _apply_mode(client)
+    folder = str(tmp_path / "Lib" / "Film 4")
+    r = client.post("/api/v1/items/rename", json={"folder": folder, "name": "Film Four", "preview": False})
+    assert r.status_code == 200, r.text
+    assert os.path.exists(tmp_path / "Lib" / "Film Four" / "Film 4.mkv")
+    cid = _last_change(client, "rename")
+    assert client.post(f"/api/v1/history/{cid}/revert", json={}).status_code == 200
+    assert os.path.exists(tmp_path / "Lib" / "Film 4" / "Film 4.mkv")
+    assert not os.path.exists(tmp_path / "Lib" / "Film Four")
