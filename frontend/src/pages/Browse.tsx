@@ -45,7 +45,7 @@ export default function Browse() {
   const [renaming, setRenaming] = useState<{ key: string; value: string; lock: boolean; row: Row } | null>(null);
   const [watch, setWatch] = useState<Row | null>(null);
   const [list, setList] = useState<{ rows: Row[]; total: number }>({ rows: [], total: 0 });
-  const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const [note, setNote] = useState<{ text: string; error?: boolean; fix?: { label: string; go: () => void } } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
 
@@ -107,7 +107,7 @@ export default function Browse() {
   };
 
   const say = (text: string) => setNote({ text });
-  const fail = (e: unknown) => setNote({ text: e instanceof Error ? e.message : String(e), error: true });
+  const fail = (e: unknown, fix?: { label: string; go: () => void }) => setNote({ text: e instanceof Error ? e.message : String(e), error: true, fix });
   const refresh = () => {
     for (const k of [keys.browse, keys.summary, keys.sizes, keys.activity]) qc.invalidateQueries({ queryKey: k });
   };
@@ -260,6 +260,13 @@ export default function Browse() {
           onClick={() => setSideOpen((v) => !v)}>
           {sideOpen ? "Hide views and folders" : "Views and folders"}
         </button>
+        {note && (
+          <p className={note.error ? "files-note error" : "files-note"} role={note.error ? "alert" : "status"}>
+            {note.text}
+            {note.fix && <> <button type="button" className="link-btn" onClick={() => { note.fix?.go(); setNote(null); }}>{note.fix.label}</button></>}
+            <button type="button" className="link-btn" onClick={() => setNote(null)}>Dismiss</button>
+          </p>
+        )}
         <FilesList
           f={f}
           sel={sel}
@@ -276,12 +283,6 @@ export default function Browse() {
           onClearFilters={clearFilters}
           onSetParam={setParam}
         />
-        {note && (
-          <p className={note.error ? "files-note error" : "files-note"} role={note.error ? "alert" : "status"}>
-            {note.text}
-            <button type="button" className="link-btn" onClick={() => setNote(null)}>Dismiss</button>
-          </p>
-        )}
       </div>
       <Pane
         f={f}

@@ -52,7 +52,8 @@ export interface Handlers {
   clearFilters: () => void;
   lock: (t: Target, locked: boolean) => void;
   done: (text: string) => void;
-  fail: (e: unknown) => void;
+  /** Shows the reason. A `fix` is offered beside it (a refused restore: Restore to…, UI_SPEC v4 §2.8). */
+  fail: (e: unknown, fix?: { label: string; go: () => void }) => void;
   scan: (path: string) => void;
   ask: (a: Ask) => void;
   changeMatch: (row: Row) => void;
@@ -314,7 +315,8 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
   const restore = (mode: "original" | "to_folder", folder?: string) => {
     const ops = rows.map((r) => r.opId).filter((x): x is number => x != null);
     if (ops.length === 0) return;
-    h.run("/quarantine/restore?async=true", { op_ids: ops, mode, folder }).then((r) => r !== null && h.done(`Restoring ${ops.length} ${ops.length === 1 ? "file" : "files"}: started.`)).catch(h.fail);
+    h.run("/quarantine/restore?async=true", { op_ids: ops, mode, folder }).then((r) => r !== null && h.done(`Restoring ${ops.length} ${ops.length === 1 ? "file" : "files"}: started.`))
+      .catch((e: unknown) => h.fail(e, { label: "Restore to…", go: () => h.restoreTo(rows) }));
   };
   const recorded = rows.every((r) => r.recorded !== false);
   return [

@@ -1164,7 +1164,7 @@ async function main() {
     const untouched = (await pathOf(sid)) === before.s && (await pathOf(pid)) === before.p;
     const hist0 = (await (await page.request.get(`${BASE}/api/v1/history?limit=1`)).json()).items?.[0]?.id;
     const ap = applyBtn.count().then((n) => n > 0);
-    if (!(await ap)) return [false, `no "Apply these 2 changes" (dialog "${flat.slice(0, 140)}")`];
+    if (!(await ap)) return [false, `no "Apply these 2 changes" (dialog "${flat.slice(0, 140)}"); rename answered ${r1.status()}, sort answered ${r2.status()}, file ids ${sid}/${pid}, paths ${before.s.split("/").pop()} ${before.p.split("/").pop()}`];
     await applyBtn.click();
     await askDialog().waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
     let newer = [];
