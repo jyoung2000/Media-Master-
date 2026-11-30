@@ -135,3 +135,196 @@ def test_restart_discards_a_partial_named_by_a_copy_row(org, tmp_path):
         history.recover_interrupted(db)
     assert not partial.exists()
     assert untouched.read_bytes() == b"keep me"
+
+
+# --- duplicates: the scan (reader) and the removal (writer) --------------------------------------
+
+
+@pytest.fixture
+def dups(org, tmp_path):
+    """The duplicates fixture tree (generated files, no video): one identity group, one exact group,
+    scanned, planned, and approved; preview mode still on."""
+    import importlib.util
+    from pathlib import Path as _P
+
+    c, _ = org
+    spec = importlib.util.spec_from_file_location(
+        "mf", _P(__file__).resolve().parent.parent / "tools" / "make_fixtures.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.build(tmp_path / "tree", video=False, duplicates=True)["duplicates"] == "made"
+    lib = tmp_path / "tree" / "dups"
+    f = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime")
+    for lb in f["libraries"]:
+        assert c.post(f"/api/v1/libraries/{lb['id']}/scan?wait=true").status_code == 200
+    run(c)
+    return c, lib
+
+
+def test_duplicates_scan_answers_as_before_and_runs_as_a_job(dups):
+    c, _lib = dups
+    r = c.post("/api/v1/duplicates/scan")  # synchronous today: waits, keeps the old fields, adds `job`
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert {"groups", "new", "updated", "stale", "files"} <= set(out), out
+    assert out["job"]["kind"] == "duplicates_scan" and out["job"]["status"] == "done"
+    assert out["job"]["who"] == "you"
+    r = c.post("/api/v1/duplicates/scan?async=true")  # the job, at once
+    assert r.status_code == 202, r.text
+    assert r.json()["job"]["kind"] == "duplicates_scan"
+
+
+def test_duplicates_scan_checkpoints_while_it_hashes(dups, monkeypatch):
+    """Every 1 MiB of a full hash is a checkpoint: a 3 MiB duplicate pair is at least 6 of them."""
+    from mediamaster.duplicates import hashing
+
+    c, lib = dups
+    big = lib / "Movies" / "Big"
+    big.mkdir(parents=True, exist_ok=True)
+    for n in ("Big (2001) a.mkv", "Big (2001) b.mkv"):
+        (big / n).write_bytes(_bytes(3 << 20, seed=5))
+    for lb in c.get("/api/v1/libraries").json()["libraries"]:
+        assert c.post(f"/api/v1/libraries/{lb['id']}/scan?wait=true").status_code == 200
+    ticks = []
+    real = hashing.full_hash
+
+    def counted(path, tick=None):
+        return real(path, tick=lambda: (ticks.append(1), tick and tick()))
+
+    monkeypatch.setattr(hashing, "full_hash", counted)
+    import mediamaster.duplicates.scan as S
+
+    monkeypatch.setattr(S, "full_hash", counted)
+    assert c.post("/api/v1/duplicates/scan").status_code == 200
+    assert len(ticks) >= 6, len(ticks)
+
+
+def test_duplicates_removal_is_a_writer_job_that_goes_through_the_deleter(dups):
+    c, lib = dups
+    assert c.post("/api/v1/duplicates/scan").status_code == 200
+    groups = c.get("/api/v1/duplicates?members=true").json()["items"]
+    alien = next(g for g in groups if g["label"] == "Alien (1979)")
+    assert c.post(f"/api/v1/duplicates/{alien['id']}/approve").status_code == 200
+    for lb in c.get("/api/v1/libraries").json()["libraries"]:
+        c.patch(f"/api/v1/libraries/{lb['id']}", json={"deletions_allowed": True})
+    assert c.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    r = c.post("/api/v1/duplicates/execute?async=true", json={})
+    assert r.status_code == 202, r.text
+    job = r.json()["job"]
+    assert job["kind"] == "duplicates_remove" and job["who"] == "you"
+    from mediamaster.activity.runner import runner
+
+    done = runner.wait(job["id"], timeout=60)
+    assert done["status"] == "done", done
+    assert done["done_items"] == done["total_items"] >= 1
+    kept = [p for p in lib.rglob("Alien (1979)*") if p.is_file() and p.suffix == ".mkv"]
+    assert len(kept) == 1, kept  # the keeper stays; the second copy went to quarantine, not gone
+
+
+# --- quarantine clear (writer; the purge, the cleanup and the nightly clearing) -----------------
+
+
+def _live_remove(c) -> None:
+    """The Alien second copies go to quarantine through the live executor (preview mode off)."""
+    assert c.post("/api/v1/duplicates/scan").status_code == 200
+    groups = c.get("/api/v1/duplicates?members=true").json()["items"]
+    alien = next(g for g in groups if g["label"] == "Alien (1979)")
+    assert c.post(f"/api/v1/duplicates/{alien['id']}/approve").status_code == 200
+    for lb in c.get("/api/v1/libraries").json()["libraries"]:
+        c.patch(f"/api/v1/libraries/{lb['id']}", json={"deletions_allowed": True})
+    assert c.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    assert c.post("/api/v1/duplicates/execute", json={}).json()["executed"] == 1
+
+
+def _age_quarantine(days: int = 400) -> None:
+    """Make the quarantine rows and their changes old, as if they had waited for the day limit and
+    the revert window (the window is counted from the real clock, so the test ages the rows)."""
+    from datetime import timedelta
+
+    from mediamaster.db import new_session
+    from mediamaster.models import ChangeSet, JournalOp
+    from mediamaster.models import utcnow as _now
+
+    old = _now() - timedelta(days=days)
+    with new_session() as db:
+        batches = {j.batch for j in db.query(JournalOp).filter(JournalOp.op == "quarantine")}
+        for j in db.query(JournalOp).filter(JournalOp.batch.in_(batches)):
+            j.created_at = old
+        for cs in db.query(ChangeSet).filter(ChangeSet.batch.in_(batches)):
+            cs.created_at = old
+            cs.backfilled = True  # no longer in the revert window (the window is by count, not age)
+        db.commit()
+
+
+def test_quarantine_clear_is_a_writer_job_that_clears_the_rows_due(dups):
+    from datetime import timedelta
+
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.history import start_quarantine_job
+    from mediamaster.models import JournalOp
+    from mediamaster.models import utcnow as _now
+
+    c, lib = dups
+    _live_remove(c)
+    _age_quarantine()
+    trash = [p for p in lib.rglob("*.mkv") if ".mediamaster-trash" in p.parts]
+    assert trash, "the second copy should be in quarantine"
+    with new_session() as db:
+        job = start_quarantine_job(db, now=_now() + timedelta(days=400), who="you")
+    assert job["kind"] == "quarantine_clear" and job["who"] == "you"
+    done = runner.wait(job["id"], timeout=60)
+    assert done["status"] == "done", done
+    assert done["done_items"] == done["total_items"] >= 1
+    assert not [p for p in trash if p.exists()]
+    with new_session() as db:
+        assert db.query(JournalOp).filter(JournalOp.status == "purged").count() >= 1
+
+
+def test_purge_checks_each_row_again_when_it_runs(dups):
+    """A quarantine copy changed after the plan is not removed: the row is re-checked when it runs."""
+    from datetime import timedelta
+
+    from mediamaster.db import new_session
+    from mediamaster.history import purge_quarantine
+    from mediamaster.models import JournalOp
+    from mediamaster.models import utcnow as _now
+
+    c, lib = dups
+    _live_remove(c)
+    _age_quarantine()
+    trash = [p for p in lib.rglob("*.mkv") if ".mediamaster-trash" in p.parts]
+    with new_session() as db:
+        plan = purge_quarantine(db, plan_only=True, now=_now() + timedelta(days=400))
+        ids = [j.id for j in plan["cands"]]
+    assert ids, "the plan should list the due rows"
+    trash[0].write_bytes(b"someone else's file, not the app's copy")  # changed after the plan
+    with new_session() as db:
+        out = purge_quarantine(db, preview=False, checked=True, ids=ids, now=_now() + timedelta(days=400))
+    assert out["deleted"] == len(ids) - 1, out
+    assert trash[0].exists() and trash[0].read_bytes().startswith(b"someone else")
+    with new_session() as db:
+        assert db.query(JournalOp).filter(JournalOp.id.in_(ids), JournalOp.status == "purged").count() < len(ids)
+
+
+# --- the nightly maintenance (one maintenance job; not pausable) ---------------------------------
+
+
+def test_maintenance_runs_as_a_job_and_keeps_unfinished_jobs(org):
+    from mediamaster import maintenance
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.models import Job
+
+    c, _ = org
+    with new_session() as db:
+        db.add(Job(kind="sort", status="paused", detail="kept", title="kept", who="you"))
+        db.commit()
+    job = maintenance.start_maintenance_job(who="nightly")
+    assert job["kind"] == "maintenance" and job["who"] == "nightly" and job["can_pause"] is False
+    done = runner.wait(job["id"], timeout=60)
+    assert done["status"] == "done", done
+    with new_session() as db:
+        assert db.query(Job).filter(Job.status == "paused").count() == 1
+
+

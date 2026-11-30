@@ -586,14 +586,73 @@ def _purge_candidates(db: Session, now: datetime) -> list[JournalOp]:
 
 
 def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | None = None,
-                     now: datetime | None = None, trigger: str = "user") -> dict:
+                     now: datetime | None = None, trigger: str = "user", ctx=None, checked: bool = False,
+                     plan_only: bool = False, ids: list[int] | None = None) -> dict:
     """Quarantine cleanup (C3): per file, driven by the journal. Removal goes through the
     executor's single deleter; each removal is journaled as `delete` in one `cleanup`
-    change. Empty quarantine folders are removed afterwards."""
+    change. Empty quarantine folders are removed afterwards. `ids`: the rows of a job's plan
+    (plan §3.8); `ctx`: the job context; `checked`: the job's start has checked the token."""
     now = now or utcnow()
-    cands = _purge_candidates(db, now)
+    cands = rows_by_id(db, ids) if ids is not None else _purge_candidates(db, now)
     return purge_rows(db, cands, preview=preview, token=token, trigger=trigger,
-                      preview_title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine")
+                      preview_title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine",
+                      ctx=ctx, checked=checked, plan_only=plan_only)
+
+
+def rows_by_id(db: Session, ids: list[int]) -> list[JournalOp]:
+    """The journal rows of a job's plan, in the plan's order (ids as the plan listed them)."""
+    if not ids:
+        return []
+    rows = {j.id: j for j in db.scalars(select(JournalOp).where(JournalOp.id.in_(ids)))}
+    return [rows[i] for i in ids if i in rows]
+
+
+def _job_items(cands: list[JournalOp]) -> list[tuple[int | None, str, int]]:
+    return [(j.media_file_id, j.dst, int(j.size or 0)) for j in cands]
+
+
+def start_purge_job(db: Session, plan_fn, body_fn, *, token: str | None, who: str, trigger: str,
+                    title: str) -> dict:
+    """A purge as a `quarantine_clear` job (plan §3.8). The plan is built and its token checked now
+    (`plan_fn(db)` returns `{"steps", "cands"}`); the job's items are the rows due; its body is
+    `body_fn(session, ctx, ids)`, which runs the purge again on those rows, checkpointing before each
+    row, and re-checks each row when it runs (purge_rows: the copy, the replacement)."""
+    from mediamaster.activity.keys import keys_for
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+
+    planned = plan_fn(db)
+    check_token(db, planned.get("steps", []), token)  # an automatic purge with nothing due has no plan
+    cands = planned.get("cands", [])
+    ids = [j.id for j in cands]
+    keys = keys_for(db, [j.dst for j in cands])
+
+    def run(ctx):
+        with new_session() as sdb:
+            return body_fn(sdb, ctx, ids)
+
+    return runner.start("quarantine_clear", title, who, items=_job_items(cands), lock_keys=keys, run=run)
+
+
+def start_quarantine_job(db: Session, *, token: str | None = None, now: datetime | None = None,
+                         trigger: str = "user", who: str = "you") -> dict:
+    """Quarantine cleanup as a job: the rows due at the plan, each one cleared when it runs."""
+    now = now or utcnow()
+    return start_purge_job(
+        db,
+        lambda d: purge_quarantine(d, plan_only=True, now=now),
+        lambda d, ctx, ids: purge_quarantine(d, preview=False, trigger=trigger, now=now, ctx=ctx,
+                                             checked=True, ids=ids),
+        token=token, who=who, trigger=trigger,
+        title=f"Clearing {len(_purge_candidates(db, now))} files from quarantine")
+
+
+def _mark(ctx, j: JournalOp, state: str, reason: str | None = None) -> None:
+    """The job item of a purge row (keyed by its quarantine path) follows the row's outcome."""
+    if ctx is not None:
+        from mediamaster.activity.runner import runner
+
+        runner.mark_item(ctx.job_id, j.dst, state, reason)
 
 
 GONE_WORDS = "The quarantine copy is already gone."
@@ -602,7 +661,7 @@ GONE_WORDS = "The quarantine copy is already gone."
 def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, token: str | None,
                trigger: str, preview_title: str, title=None, extra: dict | None = None,
                ch: Change | None = None, after=None, hold: dict[int, str] | None = None,
-               recheck=None) -> dict:
+               recheck=None, ctx=None, checked: bool = False, plan_only: bool = False) -> dict:
     """The shared purge loop (Phase 8's cleanup, Phase 9's compress originals): per quarantine
     row, only while the file there is still the app's copy; journal `delete` in a `cleanup`
     change, then `executor.purge_quarantined`. `title(n)` names the change; `ch` joins an
@@ -629,24 +688,32 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
             why = executor.quarantine_copy_problem(j.dst, j.size, j.mtime, j.hash,
                                                    full_hash_ok=j.batch in backfilled)
         steps.append(Step("delete", j.dst, "", j.size, "refused" if why else "ok", why))
+    if plan_only:  # a job's plan: the rows and their steps; nothing runs and no token is asked for
+        return {"steps": steps, "cands": cands}
     preview = wants_preview(db, preview)
     if preview:
         return preview_payload(steps, title=preview_title, **(extra or {}))
-    check_token(db, steps, token)
+    if not checked:  # a job checked its token when it started (start_purge_job)
+        check_token(db, steps, token)
     own = ch is None
     if own:
         ch = Change(db, uuid.uuid4().hex, "cleanup", trigger)
     done = failed = freed = 0
     for j, s in zip(cands, steps):
+        if ctx is not None:
+            ctx.checkpoint()  # Pause and Stop act between rows (plan §3.8)
         if s.will != "ok":
             if j.id in hold:
+                _mark(ctx, j, "refused", hold[j.id])
                 continue
             if s.reason == GONE_WORDS:
                 j.status, j.error = "purged", s.reason
+                _mark(ctx, j, "skipped", s.reason)
             else:  # something else sits at the quarantine path: reported, left alone, not retried
                 ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, uid=j.uid,
                            status="refused", error=s.reason, unit=j.unit)
                 j.status, j.error = "kept", s.reason
+                _mark(ctx, j, "refused", s.reason)
             db.commit()
             continue
         db.commit()  # no write transaction is held while waiting for the lock
@@ -654,6 +721,7 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
             db.expire_all()  # read the row (and the job) as they are now, not as at the preview
             if j.status != "done" or (recheck is not None and recheck(j) is not None):
                 db.commit()
+                _mark(ctx, j, "skipped", "Restored or replaced since the preview, so it was left in place.")
                 continue  # restored or no longer provably replaced meanwhile: left as it is
             d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit,
                            uid=j.uid)
@@ -664,11 +732,13 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
                 d.status, d.error = "failed", str(exc)
                 db.commit()
                 failed += 1
+                _mark(ctx, j, "failed", str(exc))
                 continue
             d.status = "done"
             j.status = "purged"
             db.commit()
         done += 1
+        _mark(ctx, j, "done")
         freed += j.size or 0
         if after is not None:
             after(j)

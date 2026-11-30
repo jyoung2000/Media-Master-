@@ -7,6 +7,7 @@ preview=false and the preview's token."""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from mediamaster import history
@@ -34,10 +35,21 @@ def quarantine_summary(_: AuthDep, db: DbDep) -> dict:
 
 @router.post("/quarantine/cleanup")
 def quarantine_cleanup(_: AuthDep, db: DbDep, preview: bool | None = None,
-                       preview_token: str | None = None):
-    """Remove quarantined files outside the revert window and past the day limit."""
+                       preview_token: str | None = None, async_: bool = Query(False, alias="async")):
+    """Remove quarantined files outside the revert window and past the day limit. A real run is a
+    job (Phase 10, quarantine_clear): this answers when it has ended, with the old fields and `job`;
+    `?async=true` answers with the job at once."""
+    from mediamaster.activity.runner import runner
+
     try:
-        out = history.purge_quarantine(db, preview=preview, token=preview_token)
+        if history.wants_preview(db, preview):
+            out = history.purge_quarantine(db, preview=True)
+        else:
+            job = history.start_quarantine_job(db, token=preview_token)
+            if async_:
+                return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"job": job})
+            done = runner.wait(job["id"])
+            out = {**(done.get("result") or {}), "job": done}
     except history.StaleToken as exc:
         return refused_response(exc)
     if not out["preview"]:
