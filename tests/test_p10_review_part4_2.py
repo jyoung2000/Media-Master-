@@ -1,0 +1,147 @@
+"""Phase 10 part 4, second independent review: reproduction tests
+(docs/audits/2026-11-30-phase10-part4-review-2.md). Fix pass D fixed each finding; the reproductions
+that remain here are the regression tests of the findings that did not need a new file. The others
+moved next to their code (tests/test_p10_follow.py, tests/test_p10_backup.py). Generated fixtures in
+tmp_path only. Real scans (`scan_rule`) are used wherever the finding depends on what the scan writes."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+from mediamaster.db import dispose_db, init_db, new_session
+from mediamaster.history import Change
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, WatchRule
+from mediamaster.organize.apply import rename_noreplace
+from mediamaster.pipeline.media_types import DEFAULT_IGNORE_PATTERNS, VIDEO_EXTENSIONS
+from mediamaster.pipeline.scan import scan_rule
+from mediamaster.restore import follow as F
+from p10_fixtures import make_file
+from sqlalchemy import select
+
+
+@pytest.fixture
+def db(tmp_path):
+    init_db(tmp_path / "config" / "review4b.db")
+    yield new_session
+    dispose_db()
+
+
+@pytest.fixture
+def lib(tmp_path, db):
+    root = tmp_path / "lib" / "Movies"
+    root.mkdir(parents=True)
+    with db() as s:
+        s.add(LibraryRoot(category="movie", path=str(root)))
+        s.commit()
+    return root
+
+
+def _live(s) -> None:
+    from mediamaster.settings_store import set_setting
+
+    set_setting(s, "dry_run", False)
+
+
+def _watch(sf, path: Path) -> int:
+    with sf() as s:
+        r = WatchRule(path=str(path), include_extensions=json.dumps(sorted(VIDEO_EXTENSIONS)),
+                      ignore_patterns=json.dumps(list(DEFAULT_IGNORE_PATTERNS)), stability_seconds=0)
+        s.add(r)
+        s.commit()
+        return r.id
+
+
+def _row(s, path: Path) -> MediaFile:
+    m = s.scalar(select(MediaFile).where(MediaFile.path == str(path)))
+    assert m is not None, path
+    return m
+
+
+def _move(s, kind: str, m: MediaFile, dst: Path) -> JournalOp:
+    """One real move, journaled as the app journals it (row first with identity, then the move)."""
+    batch = uuid.uuid4().hex
+    ch = Change(s, batch, kind, "user", None)
+    ch.ensure()
+    src = m.path
+    row = ch.journal(m.id, "move", src, str(dst), m.size, m.mtime)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    rename_noreplace(Path(src), dst)
+    row.status = "done"
+    m.path, m.unit_path = str(dst), str(dst)
+    s.commit()
+    ch.finish()
+    return row
+
+
+def _restore(s, row: JournalOp, **kw):
+    plans = F.plan(s, [s.get(JournalOp, row.id)], **kw)
+    if plans[0].state == "ok":
+        F.run(s, plans, title="Restored", batch=uuid.uuid4().hex)
+    return plans[0]
+
+
+# --- P4-B1 variants: an identical file of another identity is moved into X's place ----------------
+
+
+# R2-B1 (the two reproductions) moved to tests/test_p10_follow.py, where they pass.
+
+
+# --- P4-M2, the half fix pass C left: a revert leaves the newer rows of the file in effect ----------
+
+
+# R2-I2 (reproduction) moved to tests/test_p10_follow.py, where it passes.
+
+
+# --- /items/restore skips the window and why_not ------------------------------------------------
+
+
+# R2-I3 (reproduction) moved to tests/test_p10_follow.py, where it passes.
+
+
+# --- a sidecar whose video is not placed vanishes from the import plan ---------------------------
+
+
+# R2-M1: a sidecar left out with its video keeps its line and its words (fixed; passes)
+
+def test_r2_m1_a_sidecar_left_out_with_its_video_still_has_a_line_with_words(db, lib):
+    """Plan §6.7: every record of the backup has an outcome and words in the preview. When the video
+    is not placed (here: it is not found), P4-I4's fix drops the sidecar's item and only adds 1 to
+    `left_out`: no path, no words, while the sidecar itself sits in the library (or in quarantine)."""
+    from mediamaster.backup import format as BF
+    from mediamaster.backup import plan as P
+
+    with db() as s:
+        _live(s)
+        side = lib / "Film (2001)" / "Film.srt"
+        make_file(side, 40, 23)
+        st = side.stat()
+        ms = MediaFile(path=str(side), unit_path=str(side), unit_kind="file", role="sidecar", size=40,
+                       mtime=st.st_mtime, dev=st.st_dev, inode=st.st_ino, state="planned", category="movie")
+        s.add(ms)
+        s.commit()
+        vid_uid = "ab" * 16
+        header = {"type": "header", "format": "mediamaster-backup", "version": 1,
+                  "created_at": "2026-11-30T00:00:00.000Z", "app_version": "0.0.1", "install_id": "abc",
+                  "counts": {"files": 2, "rules": 0},
+                  "roots": [{"category": "movie", "path": str(lib), "new_titles": False,
+                             "organize_in_place": True, "deletions_allowed": False}]}
+
+        def rec(uid, name, rel, size, mtime, parent=None):
+            r = {"type": "file", "uid": uid, "parent_uid": parent, "name": name, "category": "movie",
+                 "root": str(lib), "rel": rel, "status": "applied", "match": None, "size": size,
+                 "mtime": mtime, "fingerprint": None, "dev": None, "inode": None, "locked": False,
+                 "locked_by": None}
+            BF.check_file(r, {str(lib)})
+            r["path"] = BF.rebuild_path(str(lib), rel)
+            return r
+
+        files = [rec(vid_uid, "Film.mkv", "Film (2001)/Film.mkv", 999, 1.0),  # the video is gone
+                 rec(ms.uid, "Film.srt", "Film (2001)/Film.srt", 40, st.st_mtime, parent=vid_uid)]
+        plan = P.build(s, BF.Backup(header=header, files=files, rules=[]), file_sha="0" * 64)
+        uids = {it.uid for it in plan.items if it.kind == "record"}
+        assert ms.uid in uids, f"the sidecar has no line in the plan (left_out={plan.left_out})"
+
+

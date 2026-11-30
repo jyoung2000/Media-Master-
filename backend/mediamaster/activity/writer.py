@@ -34,7 +34,7 @@ REFUSALS = (ApplyError, RevertRefused, history.HistoryRefused, history.StaleToke
 
 
 def start(kind: str, title: str, paths: list[str], body: Callable[[Any], dict], *,
-          async_: bool = False) -> Any:
+          async_: bool = False, items: list[tuple[int | None, str, int]] | None = None) -> Any:
     """Start the writer as a job with the lock keys of `paths`. Waits for it unless `async_`."""
     with new_session() as d:
         keys = keys_for(d, [p for p in paths if p])
@@ -46,7 +46,8 @@ def start(kind: str, title: str, paths: list[str], body: Callable[[Any], dict], 
             return {"refusal": _refusal(exc)}
 
     try:
-        job = runner.start(kind, title, who="you", items=[], lock_keys=sorted(set(keys)), run=run)
+        job = runner.start(kind, title, who="you", items=list(items or []), lock_keys=sorted(set(keys)),
+                           run=run)
     except JobConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     if async_:

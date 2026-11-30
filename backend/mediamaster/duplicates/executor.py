@@ -602,16 +602,18 @@ class GroupPlan:
     refused: str | None = None
     trash: bool = True
     today: str = ""
+    job_id: int | None = None  # the removal job that runs the plan: its own claims never refuse it (C-I1)
 
 
-def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None = None) -> GroupPlan:
+def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None = None,
+               job_id: int | None = None) -> GroupPlan:
     """Check every §8.5 precondition now and list the operations that would run. Changes
     nothing (no file, no row): the caller decides whether this is a preview or a run."""
     from mediamaster.history import Step
 
     g = db.get(DuplicateGroup, group_id)
     plan = GroupPlan(group=g, trash=bool(get_setting(db, "duplicate_trash")),
-                     today=datetime.now(UTC).strftime("%Y-%m-%d"))
+                     today=datetime.now(UTC).strftime("%Y-%m-%d"), job_id=job_id)
     if g is None:
         plan.refused = "There is no such duplicate group."
         return plan
@@ -619,7 +621,7 @@ def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None =
         plan.refused = "Approve the group first; nothing was deleted."
         return plan
     try:
-        plan.victims, plan.keeper = _preflight(db, g, probe or _default_probe)
+        plan.victims, plan.keeper = _preflight(db, g, probe or _default_probe, job_id)
     except Refused as exc:
         plan.refused = str(exc)
         for m in db.scalars(select(DuplicateMember).where(DuplicateMember.group_id == g.id,
@@ -639,6 +641,13 @@ def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None =
                 sdst = str(_trash_target(s.path, v.root, plan.today)) if plan.trash else ""
                 plan.steps.append(Step(gone, str(s.path), sdst, _size(s.path)))
     return plan
+
+
+def _claimed(path: Path, job_id: int | None) -> str | None:
+    """The title of another running job that claims this path (plan §3.4), or None."""
+    from mediamaster.activity.runner import runner
+
+    return runner.claimed_by(str(path), job_id)
 
 
 def _size(p: Path) -> int | None:
@@ -687,7 +696,7 @@ def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
     return _execute(db, g, plan, res, trigger)
 
 
-def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
+def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict], job_id: int | None = None):
     members = list(db.scalars(select(DuplicateMember).where(DuplicateMember.group_id == g.id)))
     keeper = next((m for m in members if m.media_file_id == g.keeper_id), None)
     victims_m = [m for m in members if m.action == "delete" and m is not keeper]
@@ -738,6 +747,10 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict]):
         for sc in sides:  # a locked sidecar keeps its copy too (P3-I8)
             if is_locked(str(sc.path)) is not None:
                 raise Refused(f"Locked: {sc.path.name} is locked, so this copy is left in place; nothing was deleted.")
+        for path in [p] + [sc.path for sc in sides]:  # plan §3.4: a path a running job claims is in use (C-I1)
+            busy = _claimed(path, job_id)
+            if busy:
+                raise Refused(f"In use by a running job: {busy}. Wait or stop it; nothing was deleted.")
         victims.append(_Victim(m, p, is_link, 1 if is_link else lst.st_nlink, root, sides,
                                sorted(left)))
     return victims, keeper
@@ -802,6 +815,10 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             _keeper_still_ok(keeper)
             if is_locked(str(v.path)) is not None or any(is_locked(str(sc.path)) is not None for sc in v.sidecars):
                 raise Refused(f"Locked since the preview: {v.path.name} was left in place.")
+            for path in [v.path] + [sc.path for sc in v.sidecars]:  # the claims again, at run time (C-I1)
+                busy = _claimed(path, plan.job_id)
+                if busy:
+                    raise Refused(f"In use by a running job since the preview: {busy}. {v.path.name} was left in place.")
             target = _trash_target(v.path, v.root, today) if trash else None
             lst = os.lstat(v.path)
             j = ch.journal(m.media_file_id, gone_op, str(v.path), str(target or ""), m.size,
@@ -905,7 +922,8 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
     q = select(DuplicateGroup.id).where(DuplicateGroup.status == "approved")
     if group_ids is not None:
         q = q.where(DuplicateGroup.id.in_(group_ids))
-    plans = [plan_group(db, gid, probe) for gid in list(db.scalars(q.order_by(DuplicateGroup.id)))]
+    job_id = ctx.job_id if ctx is not None else None
+    plans = [plan_group(db, gid, probe, job_id) for gid in list(db.scalars(q.order_by(DuplicateGroup.id)))]
     steps = [s for p in plans for s in p.steps]
     if not dry_run and require_token:
         check_token(db, steps, token)

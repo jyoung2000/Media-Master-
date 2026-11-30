@@ -548,6 +548,8 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
     j.op, j.status = ran, "done"
     db.commit()
     moved = ran == "move"
+    from mediamaster.activity.runner import Stopped
+
     for sp, dp in (sidecars if sidecars is not None else _sidecar_moves(plan, allowed)):
         if not sp.exists() or os.path.lexists(dp) or not libraries.is_allowed(dp, allowed):
             continue
@@ -564,6 +566,13 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
                     row.unit_path = str(dst)
         except (OSError, ApplyError) as exc:  # the video is sorted; a sidecar never undoes that
             sj.status, sj.error = "failed", _plain(exc)
+        except Stopped:  # a stop during a sidecar's copy (C-M3): the row is failed, the video settled
+            sj.status, sj.error = "failed", "Stopped before this file was finished."
+            db.commit()
+            plan.status, plan.reason = "applied", None
+            _settle_sorted(db, m, str(dst) if moved else None)
+            db.commit()
+            raise
         db.commit()
     plan.status, plan.reason = "applied", None
     _settle_sorted(db, m, str(dst) if moved else None)
@@ -622,6 +631,24 @@ NO_ORIGINAL = ("The original was cleared from quarantine, so the compressed file
                "only copy).")
 CHANGED_MEANWHILE = ("This file was restored or cleared by something else while this waited, so nothing was "
                      "done.")
+
+
+NOTHING_TO_REVERT = ("Nothing to revert: each file of this change was changed again by a later change, "
+                     "so its later change is the one to revert.")
+
+
+def _supersede_after_move_revert(db: Session, g: "_Group", batch: str, batches: set[str]) -> None:
+    """R2-I2 (plan §5.5): reverting a file's move (or its quarantine) supersedes the file's later
+    move, quarantine and restore rows, so their reverts are no longer offered and a later revert cannot
+    move the file back into the place the revert left. A restore's revert has its own rule (revive)."""
+    from mediamaster.restore import follow
+
+    if g.kind == "restore" or not g.first_id or not g.inv:
+        return
+    first = db.get(JournalOp, g.first_id)
+    if first is None or first.uid is None or first.op not in ("move", "quarantine"):
+        return
+    follow.supersede_by_revert(db, first.uid, max(i.j.id for i in g.inv), batch, batches | {batch})
 
 
 class RevertRefused(ApplyError):
@@ -789,13 +816,16 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
 
         db = object_session(j)
         here = (follow.here_for(db, j) if db is not None else j.dst) or j.dst
-        inv = _Inverse(j, "move", here, j.src, "move" if redo else "putback",
-                       arrive=j.src, leave=here)
-        if not _parents_allowed(Path(j.src), allowed):
+        # The original place is the change's src rewritten through later folder renames (§5.4, P4-M2):
+        # a folder renamed since goes back under its new name, never its old one.
+        home = follow.original_place(db, j) if db is not None else j.src
+        inv = _Inverse(j, "move", here, home, "move" if redo else "putback",
+                       arrive=home, leave=here)
+        if not _parents_allowed(Path(home), allowed):
             return inv, OUTSIDE
         if not view.unchanged(here, j.size, j.mtime):
             return inv, CHANGED
-        if view.exists(j.src):
+        if view.exists(home):
             return inv, OCCUPIED
         return inv, None
     if j.op in REMOVE_OF:
@@ -1319,13 +1349,17 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     from mediamaster.history import change_of, check_token, preview_payload
 
     allowed = libraries.allowed_roots(db)
+    ops = [j for j in ops if j.status != "superseded"]  # a later change owns the file now (R2-I2)
     groups = plan_revert(db, ops, allowed, job_id=job_id)
+    if not groups:  # every file of the change has a later change (superseded rows are not offered)
+        raise RevertRefused([{"path": "", "reason": NOTHING_TO_REVERT, "op_id": None}])
     steps = [s for g in groups for s in g.steps()]
     if preview:
         return preview_payload(steps, title=title)
     check_token(db, steps, token)
     refused = [{"path": g.path, "reason": g.refused, "op_id": g.first_id} for g in groups if g.refused]
-    if not groups or len(refused) == len(groups):
+    ran: set[tuple[str, int | None]] = set()  # (batch, file) of the groups whose revert ran
+    if len(refused) == len(groups):
         raise RevertRefused(refused)
     ch = Change(db, uuid.uuid4().hex, kind, trigger, title)
     _REVIVED.pop(id(db), None)
@@ -1344,6 +1378,8 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
                 ctx.checkpoint()  # a pause or a stop is taken between files
             try:
                 got = _run_group(ch, g, allowed)
+                ran.add((g.batch, g.fid))  # only a file whose revert ran brings its rows back (P4-M1)
+                _supersede_after_move_revert(db, g, ch.batch, batches)
             except ApplyError as exc:
                 db.rollback()
                 refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
@@ -1355,7 +1391,9 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
             for k, v in got.items():
                 out[k] += v
     except Stopped:  # a stop leaves the steps done so far in History; any other fault is left as it was
-        ch.finish(title)
+        # R2-M3: a stop before every planned file ran leaves the change partial (plan §3.4)
+        planned = sum(1 for g in groups if not g.refused)
+        ch.finish(title, status="partial" if len(ran) < planned else None)
         raise
     row = ch.finish(title)
     # A change none of whose files is still in effect is reverted (by this change).
@@ -1368,7 +1406,7 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     for b in batches:
         cs = change_of(db, b)
         if cs is not None and cs.kind == "restore":
-            follow.revive(db, b)
+            follow.revive(db, b, fids={fid for bb, fid in ran if bb == b})
     # Changes whose rows came back into effect (an Undo was reverted) are live again.
     back = _REVIVED.pop(id(db), set())
     for b in back - batches:

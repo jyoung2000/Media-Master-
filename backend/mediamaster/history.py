@@ -629,9 +629,30 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
     (plan §3.8); `ctx`: the job context; `checked`: the job's start has checked the token."""
     now = now or utcnow()
     cands = rows_by_id(db, ids) if ids is not None else _purge_candidates(db, now)
+
+    def recheck(j: JournalOp) -> str | None:
+        """C-M2: the window and the day limit are checked again for each row at run time (§3.8)."""
+        if db.scalar(select(ChangeSet.id).where(ChangeSet.batch == j.batch, ChangeSet.kind == "compress")):
+            return None  # Phase 9's originals keep their own rule (compress.swap)
+        return _phase8_problem(db, j, now)
+
     return purge_rows(db, cands, preview=preview, token=token, trigger=trigger,
                       preview_title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine",
-                      ctx=ctx, checked=checked, plan_only=plan_only)
+                      ctx=ctx, checked=checked, plan_only=plan_only, recheck=recheck)
+
+
+def _phase8_problem(db: Session, j: JournalOp, now: datetime) -> str | None:
+    """Why a Phase 8 quarantine row may not be cleared now (the rule of `_purge_candidates`), or None."""
+    days = int(get_setting(db, "duplicate_trash_days") or 30)
+    when = j.created_at
+    if when is not None and when.tzinfo is None:
+        when = when.replace(tzinfo=now.tzinfo)
+    if when is None or when >= now - timedelta(days=days):
+        return "not older than the day limit"
+    cs = change_of(db, j.batch)
+    if cs is not None and not cs.backfilled and cs.id in window_ids(db):
+        return "still in the History window"
+    return None
 
 
 def rows_by_id(db: Session, ids: list[int]) -> list[JournalOp]:
@@ -1020,9 +1041,17 @@ def recover_interrupted(db: Session) -> dict:
             continue
         st, err = _settle_pending(j)
         j.status, j.error = st, err
-        if j.op == "copy":  # a copy cut short leaves its `.<name>.mm-partial`: discarded here (plan §3.4)
-            _discard_copy_partial(j.dst)
+        if j.op in ("copy", "hardlink"):  # a copy cut short, or a hard link that fell back to a copy (C-M1),
+            _discard_copy_partial(j.dst)  # leaves its `.<name>.mm-partial`: discarded here (plan §3.4)
         if st == "done":
+            if kind(j.batch) == "restore" and j.undoes is not None:
+                # R2-M5 (plan §5.5): the restore's supersede ran in the transaction that did not commit;
+                # the restored row is undone and the file's newer rows superseded, as the restore does
+                from mediamaster.restore.follow import _supersede
+
+                start = db.get(JournalOp, j.undoes)
+                if start is not None:
+                    _supersede(db, start, j.batch)
             if j.op in ("copy", "hardlink", "symlink", "nfo") and j.undoes is None:
                 try:
                     lst = os.lstat(j.dst)

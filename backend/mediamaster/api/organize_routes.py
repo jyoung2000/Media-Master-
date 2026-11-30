@@ -561,6 +561,26 @@ def _undo_paths(db, *, file_id: int | None = None, batch: str | None = None) -> 
     return [p for row in db.execute(q) for p in row if p]
 
 
+
+def _undo_items(db, *, file_id: int | None = None, batch: str | None = None) -> list[tuple]:
+    """One activity item per file the undo will put back (R2-M4): the rows the undo reverts, planned as a
+    revert plans them. Changes nothing."""
+    from mediamaster.organize import libraries
+    from mediamaster.organize.apply import _latest_sort_op, plan_revert
+
+    if file_id is not None:
+        last = _latest_sort_op(db, file_id)
+        if last is None:
+            return []
+        ops = list(db.scalars(select(JournalOp).where(JournalOp.media_file_id == file_id,
+                                                      JournalOp.batch == last.batch,
+                                                      JournalOp.status == "done")))
+    else:
+        ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == batch, JournalOp.status == "done")))
+    groups = plan_revert(db, ops, libraries.allowed_roots(db))
+    return [(g.fid, g.inv[0].src, sum(int(i.j.size or 0) for i in g.inv)) for g in groups if not g.refused and g.inv]
+
+
 @router.post("/files/{file_id}/undo")
 def undo_one(file_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
              preview_token: str | None = None, async_: bool = Query(False, alias="async")):
@@ -579,7 +599,8 @@ def undo_one(file_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
         bus.publish("files", {"status": "undone"})
         return result
 
-    return writer.start("undo", "Undo", _undo_paths(db, file_id=file_id), job, async_=async_)
+    return writer.start("undo", "Undo", _undo_paths(db, file_id=file_id), job, async_=async_,
+                        items=_undo_items(db, file_id=file_id))
 
 
 # --- organize run, plans, journal (SPEC §4.5, §4.6) ------------------------------------
@@ -700,7 +721,8 @@ def journal_undo(op_id: int, _: AuthDep, db: DbDep, whole_batch: bool = False,
         return result
 
     paths = _undo_paths(db, batch=batch) if whole_batch else _undo_paths(db, file_id=fid)
-    return writer.start("undo", "Undo", paths, job, async_=async_)
+    return writer.start("undo", "Undo", paths, job, async_=async_,
+                        items=_undo_items(db, batch=batch) if whole_batch else _undo_items(db, file_id=fid))
 
 
 # --- titles (SPEC §10, §4.9 per-season expected / present / missing) -----------------

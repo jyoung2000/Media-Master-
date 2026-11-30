@@ -162,6 +162,8 @@ def _merge(db: Session, n: MediaFile, g: MediaFile) -> None:
     g.watch_rule_id, g.unit_path, g.unit_kind, g.role = watch_rule_id, unit_path, unit_kind, role
     g.gone_at = None
     g.last_seen_at = last_seen
+    # first_seen_at is the time the row was inserted and never changes (R2-B1): a merged row is proven to
+    # be the same identity it had before, so it is never a restore candidate for another uid (§5.3 step 3)
     db.flush()
     for lk in db.scalars(select(Lock).where(Lock.path == old_path)).all():
         lk.path = new_path

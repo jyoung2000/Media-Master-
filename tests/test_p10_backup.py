@@ -1140,3 +1140,122 @@ def test_revert_of_import(client, admin, lib, tmp_path):
         assert db.scalar(select(func.count()).select_from(Match)) == 0
         assert db.scalar(select(Lock.id).where(Lock.path == str(b))) is None  # B's lock is taken back
         assert db.scalar(select(Lock.id).where(Lock.path == str(b))) is None
+
+
+# --- R2-I1: reading a backup holds only what the format defines (review 2, plan §6.4) ------------
+
+
+def _roots_for(tmp_path: Path) -> tuple[Path, list[dict]]:
+    movies, tv = tmp_path / "Movies", tmp_path / "TV"
+    movies.mkdir(exist_ok=True)
+    tv.mkdir(exist_ok=True)
+    return movies, _roots(movies, tv)
+
+
+def test_r2_i1_unknown_keys_are_dropped_as_read_and_little_memory_is_held(tmp_path):
+    """200 records, each with about 45 KB of unknown JSON (`"x": [[], [], ...]`). The import holds the
+    records with the format's keys only: no `x`, and about 2 KB of memory per record at most, where the
+    review measured 786 MiB for 546 such records before the fix."""
+    import tracemalloc
+
+    movies, roots = _roots_for(tmp_path)
+    recs = []
+    for i in range(200):
+        rec = _file(movies, f"a/f{i:06d}.mkv", uid=uuid.uuid4().hex)
+        rec["x"] = [[] for _ in range(15000)]
+        recs.append(rec)
+    path = _raw(tmp_path / "junk.mmbackup", [_header(roots, files=200, rules=0), *recs])
+    tracemalloc.start()
+    try:
+        backup = F.read_backup(path)
+        held, _peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(backup.files) == 200
+    assert all("x" not in r for r in backup.files)
+    assert set(backup.files[0]) <= set(F.FILE_KEYS) | {"path"}
+    assert held < 200 * 2048 + 2 * 2**20, f"{held} bytes held for 200 records"
+
+
+def test_r2_i1_long_paths_are_held_once_per_field(tmp_path):
+    """1,500 records of about 3.8 KB of path each (the longest a path may be). The memory held is at most
+    twice the path bytes (`rel` and the rebuilt `path`) plus 2 KB per record."""
+    import tracemalloc
+
+    movies, roots = _roots_for(tmp_path)
+    part = "p" * 200
+    recs = []
+    for i in range(1500):
+        rel = "/".join([part] * 18) + f"/f{i:05d}.mkv"  # 3,800 bytes
+        recs.append(_file(movies, rel, uid=uuid.uuid4().hex, name=f"f{i:05d}.mkv"))
+    path = _raw(tmp_path / "long.mmbackup", [_header(roots, files=1500, rules=0), *recs])
+    tracemalloc.start()
+    try:
+        backup = F.read_backup(path)
+        held, _peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    path_bytes = sum(len(r["rel"]) + len(r["path"]) for r in backup.files)
+    assert held < path_bytes + 1500 * 2048 + 2 * 2**20, f"{held} bytes held"
+
+
+def test_r2_i1_a_rule_with_too_many_values_is_refused(tmp_path):
+    movies, roots = _roots_for(tmp_path)
+    rule = {"type": "rule", "key": "naming", "value": [[] for _ in range(F.MAX_RULE_NODES + 1)]}
+    path = _raw(tmp_path / "nodes.mmbackup", [_header(roots, files=0, rules=1), rule])
+    assert _refused(path) == F.TOO_LARGE
+
+
+def test_r2_i1_the_rules_together_have_a_total_value_budget(tmp_path):
+    movies, roots = _roots_for(tmp_path)
+    rules = [{"type": "rule", "key": "naming", "value": [[] for _ in range(4000)]}
+             for _ in range(F.MAX_RULE_NODES_TOTAL // 4000 + 1)]
+    path = _raw(tmp_path / "total.mmbackup", [_header(roots, files=0, rules=len(rules)), *rules])
+    assert _refused(path) == F.TOO_LARGE
+
+
+def test_r2_i1_nesting_deeper_than_the_format_is_refused(tmp_path):
+    movies, roots = _roots_for(tmp_path)
+    shallow = []
+    for _ in range(F.MAX_DEPTH + 4):
+        shallow = [shallow]
+    path = _raw(tmp_path / "depth.mmbackup",
+                [_header(roots, files=0, rules=1), {"type": "rule", "key": "naming", "value": shallow}])
+    assert _refused(path) == F.TOO_LARGE
+    deep = []
+    for _ in range(5000):  # past the decoder's own limit: refused as a damaged line
+        deep = [deep]
+    path = _raw(tmp_path / "deeper.mmbackup",
+                [_header(roots, files=0, rules=1), {"type": "rule", "key": "naming", "value": deep}])
+    assert _refused(path) in (F.TOO_LARGE, F.INCOMPLETE)
+
+
+def test_r2_i1_a_record_beyond_the_header_count_is_refused_before_it_is_held(tmp_path):
+    movies, roots = _roots_for(tmp_path)
+    recs = [_file(movies, f"a/f{i}.mkv", uid=uuid.uuid4().hex) for i in range(3)]
+    path = _raw(tmp_path / "count.mmbackup", [_header(roots, files=2, rules=0), *recs])
+    assert _refused(path) == F.INCOMPLETE
+
+
+def test_r2_i1_a_match_with_too_many_external_ids_is_refused(tmp_path):
+    movies, roots = _roots_for(tmp_path)
+    match = {"source": "tmdb", "external_ids": {f"k{i}": i for i in range(F.MAX_EXTERNAL_IDS + 1)},
+             "title": "t", "year": None, "season": None, "absolute": None, "episodes": None}
+    path = _raw(tmp_path / "ids.mmbackup", [_header(roots, files=1, rules=0),
+                                            _file(movies, "a/x.mkv", match=match)])
+    assert _refused(path) == F.TOO_LARGE
+
+
+def test_r2_i1_a_title_is_at_most_1024_bytes(tmp_path):
+    movies, roots = _roots_for(tmp_path)
+
+    def match(title: str) -> dict:
+        return {"source": "tmdb", "external_ids": {}, "title": title, "year": None, "season": None,
+                "absolute": None, "episodes": None}
+
+    ok = _raw(tmp_path / "ok.mmbackup", [_header(roots, files=1, rules=0),
+                                         _file(movies, "a/x.mkv", match=match("t" * 1024))])
+    assert len(F.read_backup(ok).files) == 1
+    long = _raw(tmp_path / "long.mmbackup", [_header(roots, files=1, rules=0),
+                                             _file(movies, "a/x.mkv", match=match("t" * 1025))])
+    assert _refused(long) == F.TOO_LARGE

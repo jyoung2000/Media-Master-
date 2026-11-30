@@ -78,7 +78,9 @@ BUSY = "In use by a running job: {title}."
 CROSS = "The target is on another filesystem, so this file can't be moved safely."
 ANY_PAIR = "Any pairing gives the same result; the plan takes the one with the fewest moves."
 AMBIGUOUS = "Several files match this one. Choose which one: {list}."
+VIDEO_NOT_PLACED = "Its video is not placed, so this file stays where it is."
 STALE = "This file changed since the preview. Preview again to include it."
+OUTSIDE = "The target is not inside one of your folders, so this file is not moved. It is not overwritten."
 SAME_TARGET = "Another file in the backup goes to {target}, so this file is not moved. It is not overwritten."
 
 
@@ -175,6 +177,7 @@ class Item:
     lock: dict | None = None  # {"folder": bool, "locked": bool}
     root_id: int | None = None  # the local folder a record is about (unchecked and not found)
     candidates: list[dict] | None = None  # an ambiguous record: the copies to choose from ({id, path})
+    follows: str | None = None  # a sidecar's move follows its video's move: the video's uid (P4-I4)
     seq: int = 0
     token: str = ""
 
@@ -323,6 +326,8 @@ def _refusal(ctx: _Ctx, place: str, target: str) -> tuple[str, str] | None:
     busy = runner.claimed_by(place, ctx.job_id)
     if busy:
         return "refused_busy", BUSY.format(title=busy)
+    if not libraries.is_allowed(Path(target), ctx.allowed):  # resolved: a symlinked folder is followed (P4-I1)
+        return "refused_target", OUTSIDE
     if target in ctx.targets:
         return "refused_target", SAME_TARGET.format(target=target)
     if os.path.lexists(target):
@@ -625,10 +630,25 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
             outcomes[p.n] = _not_found(ctx, p.rec, p.root)
     items: list[Item] = [_rule_item(s) for s in sections if s["ticked"]]
     rec_items: list[Item] = []
-    for n in sorted(outcomes):
+    # A sidecar is planned only as a follower of its video's move (§6.5, P4-I4): every video comes
+    # before every sidecar, so a sidecar's video is planned (and run) first.
+    order = sorted(outcomes, key=lambda n: (backup.files[n].get("parent_uid") is not None, n))
+    by_uid = {backup.files[n]["uid"]: outcomes[n].outcome for n in outcomes}
+    for n in order:
         it = outcomes[n]
-        rec_items.append(it)
         rec = backup.files[n]
+        if rec.get("parent_uid") is not None:
+            parent = by_uid.get(rec["parent_uid"])
+            if parent not in ("move", "already"):  # the video is refused, not found, or left out
+                # R2-M1: the sidecar keeps its line and its words; a planned move becomes a refusal
+                if it.outcome == "move":
+                    it.outcome = "refused_target"
+                    it.words = VIDEO_NOT_PLACED
+                rec_items.append(it)
+                continue
+            if parent == "move" and it.outcome == "move":
+                it.follows = rec["parent_uid"]
+        rec_items.append(it)
         if it.outcome in ("already", "move", "match") and it.fid is not None:
             li = _lock_item(ctx, rec, it)
             if li is not None:

@@ -491,8 +491,8 @@ def test_a_probe_is_a_job_only_when_it_runs_longer_than_the_threshold(org):
 
 # --- the required accuracy and pause tests, on the real kinds ------------------------------------
 
-REAL_KINDS = ["sort", "sort_copy", "duplicates_remove", "quarantine_clear", "nfo"]
-PAUSE_KINDS = ["sort", "sort_copy", "duplicates_remove", "quarantine_clear", "nfo"]
+REAL_KINDS = ["sort", "sort_copy", "duplicates_remove", "quarantine_clear", "nfo", "restore"]
+PAUSE_KINDS = ["sort", "sort_copy", "duplicates_remove", "quarantine_clear", "nfo", "restore"]
 
 
 def _stage_many(c, tmp_path: Path, names: list[str], size: int, action: str) -> Path:
@@ -530,6 +530,19 @@ def _start_real(kind: str, c, tmp_path: Path) -> int:
         assert say_so(c, "/api/v1/plans/apply?wait=true", json={}).status_code == 200
         assert c.patch("/api/v1/settings", json={"dry_run": False, "nfo_write": True}).status_code == 200
         r = c.post("/api/v1/nfo/run?async=true")
+        assert r.status_code == 202, r.text
+        return r.json()["job"]["id"]
+    if kind == "restore":  # P4 (fix C, plan §3.3): a restore job has one item per file it moves
+        from history_util import changes
+
+        _stage_many(c, tmp_path, ["The.Inception.2010.mkv", "The.Matrix.1999.mkv"], 1 << 20, "move")
+        assert say_so(c, "/api/v1/plans/apply?wait=true", json={}).status_code == 200
+        cid = changes(c)[0]["id"]
+        pv = c.post(f"/api/v1/history/{cid}/restore", json={"preview": True})
+        assert pv.status_code == 200, pv.text
+        assert c.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+        r = c.post(f"/api/v1/history/{cid}/restore?async=true",
+                   json={"preview": False, "preview_token": pv.json()["preview_token"]})
         assert r.status_code == 202, r.text
         return r.json()["job"]["id"]
     _dups_tree(c, tmp_path)
@@ -723,7 +736,14 @@ def test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file(org, tmp_pa
     worker._factory = lambda: fake
     assert c.put("/api/v1/speech", json={"enabled": True}).status_code == 200
     assert _wait(lambda: worker.processed >= 3 and worker.state == "idle")
-    jobs = [j for j in runner.snapshot()["finished_recent"] if j["kind"] == "speech"]
+
+    def speech_jobs() -> list[dict]:
+        # the worker reports idle a moment before its job is marked done: the test waits for the job itself
+        snap = runner.snapshot()
+        return [j for j in snap["finished_recent"] + snap["running"] if j["kind"] == "speech"]
+
+    assert _wait(lambda: any(j["status"] == "done" for j in speech_jobs()), timeout=30), speech_jobs()
+    jobs = [j for j in speech_jobs() if j["status"] == "done"]
     assert jobs and jobs[0]["who"] == "automatic" and jobs[0]["status"] == "done", jobs
 
 

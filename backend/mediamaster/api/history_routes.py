@@ -18,7 +18,7 @@ from mediamaster.auth import AuthDep, DbDep
 from mediamaster.db import new_session
 from mediamaster.events import bus
 from mediamaster.models import ChangeSet, JournalOp
-from mediamaster.organize.apply import ApplyError, revert_ops
+from mediamaster.organize.apply import ApplyError, RevertRefused, revert_ops
 
 router = APIRouter(prefix="/api/v1")
 
@@ -93,7 +93,10 @@ def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: 
     """A revert or a restore of these rows. A preview answers at once; a run is a job (`job_kind`,
     Phase 10 part 4): the job plans again with its own claims, checks the token and runs."""
     if history.wants_preview(db, preview):
-        return revert_ops(db, ops, kind=kind, preview=True, token=token, title=title)
+        try:
+            return revert_ops(db, ops, kind=kind, preview=True, token=token, title=title)
+        except RevertRefused as exc:  # nothing to revert (R2-I2): the answer says so, as a 409
+            return refused_response(exc)
     ids = [o.id for o in ops]
     paths = [p for o in ops for p in (o.src, o.dst)]
 
@@ -106,7 +109,13 @@ def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: 
         bus.publish("duplicates", {"status": "changed"})
         return out
 
-    return writer.start(job_kind or kind, title, paths, job, async_=async_)
+    # one item per file the revert plans (R2-M4): the activity bar counts them, and each file is claimed
+    from mediamaster.organize import libraries
+    from mediamaster.organize.apply import plan_revert
+
+    groups = plan_revert(db, ops, libraries.allowed_roots(db))
+    items = [(g.fid, g.inv[0].src, sum(int(i.j.size or 0) for i in g.inv)) for g in groups if not g.refused and g.inv]
+    return writer.start(job_kind or kind, title, paths, job, async_=async_, items=items)
 
 
 @router.post("/history/{change_id}/revert")
@@ -183,7 +192,8 @@ class ItemsRestoreBody(RestoreBody):
     selection: dict | None = None
 
 
-def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, async_: bool = False):
+def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, async_: bool = False,
+             refused_before: list[dict] | None = None):
     """Plan here (the answer, the preview, the refusals); the run is a job `restore` that plans again
     with its own claims and checks the token, so a file moved, locked or claimed since is refused."""
     from mediamaster.restore import follow
@@ -191,8 +201,9 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
     kw = dict(mode=body.mode, folder=body.folder, confirm_changed=body.confirm_changed)
     plans = follow.plan(db, starts, **kw)
     steps = [fr.step() for fr in plans]
-    refused = [{"path": fr.place, "reason": fr.reason, "op_id": fr.start.id,
-                "candidates": fr.candidates} for fr in plans if fr.state == "refused"]
+    refused = list(refused_before or []) + [
+        {"path": fr.place, "reason": fr.reason, "op_id": fr.start.id,
+         "candidates": fr.candidates} for fr in plans if fr.state == "refused"]
     if history.wants_preview(db, body.preview):
         return history.preview_payload(steps, title=title, refused=refused)
     try:
@@ -206,6 +217,8 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
     paths = [p for fr in plans for p in (fr.place, fr.target) if p]
 
     def job(ctx):
+        from mediamaster.activity.runner import runner
+
         with new_session() as d2:
             starts2 = [d2.get(JournalOp, i) for i in ids]
             plans2 = follow.plan(d2, starts2, job_id=ctx.job_id, **kw)
@@ -215,11 +228,16 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
             refused2 = [{"path": fr.place, "reason": fr.reason, "op_id": fr.start.id, "candidates": fr.candidates}
                         for fr in plans2 if fr.state == "refused"]
             out = follow.run(d2, plans2, title=title, ctx=ctx)
+            for fr in plans:  # a file planned at the preview and not run now: its item is skipped
+                if fr.state == "ok":
+                    runner.mark_item(ctx.job_id, fr.place, "skipped", "Not restored: the plan changed since the preview.")
         bus.publish("files", {"status": "undone"})
         bus.publish("history", {"status": "changed"})
         return {**out, "preview": False, "refused": refused2}
 
-    return writer.start("restore", title, paths, job, async_=async_)
+    # one item per file the plan will move (plan §3.3): the activity bar counts them to the total
+    items = [(fr.start.media_file_id, fr.place, int(fr.size or 0)) for fr in plans if fr.state == "ok"]
+    return writer.start("restore", title, paths, job, async_=async_, items=items)
 
 
 @router.post("/history/ops/{op_id}/restore")
@@ -234,6 +252,12 @@ def restore_op(op_id: int, body: RestoreBody, _: AuthDep, db: DbDep, async_: boo
     if j is None or j.op not in STEP_OPS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no such operation.")
     name = Path(j.src or j.dst).name
+    cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == j.batch))
+    if cs is not None:  # the History window and why_not apply to a restore of a change (P4-I2, §5.5)
+        try:
+            _check(db, cs, history.window_ids(db))
+        except history.HistoryRefused as exc:
+            return refused_response(exc)
     return _restore(db, [j], body, f"Restored {name}", async_=async_)
 
 
@@ -244,6 +268,10 @@ def restore_change(change_id: int, body: RestoreBody, _: AuthDep, db: DbDep,
     from mediamaster.restore.follow import own_rows
 
     cs = _get(db, change_id)
+    try:  # the window and why_not, as a revert has them (P4-I2); /quarantine/restore is not limited
+        _check(db, cs, history.window_ids(db))
+    except history.HistoryRefused as exc:
+        return refused_response(exc)
     starts = list(own_rows(db, cs.batch).values())
     return _restore(db, starts, body, f"Restored: {cs.title}", async_=async_)
 
@@ -272,7 +300,25 @@ def restore_items(body: ItemsRestoreBody, _: AuthDep, db: DbDep, async_: bool = 
         starts.append(own_rows(db, last.batch).get(m.uid, last))
     if not starts:
         return refused_response(history.HistoryRefused("There is nothing to restore in this selection."))
-    return _restore(db, starts, body, f"Restored {len(starts)} files", async_=async_)
+    # R2-I3: the window and why_not apply per file, as the History routes apply them (plan §8.4). A
+    # refused file is left out and listed with its words; the others run.
+    window = history.window_ids(db)
+    kept: list[JournalOp] = []
+    refused: list[dict] = []
+    for st in starts:
+        cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == st.batch))
+        try:
+            if cs is not None:
+                _check(db, cs, window)
+        except history.HistoryRefused as exc:
+            refused.append({"path": st.src or st.dst, "reason": str(exc), "op_id": st.id, "candidates": []})
+            continue
+        kept.append(st)
+    if not kept:  # every file is refused: 409, as a History route answers, with each file and its words
+        exc = history.HistoryRefused("No file in this selection can be restored. Each one is listed with its words.",
+                                     refused=refused)
+        return refused_response(exc)
+    return _restore(db, kept, body, f"Restored {len(kept)} files", async_=async_, refused_before=refused)
 
 
 @router.post("/quarantine/restore")

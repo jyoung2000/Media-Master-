@@ -32,12 +32,23 @@ from typing import Any
 
 FORMAT = "mediamaster-backup"
 VERSION = 1
-MAX_FILE = 512 * 1024 * 1024  # uncompressed bytes of the whole file
+MAX_FILE = 128 * 1024 * 1024  # uncompressed bytes of the whole file (R2-I1: the memory of an import)
+MAX_FILE_RECORDS = 300_000  # file records one import holds in memory (P4-M4: refused by the header)
+MAX_RULE_RECORDS = 10_000
 MAX_LINE = 64 * 1024  # bytes of one line, without its newline
 MAX_STRING = 4 * 1024  # bytes of one string field
+MAX_TITLE = 1024  # bytes of one title (plan §6.4)
 MAX_PATH = 4096  # bytes of one path
 MAX_PART = 255  # bytes of one part of a path
 MAX_DEPTH = 16  # nesting of a rule's value
+MAX_RULE_NODES = 4096  # values (lists, dicts, scalars) in one rule's value
+MAX_RULE_NODES_TOTAL = 200_000  # values in all the rules of one import (R2-I1)
+MAX_EXTERNAL_IDS = 16  # external ids of one match
+# the keys this format defines; every other key of a record is dropped as it is decoded (R2-I1)
+FILE_KEYS = ("type", "uid", "parent_uid", "name", "category", "root", "rel", "status", "match", "size",
+             "mtime", "fingerprint", "dev", "inode", "locked", "locked_by")
+MATCH_KEYS = ("source", "external_ids", "title", "year", "season", "absolute", "episodes")
+RULE_RECORD_KEYS = ("type", "key", "value")
 HEADER_ALLOWANCE = 64 * 1024  # room kept for the header and the trailer in the writer's size check
 CATEGORIES = ("movie", "tv", "anime")  # a library folder's category
 FILE_CATEGORIES = ("movie", "tv", "anime", "new")  # a file's category (plan §6.2)
@@ -134,9 +145,31 @@ def _abs_path(value: Any, what: str) -> str:
     return text
 
 
-def _json_value(value: Any, depth: int = 0) -> Any:
+class _Nodes:
+    """Counts the values kept from the rules of one import (R2-I1): a rule may not hold more than
+    MAX_RULE_NODES values, and the rules together not more than MAX_RULE_NODES_TOTAL."""
+
+    def __init__(self) -> None:
+        self.total = 0
+        self.rule = 0
+
+    def take(self) -> None:
+        self.total += 1
+        self.rule += 1
+        if self.rule > MAX_RULE_NODES or self.total > MAX_RULE_NODES_TOTAL:
+            raise RecordError("size", "the rules hold more data than one import can keep")
+
+
+def _known(rec: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    """A fresh dict with only the keys of the format: an unknown key is never held (R2-I1)."""
+    return {k: rec[k] for k in keys if k in rec}
+
+
+def _json_value(value: Any, depth: int = 0, nodes: "_Nodes | None" = None) -> Any:
     if depth > MAX_DEPTH:
         raise RecordError("size", "a rule is nested too deeply")
+    if nodes is not None:
+        nodes.take()
     if value is None or type(value) in (bool, int):
         return value
     if type(value) is float:
@@ -144,13 +177,13 @@ def _json_value(value: Any, depth: int = 0) -> Any:
     if isinstance(value, str):
         return _str(value, "text in a rule", allow_empty=True)
     if isinstance(value, list):
-        return [_json_value(v, depth + 1) for v in value]
+        return [_json_value(v, depth + 1, nodes) for v in value]
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
             if not isinstance(k, str):
                 raise RecordError("damaged", "a key in a rule is not text")
-            out[_str(k, "a key in a rule", allow_empty=True)] = _json_value(v, depth + 1)
+            out[_str(k, "a key in a rule", allow_empty=True)] = _json_value(v, depth + 1, nodes)
         return out
     raise RecordError("damaged", "a rule holds a value that is not plain data")
 
@@ -217,6 +250,9 @@ def check_header(h: Any) -> dict[str, Any]:
         raise RecordError("damaged", "the counts are missing")
     _int(counts.get("files"), "counts.files", lo=0)
     _int(counts.get("rules"), "counts.rules", lo=0)
+    if counts["files"] > MAX_FILE_RECORDS or counts["rules"] > MAX_RULE_RECORDS:
+        # refused before any record is read: every record of an accepted file is held in memory (P4-M4)
+        raise RecordError("size", "the header counts more records than one import can hold")
     _str(h.get("created_at"), "created_at", max_bytes=64)
     _str(h.get("app_version"), "app_version", max_bytes=64)
     install = _str(h.get("install_id"), "install_id", max_bytes=128)
@@ -278,7 +314,10 @@ def check_file(rec: Any, roots: set[str] | None = None) -> dict[str, Any]:
     locked_by = rec.get("locked_by")
     if locked_by is not None:
         _abs_path(locked_by, "locked_by")
-    return rec
+    out = _known(rec, FILE_KEYS)  # a fresh record: no unknown key is held (R2-I1)
+    if match is not None:
+        out["match"] = _known(match, MATCH_KEYS)
+    return out
 
 
 def _check_match(m: Any) -> None:
@@ -288,13 +327,15 @@ def _check_match(m: Any) -> None:
     ext = m.get("external_ids")
     if not isinstance(ext, dict):
         raise RecordError("damaged", "external_ids is not an object")
+    if len(ext) > MAX_EXTERNAL_IDS:
+        raise RecordError("size", "a match has more external ids than the format allows")
     for k, v in ext.items():
         _str(k, "an external id name", max_bytes=64)
         if type(v) is not int and not isinstance(v, str):
             raise RecordError("damaged", "an external id is not text or a number")
         if isinstance(v, str):
             _str(v, "an external id", max_bytes=256)
-    _str(m.get("title"), "match title", max_bytes=MAX_STRING, allow_empty=True)
+    _str(m.get("title"), "match title", max_bytes=MAX_TITLE, allow_empty=True)
     _opt_int(m.get("year"), "year")
     _opt_int(m.get("season"), "season")
     _opt_int(m.get("absolute"), "absolute")
@@ -306,14 +347,16 @@ def _check_match(m: Any) -> None:
             _int(e, "an episode", lo=0)
 
 
-def check_rule(rec: Any) -> dict[str, Any]:
+def check_rule(rec: Any, nodes: "_Nodes | None" = None) -> dict[str, Any]:
     if not isinstance(rec, dict):
         raise RecordError("damaged", "a rule record is not an object")
     key = rec.get("key")
     if key not in RULE_KEYS:
         raise RecordError("damaged", "a rule has a key this mediaMaster does not know")
-    _json_value(rec.get("value"))
-    return rec
+    value = _json_value(rec.get("value"), 0, nodes if nodes is not None else _Nodes())
+    out = _known(rec, RULE_RECORD_KEYS)
+    out["value"] = value
+    return out
 
 
 def _dumps(obj: Any) -> bytes:
@@ -347,7 +390,7 @@ class BackupWriter:
         if len(data) - 1 > MAX_LINE:
             raise RecordError("size", "a record is longer than 64 KiB")
         if self._bytes + len(data) > MAX_FILE - HEADER_ALLOWANCE:
-            raise RecordError("size", "the backup is larger than 512 MiB")
+            raise RecordError("size", "the backup is larger than 128 MiB")
         self._spool.write(data)
         self._bytes += len(data)
 
@@ -417,7 +460,7 @@ def _lines(gz) -> Any:
             raise BackupRefused(INCOMPLETE, "the file ends in the middle of a line")
         total += len(raw)
         if total > MAX_FILE:
-            raise BackupRefused(TOO_LARGE, "the file is larger than 512 MiB uncompressed")
+            raise BackupRefused(TOO_LARGE, "the file is larger than 128 MiB uncompressed")
         yield raw
 
 
@@ -455,6 +498,7 @@ def read_backup(path: str | Path) -> Backup:
     digest = None
     lines_read = 0
     trailer: dict[str, Any] | None = None
+    nodes = _Nodes()
     try:
         with open(path, "rb") as raw_f, gzip.GzipFile(fileobj=raw_f, mode="rb") as gz:
             for raw in _lines(gz):
@@ -480,11 +524,15 @@ def read_backup(path: str | Path) -> Backup:
                 lines_read += 1
                 try:
                     if kind == "file":
+                        if len(files) >= header["counts"]["files"]:  # refused before the record is held
+                            raise BackupRefused(INCOMPLETE, "more file records than the header counts")
                         rec = check_file(obj, root_paths)
                         rec["path"] = rebuild_path(rec["root"], rec["rel"])
                         files.append(rec)
                     elif kind == "rule":
-                        rules.append(check_rule(obj))
+                        if len(rules) >= header["counts"]["rules"]:
+                            raise BackupRefused(INCOMPLETE, "more rule records than the header counts")
+                        rules.append(check_rule(obj, nodes))
                     else:
                         raise RecordError("damaged", "a line has an unknown type")
                 except RecordError as exc:

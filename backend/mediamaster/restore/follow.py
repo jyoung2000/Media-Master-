@@ -218,31 +218,92 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
         if state == "ok":
             return m.path, "ok", []
         if state != "missing":  # a file that is there but changed: not a search (a moved file is missing)
-            return None, state, []
+            return None, state, [m.path]  # the path that answered "changed": the confirm targets it (P4-M3)
     from mediamaster.organize import libraries
 
     allowed = libraries.allowed_roots(db)
     since = db.scalar(select(JournalOp.created_at).where(JournalOp.id.in_(place.row_ids))
                       .order_by(JournalOp.id.desc()))
-    q = select(MediaFile).where(MediaFile.gone_at.is_(None), MediaFile.size == place.size,
-                                MediaFile.uid != uid)
-    if since is not None:
-        q = q.where(MediaFile.updated_at >= since - timedelta(seconds=1))
-    proven = []
-    for m in db.scalars(q):
-        if not libraries.is_allowed(Path(m.path), allowed):
-            continue
-        if proves(place, m.path) == "ok":
-            proven.append(m)
-    if not proven:
+    if since is None:  # no journaled place to compare with: no candidate can be shown to be the file
+        return None, "missing", []
+    # §5.3 step 3 (R2-B1). T is every row of another uid with the record's content, live or gone. A row
+    # that is not the file is never picked: a row that was not inserted after the file's last place is
+    # another file's identity, not a candidate (first_seen_at is the insert time, see merge.py).
+    rows = same_content_rows(db, uid, place)
+    if rows is None:  # more than SAME_SIZE_CAP rows have this size: nothing is read
+        return _ambiguous_or_missing(db, uid, place, None)
+    if not rows:
         folder = _unchecked_folder(db, place, since)
         if folder is not None:
             return None, "unchecked", [folder]
         return None, "missing", []
-    if len(proven) > 1:
-        ranked = sorted(proven, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
-        return None, "ambiguous", [m.path for m in ranked]
-    return proven[0].path, "ok", []
+    if len(rows) == 1:
+        m = rows[0]
+        if _is_the_file(db, m, place, since, allowed):
+            return m.path, "ok", []
+        return None, "missing", []  # one row, and it is another file's identity: nothing moves
+    return _ambiguous_or_missing(db, uid, place, rows)
+
+
+SAME_SIZE_CAP = 50
+
+
+def same_content_rows(db: Session, uid: str, place: Place) -> list[MediaFile] | None:
+    """Every row of another uid whose content may be the record's: the size is equal, and the stored
+    fingerprint (or one computed now for a live row without one, at most 2 MiB) is equal. A gone row
+    without a fingerprint, or a row that cannot be read, counts as matching: it cannot be shown to
+    differ. None when more than SAME_SIZE_CAP rows have the size (nothing is read then)."""
+    if place.size is None:
+        return None
+    cands = list(db.scalars(select(MediaFile).where(MediaFile.size == place.size, MediaFile.uid != uid)))
+    if len(cands) > SAME_SIZE_CAP:
+        return None
+    out = []
+    for m in cands:
+        if place.fingerprint is None:  # the record has no fingerprint: its size is all that is compared
+            out.append(m)
+            continue
+        fp = m.fingerprint
+        if fp is None and m.gone_at is None:
+            fp = file_fingerprint(m.path)  # None when the file cannot be read
+        if fp is None or fp == place.fingerprint:
+            out.append(m)
+    return out
+
+
+def _is_the_file(db: Session, m: MediaFile, place: Place, since: datetime, allowed) -> bool:
+    """The only row of T may be the file only when it is live, inside the roots, was inserted after the
+    file's last place, has no journal history of its own, and proves the place (§5.3 step 2)."""
+    from mediamaster.organize import libraries
+
+    if m.gone_at is not None or m.first_seen_at is None or _ts(m.first_seen_at) < _ts(since):
+        return False
+    if not libraries.is_allowed(Path(m.path), allowed):
+        return False
+    if _has_history(db, m.uid):  # a row with its own journal history is another file's identity
+        return False
+    return proves(place, m.path) == "ok"
+
+
+def _ambiguous_or_missing(db: Session, uid: str, place: Place,
+                          rows: list[MediaFile] | None) -> tuple[None, str, list[str]]:
+    """Two or more matches (or too many same-size rows, listed without reading them): "ambiguous" with
+    the live paths, ranked by dev and inode. With no live path there is nothing to choose from: "missing"."""
+    if rows is None:
+        rows = list(db.scalars(select(MediaFile).where(MediaFile.size == place.size, MediaFile.uid != uid)))
+    live = [m for m in rows if m.gone_at is None]
+    if not live:
+        return None, "missing", []
+    ranked = sorted(live, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
+    return None, "ambiguous", [m.path for m in ranked]
+
+
+def _in_trash(path: str) -> bool:
+    return f"/{TRASH_DIR}/" in path.replace(os.sep, "/") or path.endswith("/" + TRASH_DIR)
+
+
+def _has_history(db: Session, uid: str) -> bool:
+    return db.scalar(select(JournalOp.id).where(JournalOp.uid == uid).limit(1)) is not None
 
 
 def _ts(d: datetime) -> float:
@@ -375,6 +436,11 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
             fr.size, fr.mtime = place.size, place.mtime
             state = proves(place, place.path)
             place_path = place.path
+            if state != "ok" and _in_trash(place.path):
+                # §5.3 step 2 and §5.8: the proof is the quarantine copy alone. A missing or changed copy
+                # never falls back to a search, which could move the keeper of a removed duplicate (P4-B2).
+                fr.reason = QUARANTINE_BAD
+                continue
             if state != "ok":
                 found, fstate, cands = find(db, s.uid, place)
                 if found is None:
@@ -388,7 +454,7 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                     elif fstate == "quarantine":
                         fr.reason = QUARANTINE_BAD
                     elif fstate == "changed" and confirm_changed:
-                        found = place.path
+                        found = cands[0] if cands else place.path
                     else:
                         fr.reason = NOT_FOUND
                     if found is None:
@@ -429,8 +495,8 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
             fr.state, fr.reason = "already", ALREADY
             continue
         taken.add(str(target))
-        if is_locked(place_path, db) is not None or (os.path.lexists(str(target)) and is_locked(str(target), db)):
-            fr.reason = LOCKED
+        if is_locked(place_path, db) is not None or is_locked(str(target), db) is not None:  # folder locks
+            fr.reason = LOCKED  # apply to a target that does not exist yet too (P4-I3)
             continue
         busy = runner.claimed_by(place_path, job_id) or runner.claimed_by(str(target), job_id)
         if busy:
@@ -458,6 +524,18 @@ def _supersede(db: Session, start: JournalOp, batch: str) -> None:
             r.status, r.superseded_by = "superseded", batch
     if start.status == "done":
         start.status, start.undone_at = "undone", utcnow()
+
+
+def supersede_by_revert(db: Session, uid: str, after_id: int, batch: str, keep: set[str]) -> int:
+    """R2-I2 (§5.5): a move or quarantine revert brings the file's later move, quarantine and restore rows
+    into superseded state, as a restore does. Rows of the reverted change (`keep`, the revert's own batch
+    included) are never touched. Returns the number of rows superseded."""
+    later = db.scalars(select(JournalOp).where(
+        JournalOp.uid == uid, JournalOp.id > after_id, JournalOp.op.in_(SUPERSEDABLE),
+        JournalOp.status.in_(("done", "undone")), JournalOp.batch.not_in(keep))).all()
+    for r in later:
+        r.status, r.superseded_by = "superseded", batch
+    return len(later)
 
 
 def make_parents(db: Session, ch, fid: int | None, target: Path, allowed: list[Path]) -> None:
@@ -540,14 +618,31 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
     try:
         done, failed = _run_plans(db, ch, plans, batch, allowed, ctx)
     except Stopped:  # a stop leaves the steps done so far in History; any other fault is left as it was
-        ch.finish(title)
+        ch.finish(title, status=stopped_status(db, batch, [p for p in plans if p.state == "ok"]))
         raise
     row = ch.finish(title)
     return {"done": done, "failed": failed, "change_id": row.id if row else None, "batch": batch}
 
 
+def stopped_status(db: Session, batch: str, planned: list) -> str | None:
+    """R2-M3 (plan §3.4): a stop before every planned file ran leaves the change `partial`, with the
+    steps done so far in History. None (the status is worked out from the rows) when all of them ran."""
+    from sqlalchemy import distinct, func
+
+    ran = db.scalar(select(func.count(distinct(JournalOp.uid))).where(
+        JournalOp.batch == batch, JournalOp.uid.is_not(None), JournalOp.status.in_(DONE_LIKE)))
+    return "partial" if (ran or 0) < len(planned) else None
+
+
 def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: list[Path], ctx) -> tuple[int, int]:
     from mediamaster.organize.apply import REMOVE_OF, _remove_empty_dirs
+
+    from mediamaster.activity.runner import runner
+
+    def mark(fr: FileRestore, state: str, reason: str | None = None) -> None:
+        """The job's item for this file follows its outcome (plan §3.3: the counts reach the totals)."""
+        if ctx is not None:
+            runner.mark_item(ctx.job_id, fr.place, state, reason)
 
     done = failed = 0
     for fr in plans:
@@ -568,12 +663,25 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
                 row.status, row.error = "failed", str(exc)
                 db.commit()
                 failed += 1
+                mark(fr, "failed", str(exc))
                 continue
             row.status = "done"
             _supersede(db, s, batch)
             db.commit()
             _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)
             done += 1
+            mark(fr, "done")
+            continue
+        # the locks and claims are checked again when the run reaches the file (P4-I3, the Part 3 rule)
+        from mediamaster.activity.runner import runner
+
+        job_id = ctx.job_id if ctx is not None else None
+        busy = runner.claimed_by(place, job_id) or runner.claimed_by(fr.target, job_id)
+        if is_locked(place, db) is not None or is_locked(fr.target, db) is not None or busy:
+            ch.journal(s.media_file_id, fr.op, place, fr.target, fr.size, fr.mtime, status="refused",
+                       error=BUSY.format(title=busy) if busy else LOCKED, uid=fr.uid or s.uid)
+            failed += 1
+            mark(fr, "refused", BUSY.format(title=busy) if busy else LOCKED)
             continue
         ok = os.path.lexists(place) and not os.path.lexists(fr.target)
         if not ok:
@@ -581,6 +689,7 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
                        error=OCCUPIED, uid=fr.uid or s.uid)
             failed += 1
             db.commit()
+            mark(fr, "refused", OCCUPIED)
             continue
         make_parents(db, ch, s.media_file_id, Path(fr.target), allowed)
         # undoes = the restored change's own row: reverting this restore puts that row back in effect
@@ -590,16 +699,25 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
                                after=lambda: _supersede(db, s, batch))
         if not moved:
             failed += 1
+            mark(fr, "failed", "The file could not be moved.")
             continue
         _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)  # folders left empty (§5.4)
         _reopen_duplicates(db, s.media_file_id)
         done += 1
+        mark(fr, "done")
     return done, failed
 
 
-def revive(db: Session, batch: str) -> int:
-    """A reverted restore: the rows it superseded come back into effect (§5.5)."""
-    rows = list(db.scalars(select(JournalOp).where(JournalOp.superseded_by == batch)))
+def revive(db: Session, batch: str, fids: set[int | None] | None = None) -> int:
+    """A reverted restore: the rows it superseded come back into effect (§5.5). `fids` limits it to
+    the files whose revert ran (P4-M1); None means every superseded row of the batch."""
+    q = select(JournalOp).where(JournalOp.superseded_by == batch)
+    if fids is not None:
+        live = [f for f in fids if f is not None]
+        if not live:
+            return 0
+        q = q.where(JournalOp.media_file_id.in_(live))
+    rows = list(db.scalars(q))
     for r in rows:
         r.status, r.superseded_by = "done", None
     db.commit()
