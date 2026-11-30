@@ -53,7 +53,7 @@
 }
 .hs-row:last-child { border-bottom: 0; }
 .hs-row:hover { background: var(--hover); }
-.hs-row.selected { background: var(--selected); }
+.hs-row.selected { background: var(--selected); outline: 2px solid var(--ring); outline-offset: -2px; }
 .hs-row-main { display: grid; gap: 2px; text-align: left; min-width: 0; min-height: 44px; border: 0; background: transparent; padding: 0; color: inherit; }
 .hs-row-main:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
 .hs-row-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -73,9 +73,12 @@
 
 /* The pane. */
 .hs-pane {
-  display: grid; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-  padding: 14px; min-width: 0; align-content: start;
+  display: grid; gap: 10px; background: var(--surface); min-width: 0; align-content: start;
+  /* a divider, not a box: the line is on the side where the pane meets the list (beside it at 900 px and
+     up, below it on a phone), so no other side is drawn (UI_SPEC v4 §5, borders complete) */
+  border-left: 1px solid var(--border); padding: 4px 0 4px 16px;
 }
+@media (max-width: 899px) { .hs-pane { border-left: 0; border-top: 1px solid var(--border); padding: 16px 0 0; } }
 .hs-pane p { margin: 0; }
 .hs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .hs-actions .btn, .hs-actions .btn-primary { min-height: 44px; }

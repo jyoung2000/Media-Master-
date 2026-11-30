@@ -264,9 +264,13 @@ async function main() {
   await check("8.12", "filters: kind, 'Can be reverted', search by file name; reverted and too-old rows read-only with their status word", async () => {
     await page.goto(`${BASE}/history`);
     await page.waitForSelector(".hs-row");
-    const settle = async (url) => {
-      await page.waitForResponse((r) => r.url().includes("/api/v1/history?") && r.url().includes(url));
-      await page.waitForTimeout(150);
+    // A missed response is a failure of this item when it is awaited (below), not an unhandled rejection
+    // that ends the whole run while the next step is still going.
+    const settle = (url) => {
+      const p = page.waitForResponse((r) => r.url().includes("/api/v1/history?") && r.url().includes(url));
+      const q = p.then(() => page.waitForTimeout(150));
+      q.catch(() => {});
+      return q;
     };
     let wait = settle("kind=sort");
     await page.getByLabel("Kind of change").selectOption("sort,undo");
@@ -274,10 +278,12 @@ async function main() {
     const sorts = await page.locator(".hs-row").allInnerTexts();
     wait = settle("revertible=true");
     await page.getByLabel("Kind of change").selectOption("");
-    await page.getByLabel("Can be reverted").check();
+    // the box is a visually hidden input behind a drawn box: a user clicks the label text
+    const revBox = page.locator("label.hs-check", { hasText: "Can be reverted" });
+    await revBox.click();
     await wait;
     const rev = await page.locator(".hs-row").allInnerTexts();
-    await page.getByLabel("Can be reverted").uncheck();
+    await revBox.click();
     await page.getByPlaceholder("Search by file name or path").fill("zzzz-no-such-file");
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await page.waitForSelector(".hs-empty");
