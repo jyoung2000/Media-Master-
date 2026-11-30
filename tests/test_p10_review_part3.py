@@ -283,7 +283,6 @@ def test_duplicates_action_is_a_job_on_the_selection(client, admin, tmp_path):
 # --- P3-M1: rename journal rows carry no mtime ----------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-M1")
 def test_rename_rows_record_the_files_mtime(db, lib):
     """Plan §5.2 / prompt §B: every journal row this part writes records uid, dev, inode, size, mtime and
     fingerprint. apply_pair passes mtime=None (filemgr/rename.py:150,151,174), and Change.journal takes

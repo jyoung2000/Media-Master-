@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -221,6 +222,13 @@ class Change:
         at `src` (the compress original's `orig-` uid); otherwise it is worked out from the row
         reversed, the copy's new uid, or the media_file row at `src`. Never from `fid`."""
         self.ensure()
+        if mtime is None and op in ("move", "rollback"):
+            try:  # a moved file's own mtime, when the caller gave none (P3-M1, plan §5.2)
+                st = os.lstat(src)
+                mtime = st.st_mtime
+                size = st.st_size if size is None and stat.S_ISREG(st.st_mode) else size
+            except OSError:
+                pass
         reversed_row = self.db.get(JournalOp, undoes) if undoes is not None else None
         ident = journal_fields(self.db, op, src, dst, undoes_row=reversed_row, uid=uid,
                                size=size, mtime=mtime, fp=None, hash_=hash)
