@@ -1328,3 +1328,18 @@ Items 9.14 is the only one left unchanged in its wording and its checks.
   - check 8: 50 passed, 3 failed (the recorded losses 8.15 and 8.18, and 8.14, which was a locator ambiguity; fixed in `tools/ui_history.cjs`).
   - check 9: 68 passed, 28 failed, 1 skipped in 646 s (part 1 352 s under load; part 3 timed out on a single half of 23 items, now split three ways).
 - Not verified in a browser on this machine: every Phase 6, 8 and 9 item that needs a real long job or touch input (see the losses file).
+
+## Phase 10 part 6, step 1: render check on the new screens (2026-11-30, Haiku 5.5, cloud copy)
+
+- `frontend/render-check/render.tsx` no longer imports the removed `PreviewPane`. `preview:<id>` renders the Files pane (`components/files/Pane.tsx`) for that file as the only selection, with the row's status and lock from `GET /files/{id}`, and adds `preview:<id>#menu`: the labels `entriesFor` (the real menu builder, `components/files/menu.ts`) gives for that row. New page `shell`: the header tabs and the preview switch (`HeaderLinks`, `PreviewSwitch`).
+- Pane restored (it was lost in Part 5, which the check-7 item needs): `Untagged` in `components/files/Pane.tsx` shows "N tracks without a language tag" and "track N sounds like German (detected, N % sure)" beside the Audio fact, from `facts.audio_untagged` and `facts.audio_detected`.
+- Needle changes, old → new (checks 2, 3, 7):
+  - check 2 (Sources and API keys cards): no needle changed; only the render import was fixed. The sources card renders every needle it had.
+  - check 3 render item, Browse sorted: `"12 of 34 sorted"` → `"Sorted 12"`, `"Left to sort 11"`, `"Needs you 10"` (the sidebar counts; UI_SPEC v4 §2.2 has no header sentence). `"Movies 12"` → `"lib/Movies"` (the sidebar line shows size and folder count).
+  - check 3, Browse left: `"Sort all 11 ready files"` → `"Left to sort 11"`, `"Goes to TV/"`, `"Ready"`. (The Sort-all wording is now the menu label, `Sort the N ready files`, proved by the menu checklists.)
+  - check 3, Settings: `"Back to files"` → dropped (the Files tab is in the header, now proved on the `shell` page). `"Preview mode: …"` moved to `shell`. `"Data from"` → `"TV data from TVmaze"` (footer credits are the About card). `"Activity"` → dropped (the activity bar shows only while a job runs, v4 §2.2). `"All changes are on the History page"` → `"Every change mediaMaster makes is listed on the History page"`.
+  - check 3, preview pane: `"Undo, put it back"` → menu `"Undo"` (`#menu`); `"Change match"` (pane) → menu `"Change match"`; `"In your library as"` → `"Where it is now"`; `"Sort this file"` → menu `"Sort this file"`; `"Where it will go"` kept; `"Leave it here"` → menu `"Leave it here"`; `"Search for a title"` (the Change match dialog, not in the pane) → `"Not identified yet"`.
+  - check 3, optional screenshot: waits for `.progress-text strong` (gone) → `text=Left to sort`, then checks `Sorted` and `Left to sort` in the body text.
+  - check 7: no needle changed; the pane needle "sounds like German (detected" is met again by the restored Untagged line.
+- Menu labels are "shown disabled when not allowed" (v4 §2.6), so `#menu` checks presence of a label, not that it is enabled. Enabled state is proved by the menu checklists.
+- Results: check 3 with the new needles: 19 passed, 0 failed (before: 17 passed, 2 failed). Check 7: 25 passed, 0 failed, 1 skipped (OMDb live, opt-in), 1 deferred.

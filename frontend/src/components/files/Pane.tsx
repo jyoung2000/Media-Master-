@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { api, keys, type FileDetail, type Libraries, type SizeRow, type SizesView, type UiStatus } from "../../lib/api";
+import { api, keys, type DetectedTrack, type FileDetail, type Libraries, type SizeRow, type SizesView, type UiStatus } from "../../lib/api";
 import { formatDuration, formatSize, langNames, relativeTime } from "../../lib/format";
 import { StatusChip } from "../Status";
 import { midTrim } from "../../lib/format";
@@ -179,6 +179,24 @@ export function findFolderKey(libs: Libraries | undefined, path: string): string
   return undefined;
 }
 
+/** SPEC §7: tracks without a language tag are flagged, never guessed. The spoken-language guess (Phase 7)
+ * is shown as detected beside the flag; a real tag always wins. Ported from the Part 5 PreviewPane. */
+function Untagged({ n, first, detected }: { n?: number; first: boolean; detected?: DetectedTrack[] }) {
+  if (!n) return null;
+  const words = `${n} track${n === 1 ? "" : "s"} without a language tag`;
+  const heard = (detected ?? []).filter((d) => d.status === "detected" && d.language);
+  return (
+    <>
+      <span className="lang-flag" title="The file does not say which language this track is in. mediaMaster only guesses when spoken-language detection is on in Settings, and shows the guess as detected.">{first ? words : ` · ${words}`}</span>
+      {heard.map((d) => (
+        <span key={d.track} className="lang-detected" title="Heard by spoken-language detection. The file itself was not changed and its tags still win.">
+          {` · track ${d.track + 1} sounds like ${langNames([d.language as string])} (detected, ${Math.round(d.confidence * 100)} % sure)`}
+        </span>
+      ))}
+    </>
+  );
+}
+
 function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWatch: (r: Row) => void; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void }) {
   const detail = useQuery({ queryKey: [...keys.pane, id], queryFn: () => api<FileDetail>(`/files/${id}`) });
   const d = detail.data;
@@ -227,7 +245,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           {d.facts.quality && (<><dt>Quality</dt><dd>{d.facts.quality}</dd></>)}
           {d.facts.duration != null && (<><dt>Length</dt><dd>{formatDuration(d.facts.duration)}</dd></>)}
           <dt>Size</dt><dd>{formatSize(d.facts.size)}</dd>
-          {langs && (<><dt>Audio</dt><dd>{langs}</dd></>)}
+          {(langs || d.facts.audio_untagged) && (<><dt>Audio</dt><dd>{langs}<Untagged n={d.facts.audio_untagged} first={!d.facts.audio.length} detected={d.facts.audio_detected} /></dd></>)}
           {subs && (<><dt>Subtitles</dt><dd>{subs}</dd></>)}
           {d.match && (<><dt>Matched by</dt><dd>{d.match.source}, confidence {d.match.score} %</dd></>)}
         </dl>
