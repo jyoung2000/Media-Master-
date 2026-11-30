@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 
 from mediamaster import sizes
 from mediamaster.activity import kinds as K
-from mediamaster.activity.runner import JobConflict, NeedsConfirm, runner
+from mediamaster.activity.runner import JobConflict, JobNotFound, NeedsConfirm, runner
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.models import Job, JobItem
 
@@ -76,6 +76,8 @@ def job_items(job_id: int, _: AuthDep, db: DbDep, state: str | None = Query(None
 
 
 def _conflict(exc: JobConflict) -> HTTPException:
+    if isinstance(exc, JobNotFound):  # P2-M9: an unknown job is 404, not a conflict
+        return HTTPException(status.HTTP_404_NOT_FOUND, exc.detail)
     return HTTPException(status.HTTP_409_CONFLICT, exc.detail)
 
 

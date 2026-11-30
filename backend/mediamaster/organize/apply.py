@@ -266,6 +266,8 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
     """Run a sort plan. `ctx` (a job context, Phase 10) yields the items one at a time, so Pause and
     Stop take effect between files; without it the plan runs as one loop, as before."""
     stats = ApplyStats(batch=batch or uuid.uuid4().hex)
+    if ctx is not None:
+        ctx.set_batch(stats.batch)  # the job names its History change from the start (P2-M8)
     if planned is None:
         planned = plan_sort(db, file_ids, include_held=include_held)
     allowed = libraries.allowed_roots(db)
@@ -288,6 +290,8 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
     finally:
         row = ch.finish()
         stats.change_id = row.id if row else None
+        if ctx is not None:  # kept even when Stop ends the body early: what was moved stays reported (P2-M8)
+            ctx.set_result(stats.to_dict())
         # SPEC §4.7: media-server refresh and the webhook (debounced, sent off this thread).
         post.record("applied", applied)
         post.record("failed", failed)

@@ -1102,6 +1102,8 @@ class CompressService:
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
         t0 = time.monotonic()
+        # the queue run's paused time so far: only the pause during this encode is taken off (P2-M2)
+        paused0 = runner.paused_seconds(owner) if owner is not None else 0.0
         block: list[str] = []
         ended_by_us = False
         rc = -1
@@ -1114,7 +1116,7 @@ class CompressService:
                 p = commands.parse_progress("\n".join(block))
                 block = []
                 # Time the job spent suspended is not part of the encode's clock (plan §3.4)
-                paused = runner.paused_seconds(owner) if owner is not None else 0.0
+                paused = (runner.paused_seconds(owner) - paused0) if owner is not None else 0.0
                 elapsed = max(1e-3, time.monotonic() - t0 - paused)
                 if duration > 0 and "out_time" in p:
                     job.progress = round(min(0.999, p["out_time"] / duration), 4)

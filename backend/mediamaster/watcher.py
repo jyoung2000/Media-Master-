@@ -151,12 +151,26 @@ class WatchService:
         return self.start_scan(rule_id, who)
 
     async def _scan_quiet(self, rule_id: int, who: str = "you") -> ScanStats | None:
+        """The timer's scan: starts the job and waits for it without holding a worker thread (P2-M5)."""
+        from mediamaster.activity.runner import runner
+
         try:
-            return await asyncio.to_thread(self.scan_now, rule_id, who)
+            job = self.start_scan(rule_id, who)
         except (ScanBusy, LookupError):
             return None
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict] = loop.create_future()
+
+        def settled(row: dict) -> None:
+            loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(row))
+
+        runner.on_settled(job["id"], settled)
+        try:
+            row = await fut
         except Exception:
             return None
+        result = row.get("result") or {}
+        return ScanStats(**{k: v for k, v in result.items() if k in ScanStats.__dataclass_fields__})
 
     def _spawn(self, rule_id: int) -> None:
         self._tasks[rule_id] = asyncio.get_running_loop().create_task(self._rule_loop(rule_id))

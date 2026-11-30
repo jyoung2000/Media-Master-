@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 
 from mediamaster.activity import kinds as K
 from mediamaster.db import new_session
@@ -56,6 +56,10 @@ class JobConflict(Exception):
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
         self.detail = detail
+
+
+class JobNotFound(JobConflict):
+    """There is no job with that id: the routes answer 404 (P2-M9)."""
 
 
 class NeedsConfirm(JobConflict):
@@ -165,7 +169,12 @@ class JobContext:
         self._r.finish_item(self._c, item, state, reason, outcome)
 
     def set_result(self, value: Any) -> None:
+        """The job's result. It is kept even when the job is stopped part way (P2-M8)."""
         self._c.result = value
+
+    def set_batch(self, batch: str) -> None:
+        """The History change batch the job writes (plan §3.1: change_batch)."""
+        self._r.set_change_batch(self._c.job_id, batch)
 
 
 class JobRunner:
@@ -177,6 +186,7 @@ class JobRunner:
         self._readers: set[tuple[str, str]] = set()  # (kind, key) of running readers
         self._queue: list[int] = []  # job ids waiting for their locks, in order
         self._ctls: dict[int, Ctl] = {}
+        self._watchers: dict[int, list[Callable[[dict[str, Any]], None]]] = {}  # see on_settled
         self._closing = False  # set by shutdown(): nothing is dispatched while the app closes
         self._claims: dict[str, set[int]] = {}  # realpath -> the job ids that claim it (P2-I1: a set)
         self._claim_titles: dict[int, str] = {}
@@ -270,7 +280,13 @@ class JobRunner:
         bus.publish("job", d)
 
     def _notify(self) -> None:
+        """Wake the threads waiting in wait(), and call the watchers whose job has settled (no polling:
+        every state change that can settle a job calls this, under the lock)."""
         self._state_cv.notify_all()
+        for jid in [j for j in self._watchers if self._settled(j)]:
+            row = self._row(jid) or {}
+            for fn in self._watchers.pop(jid, []):
+                fn(row)
 
     # --- start ----------------------------------------------------------------------------
 
@@ -335,15 +351,24 @@ class JobRunner:
 
     def wait(self, job_id: int, timeout: float | None = None) -> dict[str, Any]:
         """Block until the job is terminal, paused, or queued behind a paused job (compat rule,
-        plan §3.9). Returns the job object."""
+        plan §3.9). Returns the job object. Woken by the state changes, never by a timer (P2-M5)."""
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._mu:
             while not self._settled(job_id):
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
                     break
-                self._state_cv.wait(timeout=0.5 if remaining is None else min(0.5, remaining))
+                self._state_cv.wait(timeout=remaining)
         return self._row(job_id) or {}
+
+    def on_settled(self, job_id: int, fn: Callable[[dict[str, Any]], None]) -> None:
+        """Call fn(job object) once the job is settled (as wait() means it), from the thread that settles it,
+        or at once when it already is. For the timer, which must not block a worker thread (P2-M5)."""
+        with self._mu:
+            if not self._settled(job_id):
+                self._watchers.setdefault(job_id, []).append(fn)
+                return
+        fn(self._row(job_id) or {})
 
     def _settled(self, job_id: int) -> bool:
         row = self._row(job_id)
@@ -591,7 +616,7 @@ class JobRunner:
         with self._mu:
             row = self._row(job_id)
             if row is None:
-                raise JobConflict("Job not found")
+                raise JobNotFound("Job not found")
             spec = K.kind(row["kind"])
             if row["status"] == "queued":
                 raise JobConflict("It is waiting its turn. Stop removes it from the queue.")
@@ -639,7 +664,7 @@ class JobRunner:
         with self._mu:
             row = self._row(job_id)
             if row is None:
-                raise JobConflict("Job not found")
+                raise JobNotFound("Job not found")
             ctl = self._ctls.get(job_id)
             if ctl is not None and ctl.external and row["status"] in ("pausing", "paused"):
                 if ctl.suspended:
@@ -690,7 +715,7 @@ class JobRunner:
         with self._mu:
             row = self._row(job_id)
             if row is None:
-                raise JobConflict("Job not found")
+                raise JobNotFound("Job not found")
             if row["status"] in TERMINAL:
                 raise JobConflict("This job has already finished.")
             ctl = self._ctls.get(job_id)
@@ -962,6 +987,7 @@ class JobRunner:
                 return
             ctl.pause_req = False
             self._persist(job_id, status="paused", reason=reason, can_pause=False, can_stop=True)
+            self._notify()
         self._publish(job_id)
 
     def close_external(self, job_id: int, status: str, reason: str | None = None) -> None:
@@ -1068,6 +1094,10 @@ class JobRunner:
             return db.scalar(select(func.count()).select_from(JobItem).where(
                 JobItem.job_id == job_id, JobItem.state == "stopped")) or 0
 
+    def set_change_batch(self, job_id: int, batch: str) -> None:
+        self._persist(job_id, change_batch=batch)
+        self._publish(job_id)
+
     def set_params(self, job_id: int, **fields: Any) -> None:
         """Merge fields into a job's params (None removes a field). Used for the encoder pid."""
         with self._mu:
@@ -1115,21 +1145,27 @@ class JobRunner:
                     self._claim_titles[j.id] = j.title or j.detail or "a job"
 
     def snapshot(self) -> dict[str, Any]:
+        """The picture for GET /activity. `seq` is read first: every event numbered at or below it was
+        published after its change was written, so the rows read after it already contain that change
+        (P2-M3). Only unfinished jobs and the last 20 finished ones are read (P2-M6)."""
         from mediamaster import sizes
 
+        seq = bus.seq
         with new_session() as db:
             cutoff = _now() - timedelta(days=FINISHED_KEEP_DAYS)
-            jobs = db.scalars(select(Job).order_by(Job.id)).all()
-            rows = [self._job_dict(db, j) for j in jobs if j.status in UNFINISHED or
-                    (j.status in TERMINAL and (j.finished_at is None or _as_utc(j.finished_at) >= cutoff))]
+            unfinished = db.scalars(select(Job).where(Job.status.in_(UNFINISHED)).order_by(Job.id)).all()
+            finished = db.scalars(select(Job).where(
+                Job.status.in_(TERMINAL), or_(Job.finished_at.is_(None), Job.finished_at >= cutoff))
+                .order_by(Job.id.desc()).limit(20)).all()
+            rows = [self._job_dict(db, j) for j in unfinished]
+            finished_recent = [self._job_dict(db, j) for j in finished]
             sizes_rows = sizes.snapshot(db)
         current = next((j for j in rows if j["status"] in ACTIVE), None) or \
             next((j for j in rows if j["status"] == "paused"), None)
         queued = sorted((j for j in rows if j["status"] == "queued"), key=lambda j: j["queue_pos"] or 0)
         running = [j for j in rows if j["status"] in ACTIVE or j["status"] == "paused"]
-        finished = sorted((j for j in rows if j["status"] in TERMINAL), key=lambda j: j["id"], reverse=True)[:20]
-        return {"epoch": bus.epoch, "seq": bus.seq, "current": current, "queued": queued,
-                "running": running, "finished_recent": finished, "sizes": {"rows": sizes_rows}}
+        return {"epoch": bus.epoch, "seq": seq, "current": current, "queued": queued,
+                "running": running, "finished_recent": finished_recent, "sizes": {"rows": sizes_rows}}
 
 
 def _signal(pid: int, sig: int) -> bool:
@@ -1166,10 +1202,6 @@ def proc_start_ticks(pid: int) -> int | None:
             return int(fh.read().rsplit(")", 1)[1].split()[19])
     except (OSError, IndexError, ValueError):
         return None
-
-
-def _as_utc(value: datetime) -> datetime:
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 def _plain(value: Any) -> Any:

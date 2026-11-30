@@ -1,8 +1,9 @@
 """Independent review of Phase 10 Part 2 (docs/audits/2026-11-30-phase10-part2-review.md).
 
-Each test reproduces one finding and is marked xfail(strict=True): it fails today, and the fix pass
-flips it (strict xfail then turns a pass into a failure, so the mark has to be removed with the fix).
-Generated fixtures only, in tmp_path. Linux only where a process is involved.
+Each test reproduces one finding. They were marked xfail(strict=True) while the findings were open; the fix
+pass removed each mark when its fix landed (each failed on the old code with --runxfail). The tests at the
+end cover findings the review found by reading (P2-M4, M6, M8, M9). Generated fixtures only, in tmp_path.
+Linux only where a process is involved.
 """
 
 from __future__ import annotations
@@ -76,7 +77,6 @@ def _done_row(db, op: str, src: str, dst: str, size: int, undoes: int | None = N
 
 
 # --- P2-I1: a writer job takes over another job's claim instead of being refused by it ---------------
-
 
 
 def test_writer_job_is_refused_by_a_queued_compress_claim(review_db):
@@ -281,3 +281,80 @@ def test_background_library_scan_of_a_busy_folder_keeps_its_old_answer(client, a
     r = client.post(f"/api/v1/libraries/{lib_id}/scan")
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "started"
+
+
+# --- findings without a reproduction in the review: regression tests for the fixes (P2-M4, M6, M8, M9) ----
+
+
+def test_events_from_two_threads_arrive_in_seq_order():
+    """P2-M4: seq is given on the loop, in delivery order. Two publishing threads cannot make a subscriber
+    see 6 before 5, and every number arrives (no gap, no event without a seq)."""
+    import asyncio
+    import threading
+
+    from mediamaster.events import EventBus
+
+    async def main() -> list[int]:
+        bus_ = EventBus()
+        bus_.bind_loop(asyncio.get_running_loop())
+        frames = bus_.stream(heartbeat_seconds=30)
+        await frames.__anext__()  # retry
+        await frames.__anext__()  # heartbeat: the subscriber is registered now
+
+        def publish(tag: str) -> None:
+            for i in range(300):
+                bus_.publish("job", {"tag": tag, "i": i})
+
+        threads = [threading.Thread(target=publish, args=(t,)) for t in "ab"]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        seqs = []
+        for _ in range(600):
+            frame = await frames.__anext__()
+            seqs.append(json.loads(frame.split("data: ", 1)[1].strip())["seq"])
+        await frames.aclose()
+        return seqs
+
+    seqs = asyncio.run(main())
+    assert seqs == list(range(seqs[0], seqs[0] + 600)), seqs[:20]
+
+
+def test_snapshot_lists_only_the_last_twenty_finished_jobs(review_db):
+    """P2-M6: the snapshot reads the unfinished jobs and the last 20 finished ones, not every job row."""
+    for _ in range(25):
+        runner.wait(runner.start("nfo", "Writing 0 NFO files", items=[], lock_keys=["lr:9"],
+                                 run=lambda ctx: {})["id"], timeout=10)
+    snap = runner.snapshot()
+    assert len(snap["finished_recent"]) == 20
+    assert all(j["status"] == "done" for j in snap["finished_recent"])
+    assert [j["id"] for j in snap["finished_recent"]] == sorted((j["id"] for j in snap["finished_recent"]),
+                                                               reverse=True)
+
+
+def test_a_stopped_job_keeps_its_result_and_its_change_batch(review_db):
+    """P2-M8: a body that reports its result and batch and is then stopped keeps both (the sort's stats)."""
+    f = make_file(review_db / "t" / "a.bin", 10, seed=1)
+
+    def body(ctx):
+        ctx.set_result({"applied": 1})
+        ctx.set_batch("b" * 32)
+        while True:
+            ctx.checkpoint()
+            time.sleep(0.01)
+
+    job = runner.start("sort", "Sorting 1 file", items=[(None, str(f), 10)], lock_keys=["lr:1"], run=body)
+    assert _wait_for(lambda: runner.job(job["id"])["status"] == "running")
+    runner.stop(job["id"])
+    row = runner.wait(job["id"], timeout=10)
+    assert row["status"] == "stopped", row
+    assert row["result"] == {"applied": 1}, row
+    assert row["change_batch"] == "b" * 32, row
+
+
+def test_unknown_job_answers_404(client, admin):
+    """P2-M9: pause, resume and stop of a job id that does not exist answer 404 (not 409)."""
+    for action in ("pause", "resume", "stop"):
+        r = client.post(f"/api/v1/jobs/999999/{action}")
+        assert r.status_code == 404, (action, r.text)

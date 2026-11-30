@@ -42,7 +42,14 @@ class EventBus:
     def subscriber_count(self) -> int:
         return len(self._subscribers)
 
-    def _put(self, event: str, data: Any) -> None:
+    def _deliver(self, event: str, data: Any) -> None:
+        """Number the event and queue it for every subscriber. Runs on the event loop only, so the seq order
+        is the order of delivery (P2-M4): two threads cannot reach a subscriber out of order."""
+        self.seq += 1
+        seq = self.seq
+        # Every event carries seq and epoch. Data that is not an object is wrapped, so it has them too (P2-M4).
+        data = {**data, "seq": seq, "epoch": self.epoch} if isinstance(data, dict) else \
+            {"value": data, "seq": seq, "epoch": self.epoch}
         for sub in list(self._subscribers):
             try:
                 sub.queue.put_nowait((event, data))
@@ -51,22 +58,19 @@ class EventBus:
 
     def publish(self, event: str, data: Any) -> None:
         """Publish from the event loop or from any thread."""
-        with self._mu:
-            self.seq += 1
-            seq = self.seq
-        if isinstance(data, dict):
-            data = {**data, "seq": seq, "epoch": self.epoch}
         loop = self._loop
-        if loop is None or loop.is_closed():
+        if loop is None or loop.is_closed():  # no subscriber can be listening: number it here
+            with self._mu:
+                self.seq += 1
             return
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
         if running is loop:
-            self._put(event, data)
+            self._deliver(event, data)
         else:
-            loop.call_soon_threadsafe(self._put, event, data)
+            loop.call_soon_threadsafe(self._deliver, event, data)
 
     async def stream(self, heartbeat_seconds: float) -> AsyncIterator[str]:
         """Yield SSE-formatted frames: a heartbeat at once, then events and heartbeats."""
@@ -74,7 +78,7 @@ class EventBus:
         self._subscribers.add(sub)
         try:
             yield "retry: 5000\n\n"
-            yield format_sse("heartbeat", {"ts": _now()})
+            yield format_sse("heartbeat", {"ts": _now()})  # heartbeats carry no seq
             while True:
                 if sub.overflow:
                     # Events were lost: drop what is queued and say so (the client refetches GET /activity).
