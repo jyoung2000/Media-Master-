@@ -31,20 +31,7 @@ def db(tmp_path):
     dispose_db()
 
 
-def _count_lock_statements(sf, fn):
-    engine = sf().get_bind()
-    seen = {"n": 0}
-
-    def count(_conn, _cur, statement, *_a):
-        if LOCK_SQL.search(statement):
-            seen["n"] += 1
-
-    event.listen(engine, "before_cursor_execute", count)
-    try:
-        out = fn()
-    finally:
-        event.remove(engine, "before_cursor_execute", count)
-    return seen["n"], out
+INODE_SQL = re.compile(r"\binode IN \(")
 
 
 def _new_files(w: Path, n: int, size: int = 1000) -> None:
@@ -74,12 +61,25 @@ def test_i_a_first_scan_of_5000_new_files_looks_up_the_locks_once_and_no_more_pe
 
     monkeypatch.setattr(scan_mod, "missing_locked_files", counted)
     monkeypatch.setattr(merge_mod, "fp_now", counted_fp)
-    lock_sql, stats = _count_lock_statements(db, lambda: scan_rule(db, r))
+    counts = {"lock": 0, "inode": 0}
+    engine = db().get_bind()
+
+    def count(_conn, _cur, statement, *_a):
+        counts["lock"] += bool(LOCK_SQL.search(statement))
+        counts["inode"] += bool(INODE_SQL.search(statement))
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        stats = scan_rule(db, r)
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
     assert stats.new == 5000, stats
     assert calls["n"] == 1, calls
     assert fps["n"] == 0, fps
+    # the batched inode lookup of the merge: one query per batch of 500 at most (ten batches here)
+    assert counts["inode"] <= 10, f"more than one inode lookup per batch of 500: {counts}"
     # the lock table is read by the one missing-files query and the end-of-scan pass only: no query per batch
-    assert lock_sql <= 3, lock_sql
+    assert counts["lock"] <= 3, counts
 
 
 def test_i_with_no_file_lock_the_scan_adds_no_lock_and_no_fingerprint_for_the_new_rows(db, tmp_path, monkeypatch):

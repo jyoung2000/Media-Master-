@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,10 +60,26 @@ from test_p10_review_part4_5 import _live, _lock, _move, _row, _watch
 COLS = ("file", "folder", "inode", "maybe", "late", "dst")
 
 
+_LOCK_WORDS = (
+    r"Locked as \S.* Unlock it first\.",
+    r"Locked: .*unlock it first.*",
+    r"Locked: \S.* is locked, so .*\.",
+    r"Locked since the preview.*",
+    r"Something inside (this folder )?is locked: .* Unlock it first\.",
+    r"A lock covers this folder: unlock it first\.",
+    r"This may be the locked file \S.* Unlock it if it is not\.",
+)
+
+
 def _words_ok(words: str | None) -> bool:
-    """The lock's words: "Locked as {path}. Unlock it first." or the short form the planners use."""
-    w = (words or "").lower()
-    return "lock" in w and ("unlock" in w or "left in place" in w)
+    """The lock's words (fix pass I, R7-M3): one of the forms the planners and the executors write for a lock, whole.
+    Other text, even with "lock" and "left in place" in it, does not pass."""
+    w = (words or "").strip()
+    if w.startswith("{"):  # a route's answer: the refusal of its first item
+        body = json.loads(w)
+        w = (body.get("refused") or [{}])[0].get("reason") or body.get("detail") or ""
+    w = re.sub(r"^/.*?: (?=Locked|Something|A lock covers|This may)", "", w)  # an item names its file first
+    return any(re.fullmatch(p, w) for p in _LOCK_WORDS)
 
 
 # --- the world -----------------------------------------------------------------------------------------------------
@@ -118,6 +135,7 @@ def world(request, tmp_path):
         return
     from mediamaster.db import dispose_db, init_db
 
+    request.getfixturevalue("monkeypatch").setenv("MEDIAMASTER_BROWSE_ROOTS", str(tmp_path))  # fix pass I (R7-M3)
     init_db(tmp_path / "config" / "locks-everywhere.db")
     try:
         yield World(None, tmp_path)
@@ -177,10 +195,19 @@ class Row:
         """Hook: rewrite the rows that name `old` (test-only, see the module docstring)."""
 
     # -- common
+    def hold_link(self) -> None:
+        """Lock the file's inode through a hard link outside the library (fix pass I, R7-M3): the lock's path is no path
+        an action checks, so only rule L1 (b) can refuse. The file does not move."""
+        held_dir = self.w.tmp / "held"
+        held_dir.mkdir(exist_ok=True)
+        self.held = held_dir / f"{uuid.uuid4().hex[:8]}-{self.f.name}"
+        os.link(self.f, self.held)
+        _lock(self.sf, self.held)
+
     def hand_move(self, new_name: str | None = None) -> None:
         old = self.f
         new = old.with_name(new_name or ("hand-" + old.name))
-        _lock(self.sf, old)  # locked first, by its path, then moved by hand: only the inode still holds the lock
+        self.hold_link()  # locked first, through a link elsewhere: only the inode holds the lock after the move
         os.rename(old, new)
         with self.sf() as s:
             for m in s.scalars(select(MediaFile).where(MediaFile.path == str(old))):
@@ -449,7 +476,7 @@ class SwapRow(Row):
     """The compress swap (Phase 9): the original goes to quarantine, the new file takes the name."""
 
     planner = False
-    cols = ("file", "folder", "inode", "maybe")
+    cols = ("file", "folder", "maybe")  # no inode cell: a hard link (the only way to lock an inode here) is refused first
     rel = "Film/Film.mkv"
     kind = "video"
 
@@ -545,7 +572,8 @@ class SortedBase(Row):
         self.home = w.file("incoming/x.mkv")
         w.scan()
         if col == "inode":
-            _lock(self.sf, self.home)
+            self.f = self.home
+            self.hold_link()
         with self.sf() as s:
             m = _row(s, self.home)
             self.mid, self.uid = m.id, m.uid
@@ -696,7 +724,8 @@ class QuarantineBase(Row):
         self.orig = w.file("Film/Film.mkv")
         w.scan()
         if col == "inode":
-            _lock(self.sf, self.orig)
+            self.f = self.orig
+            self.hold_link()
         with self.sf() as s:
             m = _row(s, self.orig)
             root = s.scalar(select(LibraryRoot))
@@ -994,22 +1023,198 @@ class PurgeRow(QuarantineBase):
         return Out(True, self.plan(s).words)
 
 
+# --- rows added in fix pass I (R7-M4): the writers the review found missing ----------------------------------------
+
+
+class SortSymlinkRow(SortRow):
+    action = "symlink"
+
+
+class RestoreRenamedRow(RestoreRow):
+    """History restore, mode "renamed": the file goes to a free name beside its original place (plan_restore's
+    renamed branch). The folder lock ("dst") covers the new name, which does not exist yet."""
+
+    def plan(self, s) -> Out:
+        plans = F.plan(s, [self.op(s)], mode="renamed")
+        return Out(plans[0].state != "ok", plans[0].reason, plans)
+
+
+class RestoreToFolderRow(RestoreRow):
+    """History restore, mode "to_folder": the file goes into the folder the user picked. "dst" locks that folder."""
+
+    def build(self, col: str | None = None) -> None:
+        super().build(col)
+        self.pick = self.w.lib / "Picked"
+        self.pick.mkdir(exist_ok=True)
+
+    def plan(self, s) -> Out:
+        plans = F.plan(s, [self.op(s)], mode="to_folder", folder=str(self.pick))
+        return Out(plans[0].state != "ok", plans[0].reason, plans)
+
+    def late_lock(self, col: str) -> None:
+        if col == "dst":
+            with self.sf() as s:
+                set_folder_lock(s, str(self.pick), True)
+                s.commit()
+            return
+        super().late_lock(col)
+
+
+class QuarantineRestoreRouteRow(QuarantineBase):
+    """POST /quarantine/restore for the selected quarantine row (the route plans and runs with follow)."""
+
+    needs_client = True
+
+    def plan(self, s) -> Out:
+        s.commit()
+        r = self.w.client.post("/api/v1/quarantine/restore", json={"op_ids": [self.qid], "preview": True})
+        body = r.json()
+        if r.status_code == 409:
+            refused = (body.get("detail") or body).get("refused") if isinstance(body.get("detail"), dict) else body.get("refused")
+            return Out(True, (refused or [{}])[0].get("reason") or str(body))
+        assert r.status_code == 200, r.text
+        bad = body.get("refused") or []
+        return Out(bool(bad), bad[0]["reason"] if bad else None)
+
+    def run(self, s, out: Out) -> Out:
+        s.commit()
+        r = self.w.client.post("/api/v1/quarantine/restore?async=false", json={"op_ids": [self.qid], "preview": False})
+        body = r.json() if r.status_code < 500 else {}
+        bad = body.get("refused") or []
+        return Out(r.status_code >= 400 or bool(bad), bad[0]["reason"] if bad else r.text[:300])
+
+
+class CompressRevertRow(SwapRow):
+    """Revert of a compress swap (swap_in, apply's swap branch, R6-B1): the swap is made in `build`, the lock goes on
+    the compressed file where the swap put it, and the revert is planned and run."""
+
+    cols = ("file", "folder", "inode", "maybe")
+
+    def build(self, col: str | None = None) -> None:
+        from mediamaster.compress import swap as SW
+        super().build(None)
+        from mediamaster.settings_store import set_setting
+
+        with self.sf() as s:
+            set_setting(s, "compress_keep_originals_days", 30)  # the original is kept, so the revert has it
+            job = s.get(CompressJob, self.jid)
+            ch = Change(s, uuid.uuid4().hex, "compress", "user", "t")
+            ch.ensure()
+            SW.swap(s, ch, job)  # the original to quarantine, the new file in place
+            ch.finish()
+            s.commit()
+
+    def _ops(self, s) -> list[JournalOp]:
+        """The compress's steps (the journal rows of its job), as the History revert takes them (phase 9 tests too)."""
+        return list(s.scalars(select(JournalOp).where(JournalOp.unit == self.jid, JournalOp.status == "done")
+                              .order_by(JournalOp.id)))
+
+    def plan(self, s) -> Out:
+        from mediamaster.organize.apply import plan_revert
+
+        ops = self._ops(s)
+        g = plan_revert(s, ops)
+        return Out(g[0].refused is not None, g[0].refused, (ops, g))
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.organize.apply import RevertRefused, revert_ops
+
+        try:
+            res = revert_ops(s, self._ops(s), kind="revert")
+        except RevertRefused as exc:
+            return Out(True, exc.refused[0]["reason"])
+        if res["refused"] and not (res["put_back"] + res["restored"] + res["redone"]):
+            return Out(True, res["refused"][0]["reason"])
+        return Out(False)
+
+
+class EncodeStartRow(Row):
+    """The encode start (fix pass I, R7-M4; compress/service `_precheck`, which the video job asks before its encoder
+    starts and before the .part file is written). The queue plan is free; the job is created by the queue step, and
+    the encode's own check runs on it, so a lock added after the queueing refuses the encode with its words."""
+
+    planner = False
+    cols = ("file", "folder", "maybe")  # no inode cell: a hard link (the only way to lock an inode here) is refused first
+    rel = "Film/Film.mkv"
+
+    def build(self, col: str | None = None) -> None:
+        from mediamaster.models import CompressCandidate as _C
+
+        self.f = self.w.file(self.rel)
+        self.w.scan()
+        st = os.lstat(self.f)
+        with self.sf() as s:
+            c = _C(kind="video", path=str(self.f), size=st.st_size, mtime=st.st_mtime, verdict="ready",
+                   state="ready", out_ext="mkv", scanned_at=utcnow())
+            s.add(c)
+            s.commit()
+            self.cid = c.id
+
+    def plan(self, s) -> Out:
+        from mediamaster.compress import swap as SW
+
+        steps, cands, refused = SW.plan_jobs(s, kind="video", candidate_ids=[self.cid])
+        return Out(bool(refused), refused[0]["reason"] if refused else None, (steps, cands))
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.compress import swap as SW
+        from mediamaster.compress.service import CompressService
+        from mediamaster.models import CompressJob as _CJ
+
+        if out.refused:
+            return out
+        steps, cands = out.obj
+        job_ids, lost = SW.create_jobs(s, "video", steps, cands, preset="balanced", codec="av1")
+        s.commit()
+        job = s.get(_CJ, job_ids[0])
+        why = CompressService(self.sf, None)._precheck(s, job)  # the check the encode start makes
+        return Out(bool(why), why)
+
+
+class DuplicateMoveToRow(DuplicateRow):
+    """The removed copy's subtitle moves to the keeper's stem (executor `_move_sidecar`, the move_to column). The lock
+    is on that destination: the move must refuse it."""
+
+    cols = ("move_to",)
+
+    def build(self, col: str | None = None) -> None:
+        super().build(None)
+        self.side = self.w.file("Copy/Film copy.srt", 50)
+        self.move_to = self.keeper.with_suffix(".srt")
+
+    def late_lock(self, col: str) -> None:
+        lock_path(self.sf, "file", self.move_to)
+
+
 ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow,
                          CompressPlanRow, OptimizePlanRow, SwapRow, OptimizeSwapRow, DuplicateRow,
                          RevertRow, UndoFileRow, UndoBatchRow, RestoreRow, ItemsRestoreRow, QuarantineRestoreRow,
                          QuarantineRevertRow, FolderRevertRow, NfoRow,
                          BackupImportRow, CopyRestoreRow, LinkRestoreRow,
-                         PurgeRow]
+                         PurgeRow,
+                         SortSymlinkRow, RestoreRenamedRow, RestoreToFolderRow, QuarantineRestoreRouteRow,
+                         CompressRevertRow, EncodeStartRow, DuplicateMoveToRow]
 
 # Cells that do not apply, with the reason.
 SKIP: dict[tuple[str, str], str] = {}
+
+
+# Cells that the product fails, strict xfail with the reason (fix pass I): a gap found by the table, not fixed here.
+KNOWN_GAPS: dict[tuple[str, str], str] = {
+    ("CompressRevertRow", "inode"): (  # the plan-time cell (the file is moved by hand before the plan)
+        "fix pass I, open: a compressed file moved by hand is not refused by a revert of its compress. The revert "
+        "checks the path it placed the file at (rule L1 (b) needs a file there), so after the hand move it plans, runs, "
+        "and restores the original; the locked compressed file is not moved, but the lock does not hold the revert."),
+}
 
 
 def _cells():
     out = []
     for row in ROWS:
         for col in row.cols:
-            out.append(pytest.param(row, col, id=f"{row.__name__}-{col}"))
+            why = KNOWN_GAPS.get((row.__name__, col))
+            marks = [pytest.mark.xfail(strict=True, reason=why)] if why else []
+            out.append(pytest.param(row, col, id=f"{row.__name__}-{col}", marks=marks))
     return out
 
 
@@ -1033,17 +1238,34 @@ def test_lock_at_plan_time(world, row_cls, col):
         _check_refused(world, row, out, before)
 
 
-@pytest.mark.parametrize("row_cls,col", [c for c in _cells() if c.values[1] != "inode"])
-def test_lock_between_plan_and_run(world, row_cls, col):
-    """Plan first (the file is free), add the lock, then run the plan: the executor refuses, with words.
-    (Column inode is not run this way: a file moved by hand makes the plan stale, "moved since the plan".)"""
+@pytest.mark.parametrize("row_cls", _all_rows(), ids=lambda c: c.__name__)
+def test_unlocked_control(world, row_cls):
+    """Positive control (fix pass I, R7-M3): the same action, on the same kind of file with no lock, is planned and run
+    without a refusal, so a refusal in the cells above is the lock's and not a broken fixture."""
     row = row_cls(world)
-    row.build(col)
+    row.build(None)
+    with world.sf() as s:
+        out = row.plan(s)
+        assert not out.refused, f"the unlocked file is refused at plan time: {out.words}"
+        res = row.run(s, out)
+        assert not (res and res.refused), f"the unlocked file is refused at run time: {res.words if res else None}"
+
+
+@pytest.mark.parametrize("row_cls,col", [pytest.param(*c.values, id=c.id) for c in _cells()])  # gaps: plan time only
+def test_lock_between_plan_and_run(world, row_cls, col):
+    """Plan first (the file is free), add the lock, then run the plan: the executor refuses, with words. Column inode
+    (fix pass I, R7-M3): the lock goes on the file's inode through a hard link elsewhere, the file does not move, so the
+    plan is not stale and only rule L1 (b) can refuse the run."""
+    row = row_cls(world)
+    row.build(None if col == "inode" else col)  # the inode lock comes after the plan
     with world.sf() as s:
         out = row.plan(s)
         assert not out.refused, f"the free file was refused at plan time: {out.words}"
         s.commit()
-        row.late_lock(col)
+        if col == "inode":
+            row.hold_link()
+        else:
+            row.late_lock(col)
         before = world.snap()
         res = row.run(s, out)
         _check_refused(world, row, res, before)

@@ -72,6 +72,9 @@ EXPIRED = "This preview has expired. Upload the backup again."
 NOT_FOUND = "This file is in the backup but mediaMaster can't find it."
 UNCHECKED = "This folder has not been checked since the backup was made. Scan first."
 CHANGED = "This file changed since the backup, so it stays where it is."
+# fix pass I (R7-M6): a record with no fingerprint cannot be proven; the file did not necessarily change
+NO_FINGERPRINT = ("The backup has no fingerprint for this file, so mediaMaster cannot prove it is the same file; "
+                  "it stays where it is.")
 IN_QUARANTINE = "In Quarantine now. Restore it from the Quarantine view."
 NOT_IN_BACKUP = "Not in the backup. Left as it is."
 LOCKED = "Locked: unlock it first."
@@ -675,7 +678,8 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
                 outcomes[p.n] = Item(kind="record", outcome="refused_locked", words=LOCKED,
                                      path=changed_path, uid=p.rec["uid"], size=p.rec["size"], root_id=p.root.id)
             else:
-                outcomes[p.n] = Item(kind="record", outcome="refused_changed", words=CHANGED,
+                outcomes[p.n] = Item(kind="record", outcome="refused_changed",
+                                     words=CHANGED if p.rec.get("fingerprint") else NO_FINGERPRINT,
                                      path=changed_path, uid=p.rec["uid"], size=p.rec["size"],
                                      root_id=p.root.id)
         else:

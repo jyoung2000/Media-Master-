@@ -377,3 +377,36 @@ def test_r7_m2_unlocking_a_file_moved_by_hand_keeps_the_lock_on_its_old_path_whe
         s.commit()
     assert not _locked(db, moved), "the moved file is still locked after its own Unlock"
     assert _locked(db, x), "the file at the locked path lost its lock with the moved file's Unlock"
+
+
+def test_r7_m6_an_import_record_without_a_fingerprint_says_it_cannot_be_proven(db, lib):
+    """Fix pass I (R7-M6): a backup record with no fingerprint cannot be proven; its words say so, and not that the
+    file changed (the file did not necessarily change). The file stays where it is."""
+    from mediamaster.backup import format as BF
+    from mediamaster.backup import plan as P
+
+    rid = _watch(db, lib)
+    sort_row = _sort(db, lib, rid, 3000, 951)
+    placed = Path(sort_row.dst)
+    with db() as s:
+        uid = _row(s, placed).uid
+    tmp = placed.with_name("x.mkv.new")  # other bytes, another size: the record's file is no longer there
+    make_file(tmp, 3100, 952)
+    os.replace(tmp, placed)
+    header = {"type": "header", "format": "mediaMaster-backup", "version": 1,
+              "created_at": "2026-11-30T00:00:00.000Z", "app_version": "0.0.1", "install_id": "abc",
+              "counts": {"files": 1, "rules": 0},
+              "roots": [{"category": "movie", "path": str(lib), "new_titles": False,
+                         "organize_in_place": True, "deletions_allowed": False}]}
+    rec = {"type": "file", "uid": uid, "parent_uid": None, "name": "x.mkv", "category": "movie", "root": str(lib),
+           "rel": "Old (2001)/x.mkv", "status": "applied", "match": None, "size": 3000, "mtime": sort_row.mtime,
+           "fingerprint": None, "dev": None, "inode": None, "locked": False, "locked_by": None}
+    BF.check_file(rec, {str(lib)})
+    rec["path"] = BF.rebuild_path(str(lib), rec["rel"])
+    with db() as s:
+        _live(s)
+        plan = P.build(s, BF.Backup(header=header, files=[rec], rules=[]), file_sha="0" * 64)
+    items = [it for it in plan.items if it.kind == "record" and it.uid == uid]
+    assert items and items[0].outcome == "refused_changed"
+    assert items[0].words == P.NO_FINGERPRINT, items[0].words
+    assert placed.exists()

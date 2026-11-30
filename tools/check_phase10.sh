@@ -371,7 +371,7 @@ P4_NAMES="test_0014_upgrade_and_downgrade test_apply_after_upload_expired_404 te
 # Part 4 runs seven groups, one pytest call each (each call must stay under 170 s on Jalon's PC). `4` runs them all
 # and checks every required name. `4a` ... `4g` run one group as its own command and check the names that group ran;
 # each prints its time. The labels of the groups:
-P4_GROUP_LABELS="a|group 1 test_p10_follow.py b|group 2 test_p10_backup.py c|group 3 lock, identity, migration, fix G, review 5 d|group 4 activity, sizes e|group 5 overlap node ids f|group 6 test_single_deleter.py g|group 7 test_p10_locks_everywhere.py"
+P4_GROUP_LABELS="a|group 1 test_p10_follow.py b|group 2 test_p10_backup.py c|group 3 lock, identity, migration, fix G, reviews 5 to 7, fix H and I d|group 4 activity, sizes e|group 5 overlap node ids f|group 6 test_single_deleter.py g|group 7 test_p10_locks_everywhere.py"
 p4_group() {  # p4_group LETTER: one pytest call for one group; writes WORK/part4LETTER.junit.xml and prints its time
   local p=4 letter="$1" x t0 t1 rc files
   local PYTEST="uv run pytest -p no:cacheprovider -o addopts= -q -W ignore"
