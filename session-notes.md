@@ -557,7 +557,7 @@ One line per finding id: fixed and how (commit), or left and why. Commits start 
 - P3-I4: fixed. Case-only recovery puts the hidden file back to its original name (88e7720).
 - P3-I5: fixed. Compress and optimize read preview and preview_token from the body; optimize acts on the selection only (85bca74).
 - P3-I6: fixed. POST /items/duplicates runs a duplicates_scan job on the selection (85bca74).
-- P3-I7: fixed. A title with a folder in its category's folders goes there, by identity, so a series is not split (5a47330). Test with a real second folder: pending in the test file (see Open questions).
+- P3-I7: fixed. A title with a folder in its category's folders goes there, by identity, so a series is not split (5a47330). The planner test with a real second-folder episode is still to write (see Open questions).
 - P3-I8: partly. The sort planner holds a locked file; the sort holds a video back when a sidecar is locked; duplicate removal refuses a copy whose sidecar is locked; compress refuses a locked file before its encode (2879aa6, 6bb8bb8, e3548bb). Left open: history purge and cleanup do not check locks.
 - P3-I9: fixed. The quarantine list filters and orders in SQL and pages the recorded rows (61cf4f0).
 - P3-M1: fixed. A rename or move row records the file's mtime and size from lstat (5dbff55).
@@ -757,6 +757,20 @@ Docker image: unverified.
 - The restore planner and history.py's chain code: not touched in fix pass B. Part 4 owns them. Nothing in fix pass B needed a change there.
 - History purge and cleanup (history.py) do not check locks (P3-I8 remainder). The restore side of purge is for Part 4; the lock check can be added by the owner of the purge code after Part 4 merges.
 - The planner for the restore path must check locks and sidecars the same way the sort does (P3-I8 rule), once Part 4 has its planner.
+
+
+### Phase 10 fix pass B: still open (not done in this pass)
+
+- Stand-in tests not replaced with real kinds: test_reload_and_restart, test_pause_timing, test_stop_asks_preview_tokens, test_scripted_series_equals_fresh_walk (the runner-level ones are documented, db7c34d).
+- P3-I7: the planner test with a real second-folder episode is not written (5a47330 says so); the fix is in place.
+- P3-I8: history purge and cleanup do not check locks.
+- P3-M8: check_compress scans the whole video library; Phase 9's scan needs a folder or path filter.
+- Intermittent: tests/test_watch_on.py test_watch_on_scan_buttons took 300 s in teardown in one run out of about 8 (under load, alongside the other clone's checks), and check_phase3's audit 5b call (240 s limit) timed out for that reason in two runs. Alone the pair takes 2 to 8 s in five repeats. Cause not found.
+- test_encoder_killed_before_recover failed once in an early check run; it passes alone and in five repeats.
+- check_phase0's pytest call: the limit is 900 s now (58a9977); splitting the call is left.
+- Footprint "1 child process at idle" (check_phase6) failed once under load and passed alone (measure.sh: 6 passed). Not investigated further.
+- ui 2.14 (check_phase6, tools/ui_acceptance.cjs) FAILS in two of the three check_phase6 runs after the last fix (the group row "Huge Show" is not found within 15 s). The first run of the final chain passed it. Not diagnosed: the next step is to look at what the scan of that fixture shows in the browser.
+- test_speech_is_off_by_default_and_imports_nothing: the check now counts only modules the test's own requests import (ed4acdc); the client fixture's start-up is outside the count too.
 
 
 ## Phase 10 part 3 (Haiku 5.5, cloud copy, 2026-11-30)
