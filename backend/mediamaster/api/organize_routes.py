@@ -311,11 +311,16 @@ def browse_files(_: AuthDep, db: DbDep, view: View | Literal["compress"] = "left
 
 @router.get("/browse/folder")
 def browse_folder(_: AuthDep, db: DbDep, path: str, view: View = "all", q: str | None = None,
+                  order: str | None = Query(None, pattern=r"^(name|size|changed|status|saving)$"),
+                  dir: str = Query("asc", pattern=r"^(asc|desc)$"),
+                  status: str | None = None, kind: str | None = None, library: str | None = None,
+                  locked: str | None = None, compress: str | None = None,
                   limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
     allowed = [Path(p) for p in views._root_parents(db)]
     if not any(Path(path) == a or Path(path).is_relative_to(a) for a in allowed):
         raise _bad("That folder is not one of your folders.")
-    return views.folder_view(db, path, view, q, limit, offset)
+    filters = _filters(status, kind, library, locked, compress)
+    return views.folder_view(db, path, view, q, limit, offset, filters=filters, order=order, direction=dir)
 
 
 # --- files ------------------------------------------------------------------------------
