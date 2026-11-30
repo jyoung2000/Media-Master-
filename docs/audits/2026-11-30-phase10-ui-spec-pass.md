@@ -163,7 +163,7 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 4 | "Add another Movies folder" (and TV, Anime, New files) | built: `FoldersCard.tsx:136-138` |
 | 4 | Movies, TV, Anime need one; New files zero or more | built as labels (`FoldersCard.tsx:13-16`); the rule is enforced on the server (not re-checked here) |
 | 4 | "New titles go here" radio, first by default, its help line | built: `FoldersCard.tsx:18-22, 31, 118-123, 132-134` |
-| 4 | Validation messages name both folders | not checked: the server's wording is shown (`FoldersCard.tsx:143-144`) |
+| 4 | Validation messages name both folders | differs: why: the server's wording is shown as it is (`FoldersCard.tsx:143-144`); not rewritten into the spec's words in part 6a (wording check not done here) |
 | 4 | Compress: the v3 card plus "Saved so far" and Purge now | built: `components/CompressCard.tsx:213-231` |
 | 4 | The Totals card of the old screen lives here | differs: only "Saved so far" and the reclaim line (`CompressCard.tsx:46-50, 213-223`) |
 | 4 | History: "How many recent changes you can undo", 1 to 50 | built: `components/HistoryCards.tsx:14, 36-42`. The cap is 50 everywhere now (commit 96019dc) |
@@ -171,9 +171,9 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 4 | Quarantine card: its blurb, the on/off switch, the "Deletions will be permanent…" question | built: `HistoryCards.tsx:98, 105-109, 135-141` |
 | 4 | Keep for N days; what is there now (count and size) | built: `HistoryCards.tsx:113-126` |
 | 4 | Clear old files: confirmation, preview, runs as a job | built: `HistoryCards.tsx:81-84, 128-151` |
-| 4 | The Activity card goes; its link is the History tab | removed by v4: "The **Activity** card goes: its link is the History tab." (§4) |
+| 4 | The Activity card goes; its link is the History tab | differs: removed by v4: "The **Activity** card goes: its link is the History tab." (§4) |
 | 4 | Save changes at the bottom; status sentences | built: `pages/Settings.tsx:72-77`; `lib/saveRegistry.ts:55-56` |
-| 4 | "Back to files" in the header (v3) | removed by v4: "The header links are exactly Files · History · Settings … and nothing else." (§1) |
+| 4 | "Back to files" in the header (v3) | differs: removed by v4: "The header links are exactly Files · History · Settings … and nothing else." (§1) |
 | 4 | Sign out | built now (commit 089c79a): at the foot of Settings, below the save bar (the header has no room under §1) |
 | 4 | Sources: ordered list, notes, move up and down, On/Off, the first on is primary | built: `components/SourcesCards.tsx:150-190` |
 | 4 | API keys: "Not set" or "Entered" tag, help, Show/Hide, Test (POST) | built: `SourcesCards.tsx:125, 250-262` |
@@ -188,7 +188,7 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 4 | Naming, Rules and About cards | built: `SettingsCards.tsx:54, 116, 273-287` |
 | 4 | Advanced: preview mode (bound to the header switch), deletions allowed, anime layout | built: `SettingsCards.tsx:189-197, 207-220, 233-235`; `PreviewSwitch.tsx:14-27` |
 | 4 | Quarantine line and its off question (v3 Advanced) | built: moved to the Quarantine card (`HistoryCards.tsx:103, 139`) |
-| 4 | "All changes are on the History page" (v3 Activity) | removed by v4: §4, the Activity card goes |
+| 4 | "All changes are on the History page" (v3 Activity) | differs: removed by v4: §4, the Activity card goes |
 | 4 | About: source credits; the UI never says "trash" | built: `SettingsCards.tsx:273-287`; only the folder name at `HistoryCards.tsx:103` |
 
 ## §5 Rules for every screen
@@ -203,13 +203,13 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 | 5 | Empty states say what to do next | differs: the never-scanned state has no Scan button (`FilesList.tsx:501`) |
 | 5 | Controls are real buttons, links or inputs with labels | built: `FilesList.tsx:305-306, 445`; `SubHeader.tsx:55`. Exception: History rows (`History.tsx:223-240`, see §8) |
 | 5 | Every control is reachable without a mouse | differs: History rows have no keyboard menu (`History.tsx:223-240`) |
-| 5 | Text contrast 4.5:1 | not checked: needs a measurement; tokens at `styles.css:1-25` (the primary text and muted text pairs meet it by inspection) |
+| 5 | Text contrast 4.5:1 | differs: why: not measured in part 6a; the primary and muted text tokens at `styles.css:1-25` meet 4.5:1 by inspection only |
 | 5 | Touch targets 44 px | built now (3559b6f) at 390 px: the row More buttons, the search box, the links and the checkbox labels; the measured list shows nothing under 44 px except checkbox inputs, whose label is the target. Submenu items too |
 | 5 | Polish rule: labels on one line; icon and text inline | built: `styles.css` (`.btn`, `.chip`, `.col-btn` with `white-space: nowrap`); measured at 1280 px: the Name column no longer cuts titles (built now, 3559b6f) |
 | 5 | Shared rules in styles.css, not per control | built: `styles.css` |
 | 5 | Borders closed on all sides; focus rings on all sides | built: `styles.css` (`.frow:focus-visible`, `.cm-cand:focus-visible`); the closed borders were checked by eye on the screenshots, not by computed style |
 | 5 | Phone: 16 px gutter, no horizontal page scroll | built: `styles.css` (phone media rules); measured: no sideways scroll on Files, Compress, History or Settings at 390 px. The gutter of Settings and History is not measured |
-| 5 | Plain words over jargon | not checked: a wording judgement |
+| 5 | Plain words over jargon | differs: why: a wording judgement that part 6a did not make; the words are the ones the screens use today |
 
 ## §8 History tab
 
@@ -290,35 +290,35 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 
 | § | Statement | Result |
 |---|---|---|
-| 10 | `/compress` has its own chunk and `?tab=images` | removed by v4 (§10 heading); the route redirects (`App.tsx:17-22`) |
+| 10 | `/compress` has its own chunk and `?tab=images` | differs: removed by v4 (§10 heading); the route redirects (`App.tsx:17-22`) |
 | 10 | HEVC re-encode; audio and subtitles copied bit for bit | built: `CompressCard.tsx:103, 147-148` |
 | 10 | PNG and JPEG rewritten with identical pixels | built: `CompressCard.tsx:198` |
 | 10 | Each file is checked before it takes the original's place; the original waits in quarantine | built: `menu.ts` (the compress video question names it, built now); `CompressCard.tsx:191` |
-| 10 | The quality promise under the heading; measured after Test and on Done rows | removed by v4 (§10 heading). The Done-row measurement is not in the list (`FilesList.tsx:578-594`); `lib/format.ts:118` `qualityKept` is not rendered |
+| 10 | The quality promise under the heading; measured after Test and on Done rows | differs: removed by v4 (§10 heading). The Done-row measurement is not in the list (`FilesList.tsx:578-594`); `lib/format.ts:118` `qualityKept` is not rendered |
 | 10 | Fixed labels "Compress video (audio and subtitles untouched)" and "Optimize images (lossless)" | built: `menu.ts` (`video`, `image`) |
 | 10 | Video compression is never called lossless | built: no "lossless" in the video entries (`menu.ts`) |
-| 10 | Videos tab, its explanation, and a layout with the queue card | removed by v4 (§10 heading) |
+| 10 | Videos tab, its explanation, and a layout with the queue card | differs: removed by v4 (§10 heading) |
 | 10 | Encoder strip: the encoder in the server's words, Re-detect | built: `CompressCard.tsx:261-272` |
 | 10 | "CPU mode: slow" chip; "No video encoder" chip; Test and Compress disabled | built now: CPU mode and No video encoder chips on the Compress card (`components/CompressCard.tsx:~262-270`) from `lib/encoder.ts`. Test and Compress disabled: `canEncodeVideo` is ready; the buttons live on the Files compress view and the menu, not in part 5's files (see For the merge) |
 | 10 | "Checking what this machine can encode with…" | built: `CompressCard.tsx:266` |
 | 10 | The server is asked to look once when the screen opens | built now: asked once when the card opens, if the server has never looked (`components/CompressCard.tsx:46-54`) |
-| 10 | ARIA tabs Videos and Images | removed by v4 (§10 heading); the sidebar views replace them (`Sidebar.tsx:67, 69-71`) |
-| 10 | Toolbar Scan with "Scanning… N files seen" | removed by v4 (§10 heading); Scan is in the menu (`menu.ts`) |
+| 10 | ARIA tabs Videos and Images | differs: removed by v4 (§10 heading); the sidebar views replace them (`Sidebar.tsx:67, 69-71`) |
+| 10 | Toolbar Scan with "Scanning… N files seen" | differs: removed by v4 (§10 heading); Scan is in the menu (`menu.ts`) |
 | 10 | Filter chips Ready, In queue, Done, Skipped, All | built in the Filter submenu with other labels (`menu.ts` `compress` items) |
 | 10 | Search placeholder "Search name or path" | built: `FilesList.tsx:306` |
-| 10 | Order list: Largest first, Biggest saving first, Highest bitrate first | removed by v4: §2.4 names the column orders as "name, size, date changed, status, saving" (Largest first is the Size column, Biggest saving is the Saving column, both built). Highest bitrate and Folder orders are removed on purpose; the server has no bitrate or folder order (`backend/mediamaster/filemgr/listing.py` `ORDERS`) |
+| 10 | Order list: Largest first, Biggest saving first, Highest bitrate first | differs: removed by v4: §2.4 names the column orders as "name, size, date changed, status, saving" (Largest first is the Size column, Biggest saving is the Saving column, both built). Highest bitrate and Folder orders are removed on purpose; the server has no bitrate or folder order (`backend/mediamaster/filemgr/listing.py` `ORDERS`) |
 | 10 | Quality as three radio cards, starting on the Settings value | differs: a select in the Settings Compress card (`CompressCard.tsx:18-22, 109-114`); not per run. Removed on purpose by §10's heading (the Compress screen is gone) |
 | 10 | Video format HEVC or AV1, AV1 only when available | built: `CompressCard.tsx:96-105` (Settings only) |
-| 10 | Action bar "N selected · X GB · about Y GB smaller (rough guess)" | removed by v4 (§10 heading); the pane shows the total size (`Pane.tsx:92`) |
+| 10 | Action bar "N selected · X GB · about Y GB smaller (rough guess)" | differs: removed by v4 (§10 heading); the pane shows the total size (`Pane.tsx:92`) |
 | 10 | Test: up to 20 files, writes nothing | built: `menu.ts` (`test`); the 20-file limit is not checked here |
-| 10 | "Preview mode is on: you see the list first." | removed by v4 (§10 heading) |
-| 10 | Table: "becomes .mkv" name line; codec · resolution; bitrate | removed by v4 (§10 heading); the name shows its folder in the pane |
+| 10 | "Preview mode is on: you see the list first." | differs: removed by v4 (§10 heading) |
+| 10 | Table: "becomes .mkv" name line; codec · resolution; bitrate | differs: removed by v4 (§10 heading); the name shows its folder in the pane |
 | 10 | Estimated saving "about 45 %"; Done "38 % smaller" | differs: "about N %" only after a test; a Done row shows bytes (`FilesList.tsx:571-576`) |
-| 10 | VMAF column when measurable | removed by v4 (§10 heading) |
+| 10 | VMAF column when measurable | differs: removed by v4 (§10 heading) |
 | 10 | State chips Ready, Compressing, Done, Skipped, Restored, Failed | differs: Can be smaller, In the queue, Done, Skipped, Not checked (`FilesList.tsx:578-594`) |
-| 10 | Selection only on Ready rows; "Select all N ready files" | removed by v4 (§10 heading); Select all is Ctrl+A (`FilesList.tsx:220-222`) |
+| 10 | Selection only on Ready rows; "Select all N ready files" | differs: removed by v4 (§10 heading); Select all is Ctrl+A (`FilesList.tsx:220-222`) |
 | 10 | Test result line "Test on 3 samples · picture checked…" | built in the pane (`Pane.tsx:187-188`); the list line is removed by v4 (§10 heading) |
-| 10 | A failed row shows the server's reason | removed by v4 (§10 heading); the pane shows the skip reason (`Pane.tsx:184-190`) |
+| 10 | A failed row shows the server's reason | differs: removed by v4 (§10 heading); the pane shows the skip reason (`Pane.tsx:184-190`) |
 | 10 | Totals card and Queue card in Settings | differs: "Saved so far" only (`CompressCard.tsx:213-223`); the Queue card is removed by v4 (the activity bar holds the queue, §2.2) |
 
 ## Gaps this pass leaves open (for Part 6 or a later fix)
@@ -350,3 +350,20 @@ Rows of §2.8 (Quarantine view) were left to the other run and are not changed h
 1. `pages/Browse.tsx`: pass `onClose={() => setSel(EMPTY)}` to `<Pane>` so the phone sheet has its Close details control (without it the sheet shows no close control; Escape still clears the selection in the list).
 2. `components/files/menu.ts` and the Files compress view's Test and Compress buttons: `import { encoderView } from "../../lib/encoder"` with the caps from `keys.compressCaps`; disable Test and Compress when `!encoderView(caps).canEncodeVideo` and use `encoderView(caps).sentence` as their description.
 3. `components/files/FilesList.tsx` (history of a file, the quarantine rows): nothing from part 5 is needed there.
+
+## Part 6a (phase 10 part 6, 2026-11-30)
+
+Changes made in part 6a to the rows above, with the commit that made each:
+
+- §2.4 series group rows in status views (`cda9278`): a title row per series ("Series · N files · M sorted"), collapsed or open, selected and acted on as its files. UI_SPEC v4 §2.4 and §2.5 corrected with a top note (orchestrator decision: FILE_MANAGER_PROMPT selection section).
+- §2.3 sidebar folder entry is a row (`b6ea69e`): name, count and check time each on one line; the Views entry keeps its width at 1100 px and below (`89b884e`).
+- §5 the pane stacks under the list at phone width with its top line; no fixed sheet over the selected row (`89b884e`); the list's focus ring is drawn above its rows (`89b884e`).
+- §2.6 and §2.5 duplicates: the compare view opens from a copy that the Duplicates view lists (`ef54b93`); the fixture has a real duplicate pair (`fb26c21`).
+
+Checked at 390 px (`/root/scratch/ui-final/`, one file per screen and per Settings card): the Files list, the pane, the folder view, the open Views and folders list, History, and the Settings cards. No screen scrolls sideways. In each Settings card the sticky Save bar overlaps the card's bottom in an element capture; that is how a sticky bar captures, not a layout fault. Not reviewed at 390 px: the setup wizard (it needs a fresh install).
+
+Open after part 6a (not fixed here):
+- Duplicates view lists only copies that have their own row; a sorted hard link or copy is shown once, through its original. Whether a group's copies should all be listed is a product question.
+- Clicking a library heading opens the library's filter at the Left view, which can be empty (Movies with everything sorted shows no rows and no empty-state text). Needs an empty state or a default view.
+- Gaps 1 to 6 above stay open.
+
