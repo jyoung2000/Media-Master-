@@ -230,12 +230,18 @@ class JobRunner:
             percent = 100
         elif job.total_known and job.status != "counting":
             if total_bytes > 0:
-                frac = (done_bytes + (job.pos_bytes or 0)) / total_bytes
+                # The phase shares apply inside the item in progress, so a run of several files never goes
+                # back when the next file starts (A-I2): done bytes, plus the current item's share of its size.
+                cur = self._current_size(db, job.id)
+                if cur:
+                    share, before = self._phase_share(job, ctl) if spec else (100.0, 0.0)
+                    within = min((job.pos_bytes or 0) / cur, 1.0)
+                    frac = (done_bytes + cur * (before + share * within) / 100.0) / total_bytes
+                else:
+                    frac = done_bytes / total_bytes
             else:
                 frac = done_items / total_items if total_items else 1.0
-            share, shares_before = self._phase_share(job, ctl)
-            pct = shares_before + share * frac if spec else frac * 100
-            percent = min(99.0, round(pct, 1))
+            percent = min(99.0, round(frac * 100, 1))
         checking = bool(ctl is not None and ctl.checking)
         can_pause = bool(spec and spec.pausable and job.status in ("counting", "running") and ctl is not None
                          and not checking)
@@ -259,6 +265,13 @@ class JobRunner:
             "created_at": iso_utc(job.created_at), "started_at": iso_utc(job.started_at),
             "finished_at": iso_utc(job.finished_at),
         }
+
+    @staticmethod
+    def _current_size(db, job_id: int) -> int | None:
+        """The size of the item in progress, or None between items."""
+        size = db.scalars(select(JobItem.size).where(JobItem.job_id == job_id, JobItem.state == "running")
+                           .order_by(JobItem.seq).limit(1)).first()
+        return int(size) if size else None
 
     @staticmethod
     def _phase_share(job: Job, ctl: Ctl | None) -> tuple[float, float]:
@@ -779,8 +792,9 @@ class JobRunner:
             db.commit()
         if ctl is not None:
             self._release_keys(ctl)
-            self._drop_claims(job_id, ctl.claims)
             ctl.done_ev.set()
+        # every claim this job holds, also those of a job a restart paused (it has no control object) (A-I1)
+        self._drop_claims(job_id, [p for p, holders in list(self._claims.items()) if job_id in holders])
         self._claim_titles.pop(job_id, None)
         self._persist(job_id, status="stopped", finished_at=_now(), queue_pos=None, can_pause=False,
                       can_stop=False, reason="Stopped.")

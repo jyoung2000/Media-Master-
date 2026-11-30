@@ -209,7 +209,6 @@ def test_encoder_recorded_after_a_pause_is_suspended(xdb):
 # --- A-I1: Stop of a job that a restart paused keeps its path claims ----------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-I1")
 def test_stop_of_a_job_paused_by_a_restart_releases_its_claims(xdb):
     """recover_on_boot() rebuilds the claims of a paused writer (runner.py:1136). Stop of that job goes
     through _stop_without_thread (runner.py:761), which releases claims only through a control object, and
@@ -227,7 +226,6 @@ def test_stop_of_a_job_paused_by_a_restart_releases_its_claims(xdb):
 # --- A-I2: the bar goes backwards on a compress run of two files ---------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-I2")
 def test_compress_run_of_two_files_never_goes_backwards(xdb):
     """The phase shares (encoding 90, checking 8, swapping 2) are applied to the whole job
     (runner.py:235, _phase_share), but the compress queue sets the phases again for each file. The calls
