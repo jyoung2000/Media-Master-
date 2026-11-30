@@ -304,3 +304,26 @@ def test_c_i1_duplicate_removal_refuses_a_copy_a_running_job_claims(dups):  # no
     finally:
         runner.close_external(comp["id"], "stopped")
     assert still == copies, "a claimed copy was moved to quarantine while a job held it"
+
+
+def test_p4_i2_restore_of_a_change_honours_why_not_and_the_window(db, lib):
+    """P4-I2 (plan §5.5, §8.4): a restore of a change goes through the same window and why_not as a
+    revert. A backfilled change is refused with 409 and nothing moves, for the change and for one
+    of its files. (/quarantine/restore is not limited by the window: §8.4.)"""
+    from mediamaster.api import history_routes as HR
+
+    with db() as s:
+        _live(s)
+        x = lib / "incoming" / "x.mkv"
+        make_file(x, 400, 5)
+        mx = _media(s, x)
+        row = _move(s, uuid.uuid4().hex, "sort", mx, lib / "X (2001)" / "x.mkv")
+        cs = s.scalar(select(ChangeSet).where(ChangeSet.batch == row.batch))
+        cs.backfilled = True
+        s.commit()
+        before = tree_hashes(lib)
+        resp = HR.restore_change(cs.id, HR.RestoreBody(), None, s, False)
+        assert resp.status_code == 409, resp.status_code
+        resp = HR.restore_op(row.id, HR.RestoreBody(), None, s, False)
+        assert resp.status_code == 409, resp.status_code
+        assert tree_hashes(lib) == before

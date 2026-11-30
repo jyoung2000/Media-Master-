@@ -234,6 +234,12 @@ def restore_op(op_id: int, body: RestoreBody, _: AuthDep, db: DbDep, async_: boo
     if j is None or j.op not in STEP_OPS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no such operation.")
     name = Path(j.src or j.dst).name
+    cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == j.batch))
+    if cs is not None:  # the History window and why_not apply to a restore of a change (P4-I2, §5.5)
+        try:
+            _check(db, cs, history.window_ids(db))
+        except history.HistoryRefused as exc:
+            return refused_response(exc)
     return _restore(db, [j], body, f"Restored {name}", async_=async_)
 
 
@@ -244,6 +250,10 @@ def restore_change(change_id: int, body: RestoreBody, _: AuthDep, db: DbDep,
     from mediamaster.restore.follow import own_rows
 
     cs = _get(db, change_id)
+    try:  # the window and why_not, as a revert has them (P4-I2); /quarantine/restore is not limited
+        _check(db, cs, history.window_ids(db))
+    except history.HistoryRefused as exc:
+        return refused_response(exc)
     starts = list(own_rows(db, cs.batch).values())
     return _restore(db, starts, body, f"Restored: {cs.title}", async_=async_)
 
