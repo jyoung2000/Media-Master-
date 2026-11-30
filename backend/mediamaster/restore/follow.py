@@ -106,6 +106,18 @@ def chain(db: Session, start: JournalOp) -> Place:
                 JournalOp.uid.is_(None), JournalOp.id > cur, JournalOp.src == place.path,
                 JournalOp.op.in_(("move", "restore", "rollback", "quarantine")),
                 JournalOp.status.in_(DONE_LIKE)).order_by(JournalOp.id).limit(1))
+            folder = None
+            for mv in db.scalars(select(JournalOp).where(
+                    JournalOp.op == "movedir", JournalOp.id > cur, JournalOp.status.in_(DONE_LIKE))
+                    .order_by(JournalOp.id)):
+                if under(place.path, mv.src):
+                    folder = mv
+                    break
+            if folder is not None and (nxt is None or folder.id < nxt.id):
+                place.path = folder.dst + place.path[len(folder.src):]  # a folder renamed since (§5.3)
+                place.row_ids.append(folder.id)
+                cur = folder.id
+                continue
             if nxt is None:
                 return place
             _values(place, nxt)
@@ -409,7 +421,7 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
     import uuid
 
     from mediamaster.organize import libraries
-    from mediamaster.organize.apply import rename_noreplace
+    from mediamaster.organize.apply import _remove_empty_dirs, rename_noreplace
 
     batch = batch or uuid.uuid4().hex
     ch = Change(db, batch, "restore", trigger, title)
@@ -460,6 +472,7 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
             if m.unit_path == place:
                 m.unit_path = fr.target
         db.commit()
+        _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)  # folders left empty (§5.4)
         done += 1
     row = ch.finish(title)
     return {"done": done, "failed": failed, "change_id": row.id if row else None, "batch": batch}

@@ -669,19 +669,11 @@ def originals(db: Session, *, job_ids: list[int] | None = None, kind: str | None
 
 
 def _current_path(db: Session, s: JournalOp) -> str:
-    """Where the compressed file is now: its swap_in destination, followed through later
-    `move` rows still in effect (a sort that moved it)."""
-    path, after = s.dst, s.id
-    if os.path.lexists(path):
-        return path  # the usual case: no journal query
-    for _ in range(20):
-        m = db.scalar(select(JournalOp).where(JournalOp.op == "move", JournalOp.src == path,
-                                              JournalOp.status == "done", JournalOp.id > after)
-                      .order_by(JournalOp.id))
-        if m is None:
-            break
-        path, after = m.dst, m.id
-    return path
+    """Where the compressed file is now: followed by its chain (Phase 10 part 4, plan §5.3), through
+    the moves, renames and folder renames the journal records for its uid (and legacy rows by path)."""
+    from mediamaster.restore import follow
+
+    return follow.chain(db, s).path
 
 
 def replacement_problem(db: Session, q: JournalOp) -> str | None:

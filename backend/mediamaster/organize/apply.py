@@ -730,10 +730,18 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
             return inv, EXISTS
         return inv, None
     if j.op == "quarantine":
-        inv = _Inverse(j, "restore", j.dst, j.src, "restore", arrive=j.src, leave=j.dst)
+        # Phase 10 part 4 (plan §5.4, §5.6): the original place is rewritten through the folder
+        # renames made since (a folder renamed while its file was in quarantine).
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.restore import follow
+
+        db = object_session(j)
+        target = follow.original_place(db, j) if db is not None else j.src
+        inv = _Inverse(j, "restore", j.dst, target, "restore", arrive=target, leave=j.dst)
         if not j.dst or not view.exists(j.dst):
             return inv, Q_GONE
-        if not _parents_allowed(Path(j.src), allowed):
+        if not _parents_allowed(Path(target), allowed):
             return inv, OUTSIDE
         if not view.unchanged(j.dst, j.size, j.mtime):
             return inv, Q_CHANGED
@@ -745,7 +753,7 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
                     return inv, Q_CHANGED
             except OSError:
                 return inv, Q_GONE
-        if view.exists(j.src):
+        if view.exists(target):
             return inv, Q_OCCUPIED
         return inv, None
     if j.op == "swap_in":  # Phase 9: remove the compressed file that took the original's name
@@ -1105,7 +1113,8 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
                 row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore", "movedir") else j.src,
                                  inv.dst if inv.op in ("move", "restore", "movedir") else j.dst,
                                  j.size, j.mtime, hash=j.hash, undoes=j.id, unit=j.unit)
-                if inv.op == "move":  # Phase 10 part 4: from where the file is now (plan §5.3)
+                if inv.op == "move" or (inv.op == "restore" and j.op == "quarantine"):
+                    # Phase 10 part 4: from where the file is now, to where it goes (plan §5.3, §5.4)
                     _undo_step(j, Path(inv.dst), Path(inv.src), allowed)
                 else:
                     _undo_step(j, Path(j.src), Path(j.dst), allowed)

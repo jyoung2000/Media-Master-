@@ -397,3 +397,91 @@ def test_window_and_legacy_rows(db, lib):
         s.add(legacy)
         s.commit()
         assert F.plan(s, [legacy])[0].reason == F.LEGACY
+
+
+# --- compress (Phase 9) after a rename or a move: the chain, not the swap's path (plan §5.6) ----
+
+import compress_util as cu  # noqa: E402  (after the helpers above; the client fixtures are conftest's)
+
+
+@pytest.fixture
+def clib(client, admin, tmp_path):
+    return cu.library(client, tmp_path)
+
+
+def _optimized_image(client, lib, n: int = 1):
+    """Optimize one poster.png (lossless) and return (source path, original sha, job)."""
+    src = cu.png_with_text(lib["movie"] / "I0" / "poster.png", size=48, seed=0)
+    digest = cu.sha(src)
+    cu.scan(client, "image")
+    by_path = {i["path"]: i["id"] for i in cu.candidates(client, "image")}
+    cu.preview_off(client)
+    r = cu.compress(client, [by_path[str(src)]], kind="image")
+    assert r.status_code == 200, r.text
+    return src, digest, r.json()["jobs"][0]
+
+
+def _rename_folder(db, lib: Path, old: Path, new: Path) -> None:
+    """A folder rename as the app makes it: a movedir row, the folder, and the rows under it."""
+    from mediamaster.filemgr.rename import move_rows
+
+    ch = Change(db, uuid.uuid4().hex, "rename", "user", None)
+    ch.ensure()
+    mv = ch.journal(None, "movedir", str(old), str(new))
+    os.rename(old, new)
+    mv.status = "done"
+    move_rows(db, str(old), str(new))
+    db.commit()
+    ch.finish()
+
+
+def test_compress_folder_renamed_then_restore_original_goes_to_new_folder(client, clib):
+    src, digest, j = _optimized_image(client, clib)
+    from mediamaster.db import new_session
+
+    with new_session() as s:
+        _rename_folder(s, clib["movie"], clib["movie"] / "I0", clib["movie"] / "I0 renamed")
+    # Restore original: the original goes to the folder's new name; the old folder is not made again.
+    r = client.post(f"/api/v1/history/ops/{j['op_id']}/revert")
+    assert r.status_code == 200, r.text
+    assert (clib["movie"] / "I0 renamed" / "poster.png").exists()
+    assert not (clib["movie"] / "I0").exists()
+    assert cu.sha(clib["movie"] / "I0 renamed" / "poster.png") == digest
+
+
+def test_compress_folder_renamed_then_purge_waits_for_proof(client, clib):
+    """The compressed file is proven in its new folder, so the purge clears the original there."""
+    src, digest, j = _optimized_image(client, clib)
+    from mediamaster.db import new_session
+    from mediamaster.compress import swap
+
+    with new_session() as s:
+        _rename_folder(s, clib["movie"], clib["movie"] / "I0", clib["movie"] / "I0 renamed")
+        q = s.scalar(select(JournalOp).where(JournalOp.unit == j["id"], JournalOp.op == "quarantine"))
+        assert swap.replacement_problem(s, q) is None
+        s.get(type(q), q.id)  # the row is still there
+
+
+def test_compress_middle_edit_with_same_fingerprint_keeps_original(client, clib):
+    """§5.6's purge rule: size, mtime and fingerprint must all equal. The edit keeps size and the
+    fingerprint and changes the mtime: `proves` would pass it, the purge rule refuses it."""
+    src, digest, j = _optimized_image(client, clib)
+    from mediamaster.db import new_session
+    from mediamaster.compress import swap
+    from mediamaster.filemgr.identity import fingerprint
+
+    with new_session() as s:
+        swap_row = s.scalar(select(JournalOp).where(JournalOp.unit == j["id"], JournalOp.op == "swap_in"))
+        final = Path(swap_row.dst)
+        data = bytearray(final.read_bytes())
+        mid = len(data) // 2
+        fp_before = fingerprint(final)
+        data[mid] ^= 0xFF  # a same-size edit in the middle
+        final.write_bytes(bytes(data))
+        os.utime(final, (swap_row.mtime + 3600, swap_row.mtime + 3600))
+        swap_row.size = len(data)
+        swap_row.hash = fp_before
+        s.commit()
+        q = s.scalar(select(JournalOp).where(JournalOp.unit == j["id"], JournalOp.op == "quarantine"))
+        assert swap.replacement_problem(s, q) is not None
+        assert q.status == "done"
