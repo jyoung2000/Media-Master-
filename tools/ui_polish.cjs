@@ -429,6 +429,7 @@ async function separator(page, firstSel, secondSel) {
     const A = document.querySelector(a), B = document.querySelector(b);
     if (!A || !B) return null;
     const ra = A.getBoundingClientRect(), rb = B.getBoundingClientRect();
+    if (!ra.width || !rb.width) return null; // a pane that is hidden at this width (display: none) has no line to check
     const ca = getComputedStyle(A), cb = getComputedStyle(B), cp = getComputedStyle(A.parentElement);
     const px = (v) => parseFloat(v) || 0;
     const filled = !/rgba\(0, 0, 0, 0\)|transparent/.test(cp.backgroundColor);

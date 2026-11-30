@@ -514,11 +514,13 @@ part6b() {
     if [ "$RUN_ITEMS" = "0" ] && grep -q '^SKIP' "$log"; then skip "part $p: $label: $(grep -m1 '^SKIP' "$log" | cut -c7-140)"; return 2; fi
     return 0
   }
-  # finish LABEL WANT GOT IDS: the count must be WANT, and every FAIL id must be a recorded loss
+  # finish LABEL WANT GOT IDS [allow]: the count must be WANT. With allow (Phase 9 only, until the compress
+  # run removes it), every FAIL id must be a recorded loss; without it (Phase 6 and Phase 8) no item may fail.
   finish() {
-    local label="$1" want="$2" got="$3" ids="$4" missing="" id
+    local label="$1" want="$2" got="$3" ids="$4" allow="${5:-no}" missing="" id
     for id in $ids; do grep -qF "\`$id\`" "$AUDIT" 2>/dev/null || missing="$missing $id"; done
     if [ "$got" != "$want" ]; then fail "part $p: $label ran $got items, expected $want"
+    elif [ "$allow" != "yes" ] && [ -n "$ids" ]; then fail "part $p: $label: failing items:$ids"
     elif [ -n "$missing" ]; then fail "part $p: $label: failing items not recorded in $AUDIT:$missing"
     else pass "part $p: $label: $got items run, $(echo $ids | wc -w) failing, each one a recorded loss ($AUDIT)"; fi
   }
@@ -528,17 +530,19 @@ part6b() {
   if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
   ui_run "Phase 6 checklist, layout part" p6polish 178 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=polish bash tools/check_phase6.sh; r=$?
   if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
-  [ $n6 -gt 0 ] && finish "Phase 6 checklist (ui_acceptance.cjs)" 42 "$n6" "$ids6"
+  [ $n6 -gt 0 ] && finish "Phase 6 checklist (ui_acceptance.cjs)" 42 "$n6" "$ids6" no
   # Phase 8: History checklist, 20 items
   ui_run "Phase 8 checklist" p8 178 env CHECK8_UI_ONLY=1 bash tools/check_phase8.sh; r=$?
-  [ $r -eq 0 ] && finish "Phase 8 checklist (ui_history.cjs)" 20 "$RUN_ITEMS" "$RUN_IDS"
+  [ $r -eq 0 ] && finish "Phase 8 checklist (ui_history.cjs)" 20 "$RUN_ITEMS" "$RUN_IDS" no
   # Phase 9: Compress checklist, 30 items, three halves (CHECK9_UI_PART a, b, c), each its own run
   local n9=0 ids9="" h
   for h in a b c; do
     ui_run "Phase 9 checklist, part $h" "p9$h" 178 env CHECK9_PART=3 CHECK9_UI_PART=$h bash tools/check_phase9.sh; r=$?
     if [ $r -eq 0 ]; then n9=$((n9 + RUN_ITEMS)); ids9="$ids9 $RUN_IDS"; fi
   done
-  [ $n9 -gt 0 ] && finish "Phase 9 checklist (ui_compress.cjs)" 30 "$n9" "$ids9"
+  # Phase 9 keeps its recorded-loss allowance until the compress run (which owns these checks) removes it:
+  # the orchestrator tightens this to "no" after the merge, as for Phase 6 and 8.
+  [ $n9 -gt 0 ] && finish "Phase 9 checklist (ui_compress.cjs)" 30 "$n9" "$ids9" yes
 }
 
 run() {

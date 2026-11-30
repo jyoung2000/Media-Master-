@@ -806,6 +806,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 @media (max-width: 760px) {
   .files-screen { grid-template-columns: minmax(0, 1fr); }
   .views-toggle { display: inline-flex; width: 100%; }
+  .pane:not(.pane-sheet) { border-top: 1px solid var(--border); } /* the line under the list it stacks below */
   .side { display: none; max-height: none; border-bottom: 1px solid var(--border); }
   .side.side-open { display: flex; }
   .files-main { padding: 12px 16px; }
@@ -844,3 +845,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .link-btn, .hs-link, .link, a:not(.btn):not(.nav-link):not(.side-item) { min-height: 44px; display: inline-flex; align-items: center; }
   label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 44px; display: flex; align-items: center; gap: 8px; }
 }
+
+/* A focused control paints its ring above its neighbours (UI_SPEC v4 §5, focus rings on all four sides). */
+.side-item:focus-visible, .search input:focus-visible, .frow:focus-visible { position: relative; z-index: 1; }
+.list-rows:focus-visible { outline-offset: -3px; }
