@@ -269,7 +269,8 @@ export default function History() {
           </select>
         </label>
         <label className="hs-check">
-          <input type="checkbox" checked={revertibleOnly} onChange={(e) => setRevertibleOnly(e.target.checked)} />
+          <input type="checkbox" className="sr-only" checked={revertibleOnly} onChange={(e) => setRevertibleOnly(e.target.checked)} />
+          <span className="hs-box" aria-hidden="true" />
           Can be reverted
         </label>
         <label className="hs-field hs-grow">
