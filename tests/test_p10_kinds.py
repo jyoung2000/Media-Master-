@@ -328,3 +328,30 @@ def test_maintenance_runs_as_a_job_and_keeps_unfinished_jobs(org):
         assert db.query(Job).filter(Job.status == "paused").count() == 1
 
 
+# --- NFO files (writer; POST /nfo/run) -----------------------------------------------------------
+
+
+def test_nfo_run_is_a_writer_job_with_one_item_per_file(org, tmp_path):
+    """Files sorted before NFO writing was on get their NFO files from one nfo job; each file is an
+    item, marked when its NFO is written; the answer keeps its old fields and adds `job`."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.organize import nfo
+
+    c, _ = org
+    src, lib, _f = _staged_movie(c, tmp_path, "The.Inception.2010.mkv", 64 << 10, "move")
+    assert say_so(c, "/api/v1/plans/apply?wait=true", json={}).status_code == 200
+    assert c.patch("/api/v1/settings", json={"dry_run": False, nfo.SETTING: True}).status_code == 200
+    r = c.post("/api/v1/nfo/run?async=true")
+    assert r.status_code == 202, r.text
+    job = r.json()["job"]
+    assert job["kind"] == "nfo" and job["who"] == "you"
+    done = runner.wait(job["id"], timeout=60)
+    assert done["status"] == "done", done
+    assert done["done_items"] == done["total_items"] >= 1
+    movie_dir = lib / "Movies" / "Inception (2010)"
+    assert list(movie_dir.glob("*.nfo")), "the sorted movie gets its NFO beside it"
+    r = c.post("/api/v1/nfo/run")  # the synchronous answer: old fields plus job
+    assert r.status_code == 200 and "written" in r.json() and r.json()["job"]["kind"] == "nfo"
+
+
