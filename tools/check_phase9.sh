@@ -22,7 +22,7 @@ cd "$ROOT"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mediamaster-check9.XXXXXX")"
 PY="$ROOT/.venv/bin/python"
 PART="${CHECK9_PART:-all}"
-PASSES=0; FAILS=0; SKIPS=0; T0=$SECONDS; T1=0; T2=0
+PASSES=0; FAILS=0; SKIPS=0; T0=$SECONDS; T1=0; T2=0; T3=0
 SERVER_PID=""
 pass() { printf 'PASS  %s\n' "$1"; PASSES=$((PASSES + 1)); }
 fail() { printf 'FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
@@ -34,8 +34,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 summary() {
-  printf 'SUMMARY: %d passed, %d failed, %d skipped in %d s (part 1: %d s, part 2: %d s)\n' \
-    "$PASSES" "$FAILS" "$SKIPS" "$((SECONDS - T0))" "$T1" "$T2"
+  printf 'SUMMARY: %d passed, %d failed, %d skipped in %d s (part 1: %d s, part 2: %d s, part 3: %d s)\n' \
+    "$PASSES" "$FAILS" "$SKIPS" "$((SECONDS - T0))" "$T1" "$T2" "$T3"
   [ "$FAILS" -eq 0 ]; exit $?
 }
 OFFLINE_ENV=(env -u MEDIAMASTER_LIVE -u TMDB_API_KEY -u MEDIAMASTER_TMDB_API_KEY
@@ -243,17 +243,25 @@ PY
   check "20. first-load JS ${js_kb} KB gzipped (≤ 300 KB)" $?
 fi
 
-grep -q 'Spec version 0.7' SPEC.md && grep -qE '^\| 9 \|' SPEC.md && grep -q '^## 18. Compress' SPEC.md \
+grep -q 'Spec version 0.8' SPEC.md && grep -qE '^\| 9 \|' SPEC.md && grep -q '^## 18. Compress' SPEC.md \
   && grep -q 'pyoxipng' docs/dependencies.md && grep -q 'mozjpeg-lossless-optimization' docs/dependencies.md \
   && grep -qi 'pillow' docs/dependencies.md && grep -q '/dev/dri' Dockerfile && grep -q '/dev/dri' unraid/mediamaster.xml \
   && grep -q 'GET /compress/capabilities' SPEC.md
-check "21. docs: SPEC 0.7 with §15 row 9 and §18 Compress; docs/dependencies.md names pyoxipng, mozjpeg-lossless-optimization and Pillow; Dockerfile and the Unraid template mention /dev/dri" $?
+check "21. docs: SPEC 0.8 (which keeps 0.7 rows) with §15 row 9 and §18 Compress; docs/dependencies.md names pyoxipng, mozjpeg-lossless-optimization and Pillow; Dockerfile and the Unraid template mention /dev/dri" $?
 
-# ---- 22. browser: Compress UI checklist (plan §7.9) ------------------------------------------------
-# Runs tools/ui_compress.cjs in Chromium against a server prepared by tools/ui_compress_prep.py.
-# Without Node, Playwright or a Chromium that starts (as on the PC) it prints SKIP, never PASS.
+T2=$((SECONDS - P2))
+fi
+# ---- 22. browser: Compress UI checklist (plan §7.9; Phase 10 part 6b) -----------------------------
+# Part 3 (CHECK9_PART=3, or unset): tools/ui_compress.cjs in Chromium against a server prepared by
+# tools/ui_compress_prep.py, in three parts on a fresh server each (MM_UI_PART=a: items 9.1 to 9.11, 9.21, 9.29, 9.30;
+# b: items 9.12 to 9.20; c: items 9.22 to 9.28), so each part runs under 180 s. It serves frontend/dist, which part 2
+# builds. Without Node, Playwright or a Chromium that starts (as on the PC) it prints SKIP, never PASS.
+if [ "$PART" = "all" ] || [ "$PART" = "3" ]; then
+P3=$SECONDS
 if [ ! -f tools/ui_compress.cjs ]; then
   skip "22. Compress UI checklist (tools/ui_compress.cjs not written yet)"
+elif [ ! -f frontend/dist/index.html ]; then
+  skip "22. Compress UI checklist (frontend/dist is not built: run CHECK9_PART=2 first)"
 else
   have_pw=1
   if ! command -v node >/dev/null; then have_pw=0; why="Node not installed"
@@ -263,47 +271,49 @@ else
   if [ $have_pw -eq 0 ]; then
     skip "22. Compress UI checklist ($why; it runs where a browser is available)"
   else
-    # A fresh server, config and generated fixture library (item 18 changed its own), serving
-    # the frontend item 20 just built. Preview mode is on, nothing is scanned yet.
-    UPORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-    UBASE="http://127.0.0.1:$UPORT"
-    UDATA="$WORK/ui-data"; mkdir -p "$UDATA"
-    "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/ui-config" MEDIAMASTER_BROWSE_ROOTS="$UDATA" \
-      MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_PORT="$UPORT" MEDIAMASTER_HOST=127.0.0.1 \
-      MEDIAMASTER_COMPRESS_PROBE_AT_START=true MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
-      timeout -k 5 480 "$ROOT/.venv/bin/mediamaster" >"$WORK/ui-server.log" 2>&1 &
-    SERVER_PID=$!
-    up=1
-    for _ in $(seq 1 80); do
-      if curl -fsS -o /dev/null "$UBASE/api/v1/health" 2>/dev/null; then up=0; break; fi
-      sleep 0.25
-    done
-    if [ $up -eq 0 ]; then
-      timeout -k 5 60 "${OFFLINE_ENV[@]}" "$PY" tools/ui_compress_prep.py "$UBASE" "$UDATA" >"$WORK/ui-prep.log" 2>&1
-      grep -q '^READY' "$WORK/ui-prep.log"; up=$?
-    fi
-    if [ $up -ne 0 ]; then
-      fail "22. Compress UI checklist: server and fixture library ready"
-      tail -n 10 "$WORK/ui-server.log" "$WORK/ui-prep.log" 2>/dev/null
-    else
-      (cd "$WORK" && NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
-        timeout -k 5 360 node "$ROOT/tools/ui_compress.cjs" "$UBASE" admin "correct horse" "$UDATA") >"$WORK/ui.log" 2>&1
-      rc=$?
-      while IFS= read -r l; do
-        case "$l" in
-          PASS*) pass "22. ${l#PASS  }" ;;
-          FAIL*) fail "22. ${l#FAIL  }" ;;
-          NOPW*) skip "22. Compress UI checklist (${l#NOPW })" ;;
-        esac
-      done <"$WORK/ui.log"
-      if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "22. Compress UI checklist (TIMED OUT)"; fi
-      if [ "$rc" != "0" ] && [ "$rc" != "3" ] && ! grep -qE '^(PASS|FAIL)' "$WORK/ui.log"; then
-        fail "22. Compress UI checklist (no result lines)"; tail -n 10 "$WORK/ui.log"
+    for SUB in ${CHECK9_UI_PART:-a b c}; do  # CHECK9_UI_PART=a, b or c runs one half (part 6b)
+      # A fresh server, config and generated fixture library for each half (item 18 changed its own),
+      # serving the frontend part 2 built. Preview mode is on, nothing is scanned yet.
+      UPORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+      UBASE="http://127.0.0.1:$UPORT"
+      UDATA="$WORK/ui-data-$SUB"; mkdir -p "$UDATA"
+      "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/ui-config-$SUB" MEDIAMASTER_BROWSE_ROOTS="$UDATA" \
+        MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_PORT="$UPORT" MEDIAMASTER_HOST=127.0.0.1 \
+        MEDIAMASTER_COMPRESS_PROBE_AT_START=true MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
+        timeout -k 5 300 "$ROOT/.venv/bin/mediamaster" >"$WORK/ui-server-$SUB.log" 2>&1 &
+      SERVER_PID=$!
+      up=1
+      for _ in $(seq 1 80); do
+        if curl -fsS -o /dev/null "$UBASE/api/v1/health" 2>/dev/null; then up=0; break; fi
+        sleep 0.25
+      done
+      if [ $up -eq 0 ]; then
+        timeout -k 5 60 "${OFFLINE_ENV[@]}" "$PY" tools/ui_compress_prep.py "$UBASE" "$UDATA" >"$WORK/ui-prep-$SUB.log" 2>&1
+        grep -q '^READY' "$WORK/ui-prep-$SUB.log"; up=$?
       fi
-    fi
-    kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
+      if [ $up -ne 0 ]; then
+        fail "22. Compress UI checklist, part $SUB: server and fixture library ready"
+        tail -n 10 "$WORK/ui-server-$SUB.log" "$WORK/ui-prep-$SUB.log" 2>/dev/null
+      else
+        (cd "$WORK" && NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost MM_UI_PART="$SUB" \
+          timeout -k 5 170 node "$ROOT/tools/ui_compress.cjs" "$UBASE" admin "correct horse" "$UDATA") >"$WORK/ui-$SUB.log" 2>&1
+        rc=$?
+        while IFS= read -r l; do
+          case "$l" in
+            PASS*) pass "22. ${l#PASS  }" ;;
+            FAIL*) fail "22. ${l#FAIL  }" ;;
+            NOPW*) skip "22. Compress UI checklist, part $SUB (${l#NOPW })" ;;
+          esac
+        done <"$WORK/ui-$SUB.log"
+        if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "22. Compress UI checklist, part $SUB (TIMED OUT)"; fi
+        if [ "$rc" != "0" ] && [ "$rc" != "3" ] && ! grep -qE '^(PASS|FAIL)' "$WORK/ui-$SUB.log"; then
+          fail "22. Compress UI checklist, part $SUB (no result lines)"; tail -n 10 "$WORK/ui-$SUB.log"
+        fi
+      fi
+      kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
+    done
   fi
 fi
-T2=$((SECONDS - P2))
+T3=$((SECONDS - P3))
 fi
 summary

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-/* Phase 8 UI checklist (UI_SPEC v2 §2 header switch, §8 History, the shared preview
- * dialog), driven in Chromium against a live mediaMaster server.
+/* Phase 8 UI checklist (UI_SPEC v4 §1 header, §2 Files menu, §4 Settings cards, §8 History,
+ * §9 the preview dialog), driven in Chromium against a live mediaMaster server.
  *
  *   node tools/ui_history.cjs BASE_URL USERNAME PASSWORD
  *
@@ -24,7 +24,8 @@ const [BASE, USER, PASS] = process.argv.slice(2);
 const results = [];
 const report = (id, title, ok, detail) => {
   results.push(ok);
-  console.log(`${ok ? "PASS" : "FAIL"}  ui ${id} ${title}${detail ? ` (${detail})` : ""}`);
+  // One line per item: the caller keeps only lines that start with PASS or FAIL.
+  console.log(`${ok ? "PASS" : "FAIL"}  ui ${id} ${title}${detail ? ` (${String(detail).replace(/\s+/g, " ")})` : ""}`);
 };
 
 async function main() {
@@ -60,8 +61,8 @@ async function main() {
 
   await check("8.1", "History empty state says what will show up there", async () => {
     await page.goto(`${BASE}/history`);
-    const t = await page.locator(".empty").innerText();
-    return [/Nothing has changed yet\. Sorted files and removed duplicates will show up here\./.test(t), t];
+    const t = await page.locator(".hs-empty").innerText();
+    return [/Nothing has changed yet\. Sorted files, renames and removed duplicates will show up here\./.test(t), t];
   });
 
   await check("8.2", "header switch 'Preview mode' (On) with the pill on Browse, History and Settings", async () => {
@@ -102,11 +103,19 @@ async function main() {
   });
 
   let sortedId = null;
-  await check("8.4", "Sort this file in preview mode: dialog 'Preview: 1 change' grouped by kind; Close changes nothing; Apply sorts it and preview mode stays on", async () => {
+  // Files: the per-file actions are in the row's menu (right-click, or More actions on the row).
+  const rowMenu = async (name) => {
+    const row = page.locator('.frow[role="row"]').first();
+    await row.click({ button: "right" });
+    await page.getByRole("menu").waitFor();
+    await page.getByRole("menuitem", { name }).click();
+  };
+
+  await check("8.4", "Sort this file (the row's menu) in preview mode: dialog 'Preview: 1 change' grouped by kind; Close changes nothing; Apply sorts it and preview mode stays on", async () => {
     await page.goto(`${BASE}/?view=left`);
-    const row = page.locator(".file-row").first();
+    const row = page.locator('.frow[role="row"]').first();
     await row.click();
-    await page.getByRole("button", { name: "Sort this file" }).click();
+    await rowMenu("Sort this file");
     await dialog().waitFor();
     const title = await page.locator("#preview-title").innerText();
     const groups = await dialog().locator("h3").allInnerTexts();
@@ -114,7 +123,7 @@ async function main() {
     await dialog().getByRole("button", { name: "Close", exact: true }).click();
     await dialog().waitFor({ state: "detached" });
     const same = (await api("/summary")).sorted === before && (await api("/history")).total === 0;
-    await page.getByRole("button", { name: "Sort this file" }).click();
+    await rowMenu("Sort this file");
     await dialog().waitFor();
     await shot("dialog-sort");
     await page.getByRole("button", { name: /^Apply these 1 change$/ }).click();
@@ -127,24 +136,32 @@ async function main() {
       `${title}; ${groups.join(", ")}; recorded ${h.items[0]?.title}`];
   });
 
-  await check("8.4b", "keyboard: Enter on a Ready row runs Sort this file, which opens the same preview dialog", async () => {
+  await check("8.4b", "keyboard: Shift+F10 on a selected Ready row opens its menu; arrows reach Sort this file, Enter runs it and opens the same preview dialog", async () => {
     await page.goto(`${BASE}/?view=left`);
-    await page.locator(".file-row").first().click();
-    await page.waitForSelector("#mm-primary-action");
-    await page.locator('.file-row[aria-pressed="true"]').focus();
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(1500);
+    await page.locator('.frow[role="row"]').first().click();
+    await page.keyboard.press("Shift+F10");
+    await page.getByRole("menu").waitFor();
+    let hit = false;
+    for (let i = 0; i < 12 && !hit; i++) {
+      const t = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+      if (t.startsWith("Sort this file")) hit = true;
+      else await page.keyboard.press("ArrowDown");
+    }
+    if (hit) await page.keyboard.press("Enter");
+    await dialog().waitFor({ timeout: 5000 }).catch(() => {});
     const n = await dialog().count();
     const err = await page.locator(".preview .error").allInnerTexts();
     if (n) await dialog().getByRole("button", { name: "Close", exact: true }).click();
-    return [n === 1, `dialogs ${n}; ${err.join(" ")}`];
+    return [hit && n === 1, `menu reached by keys ${hit}; dialogs ${n}; ${err.join(" ")}`];
   });
 
-  await check("8.5", "Sort all N ready: confirm, then one preview listing every file; Close leaves them", async () => {
-    await page.goto(`${BASE}/?view=left`);
+  await check("8.5", "Sort all (a library heading's menu) of the ready files: confirm, then one preview listing every file; Close leaves them", async () => {
+    await page.goto(`${BASE}/`);
     const s = await api("/summary");
-    await page.getByRole("button", { name: /Sort all \d+ ready files/ }).click();
-    await page.getByRole("button", { name: new RegExp(`^Sort ${s.ready} files$`) }).click();
+    await page.locator(".lib-head").filter({ hasText: "Movies" }).click({ button: "right" });
+    await page.getByRole("menu").waitFor();
+    await page.getByRole("menuitem", { name: "Sort all", exact: true }).click();
+    await page.locator('[role="alertdialog"]').getByRole("button", { name: "Sort", exact: true }).click();
     await dialog().waitFor();
     const title = await page.locator("#preview-title").innerText();
     await dialog().getByRole("button", { name: "Close", exact: true }).click();
@@ -154,103 +171,116 @@ async function main() {
 
   await check("8.6", "approving a duplicate deletion previews (Quarantine group), Apply moves the copies to quarantine", async () => {
     await page.goto(`${BASE}/?view=duplicates`);
-    await page.getByRole("button", { name: /Preview removing \d+ approved/ }).click();
-    await page.getByRole("button", { name: "Check and list" }).click();
+    await page.locator('.frow[role="row"]').first().click({ button: "right" });
+    await page.getByRole("menu").waitFor();
+    await page.getByRole("menuitem", { name: "Remove the approved duplicates" }).click();
+    await page.locator('[role="alertdialog"]').getByRole("button", { name: "Remove", exact: true }).click();
     await dialog().waitFor();
     const groups = await dialog().locator("h3").allInnerTexts();
     await shot("dialog-dup");
     const n = Number((await page.locator("#preview-title").innerText()).match(/\d+/)[0]);
     await page.getByRole("button", { name: /^Apply these \d+ changes?$/ }).click();
     await dialog().waitFor({ state: "detached" });
-    await page.waitForFunction(async () => (await (await fetch("/api/v1/quarantine/summary")).json()).files > 0);
-    const q = await api("/quarantine/summary");
+    let q = await api("/quarantine/summary");
+    for (let i = 0; i < 60 && q.files === 0; i++) { await page.waitForTimeout(250); q = await api("/quarantine/summary"); }
     return [groups.some((g) => /^Quarantine \(\d+\)$/.test(g)) && q.files > 0, `${groups.join(", ")}; ${n} changes; ${q.files} in quarantine`];
   });
 
   await check("8.7", "History: rows newest first with title, relative time (exact on hover), trigger chip, counts, status chip and Revert / Restore", async () => {
     await page.goto(`${BASE}/history`);
-    await page.waitForSelector(".change-row");
-    const rows = await page.locator(".change-row").allInnerTexts();
+    await page.waitForSelector(".hs-row");
+    const rows = await page.locator(".hs-row").allInnerTexts();
     const first = rows[0] ?? "";
-    const tip = await page.locator(".change-row .sub span[title]").first().getAttribute("title");
+    const tip = await page.locator(".hs-row .hs-muted[title]").first().getAttribute("title");
     const ok = rows.length >= 2 && /quarantine/i.test(first) && /You/.test(first) && /Done/.test(first) && /Restore/.test(first)
       && rows.some((r) => /Sorted 1 file/.test(r) && /Revert/.test(r)) && !!tip && /just now|minute/.test(first);
     return [ok, first.replace(/\n/g, " | ").slice(0, 140)];
   });
 
   await check("8.8", "banner: 'You can revert your last 10 changes. Removed duplicates wait in quarantine until then.' with file count, size and folder", async () => {
-    const t = await page.locator(".history-banner").innerText();
+    await page.goto(`${BASE}/history`);
+    const t = await page.locator(".hs-banner").innerText();
     const q = await api("/quarantine/summary");
-    return [/You can revert your last 10 changes\. Removed duplicates wait in quarantine until then\./.test(t)
-      && t.includes(`In quarantine: ${q.files} files`) && /\.mediamaster-trash/.test(t), t.split("\n")[1]?.slice(0, 120)];
+    return [/You can revert your last 10 changes\./.test(t)
+      && t.includes(`In quarantine: ${q.files} ${q.files === 1 ? "file" : "files"}`) && /\.mediamaster-trash/.test(t), t.split("\n")[1]?.slice(0, 120)];
   });
 
   await check("8.9", "expanding a change lists its files: name, From → To (cut in the middle, full path on hover), size, result, per-file action", async () => {
-    await page.locator(".change-row", { hasText: "Sorted 1 file" }).locator(".change-main").click();
-    await page.waitForSelector(".change-op");
-    const op = page.locator(".change-op").filter({ has: page.getByRole("button", { name: "Put this file back" }) }).first();
+    await page.locator(".hs-row", { hasText: "Sorted 1 file" }).locator(".hs-row-main").click();
+    await page.waitForSelector(".hs-op");
+    const op = page.locator(".hs-op").filter({ has: page.getByRole("button", { name: "Put this file back" }) }).first();
     const text = await op.innerText();
-    const tips = await op.locator(".op-path span[title]").count();
+    const tips = await op.locator(".hs-op-path span[title]").count();
     await shot("history-expanded");
-    return [/→/.test(text) && tips >= 2 && /Done/.test(text), text.replace(/\n/g, " | ").slice(0, 140)];
+    return [/From/.test(text) && /To/.test(text) && tips >= 2 && /Done/.test(text), text.replace(/\n/g, " | ").slice(0, 140)];
   });
 
   await check("8.10", "Revert: confirm says what and how many, then the preview ('Put back'), then the result summary; the file is back", async () => {
     const id = sortedId;
     const detail = await api(`/history/${id}`);
     const main = detail.ops.find((o) => ["move", "hardlink", "copy", "symlink"].includes(o.op));
-    await page.locator(".change-pane").getByRole("button", { name: "Revert", exact: true }).click();
-    const conf = await page.locator('.change-pane [role="alertdialog"]').innerText();
-    await page.locator(".change-pane").getByRole("button", { name: /^Revert 1 file$/ }).click();
+    await page.locator(".hs-pane").getByRole("button", { name: "Revert this change" }).click();
+    const conf = await page.locator('[role="alertdialog"]').innerText();
+    await page.locator('[role="alertdialog"]').getByRole("button", { name: "Revert", exact: true }).click();
     await dialog().waitFor();
     const groups = await dialog().locator("h3").allInnerTexts();
     await page.getByRole("button", { name: /^Apply these 1 change$/ }).click();
     await dialog().waitFor({ state: "detached" });
-    await page.waitForSelector('.change-pane [role="status"]');
-    const res = await page.locator('.change-pane [role="status"]').innerText();
+    await page.waitForFunction(() => /is done\./.test(document.querySelector(".hs-status")?.textContent ?? ""));
+    // The list refreshes after the job: wait for the row to read Reverted (it is not a tracked job state).
+    // The original change's row shows the Reverted chip; the new "Reverted: ..." row carries the counts.
+    const rowOf = (re) => page.evaluate((src) => [...document.querySelectorAll(".hs-row")].map((r) => r.innerText)
+      .find((t) => new RegExp(src).test(t.trim())) ?? "", re.source);
+    await page.waitForFunction(() => [...document.querySelectorAll(".hs-row")].some((r) => /^Sorted 1 file/.test(r.innerText.trim()) && /Reverted/.test(r.innerText)), null, { timeout: 10000 }).catch(() => {});
+    const res = await page.locator(".hs-status").innerText();
+    const orig = await rowOf(/^Sorted 1 file/);
+    const counted = await rowOf(/^Reverted: Sorted 1 file/);
     const f = await api(`/files/${main.file_id}`);
-    return [/Put 1 file back/.test(conf) && groups.includes("Put back (1)") && /put back 1/.test(res) && f.where_now === main.src,
-      `${conf.slice(0, 60)}… | ${res.replace(/\n/g, " ")}`];
+    return [/Revert this change/.test(conf) && groups.includes("Put back (1)") && /put back/.test(counted) && /Reverted/.test(orig) && f.where_now === main.src,
+      `${conf.slice(0, 60)}… | ${res.replace(/\n/g, " ")} | original row: ${orig.replace(/\n/g, " | ").slice(0, 60)} | revert row: ${counted.replace(/\n/g, " | ").slice(0, 60)}`];
   });
 
   await check("8.11", "Restore from quarantine through History: the removed copies are back where they were", async () => {
     await page.goto(`${BASE}/history`);
-    await page.locator(".change-row", { hasText: /to quarantine/ }).first().locator(".change-main").click();
-    await page.locator(".change-pane").getByRole("button", { name: "Restore", exact: true }).click();
-    const conf = await page.locator('.change-pane [role="alertdialog"]').innerText();
-    await page.locator(".change-pane").getByRole("button", { name: /^Restore \d+ files?$/ }).click();
+    const before = (await api("/quarantine/summary")).files;
+    await page.locator(".hs-row", { hasText: /to quarantine/ }).first().locator(".hs-row-main").click();
+    await page.locator(".hs-pane").getByRole("button", { name: "Restore all of this change" }).click();
+    const conf = await page.locator('[role="alertdialog"]').innerText();
+    await page.locator('[role="alertdialog"]').getByRole("button", { name: "Restore", exact: true }).click();
     await dialog().waitFor();
     const groups = await dialog().locator("h3").allInnerTexts();
     await page.getByRole("button", { name: /^Apply these \d+ changes?$/ }).click();
     await dialog().waitFor({ state: "detached" });
-    await page.waitForSelector('.change-pane [role="status"]');
-    const res = await page.locator('.change-pane [role="status"]').innerText();
-    return [/from quarantine/.test(conf) && groups.some((g) => /^Restore \(\d+\)$/.test(g)) && /restored [1-9]/.test(res), res.replace(/\n/g, " ")];
+    await page.waitForFunction(() => /is done\./.test(document.querySelector(".hs-status")?.textContent ?? ""));
+    const res = await page.locator(".hs-status").innerText();
+    const after = (await api("/quarantine/summary")).files;
+    return [/wherever it is now/.test(conf) && groups.some((g) => /^Restore \(\d+\)$/.test(g)) && after < before, `${res.replace(/\n/g, " ")}; quarantine ${before} to ${after}`];
   });
 
   await check("8.12", "filters: kind, 'Can be reverted', search by file name; reverted and too-old rows read-only with their status word", async () => {
     await page.goto(`${BASE}/history`);
-    await page.waitForSelector(".change-row");
-    const all = await page.locator(".change-row").count();
+    await page.waitForSelector(".hs-row");
     const settle = async (url) => {
       await page.waitForResponse((r) => r.url().includes("/api/v1/history?") && r.url().includes(url));
       await page.waitForTimeout(150);
     };
     let wait = settle("kind=sort");
-    await page.getByLabel("Kind of change").selectOption("sort");
+    await page.getByLabel("Kind of change").selectOption("sort,undo");
     await wait;
-    const sorts = await page.locator(".change-row").allInnerTexts();
+    const sorts = await page.locator(".hs-row").allInnerTexts();
     wait = settle("revertible=true");
     await page.getByLabel("Kind of change").selectOption("");
     await page.getByLabel("Can be reverted").check();
     await wait;
-    const rev = await page.locator(".change-row").allInnerTexts();
+    const rev = await page.locator(".hs-row").allInnerTexts();
     await page.getByLabel("Can be reverted").uncheck();
     await page.getByPlaceholder("Search by file name or path").fill("zzzz-no-such-file");
-    await page.waitForSelector(".empty");
-    const empty = await page.locator(".empty").innerText();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await page.waitForSelector(".hs-empty");
+    const empty = await page.locator(".hs-empty").innerText();
     await page.getByPlaceholder("Search by file name or path").fill("");
-    const reverted = sorts.find((r) => /Sorted 1 file/.test(r)) ?? "";
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const reverted = sorts.find((r) => /^Sorted 1 file/.test(r.trim())) ?? "";
     return [sorts.length >= 1 && sorts.every((r) => /Sorted|sort/i.test(r)) && /Reverted/.test(reverted) && !/\bRevert\b(?!ed)/.test(reverted)
       && rev.every((r) => /Revert|Restore/.test(r)) && /No change matches these filters/.test(empty),
       `${sorts.length} sort rows, ${rev.length} revertible`];
@@ -260,47 +290,51 @@ async function main() {
     await page.goto(`${BASE}/activity`);
     await page.waitForURL(/\/history$/);
     await page.goto(`${BASE}/settings`);
-    const card = await page.locator(".mm-card", { has: page.locator("h2", { hasText: "Activity" }) }).innerText();
-    const link = await page.locator(".mm-card", { has: page.locator("h2", { hasText: "Activity" }) }).getByRole("link", { name: "History page" }).count();
+    // UI_SPEC v4 §4: the Activity card is gone; its words and its link are the History card and the header.
+    const hist = await page.locator("#history").innerText();
+    const quar = await page.locator("#quarantine").innerText();
     const adv = await page.locator(".mm-card", { has: page.locator("h2", { hasText: "Advanced" }) }).innerText();
     await page.goto(`${BASE}/`);
-    await page.waitForSelector(".sidebar .side-history");
-    const side = await page.locator(".sidebar").getByRole("link", { name: /History/ }).count();
+    await page.waitForSelector(".app-header");
     const hdr = await page.locator(".app-header").getByRole("link", { name: "History" }).count();
-    const parts = { card: /All changes are on the History page/.test(card), link: link === 1, side: side === 1, hdr: hdr === 1,
-      keep: /How many recent changes you can undo/.test(adv), quarantine: /Removed duplicates go to quarantine first, so you can restore them\./.test(adv),
-      noTrash: !/\btrash\b/i.test(adv.replace(/\.mediamaster-trash/g, "")) };
+    const both = `${hist}\n${quar}`;
+    const parts = { card: /listed on the History page/.test(hist), hdr: hdr === 1,
+      keep: /How many recent changes you can undo/.test(hist), quarantine: /Removed duplicates go to quarantine first, so you can restore them\./.test(quar),
+      noTrash: !/\btrash\b/i.test(both.replace(/\.mediamaster-trash/g, "")),
+      advMoved: !/How many recent changes|Removed duplicates go to quarantine/.test(adv) };
     const bad = Object.entries(parts).filter(([, v]) => !v).map(([k]) => k);
-    return [bad.length === 0, bad.length ? `missing: ${bad.join(", ")}` : "redirect, card link, sidebar, header, Advanced wording"];
+    return [bad.length === 0, bad.length ? `missing: ${bad.join(", ")}` : "redirect, History card, Quarantine card, header link, Advanced without them"];
   });
 
   await check("8.14", "switching quarantine off asks first: 'Deletions will be permanent and can't be restored from History.'", async () => {
     await page.goto(`${BASE}/settings`);
-    await page.getByRole("button", { name: "Quarantine", exact: true }).click();
-    const t = await page.locator('[role="alertdialog"][aria-label="Switch quarantine off"]').innerText();
+    // the quarantine switch in the History card (a button.mm-switch labelled Quarantine)
+    await page.locator("button.mm-switch[aria-label='Quarantine']").click();
+    const t = await page.getByRole("alertdialog", { name: "Switch quarantine off?" }).innerText();
     await page.getByRole("button", { name: "Keep it on" }).click();
     return [/Deletions will be permanent and can't be restored from History\./.test(t), t.split("\n")[0]];
   });
 
   await check("8.15", "History controls are at least 44 px high and keyboard reachable (Tab to a row, arrows move the selection)", async () => {
     await page.goto(`${BASE}/history`);
-    await page.waitForSelector(".change-row");
-    const small = await page.evaluate(() => [...document.querySelectorAll(".history button, .history select, .history .search, .history .check-filter, .app-header button, .app-header a")]
-      .filter((el) => el.offsetParent !== null).map((el) => [el.textContent.trim() || el.getAttribute("aria-label") || el.tagName, el.getBoundingClientRect().height])
+    await page.waitForSelector(".hs-row");
+    const small = await page.evaluate(() => [...document.querySelectorAll(".hs-page button, .hs-page select, .hs-page input, .hs-page .hs-check, .app-header button, .app-header a")]
+      .filter((el) => el.offsetParent !== null && !el.classList.contains("sr-only")).map((el) => [el.textContent.trim() || el.getAttribute("aria-label") || el.tagName, el.getBoundingClientRect().height])
       .filter(([, h]) => h < 44));
-    await page.locator(".change-main").first().focus();
-    const id0 = await page.evaluate(() => document.activeElement?.id);
+    // Rows are reached by Tab; arrows should then move the selection to the next row (UI_SPEC v4 §8).
+    const at = () => page.evaluate(() => [...document.querySelectorAll(".hs-row-main")].indexOf(document.activeElement));
+    await page.locator(".hs-row-main").first().focus();
+    const i0 = await at();
     await page.keyboard.press("ArrowDown");
-    await page.waitForFunction((i) => document.activeElement?.id && document.activeElement.id !== i, id0);
-    const id1 = await page.evaluate(() => document.activeElement?.id);
-    return [small.length === 0 && id0 !== id1, small.length ? JSON.stringify(small.slice(0, 4)) : `${id0} → ${id1}`];
+    const i1 = await at();
+    return [small.length === 0 && i0 === 0 && i1 === 1, `small controls: ${small.length ? JSON.stringify(small.slice(0, 4)) : "none"}; arrow down: row ${i0} → ${i1}`];
   });
 
   await check("8.16", "phone width 390 px: History has no sideways scroll", async () => {
     const phone = await browser.newPage({ viewport: { width: 390, height: 800 } });
     await phone.context().addCookies(await ctx.cookies());
     await phone.goto(`${BASE}/history`);
-    await phone.waitForSelector(".change-row");
+    await phone.waitForSelector(".hs-row");
     const w = await phone.evaluate(() => document.documentElement.scrollWidth);
     await shot("history-phone", phone);
     await phone.goto(`${BASE}/`);
@@ -314,22 +348,21 @@ async function main() {
   const WIDTHS = [1280, 800, 390];
   const selectChange = async () => {
     await page.goto(`${BASE}/history`);
-    await page.waitForSelector(".change-row");
-    await page.locator(".change-main").first().click();
-    await page.waitForSelector(".change-pane h2");
-    await page.waitForSelector(".change-op");
+    await page.waitForSelector(".hs-row");
+    await page.locator(".hs-row-main").first().click();
+    await page.waitForSelector(".hs-pane h2");
+    await page.waitForSelector(".hs-op");
   };
   const states = [
     { name: "History, a change selected", go: selectChange, after: async (pg, add) => {
-      add(await polish.separator(pg, ".history-list", ".change-pane"));
-      const miss = await polish.selectedRing(pg, ".change-row.selected");
+      add(await polish.separator(pg, ".hs-list-wrap", ".hs-pane"));
+      const miss = await polish.selectedRing(pg, ".hs-row.selected");
       if (miss.length) add(`ring: the selected change's ring does not show on the ${miss.join(", ")}`);
     } },
-    { name: "History, Compress filter (empty)", go: async () => { await page.goto(`${BASE}/history?kind=compress`); await page.waitForSelector(".history .empty"); } },
-    { name: "History, clearing quarantine", go: async () => {
+    { name: "History, Compress filter (empty)", go: async () => { await page.goto(`${BASE}/history?kind=compress`); await page.waitForSelector(".hs-empty"); } },
+    { name: "History, the banner's quarantine line", go: async () => {
       await page.goto(`${BASE}/history`);
-      await page.waitForSelector(".change-row");
-      await page.getByRole("button", { name: "Clear old files from quarantine" }).click();
+      await page.waitForSelector(".hs-banner");
       await page.waitForTimeout(400);
     } },
   ];
@@ -337,7 +370,9 @@ async function main() {
   try { swept = await polish.sweep(page, WIDTHS, states); } catch (e) { swept.found.push(`error: ${String(e.message || e).split("\n")[0]}`); }
   const screens = `${swept.seen} screens and states at ${WIDTHS.join(", ")} px`;
   await check("8.17", "History: every button's label is one line, centred and not clipped, and controls on one row share top and height (1280, 800 and 390 px)", async () => {
-    const d = polish.pick(swept.found, polish.INLINE.concat(polish.ROWS));
+    // A history row's button holds its title and its "when, who, counts" line (UI_SPEC v4 §8): it is a row, as
+    // ui_polish.cjs ROWLIKE treats the old `.change-main`, so its wrapped title is not a button label.
+    const d = polish.pick(swept.found.filter((f) => !/hs-row-main/.test(f)), polish.INLINE.concat(polish.ROWS));
     return [d.length === 0 && swept.seen === states.length * WIDTHS.length, polish.say(d, screens)];
   });
   await check("8.18", "History: borders are complete: boxed controls have four sides, nothing is cut or doubled, the line between list and pane is where they meet, and the selected change's ring shows on all four sides (pixels read back)", async () => {

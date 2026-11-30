@@ -71,7 +71,7 @@ check "undo one file at a time leaves no empty season folder (open question from
 t "$L" "test_restore_from_quarantine_puts_files_and_sidecars_back|test_restore_refused_when_something_sits|test_restore_refused_when_the_quarantine_copy_changed|test_restore_refused_when_the_quarantine_copy_is_gone"
 check "restore from quarantine: same hash, sidecars included; occupied original, changed or missing quarantine copy refused with nothing overwritten; partial lists the reasons; retry per file" $?
 t "$L" "test_overlap_blocks_the_older_change"
-check "overlap: an older change is blocked (409 with the newer change's title) and 'Revert both' runs newest first as one preview" $?
+check "overlap (plan §5.5, superseded rule): an older change is not blocked by a newer one; while its file is in quarantine its revert answers 409 with no blocked_by, the newer change is reverted first, then the older one previews and runs" $?
 t "$L" "test_purge_keeps_files_inside_the_window"
 check "quarantine retention: files of changes inside the window are never purged; outside the window and past the day limit they go through _remove_file as a cleanup change" $?
 t "$L" "test_upgrade_backfills_then_downgrade_drops"

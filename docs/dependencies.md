@@ -62,3 +62,8 @@ pytest, respx (replays recorded source responses), pyyaml (golden test tables), 
 - **`pyoxipng`, `mozjpeg-lossless-optimization`, `Pillow`** (default install, see the Backend table): Optimize images (lossless). All three are imported only inside `backend/mediamaster/compress/images.py`, on first use; `tests/test_compress_safety.py::test_no_heavy_imports_at_idle` and the live step of `tools/check_phase9.sh` check that none of them is loaded while the app is idle (SPEC §3.1, idle RAM ≤ 150 MB).
 - No new npm dependency in step 2 (the backend step).
 - The image's ffmpeg becomes jellyfin-ffmpeg (see the Image table); the static build stays as a build argument.
+
+## Phase 10
+
+- No new dependency, runtime or dev. The plan adds none, and the build added none: `pyproject.toml`, `uv.lock`, `frontend/package.json`, `frontend/package-lock.json`, `Dockerfile` and `docker-compose.yml` are unchanged since `da53364`.
+- The organization backup and the file upload use only the standard library (gzip, json, hashlib) and the raw request body; python-multipart is not used, so it is not a dependency.
