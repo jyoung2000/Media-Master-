@@ -253,8 +253,8 @@ T2=$((SECONDS - P2))
 fi
 # ---- 22. browser: Compress UI checklist (plan §7.9; Phase 10 part 6b) -----------------------------
 # Part 3 (CHECK9_PART=3, or unset): tools/ui_compress.cjs in Chromium against a server prepared by
-# tools/ui_compress_prep.py, in three parts on a fresh server each (MM_UI_PART=a: items 9.1 to 9.11, 9.29, 9.30;
-# b: items 9.12 to 9.21; c: items 9.22 to 9.28), so each part runs under 180 s. It serves frontend/dist, which part 2
+# tools/ui_compress_prep.py, in three parts on a fresh server each (MM_UI_PART=a: items 9.1 to 9.11, 9.21, 9.29, 9.30;
+# b: items 9.12 to 9.20; c: items 9.22 to 9.28), so each part runs under 180 s. It serves frontend/dist, which part 2
 # builds. Without Node, Playwright or a Chromium that starts (as on the PC) it prints SKIP, never PASS.
 if [ "$PART" = "all" ] || [ "$PART" = "3" ]; then
 P3=$SECONDS

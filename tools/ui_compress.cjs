@@ -53,12 +53,12 @@ const PARTLY = "The restore stopped partway: the original could not be put back 
 const VIDEO_LABEL = "Compress video (audio and subtitles untouched)";
 const IMAGE_LABEL = "Optimize images (lossless)";
 const flat = (t) => t.replace(/\s+/g, " ").trim();
-// MM_UI_PART=a runs items 9.1 to 9.11 and 9.29, 9.30; b runs 9.12 to 9.21; c runs 9.22 to 9.28 (with
+// MM_UI_PART=a runs items 9.1 to 9.11, 9.21, 9.29, 9.30; b runs 9.12 to 9.20; c runs 9.22 to 9.28 (with
 // the polish sweep, which only c runs); unset runs all. check_phase9.sh runs the three halves on three
 // fresh servers, each under 180 s (part a alone was over 170 s with 23 items).
 const UI_PART = process.env.MM_UI_PART || "all";
 const partOf = (id) => {
-  if (id === "9.29" || id === "9.30") return "a";
+  if (id === "9.21" || id === "9.29" || id === "9.30") return "a";  // 9.21 needs the rows of part a
   const n = Number(String(id).split(".")[1]);
   return n >= 22 ? "c" : n >= 12 ? "b" : "a";
 };
