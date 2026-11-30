@@ -862,6 +862,16 @@ def _finish_case_rename(db: Session, j: JournalOp) -> bool:
     return True
 
 
+def _discard_copy_partial(dst: str) -> None:
+    from mediamaster.duplicates.executor import discard_partial
+
+    p = Path(dst)
+    try:
+        discard_partial(p.with_name(f".{p.name}.mm-partial"))
+    except OSError:
+        log.warning("could not remove the partial copy of %s", dst)
+
+
 def recover_interrupted(db: Session) -> dict:
     """At startup: reconcile rows left `pending` / `undoing` and changes left `running`."""
     out = {"rows": 0, "undoing": 0, "changes": 0, "failed": 0}
@@ -880,6 +890,8 @@ def recover_interrupted(db: Session) -> dict:
             continue
         st, err = _settle_pending(j)
         j.status, j.error = st, err
+        if j.op == "copy":  # a copy cut short leaves its `.<name>.mm-partial`: discarded here (plan §3.4)
+            _discard_copy_partial(j.dst)
         if st == "done":
             if j.op in ("copy", "hardlink", "symlink", "nfo") and j.undoes is None:
                 try:
