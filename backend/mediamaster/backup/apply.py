@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from datetime import UTC, datetime
@@ -32,7 +33,7 @@ from mediamaster.backup import rules as R
 from mediamaster.db import new_session
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.history import Change
-from mediamaster.models import JobItem
+from mediamaster.models import Job, JobItem
 from mediamaster.organize import libraries
 from mediamaster.restore import follow
 
@@ -72,31 +73,29 @@ def check_preview(db: Session, plan_job_id: int, token: str, rules: list[str], f
     return job
 
 
-def _steps(items: list[P.Item]) -> list[tuple[str, int, P.Item]]:
-    """The steps to run, in order: rules, moves, matches, locks (plan §6.8). Each is (phase, plan seq, item)."""
-    out: list[tuple[str, int, P.Item]] = []
-    out += [("rule", it.seq, it) for it in items if it.kind == "rule"]
-    out += [("move", it.seq, it) for it in items if it.kind == "record" and it.move_to]
-    out += [("match", it.seq, it) for it in items if it.kind == "record" and it.match_new is not None]
-    out += [("lock", it.seq, it) for it in items if it.kind == "lock"]
-    return out
+def _steps(db: Session, preview: Job) -> tuple[list[tuple[str, int]], list[tuple[int | None, str, int]]]:
+    """The steps the preview fixed (plan §6.8): (phase, plan seq) for each, and the job items for them,
+    read from the preview's own rows, so a step the rebuild now refuses is still checked."""
+    steps = [(ph, seq) for ph, seq in json.loads(preview.result or "{}")["steps"]]
+    rows = {ji.seq: ji for ji in db.scalars(select(JobItem).where(JobItem.job_id == preview.id))}
+    items = [(rows[seq].media_file_id, rows[seq].path, rows[seq].size) for _ph, seq in steps]
+    return steps, items
 
 
 def start(db: Session, *, plan_job_id: int, preview_token: str, rules: list[str], folder_map: dict,
           choices: dict, who: str = "you") -> dict:
     """Start the apply of a preview. Returns the job object (202)."""
-    check_preview(db, plan_job_id, preview_token, rules, folder_map, choices)
+    preview = check_preview(db, plan_job_id, preview_token, rules, folder_map, choices)
+    steps, items = _steps(db, preview)
     upload = P.upload_path(plan_job_id)
     backup = F.read_backup(upload)
     fresh = P.build(db, backup, file_sha=P.file_sha256(upload), rules=rules, folder_map=folder_map, choices=choices)
-    steps = _steps(fresh.items)
-    items = [(it.fid, it.path, it.size) for _ph, _seq, it in steps]
-    paths = [it.path for _ph, _seq, it in steps] + [it.move_to for _ph, _seq, it in steps if it.move_to]
-    keys = keys_for(db, paths)
-    preview = P.find_preview(db, plan_job_id, preview_token)
+    by_seq = {it.seq: it for it in fresh.items}
+    targets = [by_seq[seq].move_to for ph, seq in steps if ph == "move" and seq in by_seq and by_seq[seq].move_to]
+    keys = keys_for(db, [path for _fid, path, _size in items] + targets)
     params = {"plan_job": preview.id, "upload_job": plan_job_id, "rules": rules, "folder_map": folder_map,
-              "choices": choices, "steps": [[ph, seq] for ph, seq, _it in steps]}
-    title = f"Putting back {sum(1 for _p, _s, it in steps if it.kind == 'record' and it.move_to)} files from a backup"
+              "choices": choices, "steps": [[ph, seq] for ph, seq in steps]}
+    title = f"Putting back {sum(1 for ph, _seq in steps if ph == 'move')} files from a backup"
     return runner.start(KIND, title, who, items=items, params=params, lock_keys=keys,
                         run=lambda ctx: _run(ctx, params))
 

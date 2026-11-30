@@ -174,6 +174,7 @@ class Item:
     rule: dict | None = None  # {"key", "now", "new"}
     lock: dict | None = None  # {"folder": bool, "locked": bool}
     root_id: int | None = None  # the local folder a record is about (unchecked and not found)
+    candidates: list[dict] | None = None  # an ambiguous record: the copies to choose from ({id, path})
     seq: int = 0
     token: str = ""
 
@@ -377,10 +378,12 @@ def _decide(ctx: _Ctx, rec: dict, target: str, found: _Found, note: str | None =
 
 
 def _not_found(ctx: _Ctx, rec: dict, root: LibraryRoot) -> Item:
+    """The file where the backup had it, under this install's folder (an absolute path, as the other items)."""
+    where = str(Path(root.path) / rec["rel"])
     if root.id in ctx.unchecked_roots():
-        return Item(kind="record", outcome="unchecked", words=UNCHECKED, path=rec["rel"], uid=rec["uid"],
+        return Item(kind="record", outcome="unchecked", words=UNCHECKED, path=where, uid=rec["uid"],
                     size=rec["size"], root_id=root.id)
-    return Item(kind="record", outcome="not_found", words=NOT_FOUND, path=rec["rel"], uid=rec["uid"],
+    return Item(kind="record", outcome="not_found", words=NOT_FOUND, path=where, uid=rec["uid"],
                 size=rec["size"], root_id=root.id)
 
 
@@ -613,7 +616,8 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
         elif p.n in ambiguous:
             cands = ", ".join(c.path for c in ambiguous[p.n])
             outcomes[p.n] = Item(kind="record", outcome="ambiguous", words=AMBIGUOUS.format(list=cands),
-                                 path=p.rec["rel"], uid=p.rec["uid"], size=p.rec["size"])
+                                 path=p.rec["rel"], uid=p.rec["uid"], size=p.rec["size"],
+                                 candidates=[{"id": c.fid, "path": c.path} for c in ambiguous[p.n]])
             for c in ambiguous[p.n]:
                 if c.fid is not None:
                     ctx.claimed.add(c.fid)  # the candidates are not "in no backup" either
@@ -650,10 +654,21 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
 # --- the job ----------------------------------------------------------------------------------------
 
 
+def step_list(items: list[Item]) -> list[list]:
+    """The steps of a plan in apply order (plan §6.8): [phase, seq]. Fixed at the preview, so a step the
+    rebuild now refuses is still checked against its token and reported as stale."""
+    out: list[list] = []
+    out += [["rule", it.seq] for it in items if it.kind == "rule"]
+    out += [["move", it.seq] for it in items if it.kind == "record" and it.move_to]
+    out += [["match", it.seq] for it in items if it.kind == "record" and it.match_new is not None]
+    out += [["lock", it.seq] for it in items if it.kind == "lock"]
+    return out
+
+
 def plan_result(plan: Plan, job_id: int, file_name: str, backup: F.Backup, upload_job: int,
                 pages: dict[str, list[dict]]) -> dict:
     return {
-        "preview_token": f"{plan.inputs_token}.{plan.plan_token}",
+        "preview_token": f"{plan.inputs_token}.{plan.plan_token}", "steps": step_list(plan.items),
         "inputs_token": plan.inputs_token, "plan_token": plan.plan_token,
         "file": file_name, "upload_job": upload_job, "created_at": backup.header["created_at"],
         "files": backup.header["counts"]["files"], "rules_in_backup": backup.header["counts"]["rules"],
@@ -674,7 +689,8 @@ def write_items(db: Session, job_id: int, plan: Plan) -> dict[str, list[dict]]:
                        state="done", reason=it.words, outcome=it.outcome, step_token=it.token, bytes_done=0))
         if it.outcome in pages and len(pages[it.outcome]) < PAGE:
             pages[it.outcome].append({"seq": it.seq, "path": it.path, "outcome": it.outcome, "words": it.words,
-                                      "media_file_id": it.fid, "move_to": it.move_to})
+                                      "media_file_id": it.fid, "move_to": it.move_to,
+                                      "uid": it.uid, "candidates": it.candidates})
     db.flush()
     db.execute(update(Job).where(Job.id == job_id).values(
         total_items=len(plan.items), done_items=len(plan.items), total_bytes=total_bytes,
