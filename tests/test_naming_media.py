@@ -74,7 +74,7 @@ def test_folders_validation_and_browse(wc, tmp_path):
     r = c.put("/api/v1/libraries", json={"movie": "/etc", "tv": str(tmp_path / "TV"), "anime": str(tmp_path / "Anime")})
     assert r.status_code == 400 and "outside" in r.json()["detail"]
     body = set_folders(c, tmp_path / "Movies", tmp_path / "TV", tmp_path / "Anime")
-    assert body["movie"] == str(tmp_path / "Movies") and body["new"] == ""
+    assert body["folders"]["movie"] == str(tmp_path / "Movies") and body["folders"]["new"] == ""
     assert all(lib["organize_in_place"] and not lib["deletions_allowed"] for lib in body["libraries"])
     b = c.get("/api/v1/fs/browse").json()
     assert b["folders"][0]["path"] == str(tmp_path)
