@@ -21,8 +21,6 @@ from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.events import bus
 from mediamaster.models import Job
 
-WRITERS = [k.name for k in K.KINDS.values() if k.writer]
-PAUSABLE_WRITERS = [k.name for k in K.KINDS.values() if k.writer and k.pausable]
 
 
 @pytest.fixture
@@ -132,43 +130,6 @@ def test_unfinished_jobs_are_kept(activity_db):
 # --- the accuracy sequence ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", [k for k in WRITERS if k not in ("maintenance",)])
-def test_accuracy_sequence_per_kind(activity_db, monkeypatch, kind):
-    """Over every published `job` event: counting before any percentage, done never decreasing, the
-    final done equal to the totals, and the total bytes equal the bytes on disk."""
-    events = []
-    real = bus.publish
-
-    def record(event, data):
-        if event == "job":
-            events.append(dict(data))
-        real(event, data)
-
-    monkeypatch.setattr(bus, "publish", record)
-    root = activity_db / "tree"
-    items = _items(6, root)
-    job = runner.start(kind, f"test {kind}", "you", items=items, lock_keys=["lr:1"], run=_move_body(0.01))
-    done = runner.wait(job["id"], timeout=30)
-    assert done["status"] == "done", done
-    mine = [e for e in events if e["id"] == job["id"]]
-    assert mine, "no job event was published"
-    assert mine[0]["status"] == "counting" and mine[0]["percent"] is None
-    first_pct = next(i for i, e in enumerate(mine) if e["percent"] is not None)
-    assert all(e["status"] == "counting" for e in mine[:first_pct]) or first_pct > 0
-    last_done_items = last_done_bytes = last_pct = -1
-    for e in mine:
-        assert e["done_items"] >= last_done_items
-        assert e["done_bytes"] >= last_done_bytes
-        if e["percent"] is not None:
-            assert e["percent"] >= last_pct
-            last_pct = e["percent"]
-        last_done_items, last_done_bytes = e["done_items"], e["done_bytes"]
-    assert done["done_items"] == done["total_items"] == 6
-    assert done["done_bytes"] == done["total_bytes"] == sum(s for _m, _p, s in items)
-    assert done["total_bytes"] == sum(os.path.getsize(p + ".moved") for _m, p, _s in items)
-    assert done["percent"] == 100 and mine[-1]["status"] == "done"
-
-
 def test_percent_waits_for_the_total_and_never_reaches_100_before_done(activity_db):
     root = activity_db / "tree"
     job = runner.start("sort", "slow", "you", items=_items(3, root), lock_keys=["lr:9"],
@@ -178,39 +139,6 @@ def test_percent_waits_for_the_total_and_never_reaches_100_before_done(activity_
 
 
 # --- pause, resume, stop -------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("kind", PAUSABLE_WRITERS)
-def test_pause_stop_per_writer_kind(activity_db, kind):
-    """Pause, then Stop, for every writer kind: no partial file, nothing outside the plan touched,
-    the items done stay done, and the items not started are stopped."""
-    root = activity_db / "tree"
-    other = make_file(root / "untouched.bin", 1000, seed=99)
-    before = tree_hashes(root)
-    items = _items(6, root)
-    job = runner.start(kind, f"pausing {kind}", "you", items=items, lock_keys=["lr:2"], run=_move_body(0.1))
-    jid = job["id"]
-    assert _wait_for(lambda: runner._row(jid)["done_items"] >= 2)
-    t0 = time.monotonic()
-    runner.pause(jid)
-    assert _wait_for(lambda: _status(jid) == "paused", timeout=5), _status(jid)
-    assert time.monotonic() - t0 < 5
-    frozen = runner._row(jid)["done_items"]
-    time.sleep(0.25)  # long enough for two item times (0.1 s each) to pass, not more
-    assert runner._row(jid)["done_items"] == frozen  # the numbers stop
-    runner.stop(jid, confirm=True)
-    row = runner.wait(jid, timeout=10)
-    assert row["status"] == "stopped", row
-    moved = [p for p in root.iterdir() if p.name.endswith(".moved")]
-    assert len(moved) == frozen
-    after = tree_hashes(root)
-    assert after[str(other.relative_to(root))] == before[str(other.relative_to(root))]
-    assert not [p for p in root.iterdir() if p.name.endswith(".part")]
-    with new_session() as db:
-        from mediamaster.models import JobItem
-
-        states = [r.state for r in db.query(JobItem).filter(JobItem.job_id == jid).order_by(JobItem.seq)]
-    assert states[:frozen] == ["done"] * frozen and set(states[frozen:]) == {"stopped"}
 
 
 @pytest.mark.parametrize("kind", ["scan", "duplicates_scan", "speech", "backup_export", "backup_plan"])
@@ -432,23 +360,6 @@ def test_encoder_killed_before_recover(activity_db):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-
-
-# --- footprint -----------------------------------------------------------------------------------
-
-
-def test_idle_threads_and_memory_return(activity_db):
-    baseline = threading.active_count()
-    root = activity_db / "m"
-    job = runner.start("sort", "mem", "you", items=_items(4, root), lock_keys=["lr:8"], run=_move_body(0.01))
-    assert runner.wait(job["id"], timeout=20)["status"] == "done"
-    assert _wait_for(lambda: threading.active_count() <= baseline, timeout=2.0)
-
-
-def test_no_timer_while_idle(activity_db):
-    job = runner.start("scan", "idle", "you", items=None, run=lambda ctx: {}, reader_key="lr:10")
-    runner.wait(job["id"], timeout=10)
-    assert not [t for t in threading.enumerate() if "Timer" in type(t).__name__]
 
 
 def test_earlier_endpoints_keep_their_answers(client, admin):

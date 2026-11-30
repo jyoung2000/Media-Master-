@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import random
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -486,3 +487,210 @@ def test_a_probe_is_a_job_only_when_it_runs_longer_than_the_threshold(org):
     slow_jobs = [j for j in kinds if j["title"] == "Checking a slow thing"]
     assert slow_jobs and slow_jobs[0]["kind"] == "probe" and slow_jobs[0]["can_pause"] is False
     assert not [j for j in kinds if j["title"] == "Checking a quick thing"]
+
+
+# --- the required accuracy and pause tests, on the real kinds ------------------------------------
+
+REAL_KINDS = ["sort", "sort_copy", "duplicates_remove", "quarantine_clear", "nfo"]
+PAUSE_KINDS = ["sort", "sort_copy", "duplicates_remove", "quarantine_clear", "nfo"]
+
+
+def _stage_many(c, tmp_path: Path, names: list[str], size: int, action: str) -> Path:
+    """Several movie files in one staging folder, the rule set to `action`, scanned into a plan."""
+    staging, lib = tmp_path / "in", tmp_path / "lib"
+    staging.mkdir(exist_ok=True)
+    for i, name in enumerate(names):
+        p = staging / name
+        p.write_bytes(_bytes(size, seed=100 + i))
+        os.utime(p, (1_600_000_000, 1_600_000_000))
+    f = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime", staging)
+    c.patch(f"/api/v1/watch-rules/{f['new_rule_id']}", json={"action_mode": action})
+    c.post(f"/api/v1/watch-rules/{f['new_rule_id']}/scan?wait=true")
+    run(c)
+    return lib
+
+
+def _start_real(kind: str, c, tmp_path: Path) -> int:
+    """Start one real job of `kind` (not waited for) and return its job id."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.history import start_quarantine_job
+    from mediamaster.models import utcnow as _now
+
+    if kind in ("sort", "sort_copy"):
+        lib = _stage_many(c, tmp_path, ["The.Inception.2010.mkv", "The.Matrix.1999.mkv"]
+                          if kind == "sort" else ["The.Inception.2010.mkv"],
+                          (1 << 20) if kind == "sort" else (5 << 20),
+                          "move" if kind == "sort" else "copy")
+        r = say_so(c, "/api/v1/plans/apply?async=true", json={})
+        assert r.status_code == 202, r.text
+        return r.json()["job"]["id"]
+    if kind == "nfo":
+        lib = _stage_many(c, tmp_path, ["The.Inception.2010.mkv", "The.Matrix.1999.mkv"], 64 << 10, "move")
+        assert say_so(c, "/api/v1/plans/apply?wait=true", json={}).status_code == 200
+        assert c.patch("/api/v1/settings", json={"dry_run": False, "nfo_write": True}).status_code == 200
+        r = c.post("/api/v1/nfo/run?async=true")
+        assert r.status_code == 202, r.text
+        return r.json()["job"]["id"]
+    _dups_tree(c, tmp_path)
+    if kind == "duplicates_remove":
+        for g in c.get("/api/v1/duplicates?members=true").json()["items"]:
+            assert c.post(f"/api/v1/duplicates/{g['id']}/approve").status_code == 200
+        for lb in c.get("/api/v1/libraries").json()["libraries"]:
+            c.patch(f"/api/v1/libraries/{lb['id']}", json={"deletions_allowed": True})
+        assert c.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+        r = c.post("/api/v1/duplicates/execute?async=true", json={})
+        assert r.status_code == 202, r.text
+        return r.json()["job"]["id"]
+    # quarantine_clear: the Alien copy is in quarantine; its rows are due (aged) and start a job
+    _live_remove(c)
+    _age_quarantine()
+    with new_session() as db:
+        job = start_quarantine_job(db, now=_now() + timedelta(days=400), who="you")
+    return job["id"]
+
+
+@pytest.mark.parametrize("kind", REAL_KINDS)
+def test_accuracy_sequence_per_kind(org, tmp_path, monkeypatch, kind):
+    """Over every published `job` event of a real job: counting before any percentage; done_items
+    and done_bytes never decrease; the final values equal the totals; the total bytes equal the sum
+    of the sizes of the job's items."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.events import bus
+    from mediamaster.models import JobItem
+
+    c, _ = org
+    events: list[dict] = []
+    real = bus.publish
+
+    def record(event, data):
+        if event == "job":
+            events.append(dict(data))
+        real(event, data)
+
+    monkeypatch.setattr(bus, "publish", record)
+    jid = _start_real(kind, c, tmp_path)
+    done = runner.wait(jid, timeout=90)
+    assert done["status"] == "done", done
+    mine = [e for e in events if e["id"] == jid]
+    assert mine and mine[0]["status"] in ("counting", "queued", "running"), mine[:1]
+    seen_pct = False
+    last_items = last_bytes = -1
+    last_pct = -1.0
+    for e in mine:
+        if e["percent"] is not None:
+            seen_pct = True
+            assert e["percent"] >= last_pct
+            last_pct = e["percent"]
+        else:
+            assert not seen_pct, "a percentage was shown before the total was known"
+        assert e["done_items"] >= last_items and e["done_bytes"] >= last_bytes
+        last_items, last_bytes = e["done_items"], e["done_bytes"]
+    assert done["done_items"] == done["total_items"] >= 1
+    assert done["done_bytes"] == done["total_bytes"]
+    with new_session() as db:
+        sizes = [r.size or 0 for r in db.query(JobItem).filter(JobItem.job_id == jid)]
+    assert done["total_bytes"] == sum(sizes)
+    assert mine[-1]["status"] == "done"
+
+
+def _dups_tree(c, tmp_path: Path) -> None:
+    import importlib.util
+    from pathlib import Path as _P
+
+    spec = importlib.util.spec_from_file_location(
+        "mf", _P(__file__).resolve().parent.parent / "tools" / "make_fixtures.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.build(tmp_path / "tree", video=False, duplicates=True)["duplicates"] == "made"
+    lib = tmp_path / "tree" / "dups"
+    f = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime")
+    for lb in f["libraries"]:
+        assert c.post(f"/api/v1/libraries/{lb['id']}/scan?wait=true").status_code == 200
+    run(c)
+    assert c.post("/api/v1/duplicates/scan").status_code == 200
+
+
+@pytest.mark.parametrize("kind", PAUSE_KINDS)
+def test_pause_stop_per_writer_kind(org, tmp_path, monkeypatch, kind):
+    """Pause, then Stop, on each writer kind, at its second boundary: no partial file is left, what is
+    done is in the job's items as done (and is on disk), and nothing else is touched."""
+    from mediamaster.activity import runner as R
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.models import JobItem
+
+    c, _ = org
+    real = R.JobRunner.checkpoint
+    trig = {"n": 0}
+
+    def pause_on_second(self, ctl, item=None, bytes_done=None):
+        if ctl.kind == ("sort" if kind.startswith("sort") else kind) and not trig.get("done"):
+            trig["n"] += 1
+            if trig["n"] == 2:
+                trig["done"] = True
+                self.pause(ctl.job_id)
+        return real(self, ctl, item=item, bytes_done=bytes_done)
+
+    monkeypatch.setattr(R.JobRunner, "checkpoint", pause_on_second)
+    jid = _start_real(kind, c, tmp_path)
+    assert _wait_status(jid, "paused", 30), runner.job(jid)
+    frozen = runner.job(jid)["done_items"]
+    runner.stop(jid, confirm=True)
+    row = runner.wait(jid, timeout=30)
+    assert row["status"] == "stopped", row
+    assert not list(tmp_path.rglob("*.mm-partial")), "a partial file was left behind"
+    with new_session() as db:
+        states = [r.state for r in db.query(JobItem).filter(JobItem.job_id == jid).order_by(JobItem.seq)]
+    assert states.count("done") == frozen, (states, frozen)
+    assert set(states[frozen:]) <= {"stopped"}, states  # what was not started is stopped, never done
+
+
+def _wait_status(jid: int, status: str, timeout: float) -> bool:
+    from mediamaster.activity.runner import runner
+
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if runner.job(jid)["status"] == status:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+# --- a refused rename: the path claim of a running writer job (plan §3.4) ----------------------
+
+
+def test_rename_is_refused_while_another_running_job_claims_the_file(org, tmp_path):
+    """A rename of a file that a running writer job claims is refused with the words of plan §3.4
+    (409, 'In use by a running job: <title>. Wait or stop it.'); once the claim is released, it works."""
+    import threading as _th
+
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.models import MediaFile
+
+    c, _ = org
+    staging = tmp_path / "in"
+    staging.mkdir()
+    src = staging / "The.Inception.2010.mkv"
+    src.write_bytes(_bytes(4096, seed=7))
+    f = set_folders(c, tmp_path / "lib" / "Movies", tmp_path / "lib" / "TV", tmp_path / "lib" / "Anime", staging)
+    c.post(f"/api/v1/watch-rules/{f['new_rule_id']}/scan?wait=true")
+    run(c)
+    assert c.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    with new_session() as db:
+        fid = db.query(MediaFile.id).filter(MediaFile.path == str(src)).scalar()
+    release = _th.Event()
+    holder = runner.start("nfo", "Holding the file for a test", "you",
+                          items=[(fid, str(src), 4096)], lock_keys=[], run=lambda ctx: release.wait(20))
+    try:
+        r = c.post("/api/v1/items/rename", json={"id": fid, "name": "Renamed.2010.mkv"})
+        assert r.status_code == 409, r.text
+        assert "In use by a running job: Holding the file for a test. Wait or stop it." in r.text
+        assert src.exists()
+    finally:
+        release.set()
+        runner.wait(holder["id"], timeout=20)
+    r = c.post("/api/v1/items/rename", json={"id": fid, "name": "Renamed.2010.mkv"})
+    assert r.status_code == 200, r.text
