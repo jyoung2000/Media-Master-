@@ -312,6 +312,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .hdr-switch { width: 60px; min-height: 44px; padding: 0; border: 1px solid var(--input); border-radius: 999px; background: var(--surface); color: var(--muted); font-weight: 600; }
 .hdr-switch.on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .switch-confirm { flex-basis: 100%; }
+.switch-confirm .btn, .switch-confirm .btn-danger { min-height: 44px; } /* one row: the same height (UI_SPEC v4 §5) */
 .header-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .header-links [aria-current="page"] { background: var(--selected); border-color: var(--ring); }
 
