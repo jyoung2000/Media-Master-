@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 
@@ -337,16 +338,21 @@ def test_snapshot_lists_only_the_last_twenty_finished_jobs(review_db):
 def test_a_stopped_job_keeps_its_result_and_its_change_batch(review_db):
     """P2-M8: a body that reports its result and batch and is then stopped keeps both (the sort's stats)."""
     f = make_file(review_db / "t" / "a.bin", 10, seed=1)
+    reported = threading.Event()
 
     def body(ctx):
         ctx.set_result({"applied": 1})
         ctx.set_batch("b" * 32)
+        reported.set()
         while True:
             ctx.checkpoint()
             time.sleep(0.01)
 
     job = runner.start("sort", "Sorting 1 file", items=[(None, str(f), 10)], lock_keys=["lr:1"], run=body)
-    assert _wait_for(lambda: runner.job(job["id"])["status"] == "running")
+    # This body never starts an item, so the job stays "counting" (its first item has not started): wait for
+    # the body to report its result and batch, not for "running".
+    assert reported.wait(10)
+    assert runner.job(job["id"])["status"] in ("counting", "running")
     runner.stop(job["id"])
     row = runner.wait(job["id"], timeout=10)
     assert row["status"] == "stopped", row
