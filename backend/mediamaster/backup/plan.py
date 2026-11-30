@@ -275,18 +275,20 @@ def _fingerprint(ctx: _Ctx, path: str, row: MediaFile | None = None) -> str | No
     return fp
 
 
-def _proves(ctx: _Ctx, size: int | None, mtime: float | None, fp: str | None, path: str,
-            row: MediaFile | None = None) -> bool:
-    """§5.3 step 2: the file is there, its size is equal, and its mtime or its fingerprint is equal."""
+def _proves_app_place(ctx: _Ctx, place, path: str, row: MediaFile | None) -> bool:
+    """Fix pass I (R7-I1 review, R7-M1): the file at the app's own journal place is the file the app placed when its
+    size is the journal's and its fingerprint, computed now, equals the journal's. Size and mtime alone prove nothing
+    (another file can carry both). Only a journal row without a fingerprint (written before fix pass G) falls back to
+    size and mtime."""
     try:
         st = os.lstat(path)
     except OSError:
         return False
-    if not stat.S_ISREG(st.st_mode) or size is None or st.st_size != size:
+    if not stat.S_ISREG(st.st_mode) or place.size is None or st.st_size != place.size:
         return False
-    if mtime is not None and abs(st.st_mtime - mtime) < 1e-3:
-        return True
-    return bool(fp) and _fingerprint(ctx, path, row) == fp
+    if not place.fingerprint:
+        return place.mtime is not None and abs(st.st_mtime - place.mtime) < 1e-3
+    return _fingerprint(ctx, path, row) == place.fingerprint
 
 
 def _proves_record(ctx: _Ctx, rec: dict, path: str, row: MediaFile | None) -> bool:
@@ -332,7 +334,7 @@ def _locate(ctx: _Ctx, rec: dict) -> _Found | None:
                 return _Found(path, fid, trash=True)
             continue
         if _proves_record(ctx, rec, path, owner) or (
-                path == app_place and _proves(ctx, place.size, place.mtime, place.fingerprint, path, owner)):
+                path == app_place and _proves_app_place(ctx, place, path, owner)):
             return _Found(path, fid)
         if _is_file(path):  # R6-I2: a file is at the recognised path, and it is not the record's
             ctx.changed.setdefault(rec["uid"], path)

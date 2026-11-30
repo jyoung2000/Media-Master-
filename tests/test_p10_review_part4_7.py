@@ -221,7 +221,6 @@ def _row_live(db, path: Path) -> bool:
 # --- R7-M1: the import proves the app's journal place by size and mtime alone ---------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R7-M1: _locate's app-place branch accepts size and mtime without the fingerprint")
 def test_r7_m1_an_import_moves_another_file_with_the_same_size_and_mtime_at_the_apps_place(db, lib):
     """The backup says U was at "Old (2001)/x.mkv" (3000 bytes, a fingerprint). Since then the app sorted U to
     "X (2001)/x.mkv", and that file was replaced by hand with other bytes of the same size and the same mtime.
