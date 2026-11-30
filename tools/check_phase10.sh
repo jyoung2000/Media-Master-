@@ -355,22 +355,25 @@ P4_NAMES="test_0014_upgrade_and_downgrade test_apply_after_upload_expired_404 te
 part4() {
   local p=4 a="$WORK/part4a.junit.xml" b="$WORK/part4b.junit.xml" c="$WORK/part4c.junit.xml"
   local d="$WORK/part4d.junit.xml" e="$WORK/part4e.junit.xml" f="$WORK/part4f.junit.xml" out x
+  local g="$WORK/part4g.junit.xml"
   local PYTEST="uv run pytest -p no:cacheprovider -o addopts= -q -W ignore"
   local G5="tests/test_history.py::test_overlap_blocks_the_older_change_and_revert_both_works tests/test_compress_history.py::test_overlap_sort_then_compress tests/test_compress_history.py::test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file tests/test_phase8_review.py::test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping"
   timeout 175 $PYTEST --junitxml="$a" tests/test_p10_follow.py tests/test_p10_review_part4.py tests/test_p10_review_part4_2.py \
     tests/test_p10_review_part4_3.py tests/test_p10_review_part4_4.py >"$WORK/part4a.log" 2>&1
   timeout 175 $PYTEST --junitxml="$b" tests/test_p10_backup.py >"$WORK/part4b.log" 2>&1
   timeout 175 $PYTEST --junitxml="$c" tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py \
-    tests/test_p10_fix_g.py tests/test_p10_review_part4_5.py >"$WORK/part4c.log" 2>&1
+    tests/test_p10_fix_g.py tests/test_p10_review_part4_5.py tests/test_p10_review_part4_6.py \
+    tests/test_p10_fix_h.py >"$WORK/part4c.log" 2>&1
   timeout 175 $PYTEST --junitxml="$d" tests/test_p10_activity.py tests/test_p10_sizes.py >"$WORK/part4d.log" 2>&1
   timeout 175 $PYTEST --junitxml="$e" $G5 >"$WORK/part4e.log" 2>&1
   timeout 175 $PYTEST --junitxml="$f" tests/test_single_deleter.py >"$WORK/part4f.log" 2>&1
-  for x in "$a" "$b" "$c" "$d" "$e" "$f"; do
+  timeout 175 $PYTEST --junitxml="$g" tests/test_p10_locks_everywhere.py >"$WORK/part4g.log" 2>&1
+  for x in "$a" "$b" "$c" "$d" "$e" "$f" "$g"; do
     if [ ! -s "$x" ]; then fail "part $p: pytest wrote no junit file for $(basename "$x" .junit.xml) (logs in $WORK)"; return; fi
   done
-  out="$(P4_NAMES="$P4_NAMES" uv run python - "$a" "$b" "$c" "$d" "$e" "$f" "$p" <<'PYEOF'
+  out="$(P4_NAMES="$P4_NAMES" uv run python - "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$p" <<'PYEOF'
 import os, sys, xml.etree.ElementTree as ET
-xmls, part = sys.argv[1:7], sys.argv[7]
+xmls, part = sys.argv[1:-1], sys.argv[-1]
 required = os.environ["P4_NAMES"].split()
 groups = {}
 for idx, xml_path in enumerate(xmls):
@@ -397,7 +400,8 @@ for name in required:
         print(f"PASS  part {part}: {name}")
 for idx, label in enumerate(["group 1 test_p10_follow.py", "group 2 test_p10_backup.py",
                              "group 3 lock, identity, migration, fix G, review 5", "group 4 activity, sizes",
-                             "group 5 overlap node ids", "group 6 test_single_deleter.py"]):
+                             "group 5 overlap node ids", "group 6 test_single_deleter.py",
+                             "group 7 test_p10_locks_everywhere.py"]):
     cases = [(k, m) for rs in groups.values() for k, m, i in rs if i == idx]
     if not cases:
         print(f"FAIL  part {part}: {label}: not run")

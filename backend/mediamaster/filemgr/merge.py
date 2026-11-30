@@ -20,6 +20,7 @@ the keeper's size and fingerprint).
 from __future__ import annotations
 
 import os
+import threading
 from datetime import datetime
 
 from sqlalchemy import func, select
@@ -141,6 +142,19 @@ def _eligible_gone(db: Session, g: MediaFile) -> bool:
     return (g.gone_at is not None or not _still_at(g)) and not _gone_for_good(db, g.uid)
 
 
+def _merge_still_valid(db: Session, n: MediaFile, g: MediaFile) -> bool:
+    """Fix pass H (R5-M7): the decision made on earlier reads still holds on the rows as they are now: n is a live row
+    of this scan's creation, g is still gone-or-moved with the same size and mtime, and g has not taken another
+    identity meanwhile (its own file is not at its path, and it is not the same row as n)."""
+    db.refresh(n)
+    db.refresh(g)
+    if n.gone_at is not None or g.id == n.id or g.uid == n.uid:
+        return False
+    if g.size != n.size or abs(g.mtime - n.mtime) >= MTIME_TOLERANCE:
+        return False
+    return _eligible_gone(db, g)
+
+
 def _merge(db: Session, n: MediaFile, g: MediaFile) -> None:
     """G takes N's place: N's children move to G, N's row goes, G takes N's path and stat, and the file lock on
     G's old path moves with the file (L3). G keeps its uid, match, lock and history."""
@@ -176,6 +190,11 @@ def _merge(db: Session, n: MediaFile, g: MediaFile) -> None:
 
 
 CHUNK = 500  # ids or paths per IN list (fix pass H, R6-M3)
+
+# Fix pass H (R5-M7): two watch folders scanned in parallel both decide, on reads that may be old, that one gone row
+# takes its new row. The merge pass and each merge write run under this lock, and each merge re-reads its two rows and
+# checks the decision again before it writes (`_merge_still_valid`), so the second decision sees the first one.
+MERGE_LOCK = threading.RLock()
 
 
 def _chunks(seq: list) -> list[list]:
@@ -240,6 +259,12 @@ def _pair_for(db: Session, n: MediaFile, scan_start: datetime, cands: list[Media
 
 
 def merge_moved(db: Session, scan_start: datetime) -> int:
+    """I1 (see `_merge_moved`); the pass runs under MERGE_LOCK so two scans of this process cannot interleave it (R5-M7)."""
+    with MERGE_LOCK:
+        return _merge_moved(db, scan_start)
+
+
+def _merge_moved(db: Session, scan_start: datetime) -> int:
     """I1 (fix pass G, batched in fix pass H): each row this scan created (first_seen_at equal to the scan's start)
     takes the place of the one row of another uid whose file it is (see `_pair_for`). Rows are read in chunks and
     their candidates by one inode query per chunk, so a scan of 50,000 new files costs about 200 queries here, not
@@ -255,7 +280,7 @@ def merge_moved(db: Session, scan_start: datetime) -> int:
             if not any(g.id != n.id for g in cands[(n.dev, n.inode)]):
                 continue
             g = _pair_for(db, n, scan_start, cands[(n.dev, n.inode)])
-            if g is not None:
+            if g is not None and _merge_still_valid(db, n, g):
                 _merge(db, n, g)
                 merged += 1
                 db.flush()
@@ -286,6 +311,12 @@ def _dismissed_set(db: Session, locked_uid: str) -> set[str]:
 
 
 def lock_may_be_copies(db: Session, rule_id: int) -> int:
+    """L2 under MERGE_LOCK (R5-M7: the same pass must not interleave with a merge of another scan)."""
+    with MERGE_LOCK:
+        return _lock_may_be_copies(db, rule_id)
+
+
+def _lock_may_be_copies(db: Session, rule_id: int) -> int:
     """L2, at the end of every completed scan (fix pass H, R6-I1). Three steps:
 
     1. A locked row of the scanned folder without a valid stored fingerprint gets one, computed once, while its file

@@ -3,7 +3,9 @@ reproduction module. Each finding has its own test module or table; this one hol
 
 from __future__ import annotations
 
+import os
 import shutil
+from datetime import timedelta
 
 import pytest
 from mediamaster.db import new_session
@@ -127,3 +129,41 @@ def test_m6_selection_summary_reads_more_ids_than_one_chunk(db, tmp_path, monkey
     with db() as s:
         out = selection.summary(s, {})
     assert out["files"] == 1200 and out["bytes"] == 12000
+
+
+# --- R5-M7: two decisions on one gone row (scans of two folders, decided on old reads) ---------------------------
+
+
+def test_r5_m7_a_second_merge_decision_on_a_gone_row_is_refused(db, tmp_path):
+    from mediamaster.filemgr import merge as M
+    from mediamaster.models import utcnow
+
+    t = utcnow()
+    a_dir, b_dir, c_dir = tmp_path / "A", tmp_path / "B", tmp_path / "C"
+    for d in (a_dir, b_dir, c_dir):
+        d.mkdir()
+    a = make_file(a_dir / "a.mkv", 400, 712)
+    st = os.lstat(a)
+    os.rename(a, b_dir / "a.mkv")  # moved by hand; the row at A is gone
+    os.link(b_dir / "a.mkv", c_dir / "a.mkv")  # a second name: two new rows with the same inode
+    with db() as s:
+        g = MediaFile(path=str(a), size=400, mtime=st.st_mtime, dev=st.st_dev, inode=st.st_ino, uid="U-R5M7",
+                      state="discovered", first_seen_at=t - timedelta(days=1), unit_path=str(a), unit_kind="file",
+                      role="video",
+                      gone_at=utcnow())
+        s.add(g)
+        # two parallel scans: each row has its own scan start (equal starts would make them twins, refused by I1)
+        for k, d, started in (("B", b_dir, t), ("C", c_dir, t + timedelta(seconds=1))):
+            p = d / "a.mkv"
+            s.add(MediaFile(path=str(p), size=400, mtime=st.st_mtime, dev=st.st_dev, inode=st.st_ino,
+                            uid=f"N-{k}", state="discovered", first_seen_at=started, unit_path=str(p),
+                            unit_kind="file", role="video"))
+        s.commit()
+        n1 = s.scalar(select(MediaFile).where(MediaFile.uid == "N-B"))
+        n2 = s.scalar(select(MediaFile).where(MediaFile.uid == "N-C"))
+        g = s.scalar(select(MediaFile).where(MediaFile.uid == "U-R5M7"))
+        assert M._pair_for(s, n1, t, [g]) is g  # the first decision: n1 takes g's place
+        M._merge(s, n1, g)
+        s.commit()
+        assert not M._merge_still_valid(s, n2, g), "a second decision merged a second row into the same gone row"
+        assert M.merge_moved(s, t + timedelta(seconds=1)) == 0
