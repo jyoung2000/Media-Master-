@@ -1,19 +1,25 @@
 import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { ApiError, api, keys, type Me } from "./lib/api";
 import { useLiveUpdates } from "./lib/events";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
 import { SaySoProvider } from "./components/SaySo";
+import { Shell } from "./components/Shell";
 
-// UI_SPEC v3 §1: four screens, Browse (/), Compress (/compress), History (/history) and
-// Settings (/settings);
-// routes are code-split.
+// UI_SPEC v4 §1: three tabs, Files (/), History (/history) and Settings (/settings), inside one
+// shell (header, sub-header, activity bar). Each tab is a lazy chunk.
 const Browse = lazy(() => import("./pages/Browse"));
-const Compress = lazy(() => import("./pages/Compress"));
 const History = lazy(() => import("./pages/History"));
 const Settings = lazy(() => import("./pages/Settings"));
+
+/** `/compress` and its old `?tab=images` now live in Files (UI_SPEC v4 §1). */
+function CompressRedirect() {
+  const [params] = useSearchParams();
+  const kind = params.get("tab") === "images" ? "image" : "video";
+  return <Navigate to={`/?view=compress&kind=${kind}`} replace />;
+}
 
 export default function App() {
   const setup = useQuery({ queryKey: keys.setup, queryFn: () => api<{ needs_setup: boolean }>("/setup") });
@@ -47,22 +53,25 @@ export default function App() {
   }
   return (
     <SaySoProvider>
-    <Suspense fallback={<p className="center muted">Loading…</p>}>
-      <Routes>
-        <Route path="/login" element={<Navigate to="/" replace />} />
-        <Route path="/setup" element={<Setup />} />
-        <Route index element={<Browse />} />
-        <Route path="compress" element={<Compress />} />
-        <Route path="history" element={<History />} />
-        <Route path="settings" element={<Settings />} />
-        <Route path="settings/:section" element={<Settings />} />
-        {/* The earlier destinations are status views now (UI_SPEC §1). */}
-        <Route path="sorted" element={<Navigate to="/?view=sorted" replace />} />
-        <Route path="duplicates" element={<Navigate to="/?view=duplicates" replace />} />
-        <Route path="activity" element={<Navigate to="/history" replace />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </Suspense>
+      <Suspense fallback={<p className="center muted">Loading…</p>}>
+        <Routes>
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/setup" element={<Setup />} />
+          <Route element={<Shell />}>
+            <Route index element={<Browse />} />
+            <Route path="history" element={<History />} />
+            <Route path="settings" element={<Settings />} />
+            <Route path="settings/:section" element={<Settings />} />
+            {/* The earlier destinations (UI_SPEC v4 §1). */}
+            <Route path="compress" element={<CompressRedirect />} />
+            <Route path="quarantine" element={<Navigate to="/?view=quarantine" replace />} />
+            <Route path="sorted" element={<Navigate to="/?view=sorted" replace />} />
+            <Route path="duplicates" element={<Navigate to="/?view=duplicates" replace />} />
+            <Route path="activity" element={<Navigate to="/history" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
+      </Suspense>
     </SaySoProvider>
   );
 }
