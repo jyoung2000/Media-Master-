@@ -327,3 +327,23 @@ def test_p4_i2_restore_of_a_change_honours_why_not_and_the_window(db, lib):
         resp = HR.restore_op(row.id, HR.RestoreBody(), None, s, False)
         assert resp.status_code == 409, resp.status_code
         assert tree_hashes(lib) == before
+
+
+def test_p4_i3_restore_into_a_locked_folder_that_does_not_exist_yet_is_refused(db, lib):
+    """P4-I3 (plan §8.1): a folder lock covers a path that does not exist yet. The original place
+    of x.mkv is inside the locked folder `incoming` (the file is in X (2001), the target does not
+    exist), so the restore is refused "Locked" at plan time and nothing moves."""
+    from mediamaster.filemgr.locks import set_folder_lock
+
+    with db() as s:
+        _live(s)
+        x = lib / "incoming" / "x.mkv"
+        make_file(x, 400, 5)
+        mx = _media(s, x)
+        row = _move(s, uuid.uuid4().hex, "sort", mx, lib / "X (2001)" / "x.mkv")
+        set_folder_lock(s, str(lib / "incoming"), True)
+        s.commit()
+        before = tree_hashes(lib)
+        plans = F.plan(s, [row])
+        assert plans[0].state == "refused" and plans[0].reason == F.LOCKED
+        assert tree_hashes(lib) == before

@@ -447,8 +447,8 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
             fr.state, fr.reason = "already", ALREADY
             continue
         taken.add(str(target))
-        if is_locked(place_path, db) is not None or (os.path.lexists(str(target)) and is_locked(str(target), db)):
-            fr.reason = LOCKED
+        if is_locked(place_path, db) is not None or is_locked(str(target), db) is not None:  # folder locks
+            fr.reason = LOCKED  # apply to a target that does not exist yet too (P4-I3)
             continue
         busy = runner.claimed_by(place_path, job_id) or runner.claimed_by(str(target), job_id)
         if busy:
@@ -592,6 +592,16 @@ def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: l
             db.commit()
             _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)
             done += 1
+            continue
+        # the locks and claims are checked again when the run reaches the file (P4-I3, the Part 3 rule)
+        from mediamaster.activity.runner import runner
+
+        job_id = ctx.job_id if ctx is not None else None
+        busy = runner.claimed_by(place, job_id) or runner.claimed_by(fr.target, job_id)
+        if is_locked(place, db) is not None or is_locked(fr.target, db) is not None or busy:
+            ch.journal(s.media_file_id, fr.op, place, fr.target, fr.size, fr.mtime, status="refused",
+                       error=BUSY.format(title=busy) if busy else LOCKED, uid=fr.uid or s.uid)
+            failed += 1
             continue
         ok = os.path.lexists(place) and not os.path.lexists(fr.target)
         if not ok:
