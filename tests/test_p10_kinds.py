@@ -355,3 +355,37 @@ def test_nfo_run_is_a_writer_job_with_one_item_per_file(org, tmp_path):
     assert r.status_code == 200 and "written" in r.json() and r.json()["job"]["kind"] == "nfo"
 
 
+# --- optimize images (the image queue as optimize_images jobs; plan §3.8) ------------------------
+
+
+def test_optimize_images_run_as_an_optimize_images_job(client, admin, tmp_path):
+    """The image queue's run is one optimize_images job: its items are the pictures, each marked
+    running and then done. Skipped where the picture tools are not installed."""
+    import compress_util as cu  # tests/compress_util.py: the image tests' helpers
+    from mediamaster.compress import probe
+
+    caps = probe._images()
+    if not (caps.get("png") and caps.get("jpeg")):
+        pytest.skip("the PNG and JPEG optimizers are not installed here")
+    lib = cu.library(client, tmp_path)
+    cu.png_with_text(lib["movie"] / "Film (2001)" / "poster.png")
+    cu.jpeg_with_exif(lib["movie"] / "Film (2001)" / "fanart.jpg")
+    cu.scan(client, "image")
+    items = cu.candidates(client, "image")
+    r = cu.compress(client, [i["id"] for i in items], kind="image")
+    assert r.status_code == 200, r.text
+    import time as _t
+
+    end = _t.monotonic() + 90
+    job = None
+    while _t.monotonic() < end:
+        listed = client.get("/api/v1/jobs?kind=optimize_images").json()["items"]
+        if listed and listed[0]["status"] in ("done", "stopped", "failed"):
+            job = listed[0]
+            break
+        _t.sleep(0.2)
+    assert job is not None and job["status"] == "done", job
+    assert job["done_items"] == job["total_items"] == 2
+    states = {i["path"].rsplit("/", 1)[-1]: i["state"]
+              for i in client.get(f"/api/v1/jobs/{job['id']}/items").json()["items"]}
+    assert states == {"poster.png": "done", "fanart.jpg": "done"} or set(states.values()) <= {"done", "skipped"}

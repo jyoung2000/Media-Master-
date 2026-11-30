@@ -403,8 +403,7 @@ class CompressService:
                 cand.state = "running"
                 db.commit()
             jid, jpath = job.id, job.path
-        if kind == "video":
-            self._begin_video_item(jid, jpath)  # its activity job is the queue's run (plan §3.8)
+        self._begin_item(kind, jid, jpath)  # its activity job is the queue's run (plan §3.8)
         with q.lock:
             if q.run is None:
                 q.run = _Run(kind)
@@ -433,8 +432,7 @@ class CompressService:
                 j = db.get(CompressJob, jid)
                 if j is None or j.status != "queued":
                     q.approved.discard(jid)
-            if kind == "video":
-                self._item_settled(jid)
+            self._item_settled(jid)
         return True
 
     # --- activity jobs (plan §3.8): one job per queue run; the runner keeps its items, claims and
@@ -444,7 +442,7 @@ class CompressService:
         """What the runner calls when the job is paused, resumed or stopped (outside its lock)."""
         return {"pause": lambda jid: self._queue_paused(kind),
                 "resume": lambda jid: self._resume_queue(kind),
-                "stop": lambda jid: self._stop_video_job(jid)}
+                "stop": lambda jid: self._stop_queue_job(kind, jid)}
 
     @staticmethod
     def _check_words(duration: float | None) -> str:
@@ -452,24 +450,34 @@ class CompressService:
         limit = 600 + 4 * max(duration or 0.0, 1.0)  # the same limit as quality.measure's timeout
         return AK.CHECKING_PAUSE_WORDS.format(minutes=max(1, math.ceil(limit / 60)))
 
-    def _open_video_job(self, job_ids: list[int]) -> dict:
-        """The activity job for compress jobs queued together (their paths are claimed until each swap ends)."""
+    def _open_queue_job(self, kind: str, job_ids: list[int]) -> dict:
+        """The activity job for compress (video) or image jobs queued together (their paths are claimed
+        until each swap ends). Images are `optimize_images` jobs (plan §3.8), videos `compress_video`."""
         with self._sf() as db:
             rows = list(db.scalars(select(CompressJob).where(CompressJob.id.in_(job_ids)).order_by(CompressJob.id)))
             items = [(None, j.path, j.src_bytes or 0) for j in rows]
             claims = [p for j in rows for p in (j.path, j.out_path) if p]
             ids = [j.id for j in rows]
         n = len(ids)
-        title = f"Compressing {n} video" + ("" if n == 1 else "s")
+        if kind == "video":
+            name, title = "compress_video", f"Compressing {n} video" + ("" if n == 1 else "s")
+        else:
+            name, title = "optimize_images", f"Optimizing {n} images (lossless)"
         with self._jobs_lock:
-            job = runner.open_external("compress_video", title, items, params={"compress_job_ids": ids},
-                                       claims=claims, hooks=self._hooks("video"))
+            job = runner.open_external(name, title, items, params={"compress_job_ids": ids},
+                                       claims=claims, hooks=self._hooks(kind))
             for cid in ids:
                 self._act_of[cid] = job["id"]
         return job
 
+    def _open_video_job(self, job_ids: list[int]) -> dict:
+        return self._open_queue_job("video", job_ids)
+
     def open_video_job(self, job_ids: list[int]) -> dict | None:
         return self._open_video_job(job_ids) if job_ids else None
+
+    def open_queue_job(self, kind: str, job_ids: list[int]) -> dict | None:
+        return self._open_queue_job(kind, job_ids) if job_ids else None
 
     def _make_current(self, kind: str, owner: int) -> None:
         """Make `owner` the queue's current job. The previous one is closed when its items are all
@@ -486,12 +494,12 @@ class CompressService:
         runner.start_external(owner, self._hooks(kind))
         q.job_id = owner
 
-    def _begin_video_item(self, jid: int, path: str) -> None:
+    def _begin_item(self, kind: str, jid: int, path: str) -> None:
         with self._jobs_lock:
             owner = self._act_of.get(jid)
             if owner is None:  # queued before this run without an activity job (rows from an older run)
-                owner = self._open_video_job([jid])["id"]
-            self._make_current("video", owner)
+                owner = self._open_queue_job(kind, [jid])["id"]
+            self._make_current(kind, owner)
             runner.mark_item(owner, path, "running")
 
     def _item_settled(self, jid: int) -> None:
@@ -569,17 +577,17 @@ class CompressService:
             self._make_current("video", jid)
         self._resume_queue("video")
 
-    def _stop_video_job(self, jid: int) -> None:
+    def _stop_queue_job(self, kind: str, jid: int) -> None:
         """Stop of a queue run's job: its queued files leave the queue (Ready again), the encode in progress
         is ended (SIGCONT, SIGTERM, SIGKILL later), and the job closes once the queue is idle."""
-        q = self.queues["video"]
+        q = self.queues[kind]
         with self._jobs_lock:
             if q.job_id == jid:
                 q.stop_asked = True
             ids = [cid for cid, owner in self._act_of.items() if owner == jid]
-            self._cancel_rows("video", ids)
+            self._cancel_rows(kind, ids)
             if q.job_id == jid and q.busy == 0:
-                self._settle_job("video")
+                self._settle_job(kind)
 
     def _test_hooks(self) -> dict:
         return {"pause": lambda jid: self._test_paused.add(jid),
@@ -661,8 +669,7 @@ class CompressService:
                         JournalOp.status == "done")) or 0
                     cl.finish(swap.purge_title(n))
                 self._publish_queue(db, kind)
-        if kind == "video":
-            self._settle_job("video")  # the run's activity job: closed when drained, else paused with the reason
+        self._settle_job(kind)  # the run's activity job: closed when drained, else paused with the reason
 
     def _change(self, db: Session, kind: str) -> Change:
         """The run's change, made at its first swap."""
