@@ -1190,7 +1190,7 @@ async function main() {
     // the second change: the other file is renamed too (a sort needs a match, and the fixture's Pause film has none)
     // a file that is not locked (the Pause film is locked by item 7.3): the first other file of the library
     const oth = (await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&limit=40`)).json()).items || [];
-    const pick2 = oth.find((i) => i.kind === "file" && !i.locked && i.id !== sid && i.id !== pid && !/Stop Film|Pause Film|Locked/.test(i.name));
+    const pick2 = oth.find((i) => i.kind && i.kind !== "folder" && !i.locked && i.id !== sid && i.id !== pid && !/Stop Film|Pause Film|Locked/.test(i.name));
     const r2 = pick2 ? await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: pick2.id, name: pick2.name.replace(/\.(\w+)$/, " copy6.$1") } }) : { status: () => 0, text: async () => "no unlocked file" };
     const r2why = r2.status() < 300 ? "" : (await r2.text()).slice(0, 160);
     const before = { s: await pathOf(sid), p: await pathOf(pid) };
