@@ -925,7 +925,7 @@ def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = 
             if j.op in ("mkdir", "rmdir", "unnfo"):
                 continue  # folders follow the files
             inv, reason = _inverse(j, allowed, local)
-            if reason is None:
+            if reason is None and j.op not in ("lock", "match", "setting"):  # database rows touch no file
                 reason = _busy_for_revert(db, [j.src, j.dst], job_id)
             local.apply(inv)
             g.inv.append(inv)
