@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import (
     Identity,
     Match,
@@ -241,6 +242,9 @@ def item_key(t: Target) -> tuple:
     return ("movie", part, (getattr(p, "edition", None) or "").lower())
 
 
+LOCKED_PLAN = "Locked: unlock it first."
+
+
 def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
               claimed: dict[str, int]) -> PlanRow | None:
     plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == m.id))
@@ -259,6 +263,11 @@ def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
     plan.sidecars = json.dumps(sidecar_targets(db, m, dst) if str(dst) != m.path else [])
     key = str(dst).casefold()
     m.updated_at = utcnow()
+    if str(dst) != m.path and is_locked(m.path, db) is not None:
+        # A locked file is not planned to move (P3-I8): it waits as held, and the apply refuses it too.
+        plan.action, plan.status, plan.reason = t.action, "held", LOCKED_PLAN
+        m.state, m.state_reason = "planned", LOCKED_PLAN
+        return plan
     if dup_of is None and str(dst) == m.path:
         plan.action, plan.status = "none", "applied"
         claimed[key] = m.id

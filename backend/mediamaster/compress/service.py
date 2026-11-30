@@ -32,6 +32,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from mediamaster.activity import keys as akeys
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.activity import kinds as AK
 from mediamaster.activity.runner import UNFINISHED, JobConflict, runner
 from mediamaster.compress import (
@@ -724,6 +725,8 @@ class CompressService:
             return scanmod.WORDS["hardlink"]
         if st.st_size != job.src_bytes or abs(st.st_mtime - (job.src_mtime or 0)) >= 1e-3:
             return CHANGED_QUEUED
+        if is_locked(job.path, db) is not None:  # a lock added since the queueing: no encode spent on it (P3-I8)
+            return "Locked: unlock it first."
         holder = runner.claimed_by(job.path, self._act_of.get(job.id))  # a running job's claim (A-B1)
         if holder:
             return f"In use by a running job: {holder}."
