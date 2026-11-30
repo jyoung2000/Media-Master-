@@ -8,7 +8,7 @@ Part 2 is built. It added the activity runner (`backend/mediamaster/activity/`: 
 
 ## Goal and done means
 
-The file manager's back end is complete and tested: several folders per library with validation; locks that every planner respects; the identity that Part 4 needs in every journal row this part writes; rename (one item and to the naming pattern); delete to quarantine; the quarantine list; the one selection resolver; the list API with ordering, filters and compress facts; download with Range; source links; the compress actions on a selection. Done means: the test files of "Tests" pass in one pytest call; the check items of "Check lines" print PASS; every earlier check still passes; migration `0013` upgrades and downgrades; `tests/test_single_deleter.py` still passes.
+The file manager's back end is complete and tested: several folders per library with validation; locks that every planner respects; the identity that Part 4 needs in every journal row this part writes; rename (one item and to the naming pattern); delete to quarantine; the quarantine list; the one selection resolver; the list API with ordering, filters and compress facts; download with Range; source links; the compress actions on a selection. Done means: the test files of "Tests" pass, in the groups of "Check lines"; the check items of "Check lines" print PASS; every earlier check still passes; migration `0013` upgrades and downgrades; `tests/test_single_deleter.py` still passes.
 
 ## Read first
 
@@ -25,7 +25,7 @@ The file manager's back end is complete and tested: several folders per library 
 
 - `media_file.uid` String(32): unique index. New rows get a uuid4 hex. Every existing row is backfilled in the migration, row by row (no folder is walked).
 - `media_file.parent_uid` String(32), nullable: for a sidecar, its video's uid.
-- `journal_op`: `uid` String(32) nullable; `dev` Integer; `inode` Integer; `fingerprint` String(64). Indexes `(uid, id)` and `(op, id)`.
+- `journal_op`: `uid` String(40) nullable (it holds `orig-` plus 32 hex, 37 characters, so String(32) is too short; SQLite would not refuse it, but the model and migration must say 40); `dev` Integer; `inode` Integer; `fingerprint` String(64). Indexes `(uid, id)` and `(op, id)`.
 - `lock`: `id`; `path` Text, unique; `kind` String(6) (`file` or `folder`); `dev`, `inode` Integer nullable; `uid` String(32) nullable; `created_at`. Index `(dev, inode)`.
 - `library_root`: `origin` String(10) (`folders` or `routing`); `new_titles` Boolean. Backfill: the lowest id per category is `folders` with `new_titles` true; every routing destination is `routing` with `new_titles` false. Replace `routing.is_main` and the "lowest id per category is main" rule in `views.folder_counts` with these columns. Every caller moves to `new_titles`.
 - Downgrade drops the new columns and tables and restores the old shape. Test both directions on a database with routing folders, history and locks.
@@ -35,11 +35,15 @@ The file manager's back end is complete and tested: several folders per library 
 
 - `filemgr/identity.py`: `fingerprint(path)` (reuse `duplicates/hashing.py`; at most 2 MiB read) and `identity_for(path)` returning `{uid, dev, inode, size, mtime, fingerprint}`.
 - **Proof** (B3). A file is the same file when its size is equal and either its mtime is equal or its fingerprint is equal. Dev and inode only rank candidates. Dev and inode alone never prove anything: the same inode number is reused after a delete.
-- **The scan merge** (I7, §5.1). The walk inserts rows as today. After the walk, across all watch rules, the rows created in this scan (`N`) are compared with rows marked `gone_at` (`G`). `N` and `G` are the same file when the proof holds and the key is unique: exactly one `G` and exactly one `N` carry it. Then `N`'s database row is deleted first (it has no journal rows and no file is touched), and `G` takes `N`'s path, dev, inode and mtime, with `gone_at` null. `G` keeps its uid, match, lock and history, and its lock's path moves with it. `media_file.path` is unique, so the order matters. More than one candidate: no merge. The merge runs before identification.
+- **The scan merge** (I7, §5.1). The merge is in `pipeline/scan.py`. The walk inserts rows as today and sets `first_seen_at` of each inserted row to the scan's start time, recorded before the walk; "created in this scan" means `first_seen_at` equal to that time. After the walk, across all watch rules, the rows created in this scan (`N`) are compared with rows marked `gone_at` (`G`). `G` leaves out every row whose latest step row for its uid is a done `quarantine` or `delete` (the file is in quarantine or deleted for good; a removed duplicate has the keeper's size and fingerprint, so it must never take another file's identity). `N` and `G` are the same file when the proof holds and the key is unique: exactly one `G` and exactly one `N` carry it. Then `N`'s child rows (`parent_id` = `N.id`) move to `G.id`, `N`'s database row is deleted (it has no journal rows and no file is touched), and `G` takes `N`'s path, dev, inode and mtime, with `gone_at` null. `G` keeps its uid, match, lock and history, and its lock's path moves with it. `media_file.path` is unique, so the order matters. More than one candidate: no merge. The merge runs before identification.
 - **Every journal row this part writes** records `uid`, `dev`, `inode`, `size`, `mtime`, `fingerprint` at the time it is journaled (computing the fingerprint if unknown). This covers rename, pattern rename, delete to quarantine, folder rename (`movedir`), the restore of a quarantined file (in Part 4; the row layout is fixed here), and lock rows.
-- **Every existing writer records identity too** (B1, P3 scope): the sort and auto sort and the undo rows in `organize/apply.py`; the copy, hard link and symlink sorts (`organize/apply.py`); the duplicate quarantine (`duplicates/executor.py` `_dispose`); the compress swap (`compress/swap.py`). For the swap, the batch's `quarantine` row of the original carries the uid `orig-<uid>` (the original's own identity, which begins `orig-`, so the file's chain never reads it), and the `swap_in` row carries the file's uid with the new size, mtime and fingerprint. Phase 9's writing order and Phase 9's rows are otherwise unchanged. Legacy rows stay as they are.
+- **Every existing writer records identity too** (B1, P3 scope): the sort and auto sort and the undo rows in `organize/apply.py`; the copy, hard link and symlink sorts (`organize/apply.py`); the duplicate quarantine (`duplicates/executor.py` `_dispose`); the compress swap (`compress/swap.py`). For the swap, the batch's `quarantine` row of the original carries the uid `orig-<uid>` (the original's own identity, which begins `orig-`, so the file's chain never reads it), and the `swap_in` row carries the file's uid with the new size, mtime and fingerprint. The `swap_in` row's `src` stays the `.mm-compress.part` path, as Phase 9 writes it (`swap.py:247`); the original's path is the `src` of the `orig-<uid>` row. The swap's `rollback` rows (`swap.py:253, 322`) move the original back, so they carry `orig-<uid>`, not the file's uid. Phase 9's writing order and Phase 9's rows are otherwise unchanged. Legacy rows stay as they are.
+- **A reversal row carries the uid of the row it reverses**, with one exception: the reversal of an `orig-<uid>` `quarantine` row (`_run_steps`, `organize/apply.py:939-941`, which writes `ch.journal(g.fid, "restore", j.dst, j.src, …, undoes=j.id)` today) brings the original back, so it carries the file's own uid `<uid>` with the original's size, mtime and fingerprint. Otherwise the file's chain would end at `aside` for good after any Restore original.
+- **New rows write the fingerprint into both `fingerprint` and `hash`**, so Phase 8 and Phase 9 readers keep working. The legacy `hash` column is read as the fingerprint when `fingerprint` is null (plan §5.2).
 - `movedir` rows: `uid` = `dir:<dev>-<inode>` of the folder at journal time; `size` null; `src` and `dst` the folder paths.
 - Sidecars are `media_file` rows with their own uid and a `parent_uid`. Their journal rows carry their own uid.
+- **The uid of a row is never taken from the `fid` argument.** A sidecar's row (`organize/apply.py:379`, `duplicates/executor.py:769` and `:839`) is written with another file's `media_file_id`. Its `move` or `quarantine` row carries the sidecar's own uid, from its `media_file` row (`role` sidecar, found by its `src` path; null when it has none, plan §5.7). Its `copy`, `hardlink` or `symlink` row carries a new uid of its own, like every copy row (next bullet). The scan that adopts it sets its `parent_uid` to the video copy's new uid from the same change and unit. The `delete` rows the purge writes (`history.py:630` refused, `:641` purged) carry the uid of the `quarantine` row `j` they act on: the file's uid for a deleted or removed copy, `orig-<uid>` for a compressed original. They are not written with `j.media_file_id` of another file. Without this, a video's chain reads its sidecar's move and stops, and a compressed file's chain reads the original's purge. Tests `test_sidecar_and_purge_rows_carry_their_own_uid` and `test_sidecar_uid_not_video_uid_in_chain`.
+- **A copy's uid.** Copy, hard link and symlink rows carry a new uid `N`, made when the row is journaled. The sort writes no `media_file` row for the new file. The scan that first lists the new path creates its row with uid `N` when a done copy, hard link or symlink row has that `dst`, and no row has that path, and either no row has `N` or the only row with `N` is `gone_at` set, which is then revived at that path (plan §5.1, §5.2). A redo row (a `copy`, `hardlink` or `symlink` with `undoes`) carries `N` and starts the chain again (plan §5.3). Tests `test_copy_row_uid_adopted_by_scan` and `test_walk_hardlink_undo_revert_then_restore`.
 
 ### C. Folders (plan §7)
 
@@ -68,27 +72,31 @@ The file manager's back end is complete and tested: several folders per library 
 
 ### F. Rename (plan §8.2)
 
-- `POST /items/rename {id | selection of one, name, lock: bool (default false in the API), confirm_extension: bool, preview, preview_token}` for one item. `POST /items/rename_pattern {selection | folder, preview, preview_token}` for several files or a folder, through the existing tidy planner (`organize/plan.py`), not a second implementation.
+- **Before any rename or delete, teach `history.py` the kinds (B3).** Add `rename` and `remove` to `KINDS`, `WINDOW_KINDS`, `REVERTIBLE_KINDS` and `WORKING` (`history.py:35-39`, `:131`; "Renaming files", "Moving files to quarantine"). Without `WINDOW_KINDS`, `window_ids` (`:287-289`) does not count the change and `why_not` refuses it as too old at once. Add `movedir` to `REVERSIBLE_OPS` (`:46`). Teach `counts_of` (`history.py:136-172`) the `movedir` op (counted as `folders_renamed`). Teach `_inverse` (`organize/apply.py:548-617`) and `_run_steps` (`:913`) the `movedir` op: the inverse is `rename_noreplace(dst, src)`, journaled first as a `movedir` row with `undoes`. In the same transaction it rewrites `media_file.path`, `unit_path` and every `lock.path` from `dst` back to `src` by prefix (the same `LIKE … ESCAPE` test), so that the rows and locks below the folder are where the folder is again. It is refused with OCCUPIED when `src` exists, and with "Something inside is locked: <name>. Unlock it first." when a lock lies under `dst`. Without this, a folder rename is refused as "This step can't be reverted." (`NOT_BACK`, `:617`).
+- `POST /items/rename {id | selection of one, name, lock: bool (the API default is false; the UI sends `lock: true` by default, Part 5), confirm_extension: bool, preview, preview_token}` for one item. `POST /items/rename_pattern {selection | folder, preview, preview_token}` for several files or a folder, through the existing tidy planner (`organize/plan.py`), not a second implementation.
 - **Name rules.** Refuse `/ \ : * ? " < > |`, control characters, an empty name, `.` or `..`, a name ending in a space or a dot, and names over 255 bytes. Apply Unicode NFC. Extension change: without `confirm_extension: true`, 409 with "Change the extension from .mkv to .mp4? The file may stop playing."
-- **Never overwrite.** A name that exists in the folder, compared case-insensitively, is refused with "There is already a file called …". The clash check leaves out the item itself, so `a.mkv` to `A.mkv` is allowed. A case-only rename runs as two journaled `rename_noreplace` steps through a hidden temporary name in the same folder, removed through `discard_partial` if left behind. `rename_noreplace` is never called with equal source and target.
+- **Never overwrite.** A name that exists in the folder, compared case-insensitively, is refused with "There is already a file called …". The clash check leaves out the item itself, so `a.mkv` to `A.mkv` is allowed. A case-only rename runs as two journaled `rename_noreplace` steps (`move` rows with the file's uid) through a hidden name in the same folder, `.<name>.mm-rename`. That hidden name is the user's file, not a partial copy: no discard function accepts it (`discard_partial` at `duplicates/executor.py:84-92` accepts only `.mm-partial`), and nothing removes it. If the second step fails, the first is reversed (`rename_noreplace(tmp, original)`, journaled as `rollback`); if that fails too, the file stays at the hidden name and the row's error says where. Both `move` rows of the pair are journaled `pending` before the first rename runs. `recover_interrupted` settles a pair as one unit, before it settles single pending rows: when the first row is `done`, or `pending` with its `dst` present, and the second row is not `done`, the hidden file moves to the second row's `dst` when that is free (the second row then `done`), otherwise back to the original name (both rows `failed`, with the words). Test `test_case_only_rename_killed_between_steps_is_finished` (a kill after step 1 commits). `rename_noreplace` is never called with equal source and target.
 - **Sidecars** that share the video's stem are renamed with it and listed in the preview.
 - **Folders.** The folder is renamed (`rename_noreplace`) and every row below it is updated in one transaction; one `movedir` row. A library folder cannot be renamed here: "This is one of your library folders; change it in Settings." A folder rename needs `renameat2`; without it the rename is refused with "This system can't rename a folder safely here, so the folder was not renamed." (the `os.link` fallback cannot link a directory).
+  - Refused, touching nothing, when the folder or anything below it is locked ("Something inside this folder is locked: <name>. Unlock it first.") or claimed by a running job (§D's words).
+  - Journal the `movedir` row first, then rename, then rewrite `media_file.path`, `unit_path` and every `lock.path` under `src` to `dst` by prefix (`expected == src or expected.startswith(src + "/")`; SQL with `LIKE … ESCAPE`, escaping `%` and `_`), in one transaction. A file's lock moves with the file.
+  - `history._settle_pending` (`history.py:718`) treats `movedir` like `move` (a folder at `dst` and none at `src` means done), and `_follow` (`:760`) does the same prefix rewrite. Test: a kill between the rename and the database update recovers with every row and lock under the new name.
 - **Lock on rename.** `lock: true` sets a file lock on the new path (carried in `lock` with the uid).
 - **Journal first.** The `move` row (with identity) is written before the rename. One change of kind `rename`, title "Renamed 'a.mkv' to 'b.mkv'". Runs as a job (kind `rename`, or `rename_pattern` for the pattern). Honours preview mode and its token: the token is the hash of the plan (§6.8's rule).
 - **Rename to the pattern:** each identified, unlocked file is planned by the tidy planner. Files that are not identified, are locked, or already have the right name are "skipped" with the reason. The preview lists old and new names; the preview equals what runs. One change of kind `rename`.
 
 ### G. Delete to quarantine (plan §8.3)
 
-- `POST /items/delete {selection, preview, preview_token}`. Each file moves into quarantine on its own filesystem, `<data>/.mediamaster-trash/<date>/<relative path>`, through `rename_noreplace`. This works when "Deletions allowed" is off, because moving to quarantine is not a deletion. Only the retention purge, through the single deleter, removes files for good.
+- `POST /items/delete {selection, preview, preview_token}`. Each file moves through `executor._trash_target(path, root, today)` and `rename_noreplace`, exactly as `_dispose(trash=True)` does: `<parent of its library folder>/.mediamaster-trash/<date>/<path relative to that parent>`, on the file's own filesystem. It is not under `<data>` (that would be another filesystem, and a folder the purge and the quarantine list never see). For a file in a New files folder, `root` is that watch rule's folder, passed as a `LibraryRoot`-like object with `.path`. Extend `history.trash_bases` (`history.py:526-527`) to the parents of the watch rule folders, so that the purge, the quarantine list and the summary see those files. This works when "Deletions allowed" is off, because moving to quarantine is not a deletion. Only the retention purge, through the single deleter, removes files for good.
 - Each file is journaled first (`quarantine` with identity), then moved. A video's sidecars go with it. Folders left empty are removed (`rmdir`, journaled). One change of kind `remove`: "Moved 3 files to quarantine", revertible.
-- Refused per file, touching nothing, with a plain-words reason: locked; outside the configured roots; changed since the dialog opened (the token covers it); in use by a running job (the claims, §D); quarantine on another filesystem.
-- Deleted rows keep identity and match: `gone_at` is set, as Phase 8 does for quarantined duplicates.
+- Refused per file, touching nothing, with a plain-words reason: locked; outside the configured roots; changed since the dialog opened (the token does not cover mtime, so the run also re-checks size and mtime before each move); in use by a running job (the claims, §D); quarantine on another filesystem.
+- Deleted rows keep identity and match: `gone_at` is set, as Phase 8 does for quarantined duplicates. `_follow` (`history.py:760`) sets `gone_at` for a `quarantine` row of a `remove` change, as it does for `duplicates`.
 - Runs as a job (kind `delete`).
 
 ### H. Quarantine list (plan §8.4)
 
 - `GET /quarantine?why=&q=&limit=&offset=` → `{items, total}`. Each item has the journal op id, name, original path, quarantine path, size, `removed_at`, `why` (`duplicate`, `deleted`, `compressed_original`), `purge_after`, and `kept`: "Leaves quarantine on <date>", or "Kept while it's among your last N changes". Filters: `why`; search by name or path. Paginated on the server.
-- Files inside `.mediamaster-trash` with no journal row are listed read-only with "No record of where this came from" (a separate query over the folder, paged, never a walk of a library).
+- Files inside `.mediamaster-trash` with no journal row are listed read-only with "No record of where this came from". They are found by a directory listing of each `trash_bases` folder, paged. That lists the quarantine folders only, never a library; say so in a code comment, so that no one takes it for a library walk.
 - `GET /quarantine/summary` and `POST /quarantine/cleanup` stay.
 - **The restore is not in this part.** `POST /quarantine/restore` is built in Part 4 with the restore that follows the file (plan §11.1).
 
@@ -125,7 +133,7 @@ The file manager's back end is complete and tested: several folders per library 
 
 ## Tests (write them first; watch them fail)
 
-One pytest call per part runs these files. Each test name is required; the check script finds it by its id in the junit file.
+The files are run in the groups that the Check lines below name, one pytest call per group. Each test name is required; the check script finds it by its id in the junit file.
 
 - `tests/test_p10_folders.py`:
   - `test_two_movies_and_two_tv_folders_round_trip`
@@ -136,7 +144,7 @@ One pytest call per part runs these files. Each test name is required; the check
   - `test_migration_backfill_and_downgrade_with_routing_folders`
   - `test_remove_folder_refused_while_job_runs`
 - `tests/test_p10_lock.py`:
-  - `test_locked_file_and_locked_folder_untouched`: sort, sort all, tidy, rename to pattern, the watcher, duplicate removal (as the copy), NFO writing, revert, restore, undo and compress each leave a locked file untouched (a tree snapshot before and after).
+  - `test_locked_file_and_locked_folder_untouched`: sort, sort all, tidy, rename to pattern, the watcher, duplicate removal (as the copy), NFO writing, revert, restore, undo and compress each leave a locked file untouched (a tree snapshot before and after). "Revert" is the existing revert of a sort; "restore" is the Phase 8 restore of a quarantined file that `revert_ops` already runs (the Part 4 restore route is not in this part).
   - `test_lock_added_between_preview_and_apply_refuses`
   - `test_unlock_then_handled_again`
   - `test_lock_follows_file_through_scan_merge`
@@ -145,21 +153,29 @@ One pytest call per part runs these files. Each test name is required; the check
   - `test_compress_swap_writes_orig_identity_and_swap_in_identity` (the `orig-` prefix and the file's uid on `swap_in`)
   - `test_scan_moved_file_keeps_row_uid_and_lock`: a file moved between two watched folders keeps its row, uid and lock.
   - `test_moved_outside_app_is_merged_after_scan`
-  - `test_same_inode_reuse_is_not_a_merge`: delete file A; create a file of the same size that reuses A's inode; scan; no merge.
+  - `test_same_inode_reuse_is_not_a_merge`: delete file A; create a file of the same size that reuses A's inode, with DIFFERENT bytes (same bytes give an equal fingerprint, which is proof, so the test would then prove nothing about inodes); scan; no merge. Assert that the inode was really reused (ext4 reused it 5 of 5 times at review 3, but other filesystems may not); if it was not reused, `pytest.skip` with that reason.
   - `test_two_identical_files_one_missing_not_carried`: no proof, no merge.
+  - `test_quarantined_or_deleted_identity_never_merged`: a file is removed as a duplicate (its row `gone_at`, its keeper's size and fingerprint), then a copy of the keeper appears; the scan does not merge the copy into the quarantined row, which keeps its uid, lock and history; the child rows of a merged new row move to the kept row.
   - `test_sidecar_has_own_uid_and_parent_uid`
+  - `test_sidecar_and_purge_rows_carry_their_own_uid`: a sort with a sidecar writes the sidecar's move with the sidecar's uid; a purge writes its `delete` row with the uid of the `quarantine` row it acts on (`orig-<uid>` for a compressed original). Neither takes `media_file_id` of another file. A hard-link sort with a sidecar gives the sidecar's link a new uid; a duplicate removal that moves a sidecar to the keeper writes that move with the sidecar's uid.
+  - `test_sidecar_uid_not_video_uid_in_chain`: after such a sort, the video's chain (plan §5.3) passes the sidecar's move without stopping.
+  - `test_copy_row_uid_adopted_by_scan`: a copy sort's new path gets its `media_file` row, with the uid of its copy row, from the scan that first lists it; a second scan adopts nothing new.
 - `tests/test_p10_rename.py`:
   - `test_file_and_folder_rename`
   - `test_sidecars_follow`
   - `test_forbidden_names_refused`
   - `test_case_insensitive_clash_refused_but_self_allowed`
   - `test_case_only_rename_two_steps`
+  - `test_case_only_rename_killed_between_steps_is_finished`: a kill after step 1 commits leaves the file under its hidden `.<name>.mm-rename` name; no discard or cleanup removes it; recovery finishes the rename as the pair rule above says, and the second row is never left pending.
   - `test_nothing_overwritten`
   - `test_journal_row_before_rename`
   - `test_history_revert_puts_it_back`
+  - `test_folder_rename_revert_puts_it_back`: a folder rename is reverted as one `movedir` step, with the rows and locks below it rewritten back.
+  - `test_folder_rename_locked_inside_refused`: a locked file below the folder refuses the rename, touching nothing; the words of §F.
+  - `test_folder_rename_kill_recovers_rows_and_locks`: a kill between the rename and the database transaction; recovery leaves every row and lock under the new name.
   - `test_preview_mode_changes_nothing`
   - `test_lock_option_locks`
-  - `test_pattern_rename_on_selection_and_folder_only_identified_unlocked`
+  - `test_pattern_rename_on_selection_and_folder_only_identified_unlocked`: only identified, unlocked files change, and the preview equals what runs (the same file list and names).
   - `test_folder_rename_without_renameat2_refused`
 - `tests/test_p10_delete.py`:
   - `test_files_folder_mixed_and_whole_view_go_to_quarantine` (sha256 unchanged)
@@ -168,6 +184,7 @@ One pytest call per part runs these files. Each test name is required; the check
   - `test_locked_items_refused`
   - `test_preview_token_applies_exactly_previewed_operations`
   - `test_empty_folders_removed`
+  - `test_preview_mode_changes_nothing`: the preview of a delete changes no file, row or journal row; its token applies exactly the previewed operations (the `test_preview_token_applies_exactly_previewed_operations` case).
 - `tests/test_p10_quarantine.py`:
   - `test_list_pagination_and_filters`
   - `test_unrecorded_files_listed_read_only`
@@ -192,7 +209,12 @@ One pytest call per part runs these files. Each test name is required; the check
 
 ## Check lines (`tools/check_phase10.sh 3`)
 
-The script runs one pytest call for the files above with `--junitxml`, then prints one line per required test id: `PASS  part 3: <id>`, `FAIL  part 3: <id>` (with the first lines of its failure, or "not run" when the id is missing), or `SKIP  part 3: <reason>`. Required ids: every test name above; the `part 2` ids still pass (`tests/test_p10_activity.py`, `tests/test_p10_sizes.py`, run in the same call); `tests/test_single_deleter.py` as one item. The part finishes under 180 s on 2 CPUs; the scale fixture is 5,000 files in tests.
+The script runs one pytest call per group, each with `--junitxml`, and prints one line per required test id: `PASS  part 3: <id>`, `FAIL  part 3: <id>` (with the first lines of its failure, or "not run" when the id is missing), or `SKIP  part 3: <reason>`. The groups, each under 180 s on 2 CPUs:
+1. the Part 3 files: `tests/test_p10_folders.py`, `tests/test_p10_lock.py`, `tests/test_p10_identity.py`, `tests/test_p10_rename.py`, `tests/test_p10_delete.py`, `tests/test_p10_quarantine.py`, `tests/test_p10_selection.py`, `tests/test_p10_listapi.py`, `tests/test_p10_download_links.py`, `tests/test_p10_migration.py`;
+2. the Part 2 files still pass: `tests/test_p10_activity.py`, one call; and `tests/test_p10_sizes.py`, one call;
+3. `tests/test_single_deleter.py`, as one item.
+
+If one group would pass 180 s, split it into calls that name the tests as pytest node ids (`tests/test_p10_lock.py::test_lock_added_between_preview_and_apply_refuses`), never by `-k` substring; a node id that matches nothing is a FAIL. Required ids: every test name above, and the ids of groups 2 and 3. The scale fixture is 5,000 files in tests.
 
 ## Rules that apply (`FILE_MANAGER_PROMPT.md` §11, SPEC §13)
 
