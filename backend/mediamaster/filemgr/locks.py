@@ -113,13 +113,20 @@ def set_file_lock(db: Session, path: str, locked: bool) -> list[str]:
 
     Unlock (fix pass H, R6-I3) removes every file lock that makes `is_locked(path)` answer for this file: the lock on
     its path and the lock whose stored (dev, inode) is the file now at the path (rule L1, a file moved by hand). It
-    returns the paths of the locks it removed, so the answer can name them."""
+    returns the paths of the locks it removed, so the answer can name them. A lock found by inode whose own path still
+    holds a file is kept and re-pointed to that file (fix pass I, R7-M2): its path stays locked."""
     if not locked:
         found = {lk.id: lk for lk in db.scalars(select(Lock).where(Lock.path == path, Lock.kind == "file")).all()}
         st = _file_stat(path)
         if st is not None:
             for lk in db.scalars(select(Lock).where(Lock.kind == "file", Lock.dev == st.st_dev,
                                                     Lock.inode == st.st_ino)).all():
+                if lk.path != path and _file_stat(lk.path) is not None:
+                    # fix pass I (R7-M2): the lock's own path still holds a file (another one, the file of this
+                    # unlock was moved away from it): that path stays locked, re-pointed to the file there
+                    here = _file_stat(lk.path)
+                    lk.dev, lk.inode = here.st_dev, here.st_ino
+                    continue
                 found.setdefault(lk.id, lk)
         for lk in found.values():
             if lk.may_be_of and lk.uid and not _dismissed(db, lk.may_be_of, lk.uid):

@@ -18,7 +18,7 @@ from mediamaster.duplicates.hashing import fingerprint
 from mediamaster.filemgr import delete as delete_mod
 from mediamaster.filemgr.locks import set_file_lock
 from mediamaster.history import Change
-from mediamaster.models import JournalOp, LibraryRoot, Lock
+from mediamaster.models import JournalOp, LibraryRoot, Lock, MediaFile
 from mediamaster.pipeline.scan import FolderUnavailable, scan_rule
 from p10_fixtures import make_file
 from sqlalchemy import select
@@ -261,7 +261,6 @@ def test_r7_m1_an_import_moves_another_file_with_the_same_size_and_mtime_at_the_
 # --- R7-M2: Unlock through a stale inode removes the lock of another path that still holds its file ----------------
 
 
-@pytest.mark.xfail(strict=True, reason="R7-M2: set_file_lock deletes every lock with the file's (dev, inode)")
 def test_r7_m2_unlock_through_a_stale_inode_unlocks_the_file_still_at_the_locks_path(db, tmp_path):
     """p.mkv is locked. Its lock's stored inode goes stale (p.mkv was copied back by another tool before any scan,
     so it has a new inode) and the old inode is given to z.mkv (simulated, test-only: the lock's stored inode is
@@ -354,3 +353,27 @@ def test_r7_i2_no_live_row_points_at_a_missing_path_after_the_apps_own_action(ro
         assert missing == [], f"live rows name paths the app removed: {missing}"
     finally:
         dispose_db()
+
+
+def test_r7_m2_unlocking_a_file_moved_by_hand_keeps_the_lock_on_its_old_path_when_another_file_is_there(db, tmp_path):
+    """Fix pass I (R7-M2), the case the user meets: X is locked, moved by hand (its lock now names an inode that is
+    elsewhere), another file is put at X's old path, and the user unlocks the moved X. The moved X is unlocked; the file
+    at the old path stays locked (its lock is kept and re-pointed to the file there)."""
+    w = tmp_path / "W"
+    r = _watch(db, w)
+    x = make_file(w / "x.mkv", 800, 941)
+    scan_rule(db, r)
+    _lock(db, x)
+    moved = w / "moved.mkv"
+    os.rename(x, moved)
+    make_file(x, 900, 942)  # another file at the old path
+    with db() as s:
+        for m in s.scalars(select(MediaFile).where(MediaFile.path == str(x))):
+            m.path = m.unit_path = str(moved)
+        s.commit()
+    assert _locked(db, moved) and _locked(db, x)
+    with db() as s:
+        set_file_lock(s, str(moved), False)
+        s.commit()
+    assert not _locked(db, moved), "the moved file is still locked after its own Unlock"
+    assert _locked(db, x), "the file at the locked path lost its lock with the moved file's Unlock"
