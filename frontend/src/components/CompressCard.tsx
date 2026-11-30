@@ -58,6 +58,9 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   const savedFiles = (totals?.video.done ?? 0) + (totals?.image.done ?? 0);
   const reclaimFiles = (totals?.video.reclaimable_files ?? 0) + (totals?.image.reclaimable_files ?? 0);
   const reclaimBytes = (totals?.video.reclaimable_bytes ?? 0) + (totals?.image.reclaimable_bytes ?? 0);
+  // Originals the server keeps: their compressed file is gone or not finished (UI_SPEC v3 §10, check 9.24).
+  const heldFiles = (totals?.video.held_files ?? 0) + (totals?.image.held_files ?? 0);
+  const heldBytes = (totals?.video.held_bytes ?? 0) + (totals?.image.held_bytes ?? 0);
   const saved = settings.data;
   const form = edited ?? saved ?? null;
   const dirty = !!form && !!saved && FIELDS.some((k) => JSON.stringify(form[k]) !== JSON.stringify(saved[k]));
@@ -230,16 +233,20 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
           <span className="mm-note">
             {reclaimFiles > 0
               ? `Purge now would free ${formatSize(reclaimBytes)} from ${reclaimFiles} ${reclaimFiles === 1 ? "original" : "originals"} in quarantine.`
-              : "No originals are waiting in quarantine."}
+              : heldFiles > 0
+                ? `Nothing that can be cleared now. ${heldFiles} other ${heldFiles === 1 ? "original waits" : "originals wait"} in quarantine (${formatSize(heldBytes)}) and ${heldFiles === 1 ? "is" : "are"} not cleared: its file was not finished, or the new file is gone or changed. Restore from History.`
+                : "No originals are waiting in quarantine."}
             {" "}<Link to="/history?kind=compress">See these changes in History</Link>
           </span>
           {purgeError && <span className="mm-result" role="alert">{purgeError}</span>}
           {purge && <span className="mm-note" role="status">{purgeWords(purge.status, purge.title, purge.reason)}</span>}
         </span>
-        <button type="button" className="mm-btn" disabled={purgeBusy || reclaimFiles === 0}
-          onClick={() => setAskPurge(true)}>
-          Purge now
-        </button>
+        {reclaimFiles > 0 && (
+          <button type="button" className="mm-btn" disabled={purgeBusy}
+            onClick={() => setAskPurge(true)}>
+            Purge now
+          </button>
+        )}
       </div>
       {askPurge && (
         <ConfirmDialog title="Purge now?" confirm="Purge now" cancel="Cancel" danger busy={purgeBusy} error={null}
@@ -265,6 +272,9 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
             Originals of compressed files are deleted from quarantine: {reclaimFiles} {reclaimFiles === 1 ? "file" : "files"}, {formatSize(reclaimBytes)}.
             They cannot be restored after that. Nothing else is deleted.
           </p>
+          {heldFiles > 0 && (
+            <p>{heldFiles} other {heldFiles === 1 ? "original is" : "originals are"} not deleted. The compressed file that replaced {heldFiles === 1 ? "it is" : "them are"} gone, so the original stays in quarantine (restore it from History).</p>
+          )}
         </ConfirmDialog>
       )}
 

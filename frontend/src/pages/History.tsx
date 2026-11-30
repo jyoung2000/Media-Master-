@@ -221,7 +221,7 @@ export default function History() {
             {" "}<Link to="/settings#quarantine">Clear old files from quarantine</Link>
           </p>
         ) : (
-          <p className="hs-muted">Nothing is in quarantine.</p>
+          <p className="hs-muted">In quarantine: 0 files, 0 B.</p>
         )}
         {originals && originals.files > 0 && (
           <p className="hs-muted">

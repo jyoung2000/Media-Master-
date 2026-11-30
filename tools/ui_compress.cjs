@@ -86,6 +86,11 @@ async function main() {
       report(id, title, ok, detail);
     } catch (e) {
       report(id, title, false, String(e.message || e).split("\n").slice(0, 3).join(" ").replace(/\s+/g, " ").slice(0, 260));
+      // a failed item may leave its question or preview open: close it, so the next item starts on the page
+      for (let i = 0; i < 3 && (await page.locator("[role=dialog], [role=alertdialog]").count().catch(() => 0)); i++) {
+        await page.keyboard.press("Escape").catch(() => {});
+        await sleep(300);
+      }
     }
   };
   const SHOTS = process.env.MM_SHOTS;  // debug: a folder to save screenshots in
@@ -143,24 +148,28 @@ async function main() {
   if (UI_PART === "b") {
     await api("/items/scan?wait=true", { method: "POST", data: { selection: { folder: path.join(DATA, "lib", "Movies") } } });
     await api("/compress/scan?wait=true", { method: "POST", data: { kind: "video" } });
-    // Items 9.12 and 9.19 read the picture run that 9.11 makes in part a: part b makes it here the same
-    // way, through the API (the one job runs with preview mode off, then preview mode is back on).
-    await api("/compress/scan?wait=true", { method: "POST", data: { kind: "image" } });
-    const pics = await api("/compress/candidates?kind=image&state=all&limit=500");
-    const pic = pics.items.find((x) => x.name === "poster.png");
-    if (pic) {
+    // Items 9.8 to 9.13 and 9.19 read the runs that 9.8 and 9.11 make in part a: part b makes them here,
+    // through the API, each run with preview mode off until its jobs are done, then preview mode is back on.
+    const approvedRun = async (kind, ids) => {
       await api("/settings", { method: "PATCH", data: { dry_run: false } });
       try {
-        await api("/compress/jobs", { method: "POST", data: { kind: "image", candidate_ids: [pic.id] } });
+        const q = await api("/compress/jobs", { method: "POST", data: { kind, candidate_ids: ids } });
+        await until(async () => {
+          const j = (await api("/compress/jobs?limit=100")).items;
+          return q.job_ids.every((id) => j.some((x) => x.id === id && (x.status === "done" || x.status === "failed"))) ? true : null;
+        }, 120000);
       } finally {
         await api("/settings", { method: "PATCH", data: { dry_run: true } });
       }
-      await until(async () => {
-        const s = await api("/compress/status");
-        return s.queues.image.queued === 0 && !s.queues.image.current ? s : null;
-      });
-    }
+    };
+    await api("/compress/scan?wait=true", { method: "POST", data: { kind: "image" } });
+    const pics = await api("/compress/candidates?kind=image&state=all&limit=500");
+    const pic = pics.items.find((x) => x.name === "poster.png");
+    if (pic) await approvedRun("image", [pic.id]);
+    // The video run (both videos) is made by 9.12 itself, after 9.17 has read the files as they are.
+    globalThis.approvedRun = approvedRun;
   }
+
 
   await check("9.1", "navigation: the header has exactly Files · History · Settings on each tab; the Files sidebar has 'Videos to make smaller', marked current on its view; /compress opens that view", async () => {
     const seen = [];
@@ -236,6 +245,7 @@ async function main() {
   });
 
   await check("9.17", "a file that changes container: 'becomes .mkv' is whole and the trimmed folder keeps its closing characters, at 1280 px, 800 px and 390 px", async () => {
+    await openView("view=compress&kind=video");
     const seen = [];
     let ok = true;
     for (const width of [1280, 800, 390]) {
@@ -260,7 +270,7 @@ async function main() {
           cut: tail ? inner.width > box.width + 0.02 : false,
         };
       });
-      seen.push(`${width}: "${m.becomes}" whole ${m.whole}, ${m.missing ? "no 'becomes' line in the Files row" : m.room < 0 ? "no folder on the phone row" : m.room === 0 ? "no room for the folder" : `folder end shown ${m.end}${m.cut ? " (cut at its start)" : " (whole)"}`}`);
+      seen.push(`${width}: "${m.becomes}" whole ${m.whole}, row "${flat(await row(AVI).innerText()).slice(0, 90)}"`+ "" + `, ${m.missing ? "no 'becomes' line in the Files row" : m.room < 0 ? "no folder on the phone row" : m.room === 0 ? "no room for the folder" : `folder end shown ${m.end}${m.cut ? " (cut at its start)" : " (whole)"}`}`);
       if (!(m.becomes === "becomes .mkv ·" && m.whole && m.end && (width === 390 || m.tail === "/Old Film (1999)") && (width !== 1280 || !m.cut))) ok = false;
       await shot(`becomes-${width}`);
     }
@@ -414,7 +424,7 @@ async function main() {
   });
 
   await check("9.18", "a notice does not outlive what it describes: 'Testing 1 file' went with the test result, and '2 videos are in the queue.' is gone once the activity bar says 'Nothing is running'", async () => {
-    await actIdle();
+    await actIdle().catch(() => {});
     const act = await actText();
     const body = flat(await bodyText());
     const leftover = /Testing 1 file|are in the queue\./.test(body);
@@ -490,6 +500,12 @@ async function main() {
   });
 
   await check("9.12", "History: kind filter 'Compress'; a video run says 'N compressed', the image run says '1 optimized' and its file 'Optimized'; each file has 'Restore this file' (which asks first)", async () => {
+    if (UI_PART === "b" && !globalThis.videoRunDone) {
+      globalThis.videoRunDone = true;
+      const vids = await api("/compress/candidates?kind=video&state=all&limit=500");
+      const vid = [AVI, MKV].map((n) => vids.items.find((x) => x.name === n)).filter(Boolean).map((x) => x.id);
+      if (vid.length === 2) await globalThis.approvedRun("video", vid);
+    }
     await page.goto(`${BASE}/history?kind=compress`);
     await page.locator(".hs-row").first().waitFor();
     const kind = await page.getByLabel("Kind of change").inputValue();
@@ -510,7 +526,8 @@ async function main() {
       && /1 optimized/.test(imageRow) && !/compressed/.test(imageRow) && /2 compressed/.test(videoRow)
       && nOps === 1 && /Optimized/.test(op) && !/Compressed/.test(op) && !/mm-compress\.part/.test(op)
       && q.includes("Restore the original of poster.png?") && /The optimized file is removed/.test(q);
-    return [ok, `${rows.length} rows; ${imageRow.slice(0, 70)}; file: ${op.slice(0, 60)}`];
+    const parts = [kind === "compress", rows.length >= 2, /1 optimized/.test(imageRow), !/compressed/.test(imageRow), /2 compressed/.test(videoRow), nOps === 1, /Optimized/.test(op), !/Compressed/.test(op), q.includes("Restore the original of poster.png?"), /The optimized file is removed/.test(q)];
+    return [ok, `${rows.length} rows [${rows.map((r) => r.slice(0, 60)).join(" | ")}]; parts ${parts.map((x) => (x ? 1 : 0)).join("")}; image row "${imageRow.slice(0, 140)}"; ops ${nOps}; file: ${op.slice(0, 60)}; question "${q.slice(0, 90)}"`];
   });
 
   await check("9.19", "History banner: after its own count (removed duplicates), one sentence says the originals of compressed files are counted on the Compress screen (a link), with their number", async () => {
@@ -780,6 +797,8 @@ async function main() {
     await shot("purge-refused-preview-1280");
     await preview().getByRole("button", { name: `Apply these ${changes(can)}`, exact: true }).click();
     await page.waitForFunction(() => !document.querySelector("[role=dialog]"), null, { timeout: 15000 });
+    // the purge runs as a job: the totals say what is left once it is done
+    await until(async () => ((await api("/compress/status")).totals.video.reclaimable_files === 0 ? true : null), 60000);
     const cardNow = await settingsCompress();
     const none = flat(await cardNow.innerText());
     const buttons = await cardNow.getByRole("button", { name: "Purge now" }).count();
@@ -791,7 +810,7 @@ async function main() {
       && /^Not deleted, stays in quarantine \(1\)/.test(kept) && kept.includes("Wait Two (2002).mkv") && /The compressed file that replaced it is gone/.test(kept);
     const okNone = /Nothing that can be cleared now\. 1 other original waits in quarantine \([\d.]+ [KMG]?B\) and is not cleared: its file was not finished, or the new file is gone or changed\. Restore from History\./.test(none)
       && buttons === 0 && after.reclaimable_files === 0 && after.held_files === 1;
-    return [okConfirm && okPrev && okNone, `in quarantine ${total}; confirm ${okConfirm}: ${q.slice(0, 50)}; preview ${okPrev}: ${kept.slice(0, 60)}; Purge now buttons ${buttons}; totals: ${none.slice(0, 120)}`];
+    return [okConfirm && okPrev && okNone, `in quarantine ${total}; confirm ${okConfirm}: ${q.slice(0, 50)}; preview ${okPrev}: ${kept.slice(0, 60)}; Purge now buttons ${buttons}; totals: ${none.slice(none.indexOf("Saved so far"), none.indexOf("Saved so far") + 260)}; reclaim ${after.reclaimable_files}, held ${after.held_files}`];
   });
 
   // The next two items show a file whose swap or Restore stopped halfway (a failed job whose
@@ -825,6 +844,10 @@ async function main() {
       li = flat(await op.innerText());
       others = await page.locator(".hs-pane .hs-op").count() - 1;
       await shot("history-held-1280");
+      if (!(await op.getByRole("button", { name: "Restore this file" }).count())) {
+        const held = await page.locator(".hs-needs").count();
+        return [false, `no Restore button in the new file's row (needs-you box ${held}): ${flat(await op.innerText()).slice(0, 160)}`];
+      }
       await op.getByRole("button", { name: "Restore this file" }).click();
       q = flat(await page.getByRole("alertdialog").innerText());
       await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();

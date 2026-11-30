@@ -298,7 +298,7 @@ export function FilesList(p: ListProps) {
   const filtered = chips.length > 0 || !!f.q;
 
   const rowTouchOn = touchMode;
-  const cols = compressView ? "minmax(0,1fr) 120px 96px 88px 72px" : quarantine ? "minmax(0,1fr) 84px 190px" : "minmax(0,1fr) 100px 72px 100px";
+  const cols = compressView ? "var(--cmp-cols, minmax(0,1fr) 120px 96px 88px 72px)" : quarantine ? "minmax(0,1fr) 84px 190px" : "minmax(0,1fr) 100px 72px 100px";
 
   return (
     <section className="files-list" aria-labelledby="files-title">
