@@ -12,6 +12,13 @@ DEFAULT_DATA_DIR = Path("/data")
 DEFAULT_TMP = DEFAULT_DATA_DIR / ".mediamaster-tmp"
 
 
+def _listing(p: Path):
+    try:
+        return sorted((e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in p.iterdir())
+    except OSError:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def data_folder(tmp_path, monkeypatch):
     """Every test's data folder is its own tmp_path folder, never /data. The guard fails the test when the
@@ -19,6 +26,7 @@ def data_folder(tmp_path, monkeypatch):
     # Set straight in os.environ, not through monkeypatch: a test may call monkeypatch.undo(), which must not
     # hand the next test back the default /data.
     existed = DEFAULT_TMP.exists()
+    listed = _listing(DEFAULT_TMP)  # R3 review of fix E: a write into a folder that already existed is caught too
     before = os.environ.get("MEDIAMASTER_DATA_DIR")
     data = tmp_path / "media-data"
     os.environ["MEDIAMASTER_DATA_DIR"] = str(data)
@@ -30,10 +38,12 @@ def data_folder(tmp_path, monkeypatch):
             pytest.fail("the test pointed the data folder at /data; it must use its own tmp_path folder")
         if DEFAULT_TMP.exists() and not existed:
             pytest.fail(f"the test left {DEFAULT_TMP} behind; temporary files belong under tmp_path")
+        if _listing(DEFAULT_TMP) != listed:
+            pytest.fail(f"the test changed the files in {DEFAULT_TMP}; temporary files belong under tmp_path")
     finally:
-        if before is None:
-            os.environ.pop("MEDIAMASTER_DATA_DIR", None)
-        else:
+        # Not removed when there was none before: a job thread of this test may still run after it, and must
+        # not fall back to /data (the default) when it reads the settings.
+        if before is not None:
             os.environ["MEDIAMASTER_DATA_DIR"] = before
         get_settings.cache_clear()
 

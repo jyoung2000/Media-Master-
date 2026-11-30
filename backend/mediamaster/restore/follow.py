@@ -622,8 +622,6 @@ def follow_rows(db: Session, uid: str | None, place: str, target: str) -> None:
                 continue
             _absorb(db, rec, other)
     for m in recs:
-        if m.id is None or db.get(MediaFile, m.id) is None:
-            continue
         m.path, m.gone_at = target, None
         if m.unit_path == place:
             m.unit_path = target

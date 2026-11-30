@@ -581,6 +581,16 @@ The third review (`docs/audits/2026-11-30-phase10-part4-review-3.md`): one line 
 - R3-M3: fixed. `check_rule` resets the per-rule count at its start, so MAX_RULE_NODES (4,096) is per rule and MAX_RULE_NODES_TOTAL (200,000) applies to all of them. The writer (`BackupWriter`) now uses the reader's budgets (the same `_Nodes`) and the record limits (300,000 files, 10,000 rules), so an export the import would refuse is refused when the record is added and no file is kept. Tests: the review's test (xfail mark removed), and an export over the rule budget refused, one under it read back (test_p10_backup.py).
 - R3-M5: fixed. A match's episode numbers are kept as a tuple (not a list) and charged to one import-wide budget of 1,000,000 numbers (`MAX_EPISODES`, `_Nodes.episodes`), charged only when the record is otherwise valid; the writer refuses the record that would pass it and charges nothing for it. The figure in plan §6.1 (the limits §6.4 relies on) is corrected: 54,000 records of 1,000 episode numbers held +514 MiB as a list, about twice the earlier figure. The cap bounds them to about 36 MiB (arithmetic, not measured). Tests: the cap is exact (1,000,000 reads, one more is refused as too large) and the writer refuses the extra record and still writes a file that reads. No slow memory test.
 
+- R3-B1: fixed. `follow.find` step 1: a live row of the record's uid whose path is missing answers UNCHECKED with the folder of that row (no search). Step 3: a lone candidate, and also "nothing found", answers UNCHECKED naming every folder not scanned since the record's row went gone (`_unscanned_folders`: an enabled watch folder counts when its `last_scan_at` is later; a library folder that an enabled watch folder covers counts when none of those covering folders was scanned since; a library folder no watch folder covers does not hold a restore up).
+- R3-I1: fixed. `merge_moved` takes as new rows this scan's rows (as before) plus every live row with no journal history first seen at or after the earliest gone row's `last_seen_at`; the uniqueness rule is unchanged. Tests: both scan orders, with the lock followed to the new path.
+- R3-I2: fixed. `JobRunner._publish` reads and publishes under `_pub_mu` (never held around `_mu`), so one job's snapshots reach the bus in read order. `rev` is a per-process counter per job (the events carry the epoch). `test_accuracy_sequence_per_kind` (in `tests/test_p10_kinds.py`, not activity) now also checks that `rev` rises; the race test passes without the timeout allowance.
+- R3-M1: fixed. A zero-byte record is never restored by search (NOT_FOUND).
+- R3-M2: fixed. `follow_rows`: when the restored file came from another row's place, that row is absorbed into the record's row (children moved, row deleted, as `_merge`).
+- R3-M4: fixed. With one live path, the answer is the new words "mediaMaster can't tell this file apart from another one: {path}." (state `apart`); two or more keep "More than one file matches this one".
+- R3-M6: fixed. `revert_ops` revives the rows a revert superseded for every reverted batch (limited to the files whose revert ran), not only restores.
+- R2-B1 tests kept their meaning; three were changed to a real scan or the new words (a row made outside a scan has no watch rule and never goes gone; a live row whose file vanished answers "scan first" before any scan).
+- Part 4 of `tools/check_phase10.sh` names `tests/test_p10_review_part4_3.py`.
+
 ### Phase 10 fix pass D (Haiku 5.5, cloud copy, 2026-11-30)
 
 The second review (`docs/audits/2026-11-30-phase10-part4-review-2.md`): one line per finding id. Commits start `phase 10 fix D:`.
@@ -810,6 +820,8 @@ Docker image: unverified.
 - Phase 10 (part 1): the `?wait=true` response shape (old fields at the top plus `job`) is the plan's choice for keeping older tests; a cleaner break (tests rewritten to read `job.result`) is possible.
 - Phase 10 part 2, open: (a) the `X-Job-Id` header and the `?async=true` body differ on purpose; should every 202 carry `{job}` in its body, with the older tests rewritten? (b) the copy-strategy items and Windows pause are not decided here. (c) `is_locked(path)` in `filemgr/locks.py` returns None for now; Part 3 fills it from the runner's claims.
 - Phase 10 part 2, not verified: a real kill of the process mid-job (restart paths tested by reloading the runner); 50,000 files; Windows (no SIGSTOP); a Pause with a hardware encoder; phone and browser behaviour of the job bar and events (none in part 2).
+
+- For the UI: drop a `job` event whose `rev` is not above the one held for that job (same epoch). (fix pass E, R3-I2; the frontend is not changed here.)
 
 ### Phase 10 fix pass B: for Part 4 (open questions)
 
