@@ -705,7 +705,12 @@ async function main() {
     } },
     { name: "Browse, preview dialog", go: async () => { await openFile("left", 1); await paneMenuPick("Sort this file"); await page.waitForSelector(".dialog h2"); } },
     { name: "Browse, turning preview mode off", go: async () => { await gotoBrowse(); await page.getByRole("switch", { name: "Preview mode" }).click(); await page.waitForSelector(".switch-confirm"); } },
-    { name: "Browse, folder view", go: async () => { await gotoBrowse(); await page.locator(".side .lib-head", { hasText: "Movies" }).first().click(); await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]'); } },
+    { name: "Browse, folder view", go: async () => {
+      // Below the sidebar's width the folders sit behind the Views and folders toggle (UI_SPEC v4 §5): open it first.
+      await gotoBrowse();
+      const toggle = page.locator(".views-toggle");
+      if (await toggle.isVisible() && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+      await page.locator(".side .lib-head", { hasText: "Movies" }).first().click();await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]'); } },
     { name: "Browse, no match", go: async () => { await gotoBrowse("?view=all"); await search("zzzz-no-such-file"); await page.waitForSelector(".empty"); } },
     { name: "Settings, everything open", go: async () => {
       await page.goto(`${BASE}/settings`);

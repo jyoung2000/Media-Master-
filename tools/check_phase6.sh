@@ -199,6 +199,15 @@ ids="$("$PY" -c 'import json,sys; print(json.dumps([p["file_id"] for p in json.l
 # Preview mode is on: preview, then apply with the preview's token (Phase 8).
 tok="$(c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("preview_token",""))' 2>/dev/null)"
 c -o /dev/null -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply?preview=false&preview_token=$tok"
+# The duplicate pair for 2.21: two identical real files inside a library root. The default scan reads
+# library roots only (SPEC §8.2), and the staging copy above is outside that scope; a hard link (the
+# sort's default for the new files folder) shares its copy's inode, so it is not a second copy either.
+if [ -n "$FIRST_GODZILLA" ]; then
+  mkdir -p "$DATA/lib/Movies/Duplicate Pair (2000)" "$DATA/lib/Movies/Duplicate Pair (2000) copy"
+  cp "$FIRST_GODZILLA" "$DATA/lib/Movies/Duplicate Pair (2000)/Duplicate Pair (2000).mkv"
+  cp "$FIRST_GODZILLA" "$DATA/lib/Movies/Duplicate Pair (2000) copy/Duplicate Pair (2000).mkv"
+  c -o /dev/null -X POST "$BASE/api/v1/libraries/1/scan?wait=true"
+fi
 # Two parts, one after the other, on the same server: §2 to §5.6 (main), then the layout sweep
 # §5.7 to §5.10 (polish). Each part has its own time limit (Part 6b: one part alone is over 180 s).
 : >"$WORK/ui.log"

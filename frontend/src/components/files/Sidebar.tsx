@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, keys, type Libraries, type SizeRow, type SizesView, type Summary } from "../../lib/api";
 import { formatSize, relativeTime } from "../../lib/format";
 import { folderRow, type Row } from "./model";
+import "../../styles_sidebar.css";
 
 const LIB_LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", new: "New files" };
 
@@ -132,7 +133,7 @@ export function Sidebar(props: {
                     <Link
                       to={`/?folder=${encodeURIComponent(f.path)}`}
                       title={f.path}
-                      className={`side-item folder-item${active ? " is-active" : ""}`}
+                      className={`side-item folder-item row${active ? " is-active" : ""}`}
                       aria-current={active ? "page" : undefined}
                       onContextMenu={(e) => onMenu({ row: { ...row, id: null, key: `d:${f.path}` } }, e)}
                     >
