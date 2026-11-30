@@ -783,7 +783,7 @@ Phase 9 review tests (`tests/test_phase9_review.py`, 72 tests), `tests/test_comp
 
 ### Built vs named (check group 1 and 2)
 
-Built and passing: 64 required ids (all of group 2, all of group 3 to 6, and 40 of group 1 and the migration).
+Built and passing: every required id except the ten below (the check script prints PASS for each, and PASS for the summary lines of groups 3 to 6).
 
 Named and NOT built (`check_phase10.sh 4` prints FAIL "not run" for each; none is skipped or faked):
 - `test_walk_case_only_rename` (case 7): needs the hidden-name two-step on a case-insensitive system; Linux runs the one-step rename.
