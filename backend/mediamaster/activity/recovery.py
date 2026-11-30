@@ -19,12 +19,12 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from mediamaster.activity import kinds as K
 from mediamaster.activity.runner import runner
 from mediamaster.db import new_session
-from mediamaster.models import Job
+from mediamaster.models import Job, JobItem
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +94,12 @@ def recover_on_boot() -> dict[str, int]:
             if spec is None:
                 j.status, j.reason = "stopped", K.RESTART_STOP_REASON
                 counts["stopped"] += 1
-            elif spec.writer:
+            elif spec.writer or spec.restart == "paused":  # the compress queue pauses in every mode
+                if not spec.writer:
+                    # an external job (the compress queue): the item in progress is pending again; its file
+                    # is requeued by compress.service.recover()
+                    db.execute(update(JobItem).where(JobItem.job_id == j.id, JobItem.state == "running")
+                               .values(state="pending"))
                 j.status, j.reason = "paused", K.RESTART_REASON
                 counts["paused"] += 1
             elif spec.restart == "continue":
@@ -107,6 +112,11 @@ def recover_on_boot() -> dict[str, int]:
             j.current_path = None
             j.can_pause = False
             j.can_stop = False
+        for j in db.scalars(select(Job).where(Job.status == "paused")).all():  # paused before the restart too
+            spec = K.KINDS.get(j.kind)
+            if spec is not None and not spec.writer and spec.restart == "paused":
+                db.execute(update(JobItem).where(JobItem.job_id == j.id, JobItem.state == "running")
+                           .values(state="pending"))
         db.commit()
     runner.rebuild_claims()
     return counts

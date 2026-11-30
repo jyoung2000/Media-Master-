@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
@@ -99,9 +100,9 @@ def stop_job(job_id: int, _: AuthDep, body: StopBody | None = None) -> dict[str,
     confirm = bool(body and body.confirm)
     try:
         return {"job": runner.stop(job_id, confirm=confirm)}
-    except NeedsConfirm as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            {"detail": "needs_confirm", "question": exc.question}) from None
+    except NeedsConfirm as exc:  # the shape of plan §3.6: {detail: "needs_confirm", question}
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT,
+                            content={"detail": "needs_confirm", "question": exc.question})
     except JobConflict as exc:
         raise _conflict(exc) from None
 

@@ -83,7 +83,7 @@ KINDS: dict[str, Kind] = {k.name: k for k in [
     Kind("compress_test", False, True, True,
          "Pauses the sample encode within a second. Pause is not offered while a sample is checked.",
          "Stops the sample encode. The samples are removed; nothing is kept.",
-         True, "stopped", (("encoding", 100),), "Testing compression of {n} videos"),
+         True, "stopped", (("encoding", 90), ("checking", 10)), "Testing compression of {n} videos"),
     Kind("compress_video", False, True, True,
          "Pauses the encode within a second, and it keeps its place. Resume continues the encode.",
          "Stops the encode. The unfinished file is discarded; the original is not touched.",
