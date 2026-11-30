@@ -38,6 +38,21 @@ async function main() {
   }
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await ctx.newPage();
+  // Series are group rows in the status views, closed until opened (UI_SPEC v4 §2.4): after each page load
+  // the closed groups are opened, so the file rows the checks use are on the page.
+  const origGoto = page.goto.bind(page);
+  page.goto = async (u, o) => {
+    const r = await origGoto(u, o);
+    await page.waitForSelector(".frow, .hs-row, .empty", { timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    for (let i = 0; i < 30; i++) {
+      const chev = page.locator('.frow.group-row .group-chev[aria-expanded="false"]');
+      if (!(await chev.count())) break;
+      await chev.first().click().catch(() => {});
+      await page.waitForTimeout(200);
+    }
+    return r;
+  };
   page.setDefaultTimeout(15000);
   const api = async (path, init) => (await page.request.fetch(`${BASE}/api/v1${path}`, init)).json();
   const check = async (id, title, fn) => {
@@ -105,7 +120,7 @@ async function main() {
   let sortedId = null;
   // Files: the per-file actions are in the row's menu (right-click, or More actions on the row).
   const rowMenu = async (name) => {
-    const row = page.locator('.frow[role="row"]').first();
+    const row = page.locator('.frow[role="row"][data-key^="f:"]').first();
     await row.click({ button: "right" });
     await page.getByRole("menu").waitFor();
     await page.getByRole("menuitem", { name }).click();
@@ -113,7 +128,7 @@ async function main() {
 
   await check("8.4", "Sort this file (the row's menu) in preview mode: dialog 'Preview: 1 change' grouped by kind; Close changes nothing; Apply sorts it and preview mode stays on", async () => {
     await page.goto(`${BASE}/?view=left`);
-    const row = page.locator('.frow[role="row"]').first();
+    const row = page.locator('.frow[role="row"][data-key^="f:"]').first();
     await row.click();
     await rowMenu("Sort this file");
     await dialog().waitFor();
@@ -138,7 +153,8 @@ async function main() {
 
   await check("8.4b", "keyboard: Shift+F10 on a selected Ready row opens its menu; arrows reach Sort this file, Enter runs it and opens the same preview dialog", async () => {
     await page.goto(`${BASE}/?view=left`);
-    await page.locator('.frow[role="row"]').first().click();
+    // A Ready row: a copy waiting to be taken, or a duplicate copy, has no Sort action.
+    await page.locator('.frow[role="row"][data-key^="f:"]', { hasText: "Ready" }).first().click();
     await page.keyboard.press("Shift+F10");
     await page.getByRole("menu").waitFor();
     let hit = false;
@@ -171,7 +187,7 @@ async function main() {
 
   await check("8.6", "approving a duplicate deletion previews (Quarantine group), Apply moves the copies to quarantine", async () => {
     await page.goto(`${BASE}/?view=duplicates`);
-    await page.locator('.frow[role="row"]').first().click({ button: "right" });
+    await page.locator('.frow[role="row"][data-key^="f:"]').first().click({ button: "right" });
     await page.getByRole("menu").waitFor();
     await page.getByRole("menuitem", { name: "Remove the approved duplicates" }).click();
     await page.locator('[role="alertdialog"]').getByRole("button", { name: "Remove", exact: true }).click();
