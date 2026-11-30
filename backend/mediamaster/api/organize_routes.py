@@ -422,6 +422,10 @@ def _file_detail(file_id: int, info: dict) -> dict:
         out["plan"] = ({"action": plan.action, "dst": plan.dst, "dst_short": views.short_path(plan.dst, roots),
                         "status": plan.status, "reason": plan.reason} if plan else None)
         out["where_now"] = m.path
+        out["uid"] = m.uid
+        from mediamaster.filemgr.links import links_for  # Phase 10 part 3: source links (plan §8.8)
+
+        out["links"] = links_for(db, m)
         out["duplicate_of"] = m.duplicate_of
         from mediamaster.models import DuplicateGroup, DuplicateMember
 
