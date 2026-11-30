@@ -1041,8 +1041,8 @@ def recover_interrupted(db: Session) -> dict:
             continue
         st, err = _settle_pending(j)
         j.status, j.error = st, err
-        if j.op == "copy":  # a copy cut short leaves its `.<name>.mm-partial`: discarded here (plan §3.4)
-            _discard_copy_partial(j.dst)
+        if j.op in ("copy", "hardlink"):  # a copy cut short, or a hard link that fell back to a copy (C-M1),
+            _discard_copy_partial(j.dst)  # leaves its `.<name>.mm-partial`: discarded here (plan §3.4)
         if st == "done":
             if j.op in ("copy", "hardlink", "symlink", "nfo") and j.undoes is None:
                 try:

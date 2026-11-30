@@ -251,7 +251,7 @@ def test_p4_i1_import_never_moves_a_file_out_through_a_symlinked_folder(db, lib,
 # --- C-M1: a hard link that fell back to a copy leaves its partial after a kill -------------------
 
 
-@pytest.mark.xfail(strict=True, reason="C-M1")
+
 def test_c_m1_recovery_discards_the_partial_of_a_hardlink_that_fell_back_to_copy(db, lib, tmp_path):
     """Plan §3.8 (sort by copy, hard link or symlink): "a restart discards a partial named by its
     journaled copy row". A hard-link sort across filesystems falls back to `_copy_verified` while its
