@@ -28,16 +28,17 @@ from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
 from mediamaster.filemgr.identity import AUTO, journal_fields
-from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, iso_utc, utcnow
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, WatchRule, iso_utc, utcnow
 from mediamaster.settings_store import get_setting
 
 log = logging.getLogger(__name__)
 
-KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress")
+KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress",
+         "rename", "remove")  # Phase 10 part 3: rename (one item, a pattern, a folder) and remove (to quarantine)
 # Phase 9: only these take one of the `history_keep` positions. A compress change takes none,
 # so no number of compress runs can push a sort or a duplicate removal out of the window.
-WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo")
-REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress")
+WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove")
+REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove")
 # Journal ops that move, link, copy or remove a file (not folders, not NFO files).
 # Phase 9: swap_in (the compressed file takes the original's name); a Restore reverses it by
 # `aside` (the compressed file set aside in quarantine) and removes it last as `swap_out`.
@@ -45,7 +46,7 @@ FILE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "delete", "rest
             "uncopy", "unhardlink", "unsymlink", "swap_in", "swap_out", "aside")
 # File ops a revert can reverse.
 REVERSIBLE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
-                  "unsymlink", "swap_in")
+                  "unsymlink", "swap_in", "movedir")
 TRASH_DIR = ".mediamaster-trash"
 
 STALE = "Something changed since the preview; preview again"
@@ -131,13 +132,14 @@ def _plural(n: int, one: str, many: str) -> str:
 
 WORKING = {"sort": "Sorting files", "sort_auto": "Sorting new files", "duplicates": "Removing duplicates",
            "undo": "Putting files back", "revert": "Reverting a change", "restore": "Restoring files",
-           "cleanup": "Clearing old files from quarantine", "compress": "Compressing files"}
+           "cleanup": "Clearing old files from quarantine", "compress": "Compressing files",
+           "rename": "Renaming files", "remove": "Moving files to quarantine"}
 
 
 def counts_of(rows, kind: str) -> dict:
     """Counts for one batch from its journal rows (op, status)."""
     n = dict(moved=0, copied=0, linked=0, quarantined=0, deleted=0, restored=0, put_back=0,
-             folders_made=0, folders_removed=0, failed=0, refused=0)
+             folders_made=0, folders_removed=0, failed=0, refused=0, folders_renamed=0)
     if kind == "compress":
         n["compressed"] = 0  # Phase 9: done swap_in rows
     back = kind in ("undo", "revert", "restore")
@@ -168,6 +170,8 @@ def counts_of(rows, kind: str) -> dict:
             n["folders_made"] += 1
         elif op == "rmdir":
             n["folders_removed"] += 1
+        elif op == "movedir":
+            n["folders_renamed"] += 1
         elif op == "swap_in" and "compressed" in n:
             n["compressed"] += 1
     return n
@@ -533,7 +537,11 @@ def change_detail(db: Session, cs: ChangeSet, limit: int = 100, offset: int = 0)
 
 
 def trash_bases(db: Session) -> list[Path]:
-    return sorted({Path(r.path).resolve().parent / TRASH_DIR for r in db.scalars(select(LibraryRoot))})
+    """The quarantine folders: one `.mediamaster-trash` next to each library folder and each New files
+    folder (a watch rule with no library, Phase 10 part 3)."""
+    roots = [r.path for r in db.scalars(select(LibraryRoot))]
+    roots += [w.path for w in db.scalars(select(WatchRule).where(WatchRule.library_id.is_(None)))]
+    return sorted({Path(p).resolve().parent / TRASH_DIR for p in roots})
 
 
 def _compress_batches():
@@ -730,7 +738,7 @@ def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
     op, src, dst = j.op, j.src, j.dst
     if op == "aside" and not dst:
         return "done", None  # Phase 9: the compressed file was already gone; nothing was set aside
-    if op in ("move", "quarantine", "restore", "rollback", "swap_in", "aside"):
+    if op in ("move", "movedir", "quarantine", "restore", "rollback", "swap_in", "aside"):
         at_src, at_dst = _on(src), _on(dst)
         if at_dst and not at_src:
             return "done", None
@@ -787,6 +795,16 @@ def _follow(db: Session, j: JournalOp, kind: str) -> None:
         for q in db.scalars(select(JournalOp).where(JournalOp.op == "quarantine", JournalOp.dst == j.src,
                                                     JournalOp.status == "done")):
             q.status = "purged"
+        return
+    if j.op == "quarantine" and kind == "remove":  # Phase 10 part 3: a menu Delete that stopped after the move
+        m = db.scalar(select(MediaFile).where(MediaFile.path == j.src))
+        if m is not None and m.gone_at is None:
+            m.gone_at, m.state_reason = now, "Moved to quarantine."
+        return
+    if j.op == "movedir":  # a folder rename: every row and lock below the old path follows it
+        from mediamaster.filemgr.rename import move_rows
+
+        move_rows(db, j.src, j.dst)
         return
     if j.op == "restore":
         m = db.scalar(select(MediaFile).where(MediaFile.path == j.dst))

@@ -674,6 +674,20 @@ def _parents_allowed(p: Path, allowed: list[Path]) -> bool:
 def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, str | None]:
     """How to reverse one journal row, and why it would be refused (None: it can run)."""
     redo = j.undoes is not None  # this row was itself a reversal: reversing it re-does
+    if j.op == "movedir":  # plan §8.2: the folder goes back; refused while anything inside is locked
+        inv = _Inverse(j, "movedir", j.dst, j.src, "movedir", arrive=j.src, leave=j.dst)
+        if not view.exists(j.dst) or view.exists(j.src):
+            return inv, OCCUPIED
+        if not _parents_allowed(Path(j.src), allowed):
+            return inv, OUTSIDE
+        from mediamaster.db import new_session
+        from mediamaster.filemgr.locks import locks_under
+
+        with new_session() as db:
+            below = locks_under(db, j.dst)
+        if below:
+            return inv, f"Something inside is locked: {Path(below[0].path).name}. Unlock it first."
+        return inv, None
     if j.op not in ("mkdir", "rmdir", "nfo", "unnfo") and (
             (j.src and is_locked(j.src) is not None) or (j.dst and is_locked(j.dst) is not None)):
         return _Inverse(j, j.op, j.dst, j.src, "putback", leave=j.dst), LOCKED
@@ -912,7 +926,9 @@ def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str) -> None:
 
 def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
     """Reverse one journal row on disk (src / dst are the row's own paths)."""
-    if j.op in ("move", "quarantine"):
+    if j.op == "movedir":
+        rename_noreplace(dst, src)  # the folder back; its rows and locks are rewritten by _run_steps
+    elif j.op in ("move", "quarantine"):
         rename_noreplace(dst, src)  # never replaces a file that now sits at the old place
     elif j.op in REMOVE_OF:
         # this app made it; removed only while unchanged and the original is in place
@@ -1065,8 +1081,8 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
                                  unit=j.unit)
                 _swap_out(j, g, allowed, aside)
             else:
-                row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore") else j.src,
-                                 inv.dst if inv.op in ("move", "restore") else j.dst,
+                row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore", "movedir") else j.src,
+                                 inv.dst if inv.op in ("move", "restore", "movedir") else j.dst,
                                  j.size, j.mtime, hash=j.hash, undoes=j.id, unit=j.unit)
                 _undo_step(j, Path(j.src), Path(j.dst), allowed)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
@@ -1088,7 +1104,11 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
                 made_st = (st.st_size, st.st_mtime)
             except OSError:
                 pass
-        if inv.leave and inv.arrive:
+        if inv.leave and inv.arrive and inv.op == "movedir":
+            from mediamaster.filemgr.rename import move_rows
+
+            move_rows(db, inv.leave, inv.arrive)  # plan §8.2: rows and locks below the folder
+        elif inv.leave and inv.arrive:
             r = db.scalar(select(MediaFile).where(MediaFile.path == inv.leave))
             if r is not None:
                 r.path = inv.arrive
