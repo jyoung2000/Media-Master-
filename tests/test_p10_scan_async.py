@@ -23,7 +23,7 @@ def held_scan(monkeypatch):
 
     gate = threading.Event()
 
-    def fake_scan_rule(session_factory, rid, ctx=None):
+    def fake_scan_rule(session_factory, rid, ctx=None, confirm_empty=False):  # the real signature (R6-I4)
         gate.wait(10)
         return {}
 
