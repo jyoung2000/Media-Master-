@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, post, type Capabilities, type CompressPreset, type CompressStatus, type PublicSettings } from "../lib/api";
 import { useCard, type CardReg } from "../lib/saveRegistry";
 import { errorWords, seedJob, useJob, type Job } from "../lib/api_history_settings";
 import { formatSize } from "../lib/format";
+import { encoderView } from "../lib/encoder";
 import { useSaySo } from "./SaySo";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -43,6 +44,15 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   const [purgeBusy, setPurgeBusy] = useState(false);
   const [purgeError, setPurgeError] = useState<string | null>(null);
   const purge = useJob(purgeJob);
+  // UI_SPEC v4 §10: a server that has never looked is asked to look once, when the card opens
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current || caps.data?.state !== "unknown") return;
+    asked.current = true;
+    post<Capabilities>("/compress/capabilities/redetect")
+      .then((c) => qc.setQueryData(keys.compressCaps, c))
+      .catch(() => undefined);
+  }, [caps.data, qc]);
   const totals = status.data?.totals;
   const savedBytes = (totals?.video.saved_bytes ?? 0) + (totals?.image.saved_bytes ?? 0);
   const savedFiles = (totals?.video.done ?? 0) + (totals?.image.done ?? 0);
@@ -69,6 +79,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   const verify = form.compress_verify_hashes !== false;
   const images = form.compress_images !== false;
   const c = caps.data;
+  const enc = encoderView(c);
 
   const redetect = async () => {
     setDetecting(true);
@@ -87,9 +98,9 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
       <div>
         <h2 id="h-compress">Compress</h2>
         <p className="mm-muted">
-          How the Compress screen makes videos and images smaller. Nothing is compressed until you choose files there.
+          How videos and images are made smaller. Nothing is compressed until you choose files in the Files compress view.
         </p>
-        <Link to="/compress" className="history-link">Open the Compress screen</Link>
+        <Link to="/?view=compress&kind=video" className="history-link">Open the Files compress view</Link>
       </div>
 
       <div className="mm-key">
@@ -263,9 +274,10 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
           <span className="mm-src-name">Video encoder on this machine</span>
           <span className="mm-note" role="status">
             {caps.isError ? (caps.error as Error).message
-              : !c || c.state !== "ready" || detecting ? "Checking what this machine can encode with…"
-              : `${c.hevc.label ? `${c.hevc.label}. ` : ""}${c.words}`}
+              : detecting ? "Checking what this machine can encode with…"
+              : `${c?.hevc.label ? `${c.hevc.label}. ` : ""}${enc.sentence}`}
           </span>
+          {!caps.isError && !detecting && enc.chip && <span className={`chip chip-${enc.chip.tone}`}>{enc.chip.text}</span>}
           {detectError && <span className="mm-result" role="alert">{detectError}</span>}
         </span>
         <button type="button" className="mm-btn" disabled={detecting} onClick={redetect}>{detecting ? "Detecting…" : "Re-detect"}</button>
