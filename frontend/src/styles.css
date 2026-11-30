@@ -579,6 +579,9 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 @media (pointer: coarse), (max-width: 600px) { .fig { min-height: 44px; } }
 
 .activity {
+  /* One box on every tab and in every state (ui_files.cjs item 7.4): quiet and busy are both 70 px tall. */
+  box-sizing: border-box;
+  min-height: 70px;
   padding: 8px 20px;
   background: #f0f4fa;
   border-bottom: 1px solid #dde1e6;
