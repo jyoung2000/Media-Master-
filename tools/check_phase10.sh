@@ -37,7 +37,8 @@ part1() {
     check "part $p: $(basename "$tf") is named in this script" grep -q "$(basename "$tf")" tools/check_phase10.sh
   done
   check "part $p: plan is committed (docs/plans/phase10-plan.md)" committed docs/plans/phase10-plan.md
-  check "part $p: UI_SPEC.md v4 is committed" bash -c 'git cat-file -e HEAD:UI_SPEC.md && git show HEAD:UI_SPEC.md | head -1 | grep -q "UI spec v4"'
+  # the first title line names the version (the "Corrected after Phase 10 build" note above it does not change that)
+  check "part $p: UI_SPEC.md v4 is committed" bash -c 'git cat-file -e HEAD:UI_SPEC.md && git show HEAD:UI_SPEC.md | grep -m1 "^# .*UI spec v[0-9]" | grep -q "UI spec v4$"'
   local f
   for f in docs/plans/phase10-opus-part2.md docs/plans/phase10-opus-part3.md \
            docs/plans/phase10-opus-part4.md docs/plans/phase10-ui-part5.md \
@@ -358,7 +359,7 @@ PYEOF
 }
 # Part 3: three pytest calls, groups a, b and c. `3` runs all three and checks every name; `3a`, `3b`, `3c` run one
 # group as its own command (timed) and check the names that group ran.
-P3_G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py tests/test_p10_fixb_part3.py"
+P3_G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py tests/test_p10_groups.py tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py tests/test_p10_fixb_part3.py"
 part3() {
   p3_run a $P3_G1
   p3_run b tests/test_p10_activity.py tests/test_p10_sizes.py
@@ -371,14 +372,14 @@ P4_NAMES="test_0014_upgrade_and_downgrade test_apply_after_upload_expired_404 te
 # Part 4 runs seven groups, one pytest call each (each call must stay under 170 s on Jalon's PC). `4` runs them all
 # and checks every required name. `4a` ... `4g` run one group as its own command and check the names that group ran;
 # each prints its time. The labels of the groups:
-P4_GROUP_LABELS="a|group 1 test_p10_follow.py b|group 2 test_p10_backup.py c|group 3 lock, identity, migration, fix G, reviews 5 to 7, fix H and I d|group 4 activity, sizes e|group 5 overlap node ids f|group 6 test_single_deleter.py g|group 7 test_p10_locks_everywhere.py"
+P4_GROUP_LABELS="a|group 1 test_p10_follow.py b|group 2 test_p10_backup.py and test_p10_history_jobs.py c|group 3 lock, identity, migration, fix G, reviews 5 to 7, fix H and I d|group 4 activity, sizes e|group 5 overlap node ids f|group 6 test_single_deleter.py g|group 7 test_p10_locks_everywhere.py"
 p4_group() {  # p4_group LETTER: one pytest call for one group; writes WORK/part4LETTER.junit.xml and prints its time
   local p=4 letter="$1" x t0 t1 rc files
   local PYTEST="uv run pytest -p no:cacheprovider -o addopts= -q -W ignore"
   local G5="tests/test_history.py::test_overlap_blocks_the_older_change_and_revert_both_works tests/test_compress_history.py::test_overlap_sort_then_compress tests/test_compress_history.py::test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file tests/test_phase8_review.py::test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping"
   case "$letter" in
     a) files="tests/test_p10_follow.py tests/test_p10_review_part4.py tests/test_p10_review_part4_2.py tests/test_p10_review_part4_3.py tests/test_p10_review_part4_4.py" ;;
-    b) files="tests/test_p10_backup.py" ;;
+    b) files="tests/test_p10_backup.py tests/test_p10_history_jobs.py" ;;
     c) files="tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py tests/test_p10_fix_g.py tests/test_p10_review_part4_5.py tests/test_p10_review_part4_6.py tests/test_p10_fix_h.py tests/test_p10_review_part4_7.py tests/test_p10_fix_i.py" ;;
     d) files="tests/test_p10_activity.py tests/test_p10_sizes.py" ;;
     e) files="$G5" ;;
@@ -447,10 +448,51 @@ PYEOF
   FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
   SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
 }
-part4() {  # all seven groups, then the report that checks every required name
+# Part 4, item h: review 8's reproductions run alone. Five are strict xfails for findings open on purpose (recorded
+# under Open questions in session-notes; only Blockers hold the phase), so this file is the one stated exception to
+# "an xfail is not a pass": it passes only with exactly 5 passed and 5 xfailed. Counts come from the junit file.
+p4_review8() {
+  local p=4 x="$WORK/part4h.junit.xml" t0 t1 rc out line
+  t0=$(date +%s%N)
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore --junitxml="$x" tests/test_p10_review_part4_8.py \
+    >"$WORK/part4h.log" 2>&1
+  rc=$?
+  t1=$(date +%s%N)
+  printf 'TIME  part 4h: %d.%01d s for its pytest call (exit %s; limit 170 s)\n' \
+    $(( (t1 - t0) / 1000000000 )) $(( (t1 - t0) / 100000000 % 10 )) "$rc"
+  if [ ! -s "$x" ]; then fail "part $p: tests/test_p10_review_part4_8.py: pytest wrote no junit file (log: $WORK/part4h.log)"; return; fi
+  out="$(uv run python - "$x" "$ROOT/tests/test_p10_review_part4_8.py" <<'PYEOF'
+import re, sys, xml.etree.ElementTree as ET
+xml_path, src_path = sys.argv[1], sys.argv[2]
+name = "tests/test_p10_review_part4_8.py"
+counts = {"passed": 0, "xfailed": 0, "failed": 0, "xpassed": 0, "skipped": 0}
+for tc in ET.parse(xml_path).iter("testcase"):
+    kind = "passed"
+    for child in tc:
+        if child.tag in ("failure", "error"):
+            kind = "failed"
+        elif child.tag == "skipped" and kind == "passed":
+            kind = "xfailed" if child.get("type") == "pytest.xfail" else "skipped"
+    counts[kind] += 1
+# the finding ids, from the reason= strings of the strict xfail marks in the file
+ids = sorted(set(re.findall(r'xfail\(.*?reason="(R\d+-[A-Z]\d+)\b', open(src_path, encoding="utf-8").read(), re.S)))
+ok = counts["passed"] == 5 and counts["xfailed"] == 5 and counts["failed"] == 0 and counts["xpassed"] == 0 and counts["skipped"] == 0
+if ok and ids:
+    print(f"PASS  part 4: {name} ({counts['passed']} passed; {counts['xfailed']} open findings kept as expected failures: {', '.join(ids)}, see session-notes Open questions)")
+else:
+    print(f"FAIL  part 4: {name}: counts {counts}, expected 5 passed and 5 xfailed, nothing else (ids {ids or 'none'})")
+PYEOF
+)"
+  case "$out" in
+    PASS*) pass "${out#PASS  }" ;;
+    *) fail "${out#FAIL  }"; tail -n 5 "$WORK/part4h.log" | sed 's/^/        /' ;;
+  esac
+}
+part4() {  # all seven groups, then the report that checks every required name, then review 8 alone
   local g
   for g in a b c d e f g; do p4_group "$g"; done
   p4_report 1 a b c d e f g
+  p4_review8
 }
 part5() {
   local p=5 log="$WORK/part5_typecheck.log" blog="$WORK/part5_build.log" tlog="$WORK/part5_static.log"
@@ -590,9 +632,9 @@ run() {
     1) part1 ;; 2) part2 ;; 3) part3 ;; 4) part4 ;;
     2a|2b) p2_one="${1#2}"; p2_files=(); [ "$p2_one" = a ] && p2_files=(tests/test_p10_activity.py tests/test_p10_events.py tests/test_p10_sizes.py tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py tests/test_single_deleter.py) || p2_files=(tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py tests/test_p10_shutdown_wait.py); p2_run "$p2_one" "${p2_files[@]}"; part2_report 0 ;;
     3a|3b|3c) p3_one="${1#3}"; case "$p3_one" in a) p3_files=($P3_G1) ;; b) p3_files=(tests/test_p10_activity.py tests/test_p10_sizes.py) ;; c) p3_files=(tests/test_single_deleter.py) ;; esac; p3_run "$p3_one" "${p3_files[@]}"; part3_report 0 ;;
-    4a|4b|4c|4d|4e|4f|4g) p4_group "${1#4}"; p4_report 0 "${1#4}" ;; 5) part5 ;; 6a) part6a ;; 6a1) part6a1 ;; 6a2) part6a2 ;; 6a3) part6a3 ;; 6a4) part6a4 ;; 6b) part6b ;;
+    4a|4b|4c|4d|4e|4f|4g) p4_group "${1#4}"; p4_report 0 "${1#4}" ;; 4h) p4_review8 ;; 5) part5 ;; 6a) part6a ;; 6a1) part6a1 ;; 6a2) part6a2 ;; 6a3) part6a3 ;; 6a4) part6a4 ;; 6b) part6b ;;
     all) part1; part2; part3; part4; part5; part6a; part6b ;;
-    *) echo "usage: $0 [1 2 2a 2b 3 3a 3b 3c 4 4a 4b 4c 4d 4e 4f 4g 5 6a 6a1 6a2 6a3 6a4 6b]" >&2; exit 2 ;;
+    *) echo "usage: $0 [1 2 2a 2b 3 3a 3b 3c 4 4a 4b 4c 4d 4e 4f 4g 4h 5 6a 6a1 6a2 6a3 6a4 6b]" >&2; exit 2 ;;
   esac
 }
 

@@ -688,6 +688,7 @@ Check results (this clone, 2 CPUs shared): `check_phase10.sh 4`: SUMMARY 74 pass
 - (Done in fix pass G: every fixture that yields calls `settle_job_runner`.)
 - After a survivor encoder (R4-M2), `recover_on_boot` still stops the activity job while its compress job stays `running` with no thread behind it.
 - R4-M3 (the `/data` guard's false failures) was not in this pass's list and is not done.
+- 2026-11-30 (Phase 10 part 6, check script): the three test files named (groups in part 3 and part 4); review 8's open findings shown as expected failures (`4h`, 5 passed and 5 xfailed, R8-I1, R8-M1, R8-M2).
 
 ## Phase log
 
