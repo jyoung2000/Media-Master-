@@ -106,7 +106,12 @@ export default function Browse() {
     run: run as Handlers["run"],
     go,
     rename: (row) => startRename(row),
-    remove: (rows, what) => setDialog({ kind: "delete", rows, what, count: rows.length }),
+    // Preview mode on: the preview dialog is the one question (UI_SPEC v4 §5), so no confirm first.
+    remove: (rows, what) => {
+      void api<{ dry_run?: boolean }>("/settings").then(
+        (st) => (st.dry_run !== false ? doDeleteRows(rows) : setDialog({ kind: "delete", rows, what, count: rows.length })),
+        () => setDialog({ kind: "delete", rows, what, count: rows.length }));
+    },
     watch: (row) => setWatch(row),
     restoreTo: (rows) => setDialog({ kind: "restore-to", rows }),
     setFilter: (k, v) => setParam(k, v),
@@ -197,15 +202,17 @@ export default function Browse() {
       .catch(fail);
   };
 
-  const doDelete = () => {
-    if (dialog?.kind !== "delete") return;
-    const rows = dialog.rows;
+  const doDeleteRows = (rows: Row[]) => {
     const onlyRows: Sel = sel.all ? sel : { ...EMPTY, rows: Object.fromEntries(rows.map((r) => [r.key, r])) };
     const bodies = bodiesOf({ f, sel: onlyRows, rows, total: list.total, libs }) ?? [];
     setDialog(null);
     Promise.all(bodies.map((selection) => run(`/items/delete?wait=false`, { selection })))
       .then(() => say("Moving to quarantine: started. You can restore them from Quarantine."))
       .catch(fail);
+  };
+  const doDelete = () => {
+    if (dialog?.kind !== "delete") return;
+    doDeleteRows(dialog.rows);
   };
 
   const quarantineRestoreTo = (folder: string) => {

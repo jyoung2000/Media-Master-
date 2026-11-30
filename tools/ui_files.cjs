@@ -237,6 +237,18 @@ async function main() {
     return [small.length === 0, small.length ? `small: ${small.join(", ")}` : "all at least 44 px"];
   });
 
+  await check("13.3", "at 390 px each file row shows its status word (a word and a colour on every row)", async () => {
+    await at(390, 844);
+    await page.goto(`${BASE}/?view=all`);
+    await page.locator(".frow").first().waitFor();
+    await sleep(300);
+    const rows = await page.locator(".frow").evaluateAll((els) => els.slice(0, 12).filter((el) => el.querySelector(".cell-state, .cell-status") && !el.querySelector(".thumb-folder"))
+      .map((el) => ({ name: (el.querySelector(".name")?.textContent || "").slice(0, 24), status: (el.querySelector(".cell-status")?.textContent || "").trim(), shown: getComputedStyle(el.querySelector(".cell-status") || el).display })));
+    await at(1280, 900);
+    const blank = rows.filter((r) => !r.status || r.shown === "none");
+    return [rows.length > 0 && blank.length === 0, blank.length ? `no status word on ${blank.length} of ${rows.length} rows, e.g. ${JSON.stringify(blank[0])}` : `${rows.length} rows, each with a status word`];
+  });
+
   // ---- 3. Menu ------------------------------------------------------------------------------
   const menuNames = async () => {
     const m = page.getByRole("menu").first();

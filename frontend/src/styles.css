@@ -809,7 +809,9 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .list-scroll { height: calc(100vh - 340px); min-height: 280px; }
   .list-head { display: none; }
   .frow { grid-template-columns: minmax(0, 1fr) auto !important; }
-  .frow .cell-status, .frow .cell-size, .frow .cell-changed, .frow .cell-saving, .frow .cell-state { display: none; }
+  /* the status word stays on every row (UI_SPEC v4 §2.3: a word and a colour), on a line of its own */
+  .frow .cell-size, .frow .cell-changed, .frow .cell-saving, .frow .cell-state { display: none; }
+  .frow .cell-status { display: block; grid-column: 1 / -1; }
   .frow .cell-name { grid-column: 1 / -1; }
   .list-search { margin-left: 0; flex: 1 1 100%; }
   .fig { white-space: normal; }

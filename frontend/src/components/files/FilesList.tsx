@@ -78,6 +78,13 @@ export function FilesList(p: ListProps) {
   useEffect(() => p.onLoaded(rows, total), [rows, total]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+  // the Quarantine header says how much is there and where (UI_SPEC v4 §2.8): the folders are the
+  // quarantine folders of the libraries
+  const qsum = useQuery({
+    queryKey: ["quarantine-summary"],
+    queryFn: () => api<{ files: number; bytes: number; folders: string[] }>("/quarantine/summary"),
+    enabled: quarantine,
+  });
 
   // --- virtual window ---------------------------------------------------------------
   const scroller = useRef<HTMLDivElement>(null);
@@ -339,6 +346,7 @@ export function FilesList(p: ListProps) {
         )}
         {quarantine && (
           <p className="quarantine-head muted">
+            {qsum.data && `${qsum.data.files.toLocaleString()} ${plural(qsum.data.files, "file", "files")}, ${formatSize(qsum.data.bytes)}${qsum.data.folders.length ? `, in ${qsum.data.folders.join(", ")}` : ""}. `}
             Removed duplicates and deleted files wait here before they're gone for good. Files leave when their time is up or when you clear them; <Link to="/settings#quarantine">Settings › Quarantine</Link> sets the days.
           </p>
         )}
