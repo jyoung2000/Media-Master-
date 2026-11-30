@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 import unicodedata
 from datetime import UTC, datetime
@@ -55,8 +56,33 @@ KEEP_SECONDS = 24 * 60 * 60  # an export file is removed after a download, or af
 ALLOWED_SETTINGS = ("naming", "routing_rules", "files_prefs")  # the only setting keys read
 
 
+class TmpUnavailable(Exception):
+    """Neither temporary folder can be written, so a backup cannot be exported or imported."""
+
+
+TMP_UNAVAILABLE = ("The backup's temporary folder cannot be written, in the data folder or in the config folder. "
+                   "Nothing was changed. Fix the folder's permissions or free some space, then try again.")
+
+
+def _writable(folder: Path) -> bool:
+    """True when the folder exists (made if missing) and a file can be created in it."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):  # made and removed by the standard library
+            pass
+    except OSError:
+        return False
+    return True
+
+
 def tmp_dir() -> Path:
-    return Path(get_settings().data_dir) / TMP_NAME
+    """`<data>/.mediamaster-tmp` (plan §6.3); `<config>/tmp` when the data folder's cannot be written.
+    Raises TmpUnavailable when neither can be."""
+    settings = get_settings()
+    for folder in (Path(settings.data_dir) / TMP_NAME, Path(settings.config_dir) / "tmp"):
+        if _writable(folder):
+            return folder
+    raise TmpUnavailable(TMP_UNAVAILABLE)
 
 
 def export_file(job_id: int) -> Path:
@@ -72,7 +98,10 @@ def export_items(db: Session) -> list[tuple[int, str, int]]:
 
 def sweep_old() -> None:
     """Remove export files and spools left more than a day ago (a download removes its own file)."""
-    base = tmp_dir()
+    try:
+        base = tmp_dir()
+    except TmpUnavailable:  # nothing can have been kept here; the job that needs a folder says so
+        return
     if not base.is_dir():
         return
     cutoff = time.time() - KEEP_SECONDS
@@ -92,9 +121,13 @@ def sweep_old() -> None:
 
 def discard_export(job_id: int) -> None:
     """Remove the export file of a job, and its spool (missing files are fine)."""
-    base = tmp_dir()
-    discard_app_file(export_file(job_id), base, (F.EXTENSION,))
-    discard_app_file(Path(str(export_file(job_id)) + F.SPOOL_SUFFIX), base, (F.SPOOL_SUFFIX,))
+    try:
+        base = tmp_dir()
+    except TmpUnavailable:  # no folder can hold a file: none is kept
+        return
+    path = base / f"{PREFIX}{job_id}{F.EXTENSION}"
+    discard_app_file(path, base, (F.EXTENSION,))
+    discard_app_file(Path(str(path) + F.SPOOL_SUFFIX), base, (F.SPOOL_SUFFIX,))
 
 
 def start(db: Session, who: str = "you") -> dict[str, Any]:
@@ -188,8 +221,7 @@ def _record(db: Session, mid: int, roots: list[LibraryRoot]) -> dict[str, Any] |
 
 def _body(ctx) -> dict[str, Any]:
     job_id = ctx.job_id
-    out = export_file(job_id)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    out = export_file(job_id)  # raises TmpUnavailable (the job's reason) when no folder can be written
     writer: F.BackupWriter | None = None
     try:
         with new_session() as db:
@@ -223,4 +255,4 @@ def _body(ctx) -> dict[str, Any]:
         raise
     finally:
         if writer is not None:  # the spool is never kept (a missing one is fine)
-            discard_app_file(writer.spool_path, tmp_dir(), (F.SPOOL_SUFFIX,))
+            discard_app_file(writer.spool_path, writer.spool_path.parent, (F.SPOOL_SUFFIX,))

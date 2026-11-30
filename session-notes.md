@@ -626,6 +626,10 @@ The Part 4 review (`docs/audits/2026-11-30-phase10-part4-review.md`): one line p
 
 Check results (this clone, 2 CPUs shared): `check_phase10.sh 4`: SUMMARY 74 passed, 0 failed, 0 skipped (106 s). `3`: 65 passed, 0 failed, 0 skipped (91 s). `2`: 46 passed, 0 failed, 0 skipped (124 s). `check_phase8.sh`: 53 passed, 0 failed, 0 skipped (225 s). `check_phase9.sh`: 95 passed, 0 failed, 1 skipped (330 s; the skip is item 11, VMAF, no libvmaf in this ffmpeg).
 
+### Phase 10 fix pass E (2026-11-30)
+
+- Temporary folder (plan §6.3): `<data>/.mediamaster-tmp` first; when it cannot be made or written, `<config>/tmp`; when neither works, the export and plan jobs fail with the plain words in `reason`, and the upload, download, re-plan and apply routes answer 503 with the same words (nothing is changed).
+
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |

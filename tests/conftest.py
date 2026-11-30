@@ -1,8 +1,41 @@
+import os
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 from mediamaster.auth import login_throttle
 from mediamaster.config import get_settings
+
+# The folder the app uses when no data folder is configured. No test may reach it.
+DEFAULT_DATA_DIR = Path("/data")
+DEFAULT_TMP = DEFAULT_DATA_DIR / ".mediamaster-tmp"
+
+
+@pytest.fixture(autouse=True)
+def data_folder(tmp_path, monkeypatch):
+    """Every test's data folder is its own tmp_path folder, never /data. The guard fails the test when the
+    settings still point at /data, or when /data/.mediamaster-tmp appeared during the test."""
+    # Set straight in os.environ, not through monkeypatch: a test may call monkeypatch.undo(), which must not
+    # hand the next test back the default /data.
+    existed = DEFAULT_TMP.exists()
+    before = os.environ.get("MEDIAMASTER_DATA_DIR")
+    data = tmp_path / "media-data"
+    os.environ["MEDIAMASTER_DATA_DIR"] = str(data)
+    get_settings.cache_clear()
+    try:
+        yield data
+        pointed_at = get_settings().data_dir
+        if Path(pointed_at) == DEFAULT_DATA_DIR:
+            pytest.fail("the test pointed the data folder at /data; it must use its own tmp_path folder")
+        if DEFAULT_TMP.exists() and not existed:
+            pytest.fail(f"the test left {DEFAULT_TMP} behind; temporary files belong under tmp_path")
+    finally:
+        if before is None:
+            os.environ.pop("MEDIAMASTER_DATA_DIR", None)
+        else:
+            os.environ["MEDIAMASTER_DATA_DIR"] = before
+        get_settings.cache_clear()
 
 
 @pytest.fixture

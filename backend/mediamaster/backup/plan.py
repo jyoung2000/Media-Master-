@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session
 from mediamaster.activity.runner import runner
 from mediamaster.backup import format as F
 from mediamaster.backup import rules as R
-from mediamaster.backup.export import tmp_dir
+from mediamaster.backup.export import TmpUnavailable, tmp_dir
 from mediamaster.db import new_session
 from mediamaster.duplicates.executor import RemovalRefused, discard_app_file
 from mediamaster.filemgr import identity
@@ -99,8 +99,7 @@ def upload_path(job_id: int) -> Path:
 
 
 def new_upload_path() -> Path:
-    tmp_dir().mkdir(parents=True, exist_ok=True)
-    return tmp_dir() / UPLOAD_TMP.format(uuid.uuid4().hex)
+    return tmp_dir() / UPLOAD_TMP.format(uuid.uuid4().hex)  # raises TmpUnavailable when no folder works
 
 
 def upload_exists(job_id: int) -> bool:
@@ -110,7 +109,10 @@ def upload_exists(job_id: int) -> bool:
 def sweep_old() -> None:
     """Remove uploads kept for more than a day (and any unfinished upload left behind). It reads the app's
     own temporary folder, never a library folder."""
-    base = tmp_dir()
+    try:
+        base = tmp_dir()
+    except TmpUnavailable:  # nothing can have been kept here; the job that needs a folder says so
+        return
     if not base.is_dir():
         return
     cutoff = time.time() - KEEP_SECONDS
@@ -128,7 +130,11 @@ def sweep_old() -> None:
 
 def _discard(path: Path) -> None:
     try:
-        discard_app_file(path, tmp_dir(), (F.EXTENSION, F.SPOOL_SUFFIX))
+        base = tmp_dir()
+    except TmpUnavailable:  # no folder can hold an upload: none is kept
+        return
+    try:
+        discard_app_file(path, base, (F.EXTENSION, F.SPOOL_SUFFIX))
     except RemovalRefused:  # not an upload of this app: left alone
         return
 

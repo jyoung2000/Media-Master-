@@ -42,7 +42,10 @@ def download_backup_export(job_id: int, _: AuthDep) -> FileResponse:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no such backup export.")
     if job["status"] != "done":
         raise HTTPException(status.HTTP_409_CONFLICT, "This backup is not ready yet.")
-    path = EX.export_file(job_id)
+    try:
+        path = EX.export_file(job_id)
+    except EX.TmpUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
     if not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This backup is no longer there. Export it again.")
     name = f"mediamaster-backup-{datetime.now(UTC):%Y-%m-%d}.mmbackup"
@@ -71,7 +74,10 @@ class ImportApplyBody(BaseModel):
 async def start_backup_import(request: Request, _: AuthDep) -> dict:
     """Upload a backup (the raw file as the body) and start its plan (a `backup_plan` job). The result
     holds the preview token, the counts and the first page of each outcome."""
-    tmp = P.new_upload_path()
+    try:
+        tmp = P.new_upload_path()
+    except EX.TmpUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
     written = 0
     try:
         with open(tmp, "wb") as out:
@@ -94,6 +100,8 @@ def replan_backup_import(plan_job_id: int, body: ImportPlanBody, _: AuthDep) -> 
         job = P.start_replan(plan_job_id, rules=body.rules, folder_map=body.folder_map, choices=body.choices)
     except P.PreviewGone:
         raise HTTPException(status.HTTP_404_NOT_FOUND, P.EXPIRED) from None
+    except EX.TmpUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
     return {"job": job}
 
 
@@ -108,4 +116,6 @@ def apply_backup_import(body: ImportApplyBody, _: AuthDep, db: DbDep) -> dict:
         raise HTTPException(status.HTTP_404_NOT_FOUND, P.EXPIRED) from None
     except IM.StaleImport as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    except EX.TmpUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
     return {"job": job}
