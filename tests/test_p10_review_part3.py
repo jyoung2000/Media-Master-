@@ -147,7 +147,6 @@ def test_rename_refuses_a_file_whose_real_path_left_the_folders(client, admin, t
 # --- P3-I4: case-only rename recovery never moves the file back to its original name ------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-I4")
 def test_case_only_recovery_moves_back_when_the_new_name_is_taken(db, lib, monkeypatch):
     """Prompt §F: when the second step cannot finish because its target is now taken, recovery moves the
     hidden file back to the original name and marks both rows failed with the words.

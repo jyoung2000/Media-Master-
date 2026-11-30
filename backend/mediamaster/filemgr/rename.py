@@ -197,10 +197,17 @@ def apply_pair(ch, m_id: int | None, src: Path, dst: Path, size: int | None) -> 
         except OSError as exc:
             j2.status, j2.error = "failed", str(exc)
             db.commit()
-            try:
-                rename_noreplace(tmp, src)  # put the first step back, journaled as a rollback
-                ch.journal(m_id, "rollback", str(tmp), str(src), size, None, undoes=j1.id, status="done",
-                           uid=uid)
+            try:  # put the first step back: its rollback row is journaled before the rename (P3-I4)
+                rb = ch.journal(m_id, "rollback", str(tmp), str(src), size, None, undoes=j1.id, status="pending",
+                                uid=uid)
+                try:
+                    rename_noreplace(tmp, src)
+                except OSError:
+                    rb.status = "failed"
+                    db.commit()
+                    raise
+                rb.status = "done"
+                db.commit()
             except OSError:
                 raise RenameError(f"The rename did not finish; the file is at {tmp}.") from None
             raise RenameError(f"The rename did not finish ({exc.strerror or exc}); the name is as it was.") from None

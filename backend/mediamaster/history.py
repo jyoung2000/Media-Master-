@@ -916,13 +916,28 @@ def _finish_case_rename(db: Session, j: JournalOp) -> bool:
 
     if j.op != "move" or j.undoes is not None or not j.src.endswith(HIDDEN_SUFFIX):
         return False
-    if not _on(j.src) or _on(j.dst):
-        return False
+    if not _on(j.src):
+        return False  # the hidden file is not there: the ordinary settling decides (a target taken is handled below)
     orig = str(Path(j.src).with_name(Path(j.src).name[1:-len(HIDDEN_SUFFIX)]))
     try:
         rename_noreplace(Path(j.src), Path(j.dst))
     except OSError as exc:
+        # The second step cannot finish (its target is taken now). Prompt §F: the hidden file goes back to
+        # the original name when that is free, and both rows are failed with the words (P3-I4). The rows
+        # and locks still name the original, because the first step's rows are only moved on success.
         j.status, j.error = "failed", str(exc)
+        if not os.path.lexists(orig):
+            try:
+                rename_noreplace(Path(j.src), Path(orig))
+            except OSError:
+                return True  # the file stays at its hidden name, and the row says where
+            words = (f"The new name was taken before the rename finished, so the file was put back as "
+                     f"{Path(orig).name}.")
+            j.error = words
+            first = db.scalars(select(JournalOp).where(JournalOp.batch == j.batch, JournalOp.op == "move",
+                                                       JournalOp.dst == j.src)).first()
+            if first is not None:
+                first.status, first.error = "failed", words
         return True
     j.status = "done"
     for m in db.scalars(select(MediaFile).where(MediaFile.path.in_([orig, j.src]))):
