@@ -383,16 +383,18 @@ def test_stop_pending_at_shutdown_stays_stopped(tmp_path):
     try:
         def body(ctx):
             for item in ctx.items():
-                gate.wait(5)
+                gate.wait(30)
                 ctx.checkpoint()
                 ctx.done(item)
             return {}
 
         items = [(None, str(make_file(tmp_path / "a" / f"f{i}.bin", 10, seed=i)), 10) for i in range(3)]
-        job = runner.start("sort", "Stop pending", items=items, lock_keys=["lr:77"], run=body)
-        end = __import__("time").monotonic() + 5
+        job = runner.start("sort", "Stop pending", items=items, lock_keys=["lr:9770001"], run=body)
+        end = __import__("time").monotonic() + 10
         while runner.job(job["id"])["status"] not in ("running", "counting") and __import__("time").monotonic() < end:
             __import__("time").sleep(0.02)
+        st = runner.job(job["id"])["status"]
+        assert st in ("running", "counting"), (st, dict(runner._owner), list(runner._queue), runner._closing)
         runner.stop(job["id"])
         assert runner.job(job["id"])["status"] == "stopping"
         gate.set()

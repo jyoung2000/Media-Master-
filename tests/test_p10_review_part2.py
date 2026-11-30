@@ -215,15 +215,16 @@ def test_item_running_at_a_crash_is_settled_after_resume(review_db, monkeypatch)
             db.add(JobItem(job_id=job.id, seq=i, path=p, size=100, state=state, bytes_done=0))
         db.commit()
         jid = job.id
-    recovery.recover_on_boot()
-    claimed = runner.claimed_by(paths[1])
-
     def body(ctx):
         for item in ctx.items():
             ctx.done(item)
         return {}
 
+    # The resumer is registered before the restart, as the app does at import: a paused kind with no resumer
+    # is stopped by the restart policy (B-M3), so Resume could not continue it otherwise.
     monkeypatch.setitem(runner.resumers, "nfo", body)
+    recovery.recover_on_boot()
+    claimed = runner.claimed_by(paths[1])
     runner.resume(jid)
     row = runner.wait(jid, timeout=10)
     assert claimed is not None  # the file it was on is still the job's after the restart
