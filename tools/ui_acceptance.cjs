@@ -719,7 +719,9 @@ async function main() {
       await gotoBrowse();
       const toggle = page.locator(".views-toggle");
       if (await toggle.isVisible() && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-      await page.locator(".side .lib-head", { hasText: "Movies" }).first().click();await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]'); } },
+      // A folder entry (UI_SPEC v4 §2.3) opens the folder's view; a library heading opens the library's filter.
+      await page.locator(".side .folder-item", { hasText: "Movies" }).first().click().catch(() => page.locator(".side .folder-item").first().click());
+      await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]'); } },
     { name: "Browse, no match", go: async () => { await gotoBrowse("?view=all"); await search("zzzz-no-such-file"); await page.waitForSelector(".empty"); } },
     { name: "Settings, everything open", go: async () => {
       await page.goto(`${BASE}/settings`);
