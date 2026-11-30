@@ -528,6 +528,49 @@ Phase 1: `GET/POST watch-rules` · `GET/PATCH/DELETE watch-rules/{id}` · `POST 
   - Tests: `test_accuracy_sequence_per_kind` and `test_pause_stop_per_writer_kind` now run the real kinds (sort, copy sort, duplicates removal, quarantine clear, NFO) on generated fixtures; the footprint tests moved to `tests/test_p10_footprint.py` and check RSS (allowed 16 MiB above the idle value, because allocator memory may stay mapped); the refused-rename claim has its own test and check line. Still stand-ins in `test_p10_activity.py`: `test_reload_and_restart`, `test_pause_timing` (readers with a made-up body), `test_queue_order_and_writer_exclusion`, `test_stop_asks_preview_tokens`, `test_path_claims_refuse_writers` (the rename case is now real), `test_paused_job_releases_locks`, `test_scripted_series_equals_fresh_walk`.
   - Check script: part 2 runs two pytest calls (activity, events, sizes, migration, compress, review, single-deleter; then the kinds and footprint files), each under 175 s; the new files are out of the general calls of `check_phase0.sh`, `check_phase1.sh`, `check_phase2.sh` and `check_phase4.sh`.
 
+### Phase 10 fix pass B (Haiku 5.5, cloud copy, 2026-11-30)
+
+One line per finding id: fixed and how (commit), or left and why. Commits start `phase 10 fix B:`.
+
+- B-B1: fixed. A writer queued behind a writer that pauses starts when the keys are freed (70c7e16).
+- B-B2: fixed. delete and rollback rows count from where their src is; recount uses the same rule (70c1254). The case-only rename rollback is covered by P3-I4 (88e7720).
+- B-I2: fixed. An encoder recorded while the job is paused starts suspended (4bba8c1).
+- A-I5, B-I6: fixed. A Pause between two Test samples holds the next sample (16b893b).
+- A-I6: fixed. A Pause during a check queues the pause after the check (16b893b).
+- A-I1: fixed. Stop releases every claim the job holds, also a job a restart paused (11ab76e).
+- A-I2: fixed. The phase shares apply inside the item in progress, so percent does not go back between files (11ab76e).
+- A-I7: left open. `POST /compress/scan` and `/compress/test` carry the job only in `X-Job-Id`. The Part 2 cross-check marks this an open question, not decided; no change made.
+- A-I8, B-I4: fixed. A stop waits for the encoder; no Timer thread (3f50bea).
+- A-M1: fixed. pause() waits for the SIGSTOP outside the runner lock (4bba8c1).
+- A-M2: fixed. Kinds carry changes_files; the claims rebuild uses it (44073c6).
+- A-M3, B-M3, B-M5: fixed. The restart policy stops a job whose kind is stopped by policy, speech, or a paused kind with no resumer; speech starts a new pass by its setting (b2940dc, f303ef6).
+- A-M4: fixed. runner.start takes wait= (3f50bea).
+- A-B1: fixed. The compress queue asks the path claims (44073c6).
+- B-M2: fixed. The job object carries no seq that a bus event overwrites (3f50bea).
+- B-M4: fixed. The scan reuses its own walk for the folder's figures (WalkSink; b76efdd). The reproduction was recorded as listed 2 times; the failing run was not repeated after the change.
+- Probes: fixed. The encoder check and the source test run as probe jobs (72c2bee).
+- Stand-in tests: partly. The runner-level stand-ins say in their docstrings that their bodies are made up on purpose (db7c34d). Kind-level stand-ins still open: test_reload_and_restart, test_pause_timing, test_stop_asks_preview_tokens, test_scripted_series_equals_fresh_walk.
+- P2 verification gaps (variations of P2-I1, P2-I4, P2-M6): the reproductions in test_p10_review_part3.py pass; the shutdown stop is fixed in bfb7a10 (P3-M2).
+- P3-B1: fixed. GET /libraries callers read the new shape; the frontend takes the lists (0adf8b2).
+- P3-I1: fixed. Folder rename rewrites only the rows and locks under its exact, case-sensitive prefix (4308746).
+- P3-I2, P3-I3: fixed. A folder under a locked parent is refused; a rename checks its locks and claims again when its job runs; every rename checks the real path (e011e14).
+- P3-I4: fixed. Case-only recovery puts the hidden file back to its original name (88e7720).
+- P3-I5: fixed. Compress and optimize read preview and preview_token from the body; optimize acts on the selection only (85bca74).
+- P3-I6: fixed. POST /items/duplicates runs a duplicates_scan job on the selection (85bca74).
+- P3-I7: fixed. A title with a folder in its category's folders goes there, by identity, so a series is not split (5a47330). Test with a real second folder: pending in the test file (see Open questions).
+- P3-I8: partly. The sort planner holds a locked file; the sort holds a video back when a sidecar is locked; duplicate removal refuses a copy whose sidecar is locked; compress refuses a locked file before its encode (2879aa6, 6bb8bb8, e3548bb). Left open: history purge and cleanup do not check locks.
+- P3-I9: fixed. The quarantine list filters and orders in SQL and pages the recorded rows (61cf4f0).
+- P3-M1: fixed. A rename or move row records the file's mtime and size from lstat (5dbff55).
+- P3-M2, P3-M4: fixed. A Stop the user asked for stays a stop when the app closes; finished_recent is the last 20 by finish time (bfb7a10).
+- P3-M3: fixed. A sort refuses a destination that another job claims (9e763b3).
+- P3-M5: fixed. A sidecar whose new name is taken refuses the rename at plan time (eaa5667, test 723e4bc).
+- P3-M6: fixed. A delete refuses a file whose sidecar set changed since the preview (25e5254); test in tests/test_p10_fixb_part3.py (5959315).
+- P3-M7: fixed. A merged child's parent_uid is the new parent's uid (eaa5667); test 5959315.
+- P3-M8: partly. /items/test maps quality and video_format to preset and codec, and refuses unknown values (6081822). Left open: check_compress scans the whole video library, because Phase 9's scan has no folder or path filter.
+- P3-M9: fixed. A New files folder cannot be renamed (eaa5667); test 5959315.
+- P3-M10: fixed. Required names may name their file; the rename and delete files each have their preview test (62f5083).
+
+
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |
@@ -708,6 +751,14 @@ Docker image: unverified.
 - Phase 10 (part 1): the `?wait=true` response shape (old fields at the top plus `job`) is the plan's choice for keeping older tests; a cleaner break (tests rewritten to read `job.result`) is possible.
 - Phase 10 part 2, open: (a) the `X-Job-Id` header and the `?async=true` body differ on purpose; should every 202 carry `{job}` in its body, with the older tests rewritten? (b) the copy-strategy items and Windows pause are not decided here. (c) `is_locked(path)` in `filemgr/locks.py` returns None for now; Part 3 fills it from the runner's claims.
 - Phase 10 part 2, not verified: a real kill of the process mid-job (restart paths tested by reloading the runner); 50,000 files; Windows (no SIGSTOP); a Pause with a hardware encoder; phone and browser behaviour of the job bar and events (none in part 2).
+
+### Phase 10 fix pass B: for Part 4 (open questions)
+
+- The restore planner and history.py's chain code: not touched in fix pass B. Part 4 owns them. Nothing in fix pass B needed a change there.
+- History purge and cleanup (history.py) do not check locks (P3-I8 remainder). The restore side of purge is for Part 4; the lock check can be added by the owner of the purge code after Part 4 merges.
+- A-I7 (compress scan and test carry the job only in `X-Job-Id`): an API decision, left as the report says.
+- The planner for the restore path must check locks and sidecars the same way the sort does (P3-I8 rule), once Part 4 has its planner.
+
 
 ## Phase 10 part 3 (Haiku 5.5, cloud copy, 2026-11-30)
 
