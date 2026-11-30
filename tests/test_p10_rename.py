@@ -294,3 +294,37 @@ def test_folder_rename_kill_recovers_rows_and_locks(db, lib, monkeypatch):
         assert s.scalar(select(Lock).where(Lock.path == new_path)) is not None
         assert s.scalar(select(Lock).where(Lock.path == str(f))) is None
         assert s.scalars(select(JournalOp).where(JournalOp.status == "pending")).all() == []
+
+
+def test_preview_mode_changes_nothing(client, admin, tmp_path):
+    """Preview mode (plan §8, prompt §C): a rename preview of a file and of a folder moves nothing, writes no
+    row and journals nothing. (The delete's preview is in test_p10_delete.py; the check line names both.)"""
+    import os as _os
+
+    from p10_fixtures import make_file, tree_hashes
+
+    from mediamaster.db import new_session
+    from mediamaster.models import JournalOp, LibraryRoot, MediaFile, utcnow
+
+    lib = tmp_path / "Lib"
+    with new_session() as s:
+        s.add(LibraryRoot(category="movie", path=str(lib), organize_in_place=True, deletions_allowed=False))
+        s.commit()
+        p = make_file(lib / "Film 0" / "Film 0.mkv", 1000, 100)
+        st = _os.lstat(p)
+        m = MediaFile(path=str(p), unit_path=str(p), unit_kind="file", role="video", dev=st.st_dev,
+                      inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="applied",
+                      first_seen_at=utcnow(), last_seen_at=utcnow(), updated_at=utcnow())
+        s.add(m)
+        s.commit()
+        mid = m.id
+    assert client.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    before = tree_hashes(lib)
+    r = client.post("/api/v1/items/rename", json={"id": mid, "name": "Preview.mkv", "preview": True})
+    assert r.status_code == 200 and r.json()["preview"] is True, r.text
+    f = client.post("/api/v1/items/rename", json={"folder": str(lib / "Film 0"), "name": "Film Zero",
+                                                  "preview": True})
+    assert f.status_code == 200 and f.json()["preview"] is True, f.text
+    assert tree_hashes(lib) == before
+    with new_session() as s:
+        assert s.query(JournalOp).count() == 0

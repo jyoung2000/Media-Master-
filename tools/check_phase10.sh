@@ -32,7 +32,10 @@ committed() { git cat-file -e "HEAD:$1" 2>/dev/null; }
 not_built() { printf 'SKIP part %s: not built yet\n' "$1"; SKIPS=$((SKIPS + 1)); }
 
 part1() {
-  local p=1
+  local p=1 tf
+  for tf in tests/test_p10_*.py; do  # every Phase 10 test file runs in some part (P3, fix pass B)
+    check "part $p: $(basename "$tf") is named in this script" grep -q "$(basename "$tf")" tools/check_phase10.sh
+  done
   check "part $p: plan is committed (docs/plans/phase10-plan.md)" committed docs/plans/phase10-plan.md
   check "part $p: UI_SPEC.md v4 is committed" bash -c 'git cat-file -e HEAD:UI_SPEC.md && git show HEAD:UI_SPEC.md | head -1 | grep -q "UI spec v4"'
   local f
@@ -180,7 +183,7 @@ part2() {
     tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py \
     tests/test_single_deleter.py >"$log" 2>&1
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xb" \
-    tests/test_p10_kinds.py tests/test_p10_footprint.py >>"$log" 2>&1
+    tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py >>"$log" 2>&1
   for x in "$xa" "$xb"; do
     if [ ! -s "$x" ]; then
       fail "part $p: pytest wrote no junit file ($x; log: $log)"; tail -n 5 "$log" | sed 's/^/        /'
@@ -202,8 +205,12 @@ for tc in (t for x in xml_paths for t in ET.parse(x).iter("testcase")):
         elif child.tag == "skipped" and kind != "fail":
             kind, msg = "skip", child.get("message") or ""
     cases.setdefault((cls, base), []).append((kind, msg))
+def match(k, name):
+    # a required name is `test_name`, or `test_module:test_name` when the name is defined in several files (P3-M10)
+    mod, _, base = name.rpartition(":")
+    return k[1] == base and (not mod or mod in k[0].split("."))
 def status_of(keys):
-    rows = [r for k, rs in cases.items() for r in rs if k[1] in keys]
+    rows = [r for k, rs in cases.items() for r in rs if any(match(k, n) for n in keys)]
     if not rows:
         return "missing", ""
     if any(k == "fail" for k, _ in rows):
@@ -226,11 +233,14 @@ if single and all(k == "pass" for _c, rs in single for k, _m in rs):
     print(f"PASS  part {part}: tests/test_single_deleter.py ({sum(len(rs) for _c, rs in single)} tests)")
 else:
     print(f"FAIL  part {part}: tests/test_single_deleter.py: " + ("not run" if not single else "a test failed"))
-review = [(k, rs) for k, rs in cases.items() if k[0].startswith("tests.test_p10_review_part2")]
-if review and all(k == "pass" for _c, rs in review for k, _m in rs):
-    print(f"PASS  part {part}: tests/test_p10_review_part2.py ({sum(len(rs) for _c, rs in review)} tests: the review's findings)")
-else:
-    print(f"FAIL  part {part}: tests/test_p10_review_part2.py: " + ("not run" if not review else "a test failed"))
+for label, prefix, what in (
+        ("tests/test_p10_review_part2.py", "tests.test_p10_review_part2", "the review's findings"),
+        ("tests/test_p10_review_part2_x.py", "tests.test_p10_review_part2_x", "the cross-check's findings")):
+    review = [(k, rs) for k, rs in cases.items() if k[0] == prefix]
+    if review and all(k == "pass" for _c, rs in review for k, _m in rs):
+        print(f"PASS  part {part}: {label} ({sum(len(rs) for _c, rs in review)} tests: {what})")
+    else:
+        print(f"FAIL  part {part}: {label}: " + ("not run" if not review else "a test failed"))
 PYEOF
 )"
   printf '%s\n' "$out"
@@ -254,7 +264,8 @@ test_moved_outside_app_is_merged_after_scan test_nested_duplicate_and_cross_cate
 test_new_episode_goes_to_second_tv_folder test_new_title_goes_to_new_titles_folder
 test_non_http_value_never_returned test_nothing_overwritten test_ordering_and_each_filter_on_scale_fixture
 test_path_outside_roots_refused test_pattern_rename_on_selection_and_folder_only_identified_unlocked
-test_prefs_round_trip test_preview_mode_changes_nothing test_preview_token_applies_exactly_previewed_operations
+test_prefs_round_trip test_p10_rename:test_preview_mode_changes_nothing test_p10_delete:test_preview_mode_changes_nothing
+test_preview_token_applies_exactly_previewed_operations
 test_quarantined_or_deleted_identity_never_merged test_range_gives_206 test_remove_folder_refused_while_job_runs
 test_same_inode_reuse_is_not_a_merge test_scan_moved_file_keeps_row_uid_and_lock
 test_sidecar_and_purge_rows_carry_their_own_uid test_sidecar_has_own_uid_and_parent_uid
@@ -267,7 +278,7 @@ part3() {
   local p=3 a="$WORK/part3a.junit.xml" b="$WORK/part3b.junit.xml" c="$WORK/part3c.junit.xml" out
   local G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py
 tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py
-tests/test_p10_download_links.py tests/test_p10_migration.py"
+tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py"
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$a" $G1 \
     >"$WORK/part3a.pytest.log" 2>&1
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$b" \
@@ -296,8 +307,12 @@ for xml_path in xmls:
             elif child.tag == "skipped" and kind != "fail":
                 kind, msg = "skip", child.get("message") or ""
         cases.setdefault((cls, base), []).append((kind, msg))
+def match(k, name):
+    # a required name is `test_name`, or `test_module:test_name` when the name is defined in several files (P3-M10)
+    mod, _, base = name.rpartition(":")
+    return k[1] == base and (not mod or mod in k[0].split("."))
 def status_of(name):
-    rows = [r for k, rs in cases.items() for r in rs if k[1] == name]
+    rows = [r for k, rs in cases.items() for r in rs if match(k, name)]
     if not rows:
         return "missing", ""
     if any(k == "fail" for k, _ in rows):
@@ -315,7 +330,8 @@ for name in required:
         print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
     else:
         print(f"FAIL  part {part}: {name}: " + " ".join(msg.split())[:300])
-for label, prefix in (("tests/test_p10_activity.py", "tests.test_p10_activity"),
+for label, prefix in (("tests/test_p10_review_part3.py", "tests.test_p10_review_part3"),
+                      ("tests/test_p10_activity.py", "tests.test_p10_activity"),
                       ("tests/test_p10_sizes.py", "tests.test_p10_sizes"),
                       ("tests/test_single_deleter.py", "tests.test_single_deleter")):
     rows = [(k, rs) for k, rs in cases.items() if k[0].startswith(prefix)]
