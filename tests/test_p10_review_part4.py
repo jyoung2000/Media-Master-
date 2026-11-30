@@ -278,7 +278,7 @@ def test_c_m1_recovery_discards_the_partial_of_a_hardlink_that_fell_back_to_copy
 from test_p10_kinds import dups, org  # noqa: F401  (the kinds' duplicates fixture)
 
 
-@pytest.mark.xfail(strict=True, reason="C-I1")
+
 def test_c_i1_duplicate_removal_refuses_a_copy_a_running_job_claims(dups):  # noqa: F811
     """Plan §3.4 and §3.8: a running job's paths are claimed and every writer refuses a claimed path
     ("In use by a running job: <title>"); a compress encode is a reader that a writer on the same root
