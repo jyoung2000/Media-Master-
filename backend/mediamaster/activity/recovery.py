@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from mediamaster.activity import kinds as K
-from mediamaster.activity.runner import runner
+from mediamaster.activity.runner import proc_start_ticks, runner
 from mediamaster.db import new_session
 from mediamaster.models import Job, JobItem
 
@@ -53,8 +53,9 @@ def _alive(pid: int) -> bool:
 
 
 def end_orphan_encoders(wait_seconds: float = 10.0) -> list[int]:
-    """Kill each encoder a job recorded that still runs and names that job's part file. Returns the
-    pids it ended. Only on systems with /proc (Linux); elsewhere it does nothing."""
+    """Kill each encoder a job recorded that still runs, is an ffmpeg, names that job's part file and
+    started when it was recorded (a reused pid is not the job's). A job with no recorded part file
+    kills nothing (plan §3.4, P2-I6). Returns the pids it ended. Only on Linux (/proc)."""
     ended: list[int] = []
     if not os.path.isdir("/proc"):
         return ended
@@ -65,17 +66,22 @@ def end_orphan_encoders(wait_seconds: float = 10.0) -> list[int]:
         for j in jobs:
             p = json.loads(j.params) if j.params else {}
             pid, part = p.get("encoder_pid"), p.get("part_path")
-            if isinstance(pid, int) and pid > 0:
-                recorded.append((pid, part or ""))
-    for pid, part in recorded:
+            if isinstance(pid, int) and pid > 0 and isinstance(part, str) and part:
+                recorded.append((pid, part, p.get("encoder_start")))
+    for pid, part, started in recorded:
         cmd = _cmdline(pid)
-        if cmd is None or "ffmpeg" not in cmd or (part and part not in cmd):
+        if cmd is None or "ffmpeg" not in cmd or part not in cmd:
             continue
+        if started is not None and proc_start_ticks(pid) != started:
+            continue  # the pid now belongs to another process
         try:
             os.kill(pid, signal.SIGCONT)  # a stopped process does not act on SIGKILL before it runs
         except OSError:
             pass
-        os.kill(pid, signal.SIGKILL)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:  # it ended between the check and the kill (P2-M7)
+            continue
         deadline = time.monotonic() + wait_seconds
         while _alive(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -95,11 +101,11 @@ def recover_on_boot() -> dict[str, int]:
                 j.status, j.reason = "stopped", K.RESTART_STOP_REASON
                 counts["stopped"] += 1
             elif spec.writer or spec.restart == "paused":  # the compress queue pauses in every mode
-                if not spec.writer:
-                    # an external job (the compress queue): the item in progress is pending again; its file
-                    # is requeued by compress.service.recover()
-                    db.execute(update(JobItem).where(JobItem.job_id == j.id, JobItem.state == "running")
-                               .values(state="pending"))
+                # The item in progress is pending again (P2-I5): its journal row is settled by history
+                # recovery, and it checks its identity, target and lock again when it runs. An external
+                # job's file is requeued by compress.service.recover().
+                db.execute(update(JobItem).where(JobItem.job_id == j.id, JobItem.state == "running")
+                           .values(state="pending"))
                 j.status, j.reason = "paused", K.RESTART_REASON
                 counts["paused"] += 1
             elif spec.restart == "continue":

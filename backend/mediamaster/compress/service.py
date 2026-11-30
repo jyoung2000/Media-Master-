@@ -1273,7 +1273,7 @@ class CompressService:
                                             stderr=subprocess.PIPE, preexec_fn=_low_priority)
                     self._procs["video"] = proc
                     if owner is not None:  # the recorded encoder: Pause suspends this sample (plan §3.4)
-                        runner.set_encoder(owner, proc.pid)
+                        runner.set_encoder(owner, proc.pid, str(sample))
                     err = proc.stderr.read()
                     rc = proc.wait()
                     self._procs["video"] = None

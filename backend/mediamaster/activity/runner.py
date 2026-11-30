@@ -91,6 +91,7 @@ class Ctl:
     done_ev: threading.Event = field(default_factory=threading.Event)
     pause_req: bool = False
     stop_req: bool = False
+    shutting: bool = False  # the app is closing: a writer ends `paused` for the next start-up (P2-I4)
     paused: bool = False
     pause_reason: str | None = None
     discarding: bool = False
@@ -176,7 +177,8 @@ class JobRunner:
         self._readers: set[tuple[str, str]] = set()  # (kind, key) of running readers
         self._queue: list[int] = []  # job ids waiting for their locks, in order
         self._ctls: dict[int, Ctl] = {}
-        self._claims: dict[str, int] = {}  # realpath -> job id that claims it
+        self._closing = False  # set by shutdown(): nothing is dispatched while the app closes
+        self._claims: dict[str, set[int]] = {}  # realpath -> the job ids that claim it (P2-I1: a set)
         self._claim_titles: dict[int, str] = {}
         # Bodies that continue a job after a restart (kind -> callable(ctx)); filled by the kinds
         # that have one. A paused job with no resumer cannot be resumed, and says so.
@@ -312,13 +314,20 @@ class JobRunner:
             if spec.writer:
                 ctl.claims = sorted({_real(p) for _m, p, _s in (items or [])})
                 for c in ctl.claims:
-                    self._claims[c] = job_id
+                    self._claims.setdefault(c, set()).add(job_id)
                 self._claim_titles[job_id] = title
             self._queue.append(job_id)
             self._dispatch()
             self._positions()
         self._publish(job_id)
         return self._row(job_id) or {}
+
+    def running_reader(self, kind: str, reader_key: str) -> dict[str, Any] | None:
+        """The job object of the reader of this kind that runs on this key, or None."""
+        with self._mu:
+            jid = next((c.job_id for c in self._ctls.values() if c.kind == kind and c.reader_key == reader_key),
+                       None)
+        return None if jid is None else self._row(jid)
 
     def job(self, job_id: int) -> dict[str, Any] | None:
         """The job object as the API shows it (None when there is no such job)."""
@@ -362,6 +371,8 @@ class JobRunner:
 
     def _dispatch(self) -> None:
         """Start every queued job whose locks are free, in queue order (caller holds the lock)."""
+        if self._closing:
+            return
         for jid in list(self._queue):
             ctl = self._ctls.get(jid)
             if ctl is None:
@@ -431,7 +442,7 @@ class JobRunner:
                 self._publish(ctl.job_id)
             result = ctl.run(ctx)
         except Stopped:
-            status = "stopped"
+            status, result = "stopped", ctl.result  # what the body reported before it stopped (P2-M8)
         except Exception as exc:  # noqa: BLE001 - the job fails, the app keeps running
             log.exception("job %s (%s) failed", ctl.job_id, ctl.kind)
             status, reason = "failed", str(exc)[:500] or exc.__class__.__name__
@@ -444,26 +455,33 @@ class JobRunner:
                 self._readers.discard((ctl.kind, ctl.reader_key))
             if ctl.job_id in self._queue:
                 self._queue.remove(ctl.job_id)
+            # A writer that the app closes is not stopped: it ends paused with its items still pending,
+            # so the next start-up resumes it (plan §3.4). Its item in progress goes back to pending.
+            keep = ctl.shutting and ctl.writer and status == "stopped"
+            if keep:
+                status, reason = "paused", K.RESTART_REASON
             pending_left = 0
             with new_session() as db:
                 left = list(db.scalars(select(JobItem.id).where(JobItem.job_id == ctl.job_id,
                                                                JobItem.state == "pending")))
                 pending_left = len(left)
-                if pending_left and status != "done":
-                    db.execute(update(JobItem).where(JobItem.id.in_(left)).values(state="stopped"))
-                # an item that was running when the job ended did not finish: it is not done
-                db.execute(update(JobItem).where(JobItem.job_id == ctl.job_id, JobItem.state == "running")
-                           .values(state="failed" if status == "failed" else "stopped"))
+                if keep:
+                    db.execute(update(JobItem).where(JobItem.job_id == ctl.job_id, JobItem.state == "running")
+                               .values(state="pending"))
+                else:
+                    if pending_left and status != "done":
+                        db.execute(update(JobItem).where(JobItem.id.in_(left)).values(state="stopped"))
+                    # an item that was running when the job ended did not finish: it is not done
+                    db.execute(update(JobItem).where(JobItem.job_id == ctl.job_id, JobItem.state == "running")
+                               .values(state="failed" if status == "failed" else "stopped"))
                 if status == "done" and pending_left:
                     status = "stopped"
                 db.commit()
             self._release_keys(ctl)
-            for c in ctl.claims:
-                if self._claims.get(c) == ctl.job_id:
-                    del self._claims[c]
+            self._drop_claims(ctl.job_id, ctl.claims)
             self._claim_titles.pop(ctl.job_id, None)
             self._ctls.pop(ctl.job_id, None)
-            self._persist(ctl.job_id, status=status, finished_at=_now(), reason=reason,
+            self._persist(ctl.job_id, status=status, finished_at=None if keep else _now(), reason=reason,
                           result=json.dumps(_plain(result), separators=(",", ":")) if result is not None else None,
                           current_path=None, phase=None, pos_bytes=0, can_pause=False, can_stop=False,
                           queue_pos=None)
@@ -722,9 +740,7 @@ class JobRunner:
             db.commit()
         if ctl is not None:
             self._release_keys(ctl)
-            for c in ctl.claims:
-                if self._claims.get(c) == job_id:
-                    del self._claims[c]
+            self._drop_claims(job_id, ctl.claims)
             ctl.done_ev.set()
         self._claim_titles.pop(job_id, None)
         self._persist(job_id, status="stopped", finished_at=_now(), queue_pos=None, can_pause=False,
@@ -738,20 +754,30 @@ class JobRunner:
         """The title of another job that claims `path`, or a path below it when it is a folder."""
         real = _real(path)
         with self._mu:
-            for claimed, jid in self._claims.items():
-                if jid == asking_job_id:
+            for claimed, holders in self._claims.items():
+                if not (claimed == real or claimed.startswith(real.rstrip(os.sep) + os.sep) or
+                        real.startswith(claimed.rstrip(os.sep) + os.sep)):
                     continue
-                if claimed == real or claimed.startswith(real.rstrip(os.sep) + os.sep) or \
-                        real.startswith(claimed.rstrip(os.sep) + os.sep):
-                    return self._claim_titles.get(jid, "another job")
+                for jid in sorted(holders):  # a job's own claim never refuses that job (plan §3.4)
+                    if jid != asking_job_id:
+                        return self._claim_titles.get(jid, "another job")
         return None
+
+    def _drop_claims(self, job_id: int, paths: list[str]) -> None:
+        """Release this job's own claims on these paths. Another job's claim on the same path stays."""
+        for c in paths:
+            holders = self._claims.get(c)
+            if holders is not None:
+                holders.discard(job_id)
+                if not holders:
+                    del self._claims[c]
 
     def claim(self, job_id: int, paths: list[str]) -> None:
         with self._mu:
             ctl = self._ctls.get(job_id)
             for p in paths:
                 real = _real(p)
-                self._claims[real] = job_id
+                self._claims.setdefault(real, set()).add(job_id)
                 if ctl is not None and real not in ctl.claims:
                     ctl.claims.append(real)
             if ctl is not None and ctl.external:
@@ -763,8 +789,7 @@ class JobRunner:
             ctl = self._ctls.get(job_id)
             for p in paths:
                 real = _real(p)
-                if self._claims.get(real) == job_id:
-                    del self._claims[real]
+                self._drop_claims(job_id, [real])
                 if ctl is not None and real in ctl.claims:
                     ctl.claims.remove(real)
             if ctl is not None and ctl.external:
@@ -783,17 +808,25 @@ class JobRunner:
         return list(p.get("lock_keys", []))
 
     def shutdown(self, timeout: float = 20.0) -> None:
-        """Stop every job and wait for its thread (app shutdown). A job that is stopped leaves its
-        items as they are; its partial output is handled by its own stop rules."""
+        """App shutdown. Running readers are stopped; running writers end `paused` with their items
+        pending, so the next start-up resumes them (P2-I4). Queued jobs stay queued in the database
+        (the next start-up pauses or stops them). Nothing is dispatched while the app closes."""
         with self._mu:
+            self._closing = True
             ctls = list(self._ctls.values())
-            for jid in list(self._queue):
-                self._stop_without_thread(jid)
             for ctl in ctls:
-                if ctl.thread is not None:
+                if ctl.thread is not None and not ctl.external:
                     ctl.stop_req = True
+                    ctl.shutting = True
                     ctl.resume.set()
-                    self._notify()
+            for jid in list(self._queue):
+                self._queue.remove(jid)
+                self._ctls.pop(jid, None)
+                self._claim_titles.pop(jid, None)
+                ctl = next((c for c in ctls if c.job_id == jid), None)
+                if ctl is not None:
+                    self._drop_claims(jid, ctl.claims)
+            self._notify()
         deadline = time.monotonic() + timeout
         for ctl in ctls:
             if ctl.thread is not None and ctl.thread is not threading.current_thread():
@@ -802,6 +835,7 @@ class JobRunner:
             for ctl in ctls:
                 if ctl.thread is not None and not ctl.thread.is_alive():
                     self._ctls.pop(ctl.job_id, None)
+            self._closing = False
 
     # --- writer locks taken by an owner (the compress swap) ------------------------------------
 
@@ -868,7 +902,7 @@ class JobRunner:
         with self._mu:
             self._ctls[job_id] = ctl
             for c in real_claims:
-                self._claims[c] = job_id
+                self._claims.setdefault(c, set()).add(job_id)
             self._claim_titles[job_id] = title
             if begin:
                 ctl.started_mono = time.monotonic()
@@ -893,7 +927,7 @@ class JobRunner:
                 ctl = Ctl(job_id=job_id, kind=kind, writer=False, keys=[], run=None, external=True)
                 ctl.claims = sorted(set(claims))
                 for c in ctl.claims:
-                    self._claims[c] = job_id
+                    self._claims.setdefault(c, set()).add(job_id)
                 self._claim_titles[job_id] = title
                 self._ctls[job_id] = ctl
             self._hooks_into(ctl, hooks)
@@ -956,7 +990,8 @@ class JobRunner:
             ctl = self._ctls.get(job_id)
             if ctl is not None:
                 ctl.encoder_pid = pid
-            self._update_params(job_id, encoder_pid=pid, part_path=part_path if pid else None)
+            self._update_params(job_id, encoder_pid=pid, part_path=part_path if pid else None,
+                                encoder_start=proc_start_ticks(pid) if pid else None)
 
     def end_encoder(self, job_id: int, check_words: str | None = None) -> None:
         """The encode ended. In one locked step the encoder is forgotten and, when the file goes on to
@@ -973,7 +1008,7 @@ class JobRunner:
                 if check_words:
                     ctl.phase, ctl.checking, ctl.check_words = "checking", True, check_words
                     self._persist(job_id, phase="checking")
-            self._update_params(job_id, encoder_pid=None, part_path=None)
+            self._update_params(job_id, encoder_pid=None, part_path=None, encoder_start=None)
         self._publish(job_id)
 
     def set_discarding(self, job_id: int, flag: bool) -> None:
@@ -1068,7 +1103,7 @@ class JobRunner:
                     claims = json.loads(j.params).get("claims") or []
                     with self._mu:
                         for c in claims:
-                            self._claims[c] = j.id
+                            self._claims.setdefault(c, set()).add(j.id)
                         if claims:
                             self._claim_titles[j.id] = j.title or j.detail or "a job"
             for j in writers:
@@ -1076,7 +1111,7 @@ class JobRunner:
                     select(JobItem.path).where(JobItem.job_id == j.id, JobItem.state == "pending"))})
                 with self._mu:
                     for p in paths:
-                        self._claims[p] = j.id
+                        self._claims.setdefault(p, set()).add(j.id)
                     self._claim_titles[j.id] = j.title or j.detail or "a job"
 
     def snapshot(self) -> dict[str, Any]:
@@ -1121,6 +1156,16 @@ def _wait_stopped(pid: int, timeout: float = 1.0) -> None:
         if state in ("T", "t", "Z", "X"):
             return
         time.sleep(0.002)
+
+
+def proc_start_ticks(pid: int) -> int | None:
+    """The start time of a process in clock ticks (/proc/<pid>/stat, field 22), or None without /proc.
+    Stored with a recorded encoder, so a reused pid is not taken for the encoder (P2-I6)."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 def _as_utc(value: datetime) -> datetime:

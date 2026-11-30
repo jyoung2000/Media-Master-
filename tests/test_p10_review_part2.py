@@ -78,7 +78,7 @@ def _done_row(db, op: str, src: str, dst: str, size: int, undoes: int | None = N
 # --- P2-I1: a writer job takes over another job's claim instead of being refused by it ---------------
 
 
-@pytest.mark.xfail(strict=True, reason="P2-I1")
+
 def test_writer_job_is_refused_by_a_queued_compress_claim(review_db):
     """A compress item queued on a file claims it (plan §3.4). A sort job over the same file must be
     refused with "In use by a running job: ...". Today runner.start() overwrites the claim with the
@@ -176,7 +176,6 @@ def test_revert_of_a_revert_counts_the_move_once(review_db):
 # --- P2-I4: a graceful shutdown stops a running writer job, so the restart cannot resume it ------------
 
 
-@pytest.mark.xfail(strict=True, reason="P2-I4")
 def test_shutdown_leaves_a_running_writer_resumable(review_db):
     """app.py's lifespan end calls runner.shutdown(), which sets Stop on every job: a sort in progress ends
     `stopped`, its pending items `stopped`. The next start-up finds nothing unfinished, so the plan's
@@ -202,7 +201,6 @@ def test_shutdown_leaves_a_running_writer_resumable(review_db):
 # --- P2-I5: the item in progress at a crash is never settled -------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P2-I5")
 def test_item_running_at_a_crash_is_settled_after_resume(review_db, monkeypatch):
     """The app dies while item 2 of 3 runs. recover_on_boot pauses the job but leaves the item `running`
     (only external readers' items go back to pending), rebuild_claims skips it (pending items only), and
@@ -237,7 +235,6 @@ def test_item_running_at_a_crash_is_settled_after_resume(review_db, monkeypatch)
 # --- P2-I6: start-up kills an ffmpeg that does not name the job's file ----------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P2-I6")
 def test_end_orphan_encoders_spares_an_ffmpeg_that_is_not_the_jobs(review_db):
     """Plan §3.4: SIGKILL only a recorded pid whose cmdline is ffmpeg *and names the job's part_path*. A
     compress test records its sample encoder without a path (service._test: set_encoder(owner, pid)), so
@@ -263,7 +260,6 @@ def test_end_orphan_encoders_spares_an_ffmpeg_that_is_not_the_jobs(review_db):
 # --- P2-M1: a background scan of a library folder that is already being scanned now answers 409 ---------
 
 
-@pytest.mark.xfail(strict=True, reason="P2-M1")
 def test_background_library_scan_of_a_busy_folder_keeps_its_old_answer(client, admin, tmp_path, monkeypatch):
     """Before Part 2, POST /libraries/{id}/scan (no wait) had no busy check and answered 200
     {"status": "started"} while the folder was already being scanned (the background task swallowed
