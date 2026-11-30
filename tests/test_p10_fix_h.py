@@ -10,11 +10,13 @@ from datetime import timedelta
 import pytest
 from mediamaster.db import new_session
 from mediamaster.models import LibraryRoot, MediaFile, utcnow
+from mediamaster.filemgr import delete as delete_mod
 from mediamaster.pipeline import scan as S
+from mediamaster.pipeline.scan import scan_rule
 from p10_fixtures import make_file
 from sqlalchemy import select
 from test_p10_review_part4_6 import db, lib  # noqa: F401  (fixtures)
-from test_p10_review_part4_5 import _watch
+from test_p10_review_part4_5 import _lock, _locked, _other_filesystem, _row, _watch
 
 
 def _gone(db_factory, path) -> bool:  # noqa: D103
@@ -167,3 +169,26 @@ def test_r5_m7_a_second_merge_decision_on_a_gone_row_is_refused(db, tmp_path):
         s.commit()
         assert not M._merge_still_valid(s, n2, g), "a second decision merged a second row into the same gone row"
         assert M.merge_moved(s, t + timedelta(seconds=1)) == 0
+
+
+# --- R6-I1, the other order: the source is scanned first, the destination second (the merge carries the lock) ------
+
+
+def test_r6_i1_source_first_the_lock_follows_the_file_to_the_destination(db, tmp_path):
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _watch(db, w1), _watch(db, w2)
+    f = make_file(w1 / "x.mkv", 5000, 721)
+    make_file(w1 / "keep.mkv", 300, 722)
+    make_file(w2 / "other.mkv", 400, 723)
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    _lock(db, f)
+    _other_filesystem(db, f)
+    dst = w2 / "x.mkv"
+    os.rename(f, dst)
+    scan_rule(db, r1)  # the source first: the locked row is gone, and no copy is in the destination yet
+    scan_rule(db, r2)  # the destination: its new row takes the locked row's place (I1), and the lock moves with it
+    assert _locked(db, dst), "the moved locked file is not locked at its new place"
+    with db() as s:
+        refused = [it.reason for it in delete_mod.plan_items(s, [_row(s, dst).id])]
+    assert refused == ["Locked: unlock it first."], refused
