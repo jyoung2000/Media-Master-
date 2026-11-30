@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from mediamaster.filemgr.locks import refresh_lock_inode
 from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, lock_may_be_copies, merge_moved
-from mediamaster.models import Lock, MediaFile, ParsedNameRow, WatchRule, new_uid
+from mediamaster.models import MediaFile, ParsedNameRow, WatchRule, new_uid
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
 from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, WalkSink, walk_rule
 from mediamaster.pipeline.media_types import EXTRA_REASON

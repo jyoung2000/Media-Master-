@@ -19,7 +19,7 @@ from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.duplicates.hashing import fingerprint, stat_key
 from mediamaster.filemgr import delete as delete_mod
 from mediamaster.filemgr import rename as rename_mod
-from mediamaster.filemgr.locks import is_locked, set_file_lock
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.filemgr.merge import lock_may_be_copies, merge_moved
 from mediamaster.models import (Identity, JournalOp, LibraryRoot, Lock, Match, MediaFile, WatchRule, utcnow)
 from mediamaster.pipeline import scan as scan_mod

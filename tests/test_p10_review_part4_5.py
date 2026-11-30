@@ -212,7 +212,6 @@ def test_r5_b2_a_hand_swap_keeps_the_lock_and_the_uid_on_the_files(db, tmp_path)
     b = make_file(w / "b.mkv", 800, 82)
     scan_rule(db, r)
     _lock(db, a)
-    ua, ub = _uid(db, a), _uid(db, b)
     tmp = w / "tmp.part"
     os.rename(a, tmp)
     os.rename(b, a)
