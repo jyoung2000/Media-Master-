@@ -52,7 +52,6 @@ DELETED = "This was deleted permanently and can't be restored."
 REMOVED = "mediaMaster removed this copy; the original is still at {src}."
 OCCUPIED = "Something else is at the original place, so this file is not restored."
 UNCHECKED = "mediaMaster can't find this file yet. Scan {folder}, then try again."
-APART = "mediaMaster can't tell this file apart from another one: {path}."
 ORIGINAL_GONE = "The original is gone, so the sorted file is the only copy; it was left in place."
 LOCKED = "Locked: unlock it first."
 BUSY = "In use by a running job: {title}. Wait or stop it."
@@ -244,7 +243,8 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
     if place.size == 0:  # R3-M1: every empty file matches an empty record; nothing can prove it is the file
         return None, "missing", []
     gone = db.scalar(select(func.max(MediaFile.gone_at)).where(MediaFile.uid == uid))
-    stale = _unscanned_rules(db, max(gone, since) if gone else since)
+    ref = gone if gone is not None and _ts(gone) > _ts(since) else since  # the later of the gone mark and the place
+    stale = _unscanned_rules(db, ref)
     if stale:
         return None, "unchecked", stale
     allowed = libraries.allowed_roots(db)
