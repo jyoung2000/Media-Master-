@@ -440,6 +440,8 @@ PY
   if [ $? -eq 0 ]; then pass "part $p: tests/test_p10_ui_static.py and tests/test_p10_ui_static_history_settings.py ($(tail -n 1 "$tlog" | sed 's/ in .*//'))"; else fail "part $p: tests/test_p10_ui_static.py and tests/test_p10_ui_static_history_settings.py"; tail -n 8 "$tlog" | sed 's/^/        /'; fi
   timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_listapi.py tests/test_p10_fixb_part3.py >"$WORK/part5_earlier.log" 2>&1
   if [ $? -eq 0 ]; then pass "part $p: earlier listing tests still pass (tests/test_p10_listapi.py, tests/test_p10_fixb_part3.py)"; else fail "part $p: earlier listing tests"; tail -n 8 "$WORK/part5_earlier.log" | sed 's/^/        /'; fi
+  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_scan_async.py >"$WORK/part5_scan.log" 2>&1
+  if [ $? -eq 0 ]; then pass "part $p: POST /items/scan answers at once with the job, 202 (tests/test_p10_scan_async.py)"; else fail "part $p: POST /items/scan answers at once"; tail -n 8 "$WORK/part5_scan.log" | sed 's/^/        /'; fi
 }
 part6a() { not_built 6a; }
 part6b() { not_built 6b; }
