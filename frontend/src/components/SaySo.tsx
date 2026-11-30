@@ -125,9 +125,9 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const GROUPS: { label: string; match: (op: string) => boolean }[] = [
+const GROUPS: { label: string; match: (op: string) => boolean; note?: string }[] = [
   { label: "Compress video", match: (o) => o === "compress" },
-  { label: "Optimize image", match: (o) => o === "optimize" },
+  { label: "Optimize image", match: (o) => o === "optimize", note: "Each picture is rewritten smaller with identical pixels and checked before it replaces the original. The original waits in quarantine for 7 days, so you can restore it." },
   { label: "Remove the compressed file", match: (o) => o === "swap_out" },
   { label: "Move", match: (o) => o === "move" },
   { label: "Copy", match: (o) => o === "copy" },
@@ -210,6 +210,7 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, on
             return (
               <section key={g.label} aria-label={g.label}>
                 <h3>{g.label} ({ops.length})</h3>
+                {g.note && <p className="muted small">{g.note}</p>}
                 <ul className="op-list">{ops.slice(0, SHOW).map((o, i) => <OpLine key={i} o={o} />)}</ul>
                 {ops.length > SHOW && <p className="muted small">and {ops.length - SHOW} more</p>}
               </section>

@@ -11,6 +11,7 @@ import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
 import HistoryPane, { countWords, triggerWords } from "../components/HistoryPane";
+import { changeWords } from "../components/compress/historyCompress";
 import { ImportPreview } from "../components/ImportPreview";
 import "../styles_history_settings.css";
 
@@ -224,8 +225,8 @@ export default function History() {
         )}
         {originals && originals.files > 0 && (
           <p className="hs-muted">
-            Originals of compressed videos and optimized images are not in this count: they are counted in the{" "}
-            <Link to="/?view=compress&kind=video">Files compress view</Link> ({originals.files} {originals.files === 1 ? "original" : "originals"}, {formatSize(originals.bytes)} now).
+            Originals of compressed videos and optimized images are not in this count: they are counted on the{" "}
+            <Link to="/?view=compress&kind=video">Compress screen</Link> ({originals.files} {originals.files === 1 ? "original" : "originals"}, {formatSize(originals.bytes)} now).
           </p>
         )}
       </div>
@@ -324,7 +325,7 @@ export default function History() {
                     }}>
                     <span className="hs-row-title">{c.title}</span>
                     <span className="hs-muted" title={exactTime(c.created_at)}>
-                      {relativeTime(c.created_at)} · {triggerWords(c.trigger)} · {countWords(c.counts)}
+                      {relativeTime(c.created_at)} · {triggerWords(c.trigger)} · {changeWords(c)}
                     </span>
                   </button>
                   <span className={`hs-chip hs-chip-${chipTone(c)}`}>{chipWords(c)}</span>

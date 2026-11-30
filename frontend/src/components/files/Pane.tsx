@@ -7,6 +7,7 @@ import { mediaIdOf, type FilesQuery, type Row } from "./model";
 import { count, type Sel } from "./selection";
 import { selectionOf, type Target } from "./menu";
 import DuplicateCompare from "../DuplicateCompare";
+import { PaneCompress } from "../compress/PaneCompress";
 import "../../styles_pane.css";
 
 /** The match fields the server adds for UI_SPEC v4 §2.7 (`_match_extras` in organize_routes.py). */
@@ -270,13 +271,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           {d.match && (<><dt>Matched by</dt><dd>{d.match.source}, confidence {d.match.score} %</dd></>)}
         </dl>
       )}
-      {row.compress && (
-        <dl className="facts compress-facts">
-          <dt>Compress</dt>
-          <dd>{row.compress.state === "compressed" ? "Compressed" : row.compress.state === "skipped" ? `Skipped: ${row.compress.skipped_reason ?? ""}` : row.compress.state === "queued" ? "In the queue" : "Can be made smaller"}</dd>
-          {row.compress.test?.words && (<><dt>Checked and measured</dt><dd>{row.compress.test.words}</dd></>)}
-        </dl>
-      )}
+      <PaneCompress row={row} />
       {d?.status === "duplicate" && d.duplicate_group_id != null && (
         <section className="pane-compare" aria-label="Compare the copies">
           <h3>Compare the copies</h3>

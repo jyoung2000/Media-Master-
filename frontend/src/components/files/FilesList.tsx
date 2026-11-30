@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
+import { api, keys, type CompressJob, type Libraries, type Page, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
 import { StatusChip } from "../Status";
 import { Thumb } from "./Thumb";
 import { EMPTY, click, count, isSelected, selectAll, selectedRows, type Mode, type Sel } from "./selection";
+import { testSaving } from "../compress/facts";
+import { jobFor, useVideoJobs } from "../compress/jobs";
+import { CompressSub } from "../compress/CompressSub";
 import { folderRow, fromServer, listSearch, STATUS_VIEWS, type FilesQuery, type Row, type ServerRow, type CompressFacts } from "./model";
 
 export const ROW_H = 56;
@@ -40,6 +43,7 @@ export function FilesList(p: ListProps) {
   const { f, sel, setSel } = p;
   const quarantine = f.view === "quarantine";
   const compressView = f.view === "compress";
+  const jobsQ = useVideoJobs(compressView);
   const [search, setSearch] = useState(f.q);
   useEffect(() => setSearch(f.q), [f.q]);
 
@@ -288,7 +292,8 @@ export function FilesList(p: ListProps) {
 
   const selectedCount = count(sel, total);
   const chips = chipsOf(f, libs.data);
-  const title = quarantine ? "Quarantine" : f.folder ? folderTitle(f.folder) : (STATUS_VIEWS[f.view] ?? "Files");
+  // The pictures view is named by its one action (UI_SPEC v4 §2.3, check 9.11).
+  const title = quarantine ? "Quarantine" : f.folder ? folderTitle(f.folder) : f.view === "compress" && f.kind === "image" ? "Optimize images (lossless)" : (STATUS_VIEWS[f.view] ?? "Files");
   // A search with no match is a filter too (UI_SPEC v4 §2.4: "No file matches these filters.")
   const filtered = chips.length > 0 || !!f.q;
 
@@ -462,10 +467,12 @@ export function FilesList(p: ListProps) {
                             {row.locked && <span className="lock-ico" aria-label="Locked">🔒 </span>}
                             {row.name}
                           </span>
+                          {compressView && row.kind === "file" ? <CompressSub row={row} /> : (
                           <span className="sub muted">
                             {row.locked ? (row.lockedBy ? `Locked by folder ${row.lockedBy}` : "Locked") + (row.sub ? " · " : "") : ""}
                             {row.sub}
                           </span>
+                          )}
                         </>
                       )}
                     </span>
@@ -487,7 +494,7 @@ export function FilesList(p: ListProps) {
                     </div>
                   )}
                   {compressView && (
-                    <div role="gridcell" className="cell-saving">{savingText(row.compress)}</div>
+                    <div role="gridcell" className="cell-saving">{savingText(row.compress, jobFor(jobsQ.data?.items, row))}</div>
                   )}
                   <div role="gridcell" className="cell-size">{row.size != null ? formatSize(row.size) : ""}</div>
                   {!quarantine && !compressView && (
@@ -602,11 +609,12 @@ const WHY: Record<string, string> = {
   compressed_original: "Original kept after compressing",
 };
 
-function savingText(c: CompressFacts | null): string {
+function savingText(c: CompressFacts | null, job: CompressJob | null): string {
   if (!c) return "";
-  if (c.saving_bytes != null && c.saving_bytes > 0) return `${formatSize(c.saving_bytes)} saved`;
-  if (c.test?.saving_pct != null) return `about ${Math.round(c.test.saving_pct)} %`;
-  return "";
+  const saved = c.saving_bytes ?? (job?.status === "done" && job.src_bytes && job.out_bytes != null ? job.src_bytes - job.out_bytes : null);
+  if (saved != null && saved > 0) return `${formatSize(saved)} saved`;
+  const t = testSaving(c.test);
+  return t ? `${t.pct}${t.fps ? ` · ${t.fps}` : ""}` : "";
 }
 
 const COMPRESS_WORD: Record<string, string> = {
@@ -621,8 +629,9 @@ function CompressState({ row }: { row: Row }) {
   if (!c) return <span className="muted">Not checked</span>;
   return (
     <span className="compress-state" title={c.skipped_reason ?? undefined}>
-      {COMPRESS_WORD[c.state] ?? c.state}
-      {c.becomes ? <span className="sub muted cmp-becomes"> · becomes {c.becomes}</span> : null}
+      {c.job?.status === "failed" ? "Not done" : COMPRESS_WORD[c.state] ?? c.state}
+      {c.job?.status === "failed" ? <span className="sub muted"> Original is safe in quarantine</span> : null}
+      {c.becomes ? <span className="sub muted"> · becomes {c.becomes}</span> : null}
       {c.state === "skipped" && c.skipped_reason ? <span className="sub muted"> {c.skipped_reason}</span> : null}
     </span>
   );

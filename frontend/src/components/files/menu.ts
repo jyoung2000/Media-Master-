@@ -4,6 +4,8 @@ import { filtersOf, mediaIdOf, type FilesQuery, type Row } from "./model";
 import type { Sel } from "./selection";
 import type { SideTarget } from "./Sidebar";
 import type { EncoderView } from "../../lib/encoder";
+import type { PublicSettings } from "../../lib/api";
+import { compressVideoDetail } from "../compress/askText";
 
 /** What the menu acts on: the selection, or a sidebar folder / library heading / Quarantine (UI_SPEC v4 §2.6). */
 export interface Target {
@@ -32,6 +34,8 @@ export interface Ask {
   verb: string;
   noun: string;
   detail: string;
+  /** The detail built from the settings in effect when the question opens (Compress video). */
+  detailFor?: (s: PublicSettings) => string;
   confirm: string;
   danger?: boolean;
   bodies: Record<string, unknown>[] | null;
@@ -291,11 +295,18 @@ function compressEntries(t: Target, h: Handlers, bodies: Record<string, unknown>
       reason: noEncoder ?? lockedWhy ?? (pictures ? "Pictures are optimized, not compressed" : why),
       onSelect: () => askRun({
         title: "Compress the selected videos?", verb: "Compress", noun: "files",
-        detail: "Each video is compared with its original, frame by frame, before it replaces it. The original waits in quarantine, so you can restore it. Files that cannot be made smaller are skipped, with the reason.",
+        detail: "", detailFor: (s) => compressVideoDetail(t.rows, s),
         confirm: "Compress", bodies,
       }, "/items/compress?wait=false", "Compressing"),
     },
-    { id: "image", label: "Optimize images (lossless)", disabled: !!why || (!pictures && !t.rows.some((r) => r.kind === "image")), reason: why ?? "Choose pictures first", onSelect: run("/items/optimize?wait=false", "Optimizing") },
+    {
+      id: "image", label: "Optimize images (lossless)", disabled: !!why || (!pictures && !t.rows.some((r) => r.kind === "image")), reason: why ?? "Choose pictures first",
+      onSelect: () => askRun({
+        title: "Optimize the selected pictures?", verb: "Optimize", noun: "pictures",
+        detail: "Each picture is rewritten smaller with identical pixels, and checked before it replaces the original. The original waits in quarantine for 7 days, so you can restore it. Pictures that cannot be made smaller are skipped, with the reason.",
+        confirm: "Optimize", bodies,
+      }, "/items/optimize?wait=false", "Optimizing"),
+    },
     {
       id: "restore-orig", label: "Restore original", disabled: !restoreable, reason: "Nothing here is compressed",
       onSelect: () => {

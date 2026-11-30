@@ -231,6 +231,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
             {reclaimFiles > 0
               ? `Purge now would free ${formatSize(reclaimBytes)} from ${reclaimFiles} ${reclaimFiles === 1 ? "original" : "originals"} in quarantine.`
               : "No originals are waiting in quarantine."}
+            {" "}<Link to="/history?kind=compress">See these changes in History</Link>
           </span>
           {purgeError && <span className="mm-result" role="alert">{purgeError}</span>}
           {purge && <span className="mm-note" role="status">{purgeWords(purge.status, purge.title, purge.reason)}</span>}
@@ -247,7 +248,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
             setPurgeBusy(true);
             setPurgeError(null);
             try {
-              const r = await saySo<{ job?: Job }>("/purge?async=true", {});
+              const r = await saySo<{ job?: Job }>("/compress/purge?async=true", {});
               if (r?.job) {
                 seedJob(qc, r.job);
                 setPurgeJob(r.job.id);

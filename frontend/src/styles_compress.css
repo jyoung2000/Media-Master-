@@ -1,0 +1,22 @@
+/* Phase 10 part 6b: the compress views, dialogs and pane lines (owned by the compress screens). */
+
+/* The name cell's second line in the compress views: "becomes .mkv ·" whole, then the folder's end. */
+.cmp-line { display: block; white-space: nowrap; overflow: hidden; }
+.cmp-becomes { white-space: nowrap; }
+.cmp-path-tail {
+  display: inline-block; max-width: 100%; vertical-align: bottom; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left;
+}
+.cmp-path-tail bdi { direction: ltr; unicode-bidi: isolate; }
+
+/* Check 9.15 and 9.16: every control of the Files screen is at least 44 px high; the selection bar
+ * sticks to the bottom edge at phone width (UI_SPEC v4 §5). */
+.side .side-item, .side .link-btn, .side button,
+.files-list .col-btn, .files-list .more-btn, .files-list input, .activity button, .activity .btn,
+.header-links a, .list-title-row input[type="search"] {
+  min-height: 44px;
+}
+.files-list .more-btn { min-width: 44px; }
+@media (max-width: 700px) {
+  .touch-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; }
+}
