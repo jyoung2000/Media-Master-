@@ -1223,6 +1223,13 @@ class CompressService:
                        if (c := db.get(CompressCandidate, cid)) is not None]
         return {"results": results, "job": row}
 
+    def _wait_test_resumed(self, owner: int) -> bool:
+        """Block while a Test is paused between two samples (A-I5, B-I6): the next sample is not started
+        until Resume. False when Stop came meanwhile."""
+        while owner in self._test_paused and owner not in self._test_stop and not self._stop.is_set():
+            time.sleep(0.2)
+        return owner not in self._test_stop
+
     def _test(self, cid: int, preset: str, codec: str, owner: int | None = None) -> dict:
         """Encode up to three samples into the config folder and compare each with the same
         stretch of the original (plan §6.7): fps, size estimate and the picture scores the
@@ -1268,7 +1275,7 @@ class CompressService:
             scores = quality.Measure()
             folder = self._check_dir()
             for n, start in enumerate(starts):
-                if owner is not None and owner in self._test_stop:
+                if owner is not None and not self._wait_test_resumed(owner):
                     return save(base | {"status": "failed", "error": "Stopped."})
                 sample = folder / f"test-{c.id}-{n}.mkv"
                 argv = commands.sample_argv(ffmpeg, c.path, start, length, va, str(sample),
@@ -1286,16 +1293,14 @@ class CompressService:
                     err = proc.stderr.read()
                     rc = proc.wait()
                     self._procs["video"] = None
-                    if owner is not None:
-                        runner.set_encoder(owner, None)
+                    if owner is not None:  # the encode ends and the check begins in one step (A-I5)
+                        runner.end_encoder(owner, self._check_words(length) if rc == 0 else None)
                     paused = (runner.paused_seconds(owner) - paused0) if owner is not None else 0.0
                     wall += time.monotonic() - t0 - paused
                     if rc != 0 or self._stop.is_set() or (owner is not None and owner in self._test_stop):
                         return save(base | {"status": "failed", "error": "ffmpeg stopped with an error."})
                     frames += commands.parse_progress(_last_block(err.decode("utf-8", "replace"))).get("frame", 0)
                     out_bytes += sample.stat().st_size
-                    if owner is not None:  # the check of a sample: Pause is not offered (plan §3.4)
-                        runner.set_phase(owner, "checking", self._check_words(length))
                     m = self._compare(ffmpeg, c.path, str(sample), fmt=fmt, rng="pc" if full else "tv", caps=caps,
                                       name=f"test-{c.id}-{n}", src_input=commands.sample_input(start, length),
                                       duration=length)
@@ -1392,7 +1397,12 @@ class CompressService:
         for k in kinds:
             q = self.queues[k]
             if k == "video" and q.job_id is not None:
-                runner.pause(q.job_id)  # its pause hook sets the queue's pause
+                try:
+                    runner.pause(q.job_id)  # its pause hook sets the queue's pause
+                except JobConflict:
+                    # A check is running (Pause is not offered during it): the queue pauses after this
+                    # file, as Phase 9 answered 200 (A-I6). The other kinds are still paused below.
+                    q.paused, q.words = "user", None
             else:
                 q.paused, q.words = "user", None
         with self._sf() as db:

@@ -67,7 +67,7 @@ class PurgeBody(BaseModel):
 
 
 def _job_header(job: dict | None) -> dict:
-    """A 202 answer keeps its body (existing callers compare it); its job id comes in a header."""
+    """A 202 answer keeps its body and adds `job` there (plan §3.9); the header stays for old callers."""
     return {"X-Job-Id": str(job["id"])} if job else {}
 
 
@@ -134,7 +134,7 @@ def scan(_: AuthDep, db: DbDep, body: ScanBody | None = None, wait: bool = False
         job = svc.start_scan(kinds, kind)
     except Busy as exc:
         return _conflict(str(exc))
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"scanning": True}, headers=_job_header(job))
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"scanning": True, "job": job}, headers=_job_header(job))
 
 
 STATE_FILTER = {"ready": ("ready",), "queued": ("queued", "running"), "done": ("done",),
@@ -206,7 +206,7 @@ def test(body: TestBody, _: AuthDep, db: DbDep, wait: bool = False):
         res = svc.run_tests_now(ok, preset, codec)
         return {"queued": 0, "results": res["results"], "refused": refused, "job": res["job"]}
     job = svc.queue_tests(ok, preset, codec)
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"queued": len(ok), "refused": refused},
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"queued": len(ok), "refused": refused, "job": job},
                         headers=_job_header(job))
 
 

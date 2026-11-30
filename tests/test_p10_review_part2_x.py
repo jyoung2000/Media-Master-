@@ -265,7 +265,6 @@ def test_compress_run_of_two_files_never_goes_backwards(xdb):
 
 
 @POSIX_SUSPEND
-@pytest.mark.xfail(strict=True, reason="A-I5, B-I6")
 def test_pause_between_samples_holds_the_next_sample(client, admin, tmp_path, monkeypatch):
     """A Pause that lands after a sample's check, before the next sample's encoder is recorded, is
     persisted as `paused` (no encoder, not checking). _test (compress/service.py:1263) checks only
@@ -320,7 +319,6 @@ def test_pause_between_samples_holds_the_next_sample(client, admin, tmp_path, mo
 # --- A-I6: POST /compress/pause answers 409 during a check, and pauses only part of the request ---------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-I6")
 def test_compress_pause_during_a_check_keeps_phase_9s_answer(client, admin):
     """Phase 9's POST /compress/pause answered 200 and paused after the file. compress/service.py:1382 now
     calls runner.pause, which raises during a check; the route answers 409 (compress_routes.py:296), and
@@ -347,7 +345,6 @@ def test_compress_pause_during_a_check_keeps_phase_9s_answer(client, admin):
 # --- A-I7: some 202 answers carry the job only in a header -------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-I7")
 def test_compress_scan_202_carries_the_job_in_its_body(client, admin, tmp_path):
     """Plan §3.9: a 202 answer carries `job`. POST /compress/scan and /compress/test keep their old body and
     put the job id only in X-Job-Id (compress_routes.py:69, :137, :209). Recorded as an open question by
