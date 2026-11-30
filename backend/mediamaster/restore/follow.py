@@ -24,13 +24,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from mediamaster.filemgr.identity import fingerprint as file_fingerprint
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.history import TRASH_DIR, Change, Step, token_of
-from mediamaster.models import JournalOp, MediaFile, WatchRule, utcnow
+from mediamaster.models import JournalOp, LibraryRoot, MediaFile, ParsedNameRow, WatchRule, utcnow
 
 ORIG = "orig-"
 DONE_LIKE = ("done", "undone", "undoing", "superseded", "purged", "kept")
@@ -50,6 +50,7 @@ DELETED = "This was deleted permanently and can't be restored."
 REMOVED = "mediaMaster removed this copy; the original is still at {src}."
 OCCUPIED = "Something else is at the original place, so this file is not restored."
 UNCHECKED = "mediaMaster can't find this file yet. Scan {folder}, then try again."
+APART = "mediaMaster can't tell this file apart from another one: {path}."
 ORIGINAL_GONE = "The original is gone, so the sorted file is the only copy; it was left in place."
 LOCKED = "Locked: unlock it first."
 BUSY = "In use by a running job: {title}. Wait or stop it."
@@ -217,8 +218,11 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
         state = proves(place, m.path)
         if state == "ok":
             return m.path, "ok", []
-        if state != "missing":  # a file that is there but changed: not a search (a moved file is missing)
-            return None, state, [m.path]  # the path that answered "changed": the confirm targets it (P4-M3)
+        if state == "missing":
+            # R3-B1: the record's own row is live and its file is not there. It was moved by hand and no scan
+            # has seen it yet: only a scan can say where it is, so no other file is searched (plan §5.8).
+            return None, "unchecked", [_folder_of(db, m.path)]
+        return None, state, [m.path]  # a file that is there but changed: the confirm targets that path (P4-M3)
     from mediamaster.organize import libraries
 
     allowed = libraries.allowed_roots(db)
@@ -226,23 +230,65 @@ def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str
                       .order_by(JournalOp.id.desc()))
     if since is None:  # no journaled place to compare with: no candidate can be shown to be the file
         return None, "missing", []
+    if place.size == 0:  # R3-M1: every empty file matches an empty record; nothing can prove it is the file
+        return None, "missing", []
     # §5.3 step 3 (R2-B1). T is every row of another uid with the record's content, live or gone. A row
     # that is not the file is never picked: a row that was not inserted after the file's last place is
     # another file's identity, not a candidate (first_seen_at is the insert time, see merge.py).
     rows = same_content_rows(db, uid, place)
     if rows is None:  # more than SAME_SIZE_CAP rows have this size: nothing is read
         return _ambiguous_or_missing(db, uid, place, None)
+    # R3-B1: a candidate is restored only once every folder has been scanned since the record's row went gone
+    gone = db.scalar(select(func.max(MediaFile.gone_at)).where(MediaFile.uid == uid))
+    unscanned = _unscanned_folders(db, gone or since)
     if not rows:
+        if unscanned:
+            return None, "unchecked", unscanned
         folder = _unchecked_folder(db, place, since)
         if folder is not None:
             return None, "unchecked", [folder]
         return None, "missing", []
     if len(rows) == 1:
         m = rows[0]
-        if _is_the_file(db, m, place, since, allowed):
-            return m.path, "ok", []
-        return None, "missing", []  # one row, and it is another file's identity: nothing moves
+        if not _is_the_file(db, m, place, since, allowed):
+            return None, "missing", []  # one row, and it is another file's identity: nothing moves
+        if unscanned:
+            return None, "unchecked", unscanned
+        return m.path, "ok", []
     return _ambiguous_or_missing(db, uid, place, rows)
+
+
+def _folder_of(db: Session, path: str) -> str:
+    """The folder a scan must cover to see `path` again: the longest enabled watch folder that holds it,
+    else the longest library folder, else the file's own folder."""
+    best = None
+    for r in db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True))):
+        if under(path, r.path) and (best is None or len(r.path) > len(best)):
+            best = r.path
+    if best is None:
+        for lib in db.scalars(select(LibraryRoot)):
+            if under(path, lib.path) and (best is None or len(lib.path) > len(best)):
+                best = lib.path
+    return best or os.path.dirname(path)
+
+
+def _unscanned_folders(db: Session, since: datetime) -> list[str]:
+    """R3-B1: the folders not scanned since `since` (the record's row went gone). Every enabled watch folder
+    must have finished a scan after it. A library folder that an enabled watch folder covers must be under a
+    watch folder that has (a library folder no watch folder covers is not scanned by any scan: it does not
+    hold up a restore). A folder with no stored scan time counts as not scanned. [] when none is."""
+    rules = list(db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True))))
+    t = _ts(since)
+
+    def fresh(r: WatchRule) -> bool:
+        return r.last_scan_at is not None and _ts(r.last_scan_at) >= t
+
+    out = [r.path for r in rules if not fresh(r)]
+    for lib in db.scalars(select(LibraryRoot)):
+        covering = [r for r in rules if under(lib.path, r.path)]  # a scan reaches a library folder through them
+        if covering and not any(fresh(r) for r in covering):
+            out.append(lib.path)
+    return sorted(set(out))
 
 
 SAME_SIZE_CAP = 50
@@ -295,6 +341,8 @@ def _ambiguous_or_missing(db: Session, uid: str, place: Place,
     if not live:
         return None, "missing", []
     ranked = sorted(live, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
+    if len(ranked) == 1:  # R3-M4: one live path only: "apart" says so, it is not a choice to make
+        return None, "apart", [ranked[0].path]
     return None, "ambiguous", [m.path for m in ranked]
 
 
@@ -448,7 +496,10 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                         fr.candidates = cands
                         fr.reason = AMBIGUOUS.format(list=", ".join(cands))
                     elif fstate == "unchecked":
-                        fr.reason = UNCHECKED.format(folder=cands[0])
+                        fr.reason = UNCHECKED.format(folder=", ".join(cands))
+                    elif fstate == "apart":
+                        fr.candidates = cands
+                        fr.reason = APART.format(path=cands[0])
                     elif fstate == "changed" and not confirm_changed:
                         fr.reason = CHANGED
                     elif fstate == "quarantine":
@@ -558,12 +609,36 @@ def make_parents(db: Session, ch, fid: int | None, target: Path, allowed: list[P
 
 
 def follow_rows(db: Session, uid: str | None, place: str, target: str) -> None:
-    """The media rows of the file (by uid, or by path) follow it to its new place."""
+    """The media rows of the file (by uid, or by path) follow it to its new place. R3-M2: when the file came
+    from another row's place (a candidate restored by step 3), that row is the same file and is absorbed into
+    the record's row, not left live at the empty place."""
     q = select(MediaFile).where(MediaFile.uid == uid) if uid else select(MediaFile).where(MediaFile.path == place)
-    for m in db.scalars(q):
+    recs = list(db.scalars(q))
+    if uid:
+        for other in list(db.scalars(select(MediaFile).where(MediaFile.path == place, MediaFile.uid != uid))):
+            rec = next((m for m in recs if m.gone_at is not None or m.path == place), None)
+            if rec is None:
+                other.gone_at = utcnow()  # no row of the record to take it: the next scan marks it gone
+                continue
+            _absorb(db, rec, other)
+    for m in recs:
+        if m.id is None or db.get(MediaFile, m.id) is None:
+            continue
         m.path, m.gone_at = target, None
         if m.unit_path == place:
             m.unit_path = target
+
+
+def _absorb(db: Session, rec: MediaFile, other: MediaFile) -> None:
+    """Another row of the same file (R3-M2): its children move to `rec`, and the row goes (as merge.py `_merge`)."""
+    pn = db.get(ParsedNameRow, other.id)
+    if pn is not None:
+        db.delete(pn)
+    for child in db.scalars(select(MediaFile).where(MediaFile.parent_id == other.id)).all():
+        child.parent_id = rec.id
+        child.parent_uid = rec.uid
+    db.delete(other)
+    db.flush()
 
 
 def move_row(db: Session, ch, *, fid: int | None, op: str, place: str, target: str, size: int | None,

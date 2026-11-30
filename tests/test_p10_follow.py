@@ -238,13 +238,24 @@ def test_identical_files_one_missing_lists_both_and_moves_nothing(db, lib):
 
 
 def test_deleted_outside_app_says_cannot_find(db, lib):
+    """Deleted outside the app: until a scan of its folder marks the row gone, the answer is "scan first"
+    (R3-B1); after the scan nothing matches, and the answer is "can't find"."""
+    rid = _watch_rule(db, lib)
+    src = lib / "gone" / "a.mkv"
+    make_file(src, 300, 7)
     with db() as s:
-        src = lib / "gone" / "a.mkv"
-        make_file(src, 300, 7)
         m = _media(s, src)
+        m.watch_rule_id = rid
+        s.commit()
         row = _move(s, uuid.uuid4().hex, "sort", m, lib / "placed" / "a.mkv")
-        os.remove(lib / "placed" / "a.mkv")
-        plans = F.plan(s, [row])
+        row_id = row.id
+    os.remove(lib / "placed" / "a.mkv")
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=str(lib))
+    scan_rule(db, rid)
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
         assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
         assert not src.exists()
 
@@ -1136,6 +1147,8 @@ def test_moved_outside_app_needs_scan_then_restores(db, lib):
         _live(s)
         m = _media(s, f)
         rid = _watch(db, lib)
+        m.watch_rule_id = rid  # the row a scan of this folder makes (a test-made row needs its rule to go gone)
+        s.commit()
         scan_rule(db, rid)
         b = uuid.uuid4().hex
         row = _move(s, b, "sort", m, lib / "Film (2001)" / "Film.mkv")
@@ -1369,8 +1382,8 @@ def test_r2_b1_a_twin_the_scan_could_not_tell_apart_is_never_restored_as_x(db, l
         assert (lib / "Moved" / "y.mkv").exists(), f"the twin was moved to {fr.target}"
         assert tree_hashes(lib) == before
         assert fr.state == "refused"
-        assert fr.reason.startswith("More than one file matches this one:")
-        assert fr.reason.endswith("Choose which to restore.")
+        # R3-M4: one live path only: the words say the file can't be told apart, and name that path
+        assert fr.reason == F.APART.format(path=str(lib / "Moved" / "y.mkv")), fr.reason
 
 
 def test_r2_b1_three_identical_files_none_is_moved_for_the_record(db, lib):
@@ -1805,3 +1818,125 @@ def test_r2_i2_a_preview_of_nothing_to_revert_is_a_409_with_the_words(db, lib):
         resp = HR._run(s, [], kind="revert", preview=True, token=None, title="Revert")
         assert resp.status_code == 409
         assert NOTHING_TO_REVERT.encode() in resp.body
+
+
+# --- R3-B1 (review 3): a later copy is not restored while the record's own row is still live -----------
+
+
+def test_r3_b1_hand_move_not_scanned_yet_answers_scan_first_and_moves_nothing(db, lib):
+    """X is sorted; the user copies X into backup/ and a scan sees the copy (a new row, no history). Then X
+    is moved by hand, not scanned yet. X's own row is live at its old place: the answer is "scan first" and
+    the copy is not moved into X's place (R3-B1)."""
+    rid, row = _sorted_r3(db, lib, 900, 11)
+    import time as _t
+
+    _t.sleep(0.01)
+    (lib / "backup").mkdir()
+    import shutil as _sh
+
+    _sh.copyfile(lib / "X (2001)" / "x.mkv", lib / "backup" / "x copy.mkv")
+    scan_rule(db, rid)
+    (lib / "Moved").mkdir()
+    os.rename(lib / "X (2001)" / "x.mkv", lib / "Moved" / "x.mkv")
+    before = tree_hashes(lib)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert fr.state == "refused"
+        assert fr.reason == F.UNCHECKED.format(folder=str(lib))
+    assert tree_hashes(lib) == before
+
+
+def test_r3_b1_copy_and_hand_move_in_one_scan_is_ambiguous_and_moves_nothing(db, lib):
+    """The copy is made and X is moved by hand before the first scan that sees either: that scan creates two
+    new rows with X's content (the copy and X at Moved/) and X's own row is gone. Two candidates: nothing
+    moves."""
+    rid, row = _sorted_r3(db, lib, 900, 12)
+    (lib / "backup").mkdir()
+    import shutil as _sh  # copy2 keeps the mtime: the copy and the moved file both prove the record
+
+    _sh.copy2(lib / "X (2001)" / "x.mkv", lib / "backup" / "x copy.mkv")
+    (lib / "Moved").mkdir()
+    os.rename(lib / "X (2001)" / "x.mkv", lib / "Moved" / "x.mkv")
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        _live(s)
+        fr = _restore_first(s, row)
+        assert fr.state == "refused"
+        assert tree_hashes(lib) == before
+
+
+def test_r3_b1_moved_to_another_watched_folder_restored_once_both_are_scanned(db, tmp_path, lib):
+    """X is sorted, then moved by hand to a second watched folder. Scanning the source only: "scan the
+    other folder, then try again" (unchecked), nothing moves. Scanning the destination too: the merge carries
+    X's uid to its new place, and the restore puts it back."""
+    b = tmp_path / "lib2" / "Films"
+    b.mkdir(parents=True)
+    with db() as s:
+        s.add(LibraryRoot(category="movie", path=str(b)))
+        s.commit()
+    ra, rb = _watch_rule(db, lib), _watch_rule(db, b)
+    make_file(lib / "incoming" / "x.mkv", 900, 13)
+    scan_rule(db, ra)
+    scan_rule(db, rb)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+        row_id = row.id
+    (b / "Film").mkdir()
+    os.rename(lib / "X (2001)" / "x.mkv", b / "Film" / "x.mkv")
+    scan_rule(db, ra)
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=str(b)), plans[0].reason
+    assert (b / "Film" / "x.mkv").exists() and not (lib / "incoming" / "x.mkv").exists()
+    scan_rule(db, rb)
+    with db() as s:
+        _live(s)
+        out = _restore_change(s, _batch_of(s, row_id))
+        assert out["done"] == 1 and out["failed"] == 0, out
+    assert (lib / "incoming" / "x.mkv").exists() and not (b / "Film" / "x.mkv").exists()
+
+
+def _batch_of(s, row_id: int) -> str:
+    return s.get(JournalOp, row_id).batch
+
+
+def _sorted_r3(db, lib: Path, size: int, seed: int):
+    """X sorted from incoming/ to X (2001)/ by the app, after a scan of the library folder."""
+    rid = _watch_rule(db, lib)
+    make_file(lib / "incoming" / "x.mkv", size, seed)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"),
+                    lib / "X (2001)" / "x.mkv")
+        row_id = row.id
+    with db() as s:
+        return rid, s.get(JournalOp, row_id)
+
+
+def test_r3_m6_reverting_a_revert_brings_back_the_rows_it_superseded(db, lib):
+    """Sort, then rename. Revert the sort: the rename's row is superseded. Revert that revert: the file is back
+    at the rename's place, so the rename row is in effect again (done), and its own revert is offered (R3-M6)."""
+    from mediamaster.organize.apply import revert_ops
+
+    src = lib / "incoming" / "x.mkv"
+    make_file(src, 300, 93)
+    with db() as s:
+        _live(s)
+        m = _media(s, src)
+        sort_row = _move(s, uuid.uuid4().hex, "sort", m, lib / "X (2001)" / "x.mkv")
+        ren = _move(s, uuid.uuid4().hex, "rename", s.get(MediaFile, m.id), lib / "X (2001)" / "X2.mkv")
+        sort_batch, ren_id = sort_row.batch, ren.id
+        done_sort = list(s.scalars(select(JournalOp).where(JournalOp.batch == sort_batch,
+                                                           JournalOp.status == "done")))
+        first = revert_ops(s, done_sort, kind="revert", preview=False)
+        assert s.get(JournalOp, ren_id).status == "superseded"
+        done_rev = list(s.scalars(select(JournalOp).where(JournalOp.batch == first["batch"],
+                                                          JournalOp.status == "done")))
+        revert_ops(s, done_rev, kind="revert", preview=False)
+        assert s.get(JournalOp, ren_id).status == "done", s.get(JournalOp, ren_id).status
+        assert (lib / "X (2001)" / "X2.mkv").exists()

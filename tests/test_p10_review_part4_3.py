@@ -101,7 +101,6 @@ def _sorted(db, lib: Path, size: int, seed: int) -> tuple[int, JournalOp]:
 # --- R3-B1: the record's own row is still live (its move not scanned yet): a later copy is moved --------
 
 
-@pytest.mark.xfail(strict=True, reason="R3-B1")
 def test_r3_b1_a_later_copy_is_not_restored_while_the_records_own_row_is_unscanned(db, lib):
     """X is sorted. The user copies X into backup/ (scanned: a new row, after X's last place, no history),
     then moves X by hand to Moved/ and has not scanned yet. X's own row is still live at its old path, so
@@ -220,7 +219,6 @@ def test_r3_i2_the_last_job_event_is_the_final_state(activity_db, monkeypatch):
 # --- R3-M1: an empty file is restored as the record ------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R3-M1")
 def test_r3_m1_an_unrelated_empty_file_is_not_restored_as_an_empty_record(db, lib):
     """A zero-byte record has no content to prove. Every empty file has its size and its fingerprint, so
     the first unrelated empty file that appears after the record's last place (a placeholder) is restored
@@ -245,7 +243,6 @@ def test_r3_m1_an_unrelated_empty_file_is_not_restored_as_an_empty_record(db, li
 # --- R3-M2: a restored candidate's own row is left live at the place it left ----------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R3-M2")
 def test_r3_m2_after_restoring_a_candidate_the_record_still_merges_on_a_later_hand_move(db, lib):
     """Step 3 restores the lone candidate C (a copy made after the sort). `follow_rows` moves the record's
     row to the target but leaves C's row live at the path C left; the next scan marks it gone. A gone row
@@ -292,7 +289,6 @@ def test_r3_m3_two_rules_each_under_the_per_rule_budget_are_accepted():
 # --- R3-M4: "More than one file matches this one" with one path ------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R3-M4")
 def test_r3_m4_ambiguous_names_more_than_one_path(db, lib):
     """Two gone rows prove one new path: X's own and a twin's (the twin was seen after the sort, then
     deleted; X moved by hand in the same scan). T holds the twin's gone row and the new row, so the answer

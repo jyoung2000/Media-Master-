@@ -1403,10 +1403,10 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     # Phase 10 part 4 (plan §5.5): reverting a restore brings the rows it superseded back in effect.
     from mediamaster.restore import follow
 
+    # R3-M6: the rows a revert superseded are marked with that revert's batch, so reverting a revert brings
+    # them back too (any kind of change); only the files whose revert ran (P4-M1)
     for b in batches:
-        cs = change_of(db, b)
-        if cs is not None and cs.kind == "restore":
-            follow.revive(db, b, fids={fid for bb, fid in ran if bb == b})
+        follow.revive(db, b, fids={fid for bb, fid in ran if bb == b})
     # Changes whose rows came back into effect (an Undo was reverted) are live again.
     back = _REVIVED.pop(id(db), set())
     for b in back - batches:
