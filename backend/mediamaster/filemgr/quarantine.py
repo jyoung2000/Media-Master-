@@ -9,7 +9,7 @@ library folder: those are the app's own quarantine folders, one level under each
 from __future__ import annotations
 
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 
 from sqlalchemy import func, select
