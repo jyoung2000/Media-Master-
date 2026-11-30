@@ -40,13 +40,30 @@ def _lr_key(path: Path) -> str:
     return f"lr:{rid}"
 
 
-def _scan(c, folder_rule_id: int) -> None:
-    """Scan one folder rule and every library folder's rule (each library folder reconciles too)."""
-    r = c.post(f"/api/v1/watch-rules/{folder_rule_id}/scan?wait=true")
+def _scan(c, folder_rule_id: int, confirm_empty: bool = False) -> None:
+    """Scan one folder rule and every library folder's rule (each library folder reconciles too).
+    R6-I4: a folder left empty is asked about first (409 needs_confirm); `confirm_empty` is the user's answer."""
+    q = "&confirm_empty=true" if confirm_empty else ""
+    r = c.post(f"/api/v1/watch-rules/{folder_rule_id}/scan?wait=true{q}")
     assert r.status_code == 202, r.text
     for lib in c.get("/api/v1/libraries").json()["libraries"]:
-        r = c.post(f"/api/v1/watch-rules/{lib['scan_rule_id']}/scan?wait=true")
+        r = c.post(f"/api/v1/watch-rules/{lib['scan_rule_id']}/scan?wait=true{q}")
         assert r.status_code == 202, r.text
+
+
+def _scan_empty_asks_first(c) -> int:
+    """The user empties library folders by hand and scans: each scan of an emptied folder asks first (409
+    needs_confirm). Returns how many library scans asked."""
+    asked = 0
+    for lib in c.get("/api/v1/libraries").json()["libraries"]:
+        r = c.post(f"/api/v1/watch-rules/{lib['scan_rule_id']}/scan?wait=true")
+        if r.status_code == 409:
+            assert r.json()["detail"] == "needs_confirm" and "is not there or is empty" in r.json()["question"], r.text
+            asked += 1
+        else:
+            assert r.status_code == 202, r.text
+    assert asked >= 1, "the emptied Movies folder had files before: its scan must ask first"
+    return asked
 
 
 def _assert_match_walk(lib_dirs: dict[str, Path]) -> None:
@@ -105,7 +122,8 @@ def test_scripted_series_equals_fresh_walk(world_client, tmp_path):
     assert r.status_code == 200 and r.json()["errors"] == [], r.text
     assert tree(lib) == [] and empty_dirs(lib) == ["Anime", "Movies", "TV"]
     hook = {k: (v["files"], v["bytes"]) for k, v in _rows().items() if k[0] == "folder"}
-    _scan(c, f["new_rule_id"])
+    _scan_empty_asks_first(c)
+    _scan(c, f["new_rule_id"], confirm_empty=True)  # the user confirms the empty scan; the totals follow
     for k, v in hook.items():
         assert {kk: (vv["files"], vv["bytes"]) for kk, vv in _rows().items()}[k] == v
     _assert_match_walk(lib_dirs)

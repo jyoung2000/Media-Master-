@@ -245,7 +245,7 @@ def _slow_scan(monkeypatch):
     """The watcher's scan, slowed down: one checkpoint and a 20 ms sleep per step, until it is stopped."""
     import mediamaster.watcher as watcher
 
-    def slow_scan_rule(_sf, _rule_id, *, threshold, ctx):
+    def slow_scan_rule(_sf, _rule_id, *, threshold, ctx, confirm_empty=False):  # the real signature (R6-I4)
         while True:
             ctx.checkpoint()
             time.sleep(0.02)
@@ -271,7 +271,8 @@ def test_closing_the_client_ends_a_request_that_waits_for_a_scan(config_dir, tmp
     answer: dict = {}
 
     def request_wait() -> None:  # a worker thread of the app waits in runner.wait for the scan
-        answer["r"] = client.post(f"/api/v1/libraries/{lib_id}/scan?wait=true")
+        # the library folder is empty: the scan asks first (R6-I4), and the user confirms it here
+        answer["r"] = client.post(f"/api/v1/libraries/{lib_id}/scan?wait=true&confirm_empty=true")
 
     t = threading.Thread(target=request_wait, daemon=True)
     t.start()

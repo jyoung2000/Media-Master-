@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from mediamaster.db import dispose_db, init_db, new_session
+from mediamaster.filemgr import identity
 from mediamaster.history import Change
 from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, WatchRule, utcnow
 from mediamaster.organize.apply import rename_noreplace
@@ -381,9 +382,10 @@ def test_p4_i4_a_sidecar_is_not_moved_when_its_video_is_refused(db, lib):
                            "organize_in_place": True, "deletions_allowed": False}]}
 
     def rec(m, name, rel, parent=None):
+        # R6-I2: a file is the record's by its size and fingerprint, so the record carries the fingerprint
         r = {"type": "file", "uid": m.uid, "parent_uid": parent, "name": name, "category": "movie",
              "root": str(lib), "rel": rel, "status": "applied", "match": None, "size": m.size,
-             "mtime": m.mtime, "fingerprint": None, "dev": None, "inode": None, "locked": False,
+             "mtime": m.mtime, "fingerprint": identity.fingerprint(m.path), "dev": None, "inode": None, "locked": False,
              "locked_by": None}
         BF.check_file(r, {str(lib)})
         r["path"] = BF.rebuild_path(str(lib), rel)

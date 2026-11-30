@@ -668,9 +668,14 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
                 if c.fid is not None:
                     ctx.claimed.add(c.fid)  # the candidates are not "in no backup" either
         elif p.rec["uid"] in ctx.changed:  # R6-I2: listed with words, and never moved
-            outcomes[p.n] = Item(kind="record", outcome="refused_changed", words=CHANGED,
-                                 path=ctx.changed[p.rec["uid"]], uid=p.rec["uid"], size=p.rec["size"],
-                                 root_id=p.root.id)
+            changed_path = ctx.changed[p.rec["uid"]]
+            if is_locked(changed_path, ctx.db) is not None:  # the lock check comes first (fix H, R6-I2 order)
+                outcomes[p.n] = Item(kind="record", outcome="refused_locked", words=LOCKED,
+                                     path=changed_path, uid=p.rec["uid"], size=p.rec["size"], root_id=p.root.id)
+            else:
+                outcomes[p.n] = Item(kind="record", outcome="refused_changed", words=CHANGED,
+                                     path=changed_path, uid=p.rec["uid"], size=p.rec["size"],
+                                     root_id=p.root.id)
         else:
             outcomes[p.n] = _not_found(ctx, p.rec, p.root)
     items: list[Item] = [_rule_item(s) for s in sections if s["ticked"]]

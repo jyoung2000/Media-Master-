@@ -510,6 +510,9 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                         continue
                     found, fstate = chosen, "ok"
                 if found is None:
+                    if fstate in ("changed", "other") and any(is_locked(c, db) is not None for c in cands):
+                        fr.reason = LOCKED  # fix I (lock first): a locked file is refused as locked, whatever else is wrong
+                        continue
                     if fstate == "ambiguous":
                         fr.candidates = cands
                         fr.reason = " ".join(x for x in (AMBIGUOUS.format(list=", ".join(cands)),
