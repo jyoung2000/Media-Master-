@@ -19,14 +19,17 @@ export default function FoldersCard({ reg }: { reg?: CardReg }) {
   const { data, isPending, isError, error } = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
   // Edits start from the saved folders (no effect needed: the card renders on first pass).
   const [edited, setPaths] = useState<Record<Key, string> | null>(null);
-  const paths = edited ?? (data ? { movie: data.movie, tv: data.tv, anime: data.anime, new: data.new } : null);
+  // One path per category in this card (the first folder of each list; several folders come with Part 5).
+  const first = (rows: { path: string }[] | undefined) => rows?.[0]?.path ?? "";
+  const saved = data ? { movie: first(data.movie), tv: first(data.tv), anime: first(data.anime), new: first(data.new) } : null;
+  const paths = edited ?? saved;
   const [picking, setPicking] = useState<Key | null>(null);
 
-  const dirty = !!data && !!paths && FIELDS.some((f) => (paths[f.key] ?? "") !== (data[f.key] ?? ""));
+  const dirty = !!saved && !!paths && FIELDS.some((f) => (paths[f.key] ?? "") !== (saved[f.key] ?? ""));
   useCard(reg, "folders", dirty, async () => {
     const view = await api<Libraries>("/libraries", { method: "PUT", body: JSON.stringify(paths) });
     qc.setQueryData(keys.libraries, view);
-    setPaths({ movie: view.movie, tv: view.tv, anime: view.anime, new: view.new });
+    setPaths(null); // the card shows the saved folders again
     qc.invalidateQueries({ queryKey: keys.summary });
   });
 

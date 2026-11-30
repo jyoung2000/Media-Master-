@@ -130,7 +130,7 @@ export default function Compress() {
   const c = caps.data;
   const noEncoder = !!c && c.state === "ready" && !c.hevc.available;
   const previewOn = settings.data ? settings.data.dry_run !== false : true;
-  const noFolders = !!libs.data && !libs.data.movie && !libs.data.tv && !libs.data.anime;
+  const noFolders = !!libs.data && !libs.data.movie.length && !libs.data.tv.length && !libs.data.anime.length;
 
   return (
     <div className="app">

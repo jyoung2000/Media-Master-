@@ -389,11 +389,23 @@ export interface FileDetail {
   duplicate_group_id?: number | null;
 }
 
+export interface FolderRow {
+  key: string;
+  id: number;
+  path: string;
+  new_titles?: boolean;
+  organize_in_place?: boolean;
+  deletions_allowed?: boolean;
+  scan_rule_id?: number | null;
+}
+
 export interface Libraries {
-  movie: string;
-  tv: string;
-  anime: string;
-  new: string;
+  /** The folders per category (plan §7): lists. The earlier one-path-per-category fields are under `folders`. */
+  movie: FolderRow[];
+  tv: FolderRow[];
+  anime: FolderRow[];
+  new: FolderRow[];
+  folders: { movie: string; tv: string; anime: string; new: string };
   new_rule_id: number | null;
   warnings: string[];
   libraries: {
