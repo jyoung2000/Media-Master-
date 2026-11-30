@@ -393,6 +393,8 @@ export interface FileDetail {
   } | null;
   duplicate_of: number | null;
   duplicate_group_id?: number | null;
+  /** Source links, built on the server (plan §8.8). */
+  links?: { label: string; url: string; kind: "episode" | "series" | "movie" }[];
 }
 
 export interface FolderRow {

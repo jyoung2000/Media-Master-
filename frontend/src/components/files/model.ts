@@ -129,7 +129,7 @@ export function fromServer(r: ServerRow): Row {
     key: image ? `c:${r.candidate_id}` : `f:${r.id}`,
     kind: image ? "image" : "file",
     id: image ? null : r.id,
-    candidateId: image ? (r.candidate_id ?? null) : (r.compress ? null : null),
+    candidateId: image ? (r.candidate_id ?? null) : null,
     opId: null,
     path: r.path,
     name: r.name,

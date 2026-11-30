@@ -87,6 +87,18 @@ export function useLiveUpdates(enabled: boolean) {
         qc.invalidateQueries({ queryKey: keys.quarantine });
       });
     });
+    // Phase 2 and 7 (Settings cards): the source budget and the speech model refresh on their events.
+    es.addEventListener("sources", (e) => {
+      track(parse(e));
+      debounced(() => {
+        qc.invalidateQueries({ queryKey: keys.budget });
+        qc.invalidateQueries({ queryKey: keys.sources });
+      });
+    });
+    es.addEventListener("speech", (e) => {
+      track(parse(e));
+      qc.invalidateQueries({ queryKey: keys.speech });
+    });
     es.addEventListener("settings", (e) => {
       track(parse(e));
       qc.setQueryData<PublicSettings>(keys.settings, parse(e) as PublicSettings);

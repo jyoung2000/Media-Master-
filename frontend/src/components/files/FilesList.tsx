@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
 import { StatusChip } from "../Status";
@@ -329,7 +330,7 @@ export function FilesList(p: ListProps) {
         )}
         {quarantine && (
           <p className="quarantine-head muted">
-            Removed duplicates and deleted files wait here before they're gone for good. Files leave when their time is up or when you clear them; <a href="/settings#quarantine">Settings › Quarantine</a> sets the days.
+            Removed duplicates and deleted files wait here before they're gone for good. Files leave when their time is up or when you clear them; <Link to="/settings#quarantine">Settings › Quarantine</Link> sets the days.
           </p>
         )}
       </header>

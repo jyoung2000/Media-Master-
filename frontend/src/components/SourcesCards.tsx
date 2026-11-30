@@ -49,7 +49,7 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
   const budget = useQuery({
     queryKey: keys.budget,
     queryFn: () => api<BudgetRow[]>("/sources/budget"),
-    refetchInterval: 30_000,
+    // No polling (UI_SPEC v4 §5): the `sources` event refreshes it (lib/events.ts).
   });
   const budgetLine = useMemo(() => {
     const m: Record<string, string> = {};

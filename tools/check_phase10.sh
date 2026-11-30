@@ -410,7 +410,37 @@ PYEOF
   FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
   SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
 }
-part5() { not_built 5; }
+part5() {
+  local p=5 log="$WORK/part5_typecheck.log" blog="$WORK/part5_build.log" tlog="$WORK/part5_static.log"
+  (cd frontend && timeout 120 npm run typecheck >"$log" 2>&1)
+  if [ $? -eq 0 ]; then pass "part $p: npm run typecheck is clean"; else fail "part $p: npm run typecheck"; tail -n 5 "$log" | sed 's/^/        /'; fi
+  (cd frontend && timeout 150 npm run build >"$blog" 2>&1)
+  if [ $? -eq 0 ]; then pass "part $p: npm run build is clean"; else fail "part $p: npm run build"; tail -n 5 "$blog" | sed 's/^/        /'; fi
+  # the bundle measurement of check_phase9.sh item 20, copied (entry chunk gzipped, at most 300 KB)
+  if [ -f frontend/dist/index.html ]; then
+    local js_kb
+    js_kb="$(uv run python - "$ROOT/frontend/dist" <<'PY'
+import gzip, pathlib, re, sys
+dist = pathlib.Path(sys.argv[1])
+html = (dist / "index.html").read_text()
+srcs = set(re.findall(r'<script[^>]+type="module"[^>]+src="([^"]+\.js)"', html))
+srcs |= set(re.findall(r'<link[^>]+rel="modulepreload"[^>]+href="([^"]+\.js)"', html))
+print(round(sum(len(gzip.compress((dist / s.lstrip("/")).read_bytes(), 9)) for s in srcs) / 1024, 1))
+PY
+)"
+    if uv run python -c "import sys; sys.exit(0 if float('${js_kb:-9999}') <= 300 else 1)"; then
+      pass "part $p: first-load JS ${js_kb} KB gzipped (≤ 300 KB)"
+    else
+      fail "part $p: first-load JS ${js_kb:-?} KB gzipped (≤ 300 KB)"
+    fi
+  else
+    fail "part $p: first-load JS: frontend/dist is not built"
+  fi
+  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_ui_static.py >"$tlog" 2>&1
+  if [ $? -eq 0 ]; then pass "part $p: tests/test_p10_ui_static.py ($(tail -n 1 "$tlog" | sed 's/ in .*//'))"; else fail "part $p: tests/test_p10_ui_static.py"; tail -n 8 "$tlog" | sed 's/^/        /'; fi
+  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_listapi.py tests/test_p10_fixb_part3.py >"$WORK/part5_earlier.log" 2>&1
+  if [ $? -eq 0 ]; then pass "part $p: earlier listing tests still pass (tests/test_p10_listapi.py, tests/test_p10_fixb_part3.py)"; else fail "part $p: earlier listing tests"; tail -n 8 "$WORK/part5_earlier.log" | sed 's/^/        /'; fi
+}
 part6a() { not_built 6a; }
 part6b() { not_built 6b; }
 

@@ -19,7 +19,7 @@ export interface SelectionSummary {
  * compressed file's checked facts. Several items: their count, size and states, and the one Actions
  * button. A folder: its counts and sizes. No other action buttons here: the menu is the one place to act. */
 export function Pane(props: {
-  f: FilesQuery;
+  f?: FilesQuery;
   sel: Sel;
   total: number;
   rows: Row[];
@@ -27,19 +27,16 @@ export function Pane(props: {
   onWatch: (row: Row) => void;
   target: Target;
 }) {
-  const { f, sel, total, rows, onActions, onWatch, target } = props;
+  const { sel, total, rows, onActions, onWatch, target } = props;
   const n = count(sel, total);
   const picked = Object.values(sel.rows);
   const single = !sel.all && picked.length === 1 ? picked[0] : null;
   const fileId = single && single.kind === "file" ? mediaIdOf(single.key) : null;
 
   if (n === 0) {
-    const fileParam = f.folder ? null : null;
     return (
       <aside className="pane" aria-label="Details">
-        <div className="pane-empty muted">
-          {fileParam ? "" : "Select a file to see its details here."}
-        </div>
+        <p className="pane-empty muted">Select a file to see its details here.</p>
       </aside>
     );
   }
@@ -136,7 +133,7 @@ export function findFolderKey(libs: Libraries | undefined, path: string): string
 }
 
 function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWatch: (r: Row) => void; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void }) {
-  const detail = useQuery({ queryKey: keys.pane && [...keys.pane, id], queryFn: () => api<FileDetail & { links?: { label: string; url: string; kind: string }[] }>(`/files/${id}`) });
+  const detail = useQuery({ queryKey: [...keys.pane, id], queryFn: () => api<FileDetail>(`/files/${id}`) });
   const d = detail.data;
   const langs = d ? langNames(d.facts.audio ?? []) : "";
   const subs = d ? langNames(d.facts.subtitles ?? []) : "";
@@ -156,7 +153,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           <p>{d.match.title}{d.match.year ? ` (${d.match.year})` : ""}</p>
           {d.match.episode && <p>{d.match.episode}</p>}
           {d.match.episode_title && <p>{d.match.episode_title}</p>}
-          {(d as { links?: { label: string; url: string }[] }).links?.map((l) => (
+          {d.links?.map((l) => (
             <p key={l.url}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></p>
           ))}
         </section>

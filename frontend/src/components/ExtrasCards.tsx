@@ -6,7 +6,6 @@ import { useCard, type CardReg } from "../lib/saveRegistry";
 /** Phase 7 cards in the UI_SPEC §4 – §6 style: Spoken language (SPEC §7) and NFO files.
  * Both are off by default and join the page's one Save changes. */
 
-const BUSY = new Set(["downloading", "working", "waiting"]);
 
 function speechLine(s: SpeechStatus): string {
   if (!s.enabled) return "Off. Audio tracks without a language tag are flagged, not guessed.";
@@ -26,7 +25,7 @@ export function SpokenLanguageCard({ reg }: { reg?: CardReg }) {
   const status = useQuery({
     queryKey: keys.speech,
     queryFn: () => api<SpeechStatus>("/speech"),
-    refetchInterval: (q) => (q.state.data && BUSY.has(q.state.data.state) ? 3000 : false),
+    // No polling (UI_SPEC v4 §5): the `speech` event refreshes it (lib/events.ts).
   });
   const [edited, setEdited] = useState<boolean | null>(null);
   const saved = status.data?.enabled ?? false;
