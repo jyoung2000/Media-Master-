@@ -522,3 +522,38 @@ def test_purge_quarantined_refuses_a_changed_file_directly(client, dup_lib):
     with pytest.raises(ex.RemovalRefused):
         ex.purge_quarantined(q.dst, q.size, q.mtime, q.hash)
     assert Path(q.dst).read_bytes() == b"something else"
+
+
+def test_undo_after_a_newer_move_follows_the_file_live(world_client, tmp_path):
+    """Review of the Phase 8/9 rewrites (plan §5.5, §10.2): the overlap rule is replaced by following
+    the file. The earlier test checks only the preview; this one runs the undo live after a newer
+    move really happened on disk, and checks where the file ends up (its original place)."""
+    from mediamaster.db import new_session
+    from mediamaster.models import ChangeSet, JournalOp, utcnow
+
+    c = world_client
+    p, plans = _sorted(c, tmp_path)
+    first = changes(c)[0]
+    with new_session() as db:
+        op_id = db.scalar(select(JournalOp.id).where(JournalOp.batch == first["batch"],
+                                                     JournalOp.op == "move"))
+    newer = p["dst"] + ".x"
+    os.rename(p["dst"], newer)  # a newer change really moved the file, and it is journaled so
+    with new_session() as db:
+        uid = db.get(JournalOp, op_id).uid  # the file's chain follows its uid (plan §5.3)
+        db.add(ChangeSet(batch="newer-real", kind="sort", trigger="user", title="Moved it on",
+                         counts="{}", status="done", created_at=utcnow(), finished_at=utcnow()))
+        db.add(JournalOp(batch="newer-real", op="move", src=p["dst"], dst=newer, status="done", uid=uid,
+                         created_at=utcnow(), size=os.path.getsize(newer), mtime=os.path.getmtime(newer)))
+        db.commit()
+    r = c.post(f"/api/v1/journal/{op_id}/undo")
+    assert r.status_code in (200, 202), (r.status_code, r.text)
+    if r.status_code == 202:
+        import time
+
+        for _ in range(100):
+            if Path(p["src"]).exists():
+                break
+            time.sleep(0.1)
+    assert Path(p["src"]).exists(), "the undo did not bring the file back to its original place"
+    assert not Path(newer).exists() and not Path(p["dst"]).exists()
