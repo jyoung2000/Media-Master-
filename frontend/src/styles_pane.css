@@ -12,6 +12,8 @@
     z-index: 40;
     grid-column: auto;
     max-height: 72vh;
+    overflow-y: auto; /* longer details scroll inside the sheet instead of cutting the Actions button */
+    overscroll-behavior: contain;
     padding: 12px 16px 16px;
     border: 1px solid var(--border);
     border-bottom: 0;

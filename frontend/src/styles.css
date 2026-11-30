@@ -765,7 +765,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .ctx-item.is-active, .ctx-item:hover { background: var(--hover); border-color: var(--control); }
 .ctx-item.is-disabled { color: var(--muted); }
 .ctx-item.is-danger { color: var(--problem-fg); }
-.ctx-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ctx-label { min-width: 0; overflow-wrap: anywhere; } /* a long action wraps: its words stay whole (checked at 1280 px) */
 .ctx-short { color: var(--muted); font-size: 12px; flex: none; }
 .ctx-arrow { color: var(--muted); flex: none; }
 .ctx-reason { font-size: 12px; color: var(--muted); padding: 0 12px 4px; }
