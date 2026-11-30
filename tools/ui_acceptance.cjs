@@ -46,7 +46,9 @@ const CHIP = {
 const SEARCH = "Search name or path";
 // UI_ACCEPT_PART: "main" runs §2 to §5.6, "polish" runs §5.7 to §5.10 (the layout sweep), unset runs both.
 const PART = process.env.UI_ACCEPT_PART || "all";
-const inPart = (id) => PART === "all" || (PART === "polish") === /^5\.(7|8|9|10)$/.test(id);
+// UI_ACCEPT_ONLY=2.21,4.1 runs only those items (a debugging aid; a full run leaves it unset).
+const ONLY = process.env.UI_ACCEPT_ONLY ? process.env.UI_ACCEPT_ONLY.split(",") : null;
+const inPart = (id) => (!ONLY || ONLY.includes(id)) && (PART === "all" || (PART === "polish") === /^5\.(7|8|9|10)$/.test(id));
 const MENU = '.ctx-menu[role="menu"]:not(.ctx-sub)';
 // The pane's Actions button may sit below the fold; scroll first, so the scroll does not close the menu.
 const clickPaneActions = async (page) => {
@@ -354,7 +356,8 @@ async function main() {
   });
   await check("2.21", "actions by status (the menu of the pane's Actions): Ready, Sorted, Needs you, Duplicate, Problem", async () => {
     // The duplicate groups come from "Look for duplicates" (POST /duplicates/scan); the fixture's second copy has the same bytes.
-    await page.request.post(`${BASE}/api/v1/duplicates/scan`);
+    const scanRes = await page.request.post(`${BASE}/api/v1/duplicates/scan`);
+    const scanNote = `scan ${scanRes.status()}, all groups ${(await api("/duplicates?status=all&limit=1")).total}`;
     for (let i = 0; i < 40 && !(await api("/duplicates?status=live&limit=1")).items?.length; i++) await page.waitForTimeout(250);
     const want = {
       left: ["Sort this file", "Change match"],
@@ -377,8 +380,19 @@ async function main() {
     if (!/Search for a title/.test(await page.locator(".cm-dialog").innerText())) miss.push("Change match: Search for a title");
     await page.keyboard.press("Escape");
     // Duplicate: the compare view is in the pane (no button).
-    await open(await first("duplicates"));
-    if (!(await page.locator(".pane .pane-compare").count())) miss.push("duplicates: Compare the copies");
+    // A copy of a live group: its compare view is the group's members (UI_SPEC v4 §2.5)
+    const grp = (await api("/duplicates?status=live&limit=1&members=true")).items?.[0];
+    const mem = grp?.members?.[0];
+    await gotoBrowse("?view=duplicates");
+    if (process.env.UI_ACCEPT_DEBUG) console.log("DBG", JSON.stringify({ id: grp?.id, n: grp?.members?.length, mem }).slice(0, 400));
+    if (!mem) { miss.push(`duplicates: no live group (${grp ? "no members" : "no group"}; ${scanNote})`); return [false, miss.join("; ")]; }
+    await page.locator(`.frow[data-key="f:${mem.media_file_id}"] .name`).click({ timeout: 5000 }).catch(async () => {
+      const keys = await page.locator(".frow").evaluateAll((els) => els.slice(0, 5).map((e) => e.getAttribute("data-key")));
+      miss.push(`duplicates: member ${mem.media_file_id} not in view=duplicates (rows ${keys.join(",")}; view ${page.url()})`);
+    });
+    if (miss.length) return [false, miss.join("; ")];
+    await page.waitForSelector(".pane .chip");
+    if (!(await page.locator(".pane .pane-compare").count())) miss.push(`duplicates: Compare the copies (pane: ${(await page.locator(".pane").innerText()).replace(/\n/g, " | ").slice(0, 160)})`);
     return [miss.length === 0, miss.join("; ") || "all present; compare view shows in the pane"];
   });
 
