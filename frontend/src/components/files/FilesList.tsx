@@ -622,6 +622,7 @@ function CompressState({ row }: { row: Row }) {
   return (
     <span className="compress-state" title={c.skipped_reason ?? undefined}>
       {COMPRESS_WORD[c.state] ?? c.state}
+      {c.becomes ? <span className="sub muted cmp-becomes"> · becomes {c.becomes}</span> : null}
       {c.state === "skipped" && c.skipped_reason ? <span className="sub muted"> {c.skipped_reason}</span> : null}
     </span>
   );

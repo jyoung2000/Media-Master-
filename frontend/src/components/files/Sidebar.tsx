@@ -79,7 +79,16 @@ export function Sidebar(props: {
   return (
     <nav className={`side${open ? " side-open" : ""}`} aria-label="Views and folders" id="views-and-folders">
       <h2 className="side-h">Views</h2>
-      <ul className="side-list">
+      {/* Arrows move between the views (Up, Down, Home, End), as in the Views of the compress screen before */}
+      <ul className="side-list" onKeyDown={(e) => {
+        const items = [...e.currentTarget.querySelectorAll<HTMLAnchorElement>("a.side-item")];
+        const at = items.indexOf(document.activeElement as HTMLAnchorElement);
+        if (at < 0) return;
+        const next = e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : -1;
+        if (next < 0 && !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+        e.preventDefault();
+        items[Math.min(items.length - 1, Math.max(0, next))]?.focus();
+      }}>
         {views.map((v) => (
           <li key={v.id}>
             <Link to={v.href} className={`side-item${v.active ? " is-active" : ""}`} aria-current={v.active ? "page" : undefined}>

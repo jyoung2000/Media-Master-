@@ -99,6 +99,8 @@ export interface Row {
 export interface CompressFacts {
   state: "can_shrink" | "queued" | "compressed" | "skipped";
   skipped_reason: string | null;
+  /** The new name when the container changes (UI_SPEC v4 §10): Movie.avi becomes Movie.mkv. */
+  becomes?: string | null;
   resolution: string | null;
   codec: string | null;
   bitrate: number | null;

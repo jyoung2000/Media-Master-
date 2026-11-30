@@ -160,9 +160,21 @@ def compress_out(c: CompressCandidate | None, j: CompressJob | None) -> dict | N
         saving = j.src_bytes - j.out_bytes
     state = "queued" if c.state in ("queued", "running") else "compressed" if c.state == "done" else (
         "skipped" if c.state == "skipped" else "can_shrink")
+    # UI_SPEC v4 §10: the new name when the container changes ("Movie.AVI becomes Movie.mkv").
+    from pathlib import PurePath
+
+    from mediamaster.compress.commands import output_ext
+
+    becomes = None
+    if c.kind == "video":
+        src = PurePath(c.path)
+        out_ext = output_ext(src.suffix, c.codec)
+        if out_ext and out_ext != src.suffix.lower():
+            becomes = src.with_suffix(out_ext).name
     return {
         "state": state,
         "skipped_reason": c.reason if state == "skipped" else None,
+        "becomes": becomes,
         "codec": c.codec,
         "width": c.width,
         "height": c.height,

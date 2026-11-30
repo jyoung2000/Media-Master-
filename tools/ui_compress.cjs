@@ -212,7 +212,7 @@ async function main() {
     const becomes = flat(await row(AVI).innerText());
     await shot("scanned-1280");
     const skipped = flat(await row(HEVC).innerText());
-    const ok = ready === 3 && /^4 files/.test(count) && /becomes \.mkv/.test(becomes) && /Already HEVC/.test(skipped) && /Skipped/.test(skipped);
+    const ok = ready === 3 && /^4 files/.test(count) && /becomes Old Film \(1999\)\.mkv/.test(becomes) && /Already HEVC/.test(skipped) && /Skipped/.test(skipped);
     return [ok, `${ready} ready, "${count}"; ${skipped.slice(0, 80)}`];
   });
 
