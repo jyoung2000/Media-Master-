@@ -34,7 +34,9 @@ export function SubHeader() {
         key: cat,
         text,
         hint: `${LABEL[cat]}: ${files} files. ${named.join("; ")}`,
-        go: `/?library=${folders.map((f) => f.id).join(",")}`,
+        // A New files folder is a watch rule, not a library folder: the library filter takes library
+        // folder ids only, so New files opens its folder by path (UI_SPEC v4 §2.1).
+        go: cat === "new" ? `/?folder=${encodeURIComponent(folders[0].path)}` : `/?library=${folders.map((f) => f.id).join(",")}`,
       });
     }
   }

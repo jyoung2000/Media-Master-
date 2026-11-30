@@ -43,7 +43,12 @@ const LIB_NAME: Record<string, string> = { tv: "TV", movie: "Movies", anime: "An
 /** The selection as the server's resolver takes it (plan §8.5): explicit ids for files and pictures, a
  * folder, a library (its folder ids as a filter), or the whole view less the rows left out. */
 export function selectionOf(t: Target): Record<string, unknown> | null {
-  if (t.side?.library) return { view: "all", filters: { library: t.side.library.ids.join(",") } };
+  if (t.side?.library) {
+    // A library by its folder ids; New files (watch rules, no library folder ids) by its one folder.
+    const lib = t.side.library;
+    if (lib.ids.length) return { view: "all", filters: { library: lib.ids.join(",") } };
+    return lib.paths.length === 1 ? { folder: lib.paths[0], view: "all" } : null;
+  }
   if (t.side?.row?.kind === "folder" && !t.side.row.id) return { folder: t.side.row.path, view: "all" };
   if (t.sel.all) {
     const except = t.sel.except.map(mediaIdOf).filter((x): x is number => x !== null);
@@ -175,7 +180,7 @@ function filterEntries(t: Target, h: Handlers): MenuEntry[] {
     opt("c-done", "Compress: compressed", "compress", "compressed"),
     opt("c-skip", "Compress: skipped", "compress", "skipped"),
     { id: "sep-f4", sep: true },
-    ...(["tv", "movie", "anime", "new"] as const).map((c) => ({
+    ...(["tv", "movie", "anime"] as const).map((c) => ({
       id: `lib-${c}`, label: `Library: ${LIB_NAME[c]}`, onSelect: () => h.go(`/?library=${encodeURIComponent(libraryIds[c] ?? "")}`),
       disabled: !libraryIds[c], reason: "No folder of this library yet",
     })),
@@ -226,14 +231,16 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
 
 function libraryEntries(t: Target, h: Handlers): MenuEntry[] {
   const lib = t.side!.library!;
-  const body = { selection: { view: "all", filters: { library: lib.ids.join(",") } } };
+  const sel = selectionOf(t);
+  const body = { selection: sel ?? {} };
+  const noFolder = !sel ? "Choose a folder of this library first." : undefined;
   const act = (id: string, label: string, path: string) => ({
-    id, label, onSelect: () => h.run(path, body).then((r) => r !== null && h.done(`${label}: started.`)).catch(h.fail),
+    id, label, disabled: !!noFolder, reason: noFolder, onSelect: () => h.run(path, body).then((r) => r !== null && h.done(`${label}: started.`)).catch(h.fail),
   });
   return [
     { id: "scan", label: "Scan", onSelect: () => lib.paths.forEach((p) => h.scan(p)) },
     act("sort-all", "Sort all", "/items/sort?wait=false"),
-    { id: "check", label: "Check what can be made smaller", onSelect: () => h.run("/items/check_compress", body).catch(h.fail) },
+    { id: "check", label: "Check what can be made smaller", disabled: !!noFolder, reason: noFolder, onSelect: () => h.run("/items/check_compress", body).catch(h.fail) },
     act("dups", "Look for duplicates", "/items/duplicates?wait=false"),
     { id: "filter", label: "Filter", submenu: filterEntries(t, h) },
     {

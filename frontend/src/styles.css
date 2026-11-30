@@ -752,7 +752,6 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   position: fixed; z-index: 70; min-width: 240px; max-width: min(340px, calc(100vw - 16px));
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 6px;
   box-shadow: 0 8px 24px rgba(20, 24, 31, 0.18); display: flex; flex-direction: column;
-  max-height: calc(100vh - 16px); overflow: auto;
 }
 .ctx-item-wrap { position: relative; display: flex; flex-direction: column; }
 .ctx-item {
@@ -775,6 +774,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 }
 .ctx-sub .ctx-item { min-height: 36px; }
 .ctx-sheet {
+  overflow: auto; max-height: 80vh;
   top: auto !important; left: 0 !important; right: 0; bottom: 0; min-width: 0; max-width: none; width: 100%;
   border-radius: 14px 14px 0 0; padding-bottom: 12px;
 }

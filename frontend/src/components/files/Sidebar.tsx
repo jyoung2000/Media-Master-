@@ -103,8 +103,8 @@ export function Sidebar(props: {
           <div className="lib" key={cat}>
             <button
               type="button"
-              className={`lib-head${library === ids.join(",") ? " is-active" : ""}`}
-              onClick={() => navigate(`/?library=${ids.join(",")}`)}
+              className={`lib-head${library === ids.join(",") && cat !== "new" ? " is-active" : ""}`}
+              onClick={() => navigate(cat === "new" ? `/?folder=${encodeURIComponent(folders[0].path)}` : `/?library=${ids.join(",")}`)}
               onContextMenu={(e) => onMenu({ library: { cat, label: LIB_LABEL[cat], ids, paths: folders.map((x) => x.path) } }, e)}
               aria-label={`${LIB_LABEL[cat]}, ${checked && lib ? formatSize(lib.bytes) : "not checked yet"}. Open it.`}
             >

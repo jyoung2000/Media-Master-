@@ -52,7 +52,8 @@ export default function Browse() {
     if (d) {
       for (const cat of ["tv", "movie", "anime", "new"] as const) {
         const folders = d[cat] ?? [];
-        ids[cat] = folders.map((x) => x.id).join(",");
+        // New files are watch rules: they have no library folder id, so the library filter skips them.
+        ids[cat] = cat === "new" ? "" : folders.map((x) => x.id).join(",");
         for (const x of folders) roots.add(x.path);
       }
     }

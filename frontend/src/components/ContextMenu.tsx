@@ -49,7 +49,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
     const first = enabledIdx[0];
     if (first !== undefined) {
       setActive(first);
-      box.current?.querySelector<HTMLElement>(`[data-i="${first}"]`)?.focus();
+      box.current?.querySelector<HTMLElement>(`[data-i="${first}"]`)?.focus({ preventScroll: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -59,7 +59,11 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
     const down = (e: PointerEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) onClose();
     };
-    const close = () => onClose();
+    // A scroll inside the menu (a focus that brings a submenu into view) is not a reason to close it.
+    const close = (e: Event) => {
+      if (box.current && e.target instanceof Node && box.current.contains(e.target)) return;
+      onClose();
+    };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
@@ -72,7 +76,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
 
   const focusIdx = (i: number) => {
     setActive(i);
-    box.current?.querySelector<HTMLElement>(`[data-i="${i}"]`)?.focus();
+    box.current?.querySelector<HTMLElement>(`[data-i="${i}"]`)?.focus({ preventScroll: true });
   };
 
   const step = (dir: 1 | -1) => {
@@ -85,7 +89,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
   const close = () => {
     onClose();
     const back = returnTo.current;
-    if (back && typeof back.focus === "function") window.setTimeout(() => back.focus(), 0);
+    if (back && typeof back.focus === "function") window.setTimeout(() => back.focus({ preventScroll: true }), 0);
   };
 
   const activate = (i: number) => {
@@ -176,7 +180,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
 function SubMenu({ entries, onPick, onBack }: { entries: MenuEntry[]; onPick: (e: Extract<MenuEntry, { sep?: false }>) => void; onBack: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.querySelector<HTMLElement>("[role=menuitem]:not([aria-disabled=true])")?.focus();
+    ref.current?.querySelector<HTMLElement>("[role=menuitem]:not([aria-disabled=true])")?.focus({ preventScroll: true });
   }, []);
   return (
     <div ref={ref} className="ctx-menu ctx-sub" role="menu" aria-label="Submenu"
