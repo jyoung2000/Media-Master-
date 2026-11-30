@@ -100,17 +100,29 @@ def _fingerprint_of(path: str, st):
         return None, None
 
 
-def set_file_lock(db: Session, path: str, locked: bool) -> None:
+def set_file_lock(db: Session, path: str, locked: bool) -> list[str]:
     """Lock or unlock one file. A locked file keeps its uid (carried by the media_file row). Unlocking a "may be the
-    locked file" lock (rule L2) remembers the pair, so no scan adds that copy again."""
+    locked file" lock (rule L2) remembers the pair, so no scan adds that copy again.
+
+    Unlock (fix pass H, R6-I3) removes every file lock that makes `is_locked(path)` answer for this file: the lock on
+    its path and the lock whose stored (dev, inode) is the file now at the path (rule L1, a file moved by hand). It
+    returns the paths of the locks it removed, so the answer can name them."""
     if not locked:
-        for lk in db.scalars(select(Lock).where(Lock.path == path, Lock.kind == "file")).all():
+        found = {lk.id: lk for lk in db.scalars(select(Lock).where(Lock.path == path, Lock.kind == "file")).all()}
+        st = _file_stat(path)
+        if st is not None:
+            for lk in db.scalars(select(Lock).where(Lock.kind == "file", Lock.dev == st.st_dev,
+                                                    Lock.inode == st.st_ino)).all():
+                found.setdefault(lk.id, lk)
+        for lk in found.values():
             if lk.may_be_of and lk.uid and not _dismissed(db, lk.may_be_of, lk.uid):
                 db.add(LockDismissed(locked_uid=lk.may_be_of, copy_uid=lk.uid, created_at=utcnow()))
-        db.execute(delete(Lock).where(Lock.path == path, Lock.kind == "file"))
-        return
+        removed = sorted(lk.path for lk in found.values())
+        if found:
+            db.execute(delete(Lock).where(Lock.id.in_(list(found))))
+        return removed
     if db.scalar(select(Lock.id).where(Lock.path == path)) is not None:
-        return
+        return []
     row = db.scalar(select(MediaFile).where(MediaFile.path == path))
     st = _file_stat(path)
     db.add(Lock(path=path, kind="file", dev=st.st_dev if st else None, inode=st.st_ino if st else None,
@@ -119,6 +131,7 @@ def set_file_lock(db: Session, path: str, locked: bool) -> None:
         fp, key = _fingerprint_of(path, st)
         if fp is not None:
             row.fingerprint, row.fingerprint_key = fp, key
+    return []
 
 
 def set_folder_lock(db: Session, path: str, locked: bool) -> None:

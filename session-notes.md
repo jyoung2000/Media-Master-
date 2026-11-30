@@ -1308,3 +1308,4 @@ A delete in preview mode asks the Files question first, then opens the preview d
 
 ### Decisions
 - **R6-B1 (revert checks the place the file is now).** `_inverse` checks `is_locked` on `here` and `home` for `move` (its branch) and on `here` for `swap_in`; the generic journal-path check skips those two ops. `plan_revert` checks the inverse's own `src` and `dst` (where the step acts), so the run-time re-plan follows the same rule.
+- **R6-I3 (Unlock removes every lock that covers the file).** `set_file_lock(db, path, False)` deletes the lock on `path` and each file lock whose stored (dev, inode) is the file now at `path`, dismisses "may be" pairs as before, and returns the removed lock paths. `POST /items/lock` returns them as `unlocked` (sorted, unique) when unlocking.

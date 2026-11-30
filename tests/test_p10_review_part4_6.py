@@ -188,7 +188,6 @@ def test_r6_i2_a_restore_confirm_moves_a_different_file_put_at_the_place(db, lib
 # --- R6-I3: Unlock does not remove a lock that holds a file through its inode (a stale lock is permanent) ---------
 
 
-@pytest.mark.xfail(strict=True, reason="R6-I3: Unlock deletes locks by path only; a lock that covers a file by inode stays")
 def test_r6_i3_unlock_of_a_file_locked_through_a_stale_inode_does_nothing(db, tmp_path):
     """old.mkv is locked and then deleted by hand; its row is marked gone and its lock (path, dev, inode) stays. The
     filesystem gives the freed inode to new.mkv (simulated, test-only: the lock's stored inode is rewritten to

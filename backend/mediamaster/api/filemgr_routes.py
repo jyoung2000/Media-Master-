@@ -71,14 +71,19 @@ def items_lock(body: LockBody, _: AuthDep, db: DbDep) -> dict:
     except ValueError as exc:
         raise _bad(str(exc)) from None
     n = 0
+    removed: list[str] = []
     for mid in ids:
         m = db.get(MediaFile, mid)
         if m is None:
             continue
-        set_file_lock(db, m.path, body.locked)
+        removed += set_file_lock(db, m.path, body.locked)
         n += 1
     db.commit()
-    return {"locked": body.locked, "folders": 0, "files": n}
+    # R6-I3: an Unlock names every lock it removed (the path the lock was made on, which may differ from the row's)
+    out = {"locked": body.locked, "folders": 0, "files": n}
+    if not body.locked:
+        out["unlocked"] = sorted(set(removed))
+    return out
 
 
 @router.get("/quarantine")
