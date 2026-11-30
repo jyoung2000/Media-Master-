@@ -1,0 +1,166 @@
+import type { MouseEvent as ReactMouseEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate } from "react-router-dom";
+import { api, keys, type Libraries, type SizeRow, type SizesView, type Summary } from "../../lib/api";
+import { formatSize, relativeTime } from "../../lib/format";
+import { folderRow, type Row } from "./model";
+
+const LIB_LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", new: "New files" };
+
+/** The last two parts of a folder's path; the full path is the hover text (UI_SPEC v4 §2.3). */
+export function shortPath(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.slice(-2).join("/") || path;
+}
+
+export interface SideTarget {
+  row?: Row;
+  library?: { cat: string; label: string; ids: number[]; paths: string[] };
+  quarantine?: boolean;
+}
+
+/** The sidebar of Files: the views with live counts, the folders by library with their sizes, the
+ * grand total and Quarantine (UI_SPEC v4 §2.3). Right-click on a folder, a library heading or
+ * Quarantine opens the menu (`onMenu`). Counts come from GET /summary, GET /sizes and the view
+ * counts; nothing polls. */
+export function Sidebar(props: {
+  view: string;
+  folder: string | null;
+  library: string | null;
+  kind: string;
+  locked: string;
+  onMenu: (t: SideTarget, e: ReactMouseEvent) => void;
+  onScan: (path: string) => void;
+  /** Phone width: the sidebar is a sheet that opens from the list's "Views and folders" button. */
+  open: boolean;
+}) {
+  const { view, folder, library, kind, locked, onMenu, onScan, open } = props;
+  const navigate = useNavigate();
+  const summary = useQuery({ queryKey: keys.summary, queryFn: () => api<Summary>("/summary") });
+  const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+  const sizes = useQuery({ queryKey: keys.sizes, queryFn: () => api<SizesView>("/sizes") });
+  const lockedCount = useQuery({
+    queryKey: [...keys.browse, "count", "locked"],
+    queryFn: () => api<{ total: number }>("/browse/files?view=all&locked=true&limit=1"),
+  });
+  const pictures = useQuery({
+    queryKey: [...keys.browse, "count", "image"],
+    queryFn: () => api<{ total: number }>("/browse/files?view=compress&kind=image&limit=1"),
+  });
+  const videos = useQuery({
+    queryKey: [...keys.browse, "count", "video"],
+    queryFn: () => api<{ total: number }>("/browse/files?view=compress&kind=video&limit=1"),
+  });
+
+  const lockedOn = locked === "true";
+  const rows = sizes.data?.rows ?? [];
+  const find = (scope: SizeRow["scope"], key: string) => rows.find((r) => r.scope === scope && r.key === key);
+  const s = summary.data;
+  const views: { id: string; label: string; count?: number; href: string; active: boolean }[] = [
+    { id: "all", label: "All files", count: s?.total, href: "/", active: view === "all" && !folder && !library && !locked },
+    { id: "left", label: "Left to sort", count: s?.left, href: "/?view=left", active: view === "left" },
+    { id: "needs_you", label: "Needs you", count: s?.needs_you, href: "/?view=needs_you", active: view === "needs_you" },
+    { id: "sorted", label: "Sorted", count: s?.sorted, href: "/?view=sorted", active: view === "sorted" },
+    { id: "duplicates", label: "Duplicates", count: s?.duplicates, href: "/?view=duplicates", active: view === "duplicates" },
+    { id: "problems", label: "Problems", count: s?.problems, href: "/?view=problems", active: view === "problems" },
+    { id: "locked", label: "Locked", count: lockedCount.data?.total, href: "/?locked=true", active: view === "all" && library === null && folder === null && lockedOn },
+    { id: "compress-video", label: "Videos to make smaller", count: videos.data?.total, href: "/?view=compress&kind=video", active: view === "compress" && kind !== "image" },
+  ];
+  if ((pictures.data?.total ?? 0) > 0) {
+    views.push({ id: "compress-image", label: "Pictures to optimize", count: pictures.data?.total, href: "/?view=compress&kind=image", active: view === "compress" && kind === "image" });
+  }
+
+  const cats = (["tv", "movie", "anime", "new"] as const).filter((c) => (libs.data?.[c] ?? []).length > 0);
+  const total = find("all", "");
+  const q = find("quarantine", "");
+  const unchecked = cats.some((c) => (libs.data?.[c] ?? []).some((f) => !find("folder", f.key)?.checked_at));
+  const firstUnchecked = cats.flatMap((c) => libs.data?.[c] ?? []).find((f) => !find("folder", f.key)?.checked_at);
+
+  return (
+    <nav className={`side${open ? " side-open" : ""}`} aria-label="Views and folders" id="views-and-folders">
+      <h2 className="side-h">Views</h2>
+      <ul className="side-list">
+        {views.map((v) => (
+          <li key={v.id}>
+            <Link to={v.href} className={`side-item${v.active ? " is-active" : ""}`} aria-current={v.active ? "page" : undefined}>
+              <span>{v.label}</span>
+              {v.count != null && <span className="count">{v.count.toLocaleString()}</span>}
+            </Link>
+          </li>
+        ))}
+      </ul>
+
+      <h2 className="side-h">Folders</h2>
+      {cats.length === 0 && (
+        <p className="muted side-note">Add your folders in Settings first. <Link to="/settings#folders">Open Settings</Link></p>
+      )}
+      {cats.map((cat) => {
+        const folders = libs.data?.[cat] ?? [];
+        const lib = find("library", cat);
+        const checked = folders.some((f) => find("folder", f.key)?.checked_at);
+        const ids = folders.map((f) => f.id);
+        return (
+          <div className="lib" key={cat}>
+            <button
+              type="button"
+              className={`lib-head${library === ids.join(",") && cat !== "new" ? " is-active" : ""}`}
+              onClick={() => navigate(cat === "new" ? `/?folder=${encodeURIComponent(folders[0].path)}` : `/?library=${ids.join(",")}`)}
+              onContextMenu={(e) => onMenu({ library: { cat, label: LIB_LABEL[cat], ids, paths: folders.map((x) => x.path) } }, e)}
+              aria-label={`${LIB_LABEL[cat]}, ${checked && lib ? formatSize(lib.bytes) : "not checked yet"}. Open it.`}
+            >
+              <span>{LIB_LABEL[cat]}</span>
+              <span className="count">{checked && lib ? formatSize(lib.bytes) : "Not checked yet"}</span>
+            </button>
+            <ul className="side-list">
+              {folders.map((f) => {
+                const r = find("folder", f.key);
+                const row = folderRow({ name: shortPath(f.path), path: f.path, count: r?.files ?? 0, sorted: 0 });
+                row.size = r?.bytes ?? null;
+                const when = r?.checked_at ? `Checked ${relativeTime(r.checked_at)}` : "Not checked yet";
+                const active = folder === f.path;
+                return (
+                  <li key={f.key}>
+                    <Link
+                      to={`/?folder=${encodeURIComponent(f.path)}`}
+                      title={f.path}
+                      className={`side-item folder-item${active ? " is-active" : ""}`}
+                      aria-current={active ? "page" : undefined}
+                      onContextMenu={(e) => onMenu({ row: { ...row, id: null, key: `d:${f.path}` } }, e)}
+                    >
+                      <span className="folder-name">{shortPath(f.path)}</span>
+                      <span className="count">{r ? `${r.files.toLocaleString()} · ${formatSize(r.bytes)}` : "Not counted yet"}</span>
+                      <span className="folder-when muted">{when}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        );
+      })}
+      {unchecked && firstUnchecked && (
+        <p className="side-note">
+          Some folders have not been checked yet.{" "}
+          <button type="button" className="link-btn" onClick={() => onScan(firstUnchecked.path)}>Scan</button>
+        </p>
+      )}
+      {total && (
+        <p className="side-total">
+          All folders {formatSize(total.bytes)}
+          {total.other_files > 0 && <span className="muted"> · and {total.other_files.toLocaleString()} other files, {formatSize(total.other_bytes)}</span>}
+        </p>
+      )}
+
+      <h2 className="side-h">Quarantine</h2>
+      <Link
+        to="/?view=quarantine"
+        className={`side-item${view === "quarantine" ? " is-active" : ""}`}
+        aria-current={view === "quarantine" ? "page" : undefined}
+        onContextMenu={(e) => onMenu({ quarantine: true }, e)}
+      >
+        <span>Quarantine</span>
+        <span className="count">{`${(q?.files ?? 0).toLocaleString()} · ${formatSize(q?.bytes ?? 0)}`}</span>
+      </Link>
+    </nav>
+  );
+}

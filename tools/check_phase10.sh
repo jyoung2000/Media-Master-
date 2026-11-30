@@ -349,8 +349,101 @@ PYEOF
   FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
   SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
 }
-part4() { not_built 4; }
-part5() { not_built 5; }
+# Part 4 (docs/plans/phase10-opus-part4.md, "Check lines"): one pytest call per group, one junit file
+# each; every required test id is matched by name in the junit files of the groups.
+P4_NAMES="test_0014_upgrade_and_downgrade test_apply_after_upload_expired_404 test_chain_stops_when_src_is_not_expected_place test_chain_through_compress_swap_and_skipped_ops test_compress_folder_renamed_then_purge_waits_for_proof test_compress_folder_renamed_then_restore_original_goes_to_new_folder test_compress_middle_edit_with_same_fingerprint_keeps_original test_compress_renamed_then_restore_original_never_neither test_compressed_original_listed_and_restored_by_phase9_rules test_compressed_since_backup_recognised_through_journal test_copy_rows_never_in_source_chain test_deleted_outside_app_says_cannot_find test_export_changes_nothing_and_holds_no_secret test_fingerprint_computed_at_most_once_per_file test_folder_renamed_in_between_and_sidecars test_identical_files_one_missing_lists_both_and_moves_nothing test_import_is_one_change_and_revert_restores_all test_import_twice_reports_already_and_changes_nothing test_kill_at_each_step_recovers test_kill_between_journal_and_move_during_apply_recovers test_kind_sets_after_part4 test_locked_refused_and_stale_when_locked_or_moved test_moved_outside_app_needs_scan_then_restores test_moved_to_new_inode_found_by_fingerprint test_movedir_followed_by_prefix_and_not_superseded test_not_found_and_not_in_backup_untouched test_occupied_place_refused_then_renamed_works test_plan_changes_nothing_and_outcomes_are_exact test_plan_of_scale_fixture_lists_no_directory test_prefix_test_escapes_underscore test_quarantine_copy_changed_refused_no_confirm test_quarantine_occupied_refused_then_renamed_works test_quarantine_reported_and_stays test_quarantine_restore_after_folder_rename_goes_to_new_folder test_quarantine_restore_byte_identical_with_sidecars test_quarantine_restore_is_not_revertible test_quarantine_restore_outside_window test_quarantine_restore_to_other_folder test_replan_then_apply_uses_new_token test_restore_original_after_extension_change_chain_restarts test_restore_original_not_in_window_and_not_revertible test_restored_duplicate_reopens_group test_revert_newer_then_older_follows_reversal test_round_trip_rename_resort_folder_pattern_outside_move test_rules_only_import_is_not_marked_reverted_at_once test_rules_ticked_equal_backup_unticked_changes_nothing test_scan_keeps_match_and_lock_after_outside_move test_setting_revert_refused_after_user_change test_sort_rename_resort_pattern_each_intermediate_restore test_stale_step_refused_alone test_stop_halfway_then_second_import_finishes test_superseded_steps_and_revert_of_restore test_target_occupied_refused_others_placed test_token_stale_lock_refused_restore_of_restore test_truncated_wrong_version_oversized_absolute_dotdot_refused_whole test_tv_folder_not_configured_asks_then_places_or_leaves_out test_two_places_two_copies_placed_three_copies_two_places_user_picks test_walk_case_only_rename test_walk_compress_swap_then_folder_rename test_walk_compressed_after_original_purged test_walk_delete_then_quarantine_restore test_walk_hardlink_and_copy_sort test_walk_hardlink_undo_revert_then_restore test_walk_plain_sort_restores_in_one_move test_walk_sort_rename_resort_pattern test_walk_sorted_video_with_sidecar test_walk_undo_revert_then_restore test_window_and_legacy_rows"
+part4() {
+  local p=4 a="$WORK/part4a.junit.xml" b="$WORK/part4b.junit.xml" c="$WORK/part4c.junit.xml"
+  local d="$WORK/part4d.junit.xml" e="$WORK/part4e.junit.xml" f="$WORK/part4f.junit.xml" out x
+  local PYTEST="uv run pytest -p no:cacheprovider -o addopts= -q -W ignore"
+  local G5="tests/test_history.py::test_overlap_blocks_the_older_change_and_revert_both_works tests/test_compress_history.py::test_overlap_sort_then_compress tests/test_compress_history.py::test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file tests/test_phase8_review.py::test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping"
+  timeout 175 $PYTEST --junitxml="$a" tests/test_p10_follow.py >"$WORK/part4a.log" 2>&1
+  timeout 175 $PYTEST --junitxml="$b" tests/test_p10_backup.py >"$WORK/part4b.log" 2>&1
+  timeout 175 $PYTEST --junitxml="$c" tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py >"$WORK/part4c.log" 2>&1
+  timeout 175 $PYTEST --junitxml="$d" tests/test_p10_activity.py tests/test_p10_sizes.py >"$WORK/part4d.log" 2>&1
+  timeout 175 $PYTEST --junitxml="$e" $G5 >"$WORK/part4e.log" 2>&1
+  timeout 175 $PYTEST --junitxml="$f" tests/test_single_deleter.py >"$WORK/part4f.log" 2>&1
+  for x in "$a" "$b" "$c" "$d" "$e" "$f"; do
+    if [ ! -s "$x" ]; then fail "part $p: pytest wrote no junit file for $(basename "$x" .junit.xml) (logs in $WORK)"; return; fi
+  done
+  out="$(P4_NAMES="$P4_NAMES" uv run python - "$a" "$b" "$c" "$d" "$e" "$f" "$p" <<'PYEOF'
+import os, sys, xml.etree.ElementTree as ET
+xmls, part = sys.argv[1:7], sys.argv[7]
+required = os.environ["P4_NAMES"].split()
+groups = {}
+for idx, xml_path in enumerate(xmls):
+    for tc in ET.parse(xml_path).iter("testcase"):
+        base = tc.get("name", "").split("[")[0]
+        kind, msg = "pass", ""
+        for child in tc:
+            if child.tag in ("failure", "error"):
+                kind, msg = "fail", (child.get("message") or child.text or "")
+            elif child.tag == "skipped" and kind != "fail":
+                kind, msg = "skip", child.get("message") or ""
+        groups.setdefault(base, []).append((kind, msg, idx))
+for name in required:
+    rows = groups.get(name, [])
+    if not rows:
+        print(f"FAIL  part {part}: {name}: not run (no such test in the junit files)")
+    elif any(k == "fail" for k, _m, _i in rows):
+        m = next(m for k, m, _i in rows if k == "fail")
+        print(f"FAIL  part {part}: {name}: " + " ".join(m.split())[:300])
+    elif all(k == "skip" for k, _m, _i in rows):
+        m = next(m for k, m, _i in rows if k == "skip")
+        print(f"SKIP  part {part}: {name}: {m or 'skipped by the test'}")
+    else:
+        print(f"PASS  part {part}: {name}")
+for idx, label in enumerate(["group 1 test_p10_follow.py", "group 2 test_p10_backup.py",
+                             "group 3 lock, identity, migration", "group 4 activity, sizes",
+                             "group 5 overlap node ids", "group 6 test_single_deleter.py"]):
+    cases = [(k, m) for rs in groups.values() for k, m, i in rs if i == idx]
+    if not cases:
+        print(f"FAIL  part {part}: {label}: not run")
+    elif all(k == "pass" for k, _m in cases):
+        print(f"PASS  part {part}: {label} ({len(cases)} tests)")
+    else:
+        bad = [m for k, m in cases if k != "pass"]
+        print(f"FAIL  part {part}: {label}: " + " ".join(str(bad[0]).split())[:200])
+PYEOF
+)"
+  printf '%s\n' "$out"
+  PASSES=$((PASSES + $(printf '%s\n' "$out" | grep -c '^PASS')))
+  FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
+  SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
+}
+part5() {
+  local p=5 log="$WORK/part5_typecheck.log" blog="$WORK/part5_build.log" tlog="$WORK/part5_static.log"
+  (cd frontend && timeout 120 npm run typecheck >"$log" 2>&1)
+  if [ $? -eq 0 ]; then pass "part $p: npm run typecheck is clean"; else fail "part $p: npm run typecheck"; tail -n 5 "$log" | sed 's/^/        /'; fi
+  (cd frontend && timeout 150 npm run build >"$blog" 2>&1)
+  if [ $? -eq 0 ]; then pass "part $p: npm run build is clean"; else fail "part $p: npm run build"; tail -n 5 "$blog" | sed 's/^/        /'; fi
+  # the bundle measurement of check_phase9.sh item 20, copied (entry chunk gzipped, at most 300 KB)
+  if [ -f frontend/dist/index.html ]; then
+    local js_kb
+    js_kb="$(uv run python - "$ROOT/frontend/dist" <<'PY'
+import gzip, pathlib, re, sys
+dist = pathlib.Path(sys.argv[1])
+html = (dist / "index.html").read_text()
+srcs = set(re.findall(r'<script[^>]+type="module"[^>]+src="([^"]+\.js)"', html))
+srcs |= set(re.findall(r'<link[^>]+rel="modulepreload"[^>]+href="([^"]+\.js)"', html))
+print(round(sum(len(gzip.compress((dist / s.lstrip("/")).read_bytes(), 9)) for s in srcs) / 1024, 1))
+PY
+)"
+    if uv run python -c "import sys; sys.exit(0 if float('${js_kb:-9999}') <= 300 else 1)"; then
+      pass "part $p: first-load JS ${js_kb} KB gzipped (≤ 300 KB)"
+    else
+      fail "part $p: first-load JS ${js_kb:-?} KB gzipped (≤ 300 KB)"
+    fi
+  else
+    fail "part $p: first-load JS: frontend/dist is not built"
+  fi
+  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_ui_static.py tests/test_p10_ui_static_history_settings.py >"$tlog" 2>&1
+  if [ $? -eq 0 ]; then pass "part $p: tests/test_p10_ui_static.py and tests/test_p10_ui_static_history_settings.py ($(tail -n 1 "$tlog" | sed 's/ in .*//'))"; else fail "part $p: tests/test_p10_ui_static.py and tests/test_p10_ui_static_history_settings.py"; tail -n 8 "$tlog" | sed 's/^/        /'; fi
+  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_listapi.py tests/test_p10_fixb_part3.py >"$WORK/part5_earlier.log" 2>&1
+  if [ $? -eq 0 ]; then pass "part $p: earlier listing tests still pass (tests/test_p10_listapi.py, tests/test_p10_fixb_part3.py)"; else fail "part $p: earlier listing tests"; tail -n 8 "$WORK/part5_earlier.log" | sed 's/^/        /'; fi
+  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_scan_async.py >"$WORK/part5_scan.log" 2>&1
+  if [ $? -eq 0 ]; then pass "part $p: POST /items/scan answers at once with the job, 202 (tests/test_p10_scan_async.py)"; else fail "part $p: POST /items/scan answers at once"; tail -n 8 "$WORK/part5_scan.log" | sed 's/^/        /'; fi
+}
 part6a() { not_built 6a; }
 part6b() { not_built 6b; }
 

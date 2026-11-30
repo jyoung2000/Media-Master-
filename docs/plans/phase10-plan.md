@@ -534,7 +534,7 @@ The lists are paged from the server; the counts are exact (they are the plan's `
 ### 6.9 API
 
 - `POST /backup/export` → 202 `{job}`; `GET /backup/export/{job_id}/download`.
-- `POST /backup/import` (multipart upload, the backup file) → 202 `{job}` (kind `backup_plan`); its result holds `preview_token`, counts and the first page of each outcome. `GET /jobs/{id}/items?state=&outcome=` pages the rest (Part 2's route; `outcome` is the key of §3.1).
+- `POST /backup/import` (the backup file as the raw request body, `application/octet-stream`; no multipart, so no new dependency) → 202 `{job}` (kind `backup_plan`); its result holds `preview_token`, counts and the first page of each outcome. `GET /jobs/{id}/items?state=&outcome=` pages the rest (Part 2's route; `outcome` is the key of §3.1).
 - `POST /backup/import/{plan_job_id}/plan {rules, folder_map, choices}` → 202 `{job}` (re-plan, §6.8).
 - `POST /backup/import/apply {plan_job_id, preview_token, rules, folder_map, choices}` → 202 `{job}`.
 - `POST /backup/import/apply` returns 409 with the words "Something changed since the preview. Preview again." only when its `inputs_token` differs (§6.8). A file that changed since the preview is `stale` for that file alone, and the other files go ahead.

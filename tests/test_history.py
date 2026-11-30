@@ -411,23 +411,28 @@ def test_overlap_blocks_the_older_change_and_revert_both_works(world_client, tmp
     items = changes(c)
     dup_change, sort_change = items[0], items[1]
     assert dup_change["kind"] == "duplicates" and sort_change["kind"] == "sort"
+    # Phase 10 part 4 (plan §5.5): the overlap refusal is gone. The sort's file is in quarantine
+    # (the duplicate removal moved it), so its revert refuses that file with the file's own words.
     r = c.post(f"/api/v1/history/{sort_change['id']}/revert")
     assert r.status_code == 409, r.text
-    body = r.json()
-    assert body["blocked_by"]["id"] == dup_change["id"]
-    assert dup_change["title"] in body["detail"]
+    assert "blocked_by" not in r.json()
     assert not Path(p["src"]).exists()
-    # Revert both, newest first, as one preview.
+    # The newer change is reverted first (its restore brings the copy back), then the sort.
     c.patch("/api/v1/settings", json={"dry_run": True})
+    prev = c.post(f"/api/v1/history/{dup_change['id']}/revert?with_newer=true").json()
+    assert prev["preview"] is True
+    r = c.post(f"/api/v1/history/{dup_change['id']}/revert?preview=false"
+               f"&preview_token={prev['preview_token']}")
+    assert r.status_code == 200, r.text
     prev = c.post(f"/api/v1/history/{sort_change['id']}/revert?with_newer=true").json()
     assert prev["preview"] is True
-    assert [o["op"] for o in prev["ops"]] == ["restore", "putback"]
+    assert [o["op"] for o in prev["ops"]] == ["putback"]
     r = c.post(f"/api/v1/history/{sort_change['id']}/revert?with_newer=true&preview=false"
                f"&preview_token={prev['preview_token']}")
     assert r.status_code == 200, r.text
     assert sha(p["src"]) == original and not Path(p["dst"]).exists()
     after = {i["id"]: i for i in changes(c)}
-    assert after[dup_change["id"]]["reverted_at"] and after[sort_change["id"]]["reverted_at"]
+    assert after[sort_change["id"]]["reverted_at"]
 
 
 # --- C3: purge -------------------------------------------------------------------------------------

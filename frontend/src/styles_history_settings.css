@@ -1,0 +1,114 @@
+/* Phase 10 part 5 (second half): the History tab and the Settings cards. Tokens and the shared
+   button, chip, card and input rules are in styles.css; this file only adds the layout of these
+   two screens. Every bordered thing closes on all four sides; labels stay on one line. */
+
+.hs-page { display: grid; gap: 16px; padding: 16px; max-width: 1280px; margin: 0 auto; box-sizing: border-box; min-width: 0; }
+.hs-page h1 { margin: 0; font-size: 22px; }
+.hs-page h2 { margin: 0; font-size: 16px; }
+.hs-page h3 { margin: 12px 0 6px; font-size: 14px; }
+.hs-muted { color: var(--muted); margin: 0; }
+.hs-note { color: var(--note-text); background: var(--note-bg); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
+.hs-error, .hs-error-line { color: var(--problem-fg); margin: 0; }
+.hs-link { color: var(--link); }
+.hs-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.hs-head p { margin: 4px 0 0; }
+.hs-head-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.hs-head-actions .btn { min-height: 44px; }
+
+.hs-banner { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: grid; gap: 4px; }
+.hs-banner p { margin: 0; }
+.hs-status { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: grid; gap: 4px; }
+.hs-status p { margin: 0; }
+
+/* Filters: one row that wraps; every control 44 px tall and centred on one line. */
+.hs-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.hs-filters .btn { min-height: 44px; }
+.hs-field { display: inline-flex; min-width: 0; }
+.hs-field select, .hs-field input {
+  font: inherit; min-height: 44px; padding: 0 12px; border: 1px solid var(--input); border-radius: 8px;
+  background: var(--surface); color: var(--text); box-sizing: border-box; max-width: 100%;
+}
+.hs-field.hs-grow { flex: 1 1 220px; }
+.hs-field.hs-grow input { width: 100%; }
+.hs-check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; white-space: nowrap; }
+.hs-check input { width: 20px; height: 20px; margin: 0; }
+.hs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.hs-chip-filter {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 6px 0 12px; border: 1px solid var(--control);
+  border-radius: 999px; background: var(--selected); max-width: 100%;
+}
+.hs-chip-filter .btn { min-height: 32px; padding: 0 10px; border-radius: 999px; }
+
+/* The two columns: the list, and the pane beside it (below it on a phone). */
+.hs-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0; }
+@media (min-width: 900px) { .hs-body.with-pane { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.hs-list-wrap { display: grid; gap: 8px; min-width: 0; }
+.hs-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.hs-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px;
+  min-height: 76px; padding: 8px 12px; border-bottom: 1px solid var(--row-line);
+}
+.hs-row:last-child { border-bottom: 0; }
+.hs-row:hover { background: var(--hover); }
+.hs-row.selected { background: var(--selected); }
+.hs-row-main { display: grid; gap: 2px; text-align: left; min-width: 0; min-height: 44px; border: 0; background: transparent; padding: 0; color: inherit; }
+.hs-row-main:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.hs-row-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hs-row-main .hs-muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hs-row .btn { min-height: 44px; }
+.hs-chip {
+  display: inline-flex; align-items: center; min-height: 28px; padding: 0 10px; border-radius: 999px;
+  white-space: nowrap; font-size: 12.5px; font-weight: 600; border: 1px solid transparent;
+}
+.hs-chip-sorted { background: var(--sorted-bg); color: var(--sorted-fg); }
+.hs-chip-waiting { background: var(--waiting-bg); color: var(--waiting-fg); }
+.hs-chip-needs { background: var(--needs-bg); color: var(--needs-fg); }
+.hs-chip-problem { background: var(--problem-bg); color: var(--problem-fg); }
+.hs-more { justify-self: start; }
+.hs-empty { display: grid; gap: 10px; justify-items: start; padding: 24px; border: 1px dashed var(--control); border-radius: 10px; }
+.hs-empty p { margin: 0; }
+
+/* The pane. */
+.hs-pane {
+  display: grid; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px; min-width: 0; align-content: start;
+}
+.hs-pane p { margin: 0; }
+.hs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hs-actions .btn, .hs-actions .btn-primary { min-height: 44px; }
+.hs-ops { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.hs-op { border: 1px solid var(--row-line); border-radius: 8px; padding: 10px; display: grid; gap: 6px; min-width: 0; }
+.hs-op-top { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.hs-op-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.hs-op-path { display: grid; gap: 2px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.hs-op-result { margin: 0; }
+.hs-op-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hs-op-actions .btn { min-height: 44px; }
+
+/* The import preview. */
+.hs-import { width: min(720px, calc(100vw - 32px)); }
+.hs-import-body { display: grid; gap: 12px; }
+.hs-plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.hs-item { display: grid; gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--row-line); overflow-wrap: anywhere; }
+.hs-rule { display: grid; gap: 4px; }
+.hs-rule .hs-check { white-space: normal; align-items: flex-start; }
+.hs-question, .hs-choice { display: grid; gap: 6px; }
+.hs-label { font-weight: 600; }
+.hs-question select, .hs-choice select {
+  font: inherit; min-height: 44px; padding: 0 12px; border: 1px solid var(--input); border-radius: 8px;
+  background: var(--surface); color: var(--text); max-width: 100%;
+}
+
+/* Settings › Folders: one row per folder (path, Browse, Remove), then its radio. */
+.hs-folder-row { display: grid; gap: 6px; min-width: 0; }
+/* The path takes the row; Browse and Remove wrap under it when the card is narrow (390 px). */
+.hs-folder-row .mm-key-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.hs-folder-row .mm-key-row input { flex: 1 1 220px; min-width: 0; }
+.hs-folder-row .mm-key-row .mm-btn { flex: none; min-height: 44px; }
+.mm-cards .hs-radio, .hs-radio { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; justify-self: start; width: auto; white-space: nowrap; }
+.mm-cards .hs-radio input[type="radio"], .hs-radio input[type="radio"] { width: 20px; height: 20px; min-height: 20px; margin: 0; padding: 0; flex: none; }
+.hs-list > legend { padding: 0 4px; }
+.hs-num { width: 120px; max-width: 100%; }
+
+/* Sign out at the foot of Settings (UI_SPEC v4 §1), below the save bar. */
+.settings-foot { display: flex; justify-content: flex-end; padding: 16px 0 24px; }

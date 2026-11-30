@@ -35,11 +35,12 @@ from mediamaster.settings_store import get_setting
 log = logging.getLogger(__name__)
 
 KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress",
-         "rename", "remove")  # Phase 10 part 3: rename (one item, a pattern, a folder) and remove (to quarantine)
+         "rename", "remove", "import")  # Phase 10 part 3: rename and remove; part 4: import (plan §6.8)
 # Phase 9: only these take one of the `history_keep` positions. A compress change takes none,
 # so no number of compress runs can push a sort or a duplicate removal out of the window.
-WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove")
-REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove")
+# Phase 10 part 4: a restore takes a place only when it is made of `move` rows (window_ids).
+WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore", "import")
+REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove", "restore", "import")
 # Journal ops that move, link, copy or remove a file (not folders, not NFO files).
 # Phase 9: swap_in (the compressed file takes the original's name); a Restore reverses it by
 # `aside` (the compressed file set aside in quarantine) and removes it last as `swap_out`.
@@ -47,7 +48,7 @@ FILE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "delete", "rest
             "uncopy", "unhardlink", "unsymlink", "swap_in", "swap_out", "aside")
 # File ops a revert can reverse.
 REVERSIBLE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
-                  "unsymlink", "swap_in", "movedir")
+                  "unsymlink", "swap_in", "movedir", "setting", "match", "lock")  # restore never (plan §5.5)
 TRASH_DIR = ".mediamaster-trash"
 
 STALE = "Something changed since the preview; preview again"
@@ -55,6 +56,9 @@ PREVIEW_FIRST = ("Preview mode is on: preview these changes first, then apply th
                  "preview.")
 BACKFILLED = "Recorded before history existed"
 TOO_OLD = "Too old to revert"
+NOT_REVERTIBLE_RESTORE = ("Files brought back from quarantine can't be taken back as one change. To send them "
+                          "to quarantine again, delete them. To put a file back where it was before, use "
+                          "'Restore this name and place' on an earlier change of that file.")
 PERMANENT = "Deleted permanently, can't be restored"
 ALREADY = "Already reverted"
 NOT_KIND = "This kind of change can't be reverted"
@@ -134,7 +138,7 @@ def _plural(n: int, one: str, many: str) -> str:
 WORKING = {"sort": "Sorting files", "sort_auto": "Sorting new files", "duplicates": "Removing duplicates",
            "undo": "Putting files back", "revert": "Reverting a change", "restore": "Restoring files",
            "cleanup": "Clearing old files from quarantine", "compress": "Compressing files",
-           "rename": "Renaming files", "remove": "Moving files to quarantine"}
+           "rename": "Renaming files", "remove": "Moving files to quarantine", "import": "Importing a backup"}
 
 
 def counts_of(rows, kind: str) -> dict:
@@ -306,8 +310,30 @@ def keep(db: Session) -> int:
 
 
 def window_ids(db: Session) -> set[int]:
-    return set(db.scalars(select(ChangeSet.id).where(ChangeSet.kind.in_(WINDOW_KINDS))
-                          .order_by(ChangeSet.id.desc()).limit(keep(db))))
+    """The latest `history_keep` changes that take a place. A restore takes one only when it is
+    made of `move` rows: a restore with a `restore`, `aside` or `swap_out` row brought a file back
+    from quarantine or from Restore original, and takes none (plan §5.5)."""
+    not_moves = select(JournalOp.batch).where(JournalOp.op.in_(("restore", "aside", "swap_out")))
+    return set(db.scalars(select(ChangeSet.id).where(
+        ChangeSet.kind.in_(WINDOW_KINDS),
+        or_(ChangeSet.kind != "restore", ChangeSet.batch.not_in(not_moves)))
+        .order_by(ChangeSet.id.desc()).limit(keep(db))))
+
+
+def _restore_why_not(cs: ChangeSet) -> str | None:
+    """A restore change: made of moves it is revertible (window rules); a restore row (a file
+    brought back from quarantine) or an aside / swap_out row is not."""
+    from sqlalchemy.orm import object_session
+
+    db = object_session(cs)
+    if db is None:
+        return NOT_KIND
+    ops = set(db.scalars(select(JournalOp.op).where(JournalOp.batch == cs.batch)))
+    if ops & {"aside", "swap_out"}:
+        return NOT_KIND
+    if "restore" in ops:
+        return NOT_REVERTIBLE_RESTORE
+    return None
 
 
 def _counts(cs: ChangeSet) -> dict:
@@ -349,6 +375,10 @@ def why_not(cs: ChangeSet, window: set[int]) -> str | None:
         return NOT_KIND
     if cs.kind == "compress":
         return _compress_why_not(cs)
+    if cs.kind == "restore":
+        wn = _restore_why_not(cs)
+        if wn is not None:
+            return wn
     if cs.backfilled:
         return BACKFILLED
     if cs.reverted_at is not None:
@@ -369,6 +399,7 @@ def refusal_words(db: Session, reason: str) -> str:
         PERMANENT: "These files were deleted permanently, so they can't be restored.",
         ALREADY: "This change was already reverted.",
         NOT_KIND: "Reverts, restores and quarantine cleanups can't be reverted.",
+        NOT_REVERTIBLE_RESTORE: NOT_REVERTIBLE_RESTORE,
         NOTHING: "This change did not change any file, so there is nothing to revert.",
         ORIGINALS_GONE: ORIGINALS_GONE,
     }.get(reason, reason)
@@ -385,64 +416,15 @@ def kind_of_batch(db: Session, batch: str) -> str:
     return "duplicates" if batch.startswith("dup-") else "sort"
 
 
-def touched(db: Session, batch: str, ops: list[JournalOp] | None = None) -> set[str]:
-    """Paths of the file ops still in effect (status done) of a batch."""
-    if ops is None:
-        ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == batch,
-                                                      JournalOp.status == "done",
-                                                      JournalOp.op.in_(FILE_OPS))))
-    out: set[str] = set()
-    for j in ops:
-        if j.status == "done" and j.op in FILE_OPS:
-            out.update(p for p in (j.src, j.dst) if p)
-    return out
-
-
-def blockers(db: Session, cs: ChangeSet, paths: set[str]) -> list[ChangeSet]:
-    """Newer, un-reverted changes that touched any of these paths (newest first)."""
-    out = []
-    for n in db.scalars(select(ChangeSet).where(ChangeSet.id > cs.id, ChangeSet.reverted_at.is_(None),
-                                                ChangeSet.kind.in_(REVERTIBLE_KINDS))
-                        .order_by(ChangeSet.id.desc())):
-        if touched(db, n.batch) & paths:
-            out.append(n)
-    return out
-
-
-def chain_of(db: Session, cs: ChangeSet, paths: set[str]) -> list[ChangeSet]:
-    """The change and every newer change that blocks it, directly or through another one,
-    newest first ("Revert both")."""
-    found = {cs.id: cs}
-    todo = [(cs, paths)]
-    while todo:
-        c, ps = todo.pop()
-        for b in blockers(db, c, ps):
-            if b.id not in found:
-                found[b.id] = b
-                todo.append((b, touched(db, b.batch)))
-    return sorted(found.values(), key=lambda c: c.id, reverse=True)
-
-
-def blocked_refusal(newer: list[ChangeSet]) -> HistoryRefused:
-    b = newer[0]
-    return HistoryRefused(
-        f"A newer change also touched these files: “{b.title}”. Revert it first, or "
-        "revert both, newest first.",
-        blocked_by={"id": b.id, "title": b.title}, blocked=[{"id": n.id, "title": n.title} for n in newer])
-
-
 def guard(db: Session, cs: ChangeSet | None, ops: list[JournalOp] | None = None) -> None:
-    """History's rules for reverting (part of) a change: the kind, backfilled, already
-    reverted, the revert window and overlap with newer changes. Raises HistoryRefused.
-    Used by History and by the older Undo endpoints alike."""
+    """History's rules for reverting (part of) a change: the kind, backfilled, already reverted
+    and the revert window. Raises HistoryRefused. There is no overlap refusal (plan §5.5): a
+    file moved since is followed by its chain. Used by History and by the older Undo endpoints."""
     if cs is None:
         raise HistoryRefused(refusal_words(db, BACKFILLED), why_not=BACKFILLED)
     wn = why_not(cs, window_ids(db))
     if wn is not None:
         raise HistoryRefused(refusal_words(db, wn), why_not=wn)
-    newer = blockers(db, cs, touched(db, cs.batch, ops))
-    if newer:
-        raise blocked_refusal(newer)
 
 
 def mark_reverted(db: Session, batches, by: int | None) -> None:
@@ -485,14 +467,27 @@ def change_json(cs: ChangeSet, window: set[int]) -> dict:
             "created_at": _iso(cs.created_at), "finished_at": _iso(cs.finished_at),
             "reverted_at": _iso(cs.reverted_at), "reverted_by": cs.reverted_by,
             "backfilled": cs.backfilled, "revertible": wn is None, "why_not": wn,
-            "permanent": is_permanent(cs),
+            "permanent": is_permanent(cs), "superseded": superseded_of(cs),
             "revert_label": "Restore" if cs.kind in ("duplicates", "compress") else "Revert"}
 
 
 def list_changes(db: Session, *, kind: str | None = None, revertible: bool | None = None,
-                 q: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+                 q: str | None = None, limit: int = 50, offset: int = 0, file: str | None = None,
+                 folder: str | None = None) -> dict:
+    """`file` (a uid) lists every change of that file, oldest first, through its renames and moves (the
+    rows carry the uid); `folder` lists the changes that touched a file under that folder (plan §7.4)."""
     window = window_ids(db)
     conds = []
+    if file:
+        conds.append(ChangeSet.batch.in_(select(JournalOp.batch).where(JournalOp.uid == file)))
+    if folder:
+        f = folder.rstrip("/") or "/"
+
+        def under_f(col):
+            return or_(col == f, col.startswith(f.rstrip("/") + "/", autoescape=True))
+
+        conds.append(ChangeSet.batch.in_(select(JournalOp.batch).where(or_(under_f(JournalOp.src),
+                                                                            under_f(JournalOp.dst)))))
     if kind:
         kinds = [k for k in kind.split(",") if k in KINDS]
         if "sort" in kinds:
@@ -512,20 +507,51 @@ def list_changes(db: Session, *, kind: str | None = None, revertible: bool | Non
                if why_not(c, window) is None]
         conds.append(ChangeSet.id.in_(ids) if revertible else ChangeSet.id.not_in(ids))
     total = db.scalar(select(func.count()).select_from(ChangeSet).where(*conds)) or 0
-    rows = db.scalars(select(ChangeSet).where(*conds).order_by(ChangeSet.id.desc())
+    rows = db.scalars(select(ChangeSet).where(*conds)
+                      .order_by(ChangeSet.id.asc() if file else ChangeSet.id.desc())
                       .limit(limit).offset(offset))
     return {"items": [change_json(c, window) for c in rows], "total": total, "limit": limit,
             "offset": offset, "keep": keep(db)}
 
 
-def op_json(j: JournalOp, can: bool, kind: str) -> dict:
+def superseded_of(cs: ChangeSet) -> bool:
+    """plan §5.5: a change one of whose rows a later restore superseded (its file was restored past it)."""
+    from sqlalchemy.orm import object_session
+
+    db = object_session(cs)
+    if db is None:
+        return False
+    return bool(db.scalar(select(func.count()).select_from(JournalOp).where(
+        JournalOp.batch == cs.batch, JournalOp.status == "superseded")))
+
+
+def now_at_of(db: Session, j: JournalOp) -> str | None:
+    """plan §7.4: where a file step's file is now, when that differs from where the change left it. The
+    chain of the file's rows gives it; None when it is where the change left it, or the chain has ended."""
+    from mediamaster.restore import follow
+
+    if j.uid is None or j.op not in follow.STEP_OPS or j.status not in ("done", "undone", "superseded"):
+        return None
+    place = follow.chain(db, j)
+    if place.ended is not None or place.path == j.dst:
+        return None
+    return place.path
+
+
+def op_json(j: JournalOp, can: bool, kind: str, now_at: str | None = None,
+            superseded: bool | None = None) -> dict:
     action = None
     if can:
         action = "Restore this file" if (j.op == "quarantine" or kind == "compress") else (
             "Sort this file again" if j.undoes else "Put this file back")
-    return {"id": j.id, "op": j.op, "src": j.src, "dst": j.dst, "size": j.size, "status": j.status,
-            "error": j.error, "file_id": j.media_file_id, "at": _iso(j.created_at),
-            "name": Path(j.src or j.dst).name, "can_revert": can, "action": action}
+    out = {"id": j.id, "op": j.op, "src": j.src, "dst": j.dst, "size": j.size, "status": j.status,
+           "error": j.error, "file_id": j.media_file_id, "at": _iso(j.created_at), "uid": j.uid,
+           "name": Path(j.src or j.dst).name, "can_revert": can, "action": action}
+    if now_at is not None:
+        out["now_at"] = now_at
+    if superseded is not None:
+        out["superseded"] = superseded
+    return out
 
 
 def change_detail(db: Session, cs: ChangeSet, limit: int = 100, offset: int = 0) -> dict:
@@ -535,7 +561,8 @@ def change_detail(db: Session, cs: ChangeSet, limit: int = 100, offset: int = 0)
     total = db.scalar(select(func.count()).select_from(JournalOp).where(*conds)) or 0
     ok = out["revertible"]
     ops = db.scalars(select(JournalOp).where(*conds).order_by(JournalOp.id).limit(limit).offset(offset))
-    out["ops"] = [op_json(j, ok and j.status == "done" and j.op in REVERSIBLE_OPS, cs.kind) for j in ops]
+    out["ops"] = [op_json(j, ok and j.status == "done" and j.op in REVERSIBLE_OPS, cs.kind,
+                          now_at=now_at_of(db, j), superseded=j.status == "superseded") for j in ops]
     out["ops_total"] = total
     out["ops_limit"], out["ops_offset"] = limit, offset
     return out
@@ -831,6 +858,16 @@ def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
         if _on(src) and _same_size(src, dst):
             return "done", None
         return "failed", UNCLEAR
+    if op in ("setting", "match", "lock"):  # Phase 10 part 4: done when the database shows dst (plan §6.8)
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.backup import rules as R
+
+        db = object_session(j)
+        folder = j.uid is None and op == "lock"
+        if db is not None and R.applied_now(db, op, src, dst, j.media_file_id, folder):
+            return "done", None
+        return "failed", NOT_RUN
     if op in ("delete", "unnfo", "swap_out"):  # Phase 9: swap_out removes the file set aside (src)
         return ("failed", NOT_RUN) if _on(src) else ("done", None)
     if op in ("uncopy", "unhardlink", "unsymlink"):

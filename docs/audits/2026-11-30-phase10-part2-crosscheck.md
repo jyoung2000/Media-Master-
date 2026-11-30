@@ -126,3 +126,10 @@ These findings are "not built yet" here. Each conversion should meet them when i
 
 The fix pass for the "holds" rows above removes each `xfail` mark in `tests/test_p10_review_part2_x.py` as
 it fixes the finding.
+
+## Status of the Part 4 items (Phase 10 part 4 completion, 2026-11-30)
+
+- Undo, revert and restore run as runner jobs with writer keys (`activity/writer.py`, `activity.keys.keys_for`), and the job checks claims per file when it plans and when it runs (`plan_revert`, `follow.plan` with the job id). Built.
+- Resumer: the three kinds restart as `stopped` (no resumer exists for their closure bodies), so B-M3 does not apply to them. Built as a decision; see session-notes "Part 4 completion pass".
+- Not done: the per-kind accuracy and pause tests in `tests/test_p10_kinds.py` (`REAL_KINDS`) do not yet include restore, revert or undo, and their jobs have no items, so the bar shows no counts.
+- Not checked in this pass: B-B2 (a failed step's rollback rows counted as moves) and A-I1 (a stop of a job paused by a restart releases its claims), for these jobs.

@@ -311,11 +311,16 @@ def browse_files(_: AuthDep, db: DbDep, view: View | Literal["compress"] = "left
 
 @router.get("/browse/folder")
 def browse_folder(_: AuthDep, db: DbDep, path: str, view: View = "all", q: str | None = None,
+                  order: str | None = Query(None, pattern=r"^(name|size|changed|status|saving)$"),
+                  dir: str = Query("asc", pattern=r"^(asc|desc)$"),
+                  status: str | None = None, kind: str | None = None, library: str | None = None,
+                  locked: str | None = None, compress: str | None = None,
                   limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
     allowed = [Path(p) for p in views._root_parents(db)]
     if not any(Path(path) == a or Path(path).is_relative_to(a) for a in allowed):
         raise _bad("That folder is not one of your folders.")
-    return views.folder_view(db, path, view, q, limit, offset)
+    filters = _filters(status, kind, library, locked, compress)
+    return views.folder_view(db, path, view, q, limit, offset, filters=filters, order=order, direction=dir)
 
 
 # --- files ------------------------------------------------------------------------------
@@ -546,17 +551,35 @@ def refused_response(exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=body)
 
 
+def _undo_paths(db, *, file_id: int | None = None, batch: str | None = None) -> list[str]:
+    """The paths an Undo touches: the done rows of its file or batch (the lock keys of its job)."""
+    q = select(JournalOp.src, JournalOp.dst).where(JournalOp.status == "done")
+    if batch is not None:
+        q = q.where(JournalOp.batch == batch)
+    else:
+        q = q.where(JournalOp.media_file_id == file_id)
+    return [p for row in db.execute(q) for p in row if p]
+
+
 @router.post("/files/{file_id}/undo")
 def undo_one(file_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
-             preview_token: str | None = None):
-    """Undo: put the file back. In preview mode it lists what it would do (Phase 8)."""
-    try:
-        result = undo_file(db, file_id, preview=history.wants_preview(db, preview), token=preview_token)
-    except (ApplyError, history.StaleToken, history.HistoryRefused) as exc:
-        return refused_response(exc)
-    if not result["preview"]:
+             preview_token: str | None = None, async_: bool = Query(False, alias="async")):
+    """Undo: put the file back. In preview mode it lists what it would do (Phase 8). A run is a job
+    (Phase 10 part 4): it plans again with its own claims and runs under the file's lock keys."""
+    if history.wants_preview(db, preview):
+        try:
+            return undo_file(db, file_id, preview=True, token=preview_token)
+        except (ApplyError, history.StaleToken, history.HistoryRefused) as exc:
+            return refused_response(exc)
+    from mediamaster.activity import writer
+
+    def job(ctx):
+        with new_session() as d2:
+            result = undo_file(d2, file_id, preview=False, token=preview_token, job_id=ctx.job_id, ctx=ctx)
         bus.publish("files", {"status": "undone"})
-    return result
+        return result
+
+    return writer.start("undo", "Undo", _undo_paths(db, file_id=file_id), job, async_=async_)
 
 
 # --- organize run, plans, journal (SPEC §4.5, §4.6) ------------------------------------
@@ -650,23 +673,34 @@ def journal(_: AuthDep, db: DbDep, limit: int = Query(50, ge=1, le=200), offset:
 
 @router.post("/journal/{op_id}/undo")
 def journal_undo(op_id: int, _: AuthDep, db: DbDep, whole_batch: bool = False,
-                 preview: bool | None = None, preview_token: str | None = None):
+                 preview: bool | None = None, preview_token: str | None = None,
+                 async_: bool = Query(False, alias="async")):
     j = db.get(JournalOp, op_id)
     if j is None:
         raise _bad("Journal entry not found", status.HTTP_404_NOT_FOUND)
-    pv = history.wants_preview(db, preview)
-    try:
-        if whole_batch:
-            result = undo_batch(db, j.batch, preview=pv, token=preview_token)
-        else:
-            if j.media_file_id is None:
-                raise _bad("This entry has no file to put back.", status.HTTP_409_CONFLICT)
-            result = undo_file(db, j.media_file_id, preview=pv, token=preview_token)
-    except (ApplyError, history.StaleToken, history.HistoryRefused) as exc:
-        return refused_response(exc)
-    if not result.get("preview"):
+    if not whole_batch and j.media_file_id is None:
+        raise _bad("This entry has no file to put back.", status.HTTP_409_CONFLICT)
+    batch, fid = j.batch, j.media_file_id
+    if history.wants_preview(db, preview):
+        try:
+            if whole_batch:
+                return undo_batch(db, batch, preview=True, token=preview_token)
+            return undo_file(db, fid, preview=True, token=preview_token)
+        except (ApplyError, history.StaleToken, history.HistoryRefused) as exc:
+            return refused_response(exc)
+    from mediamaster.activity import writer
+
+    def job(ctx):
+        with new_session() as d2:
+            if whole_batch:
+                result = undo_batch(d2, batch, preview=False, token=preview_token, job_id=ctx.job_id, ctx=ctx)
+            else:
+                result = undo_file(d2, fid, preview=False, token=preview_token, job_id=ctx.job_id, ctx=ctx)
         bus.publish("files", {"status": "undone"})
-    return result
+        return result
+
+    paths = _undo_paths(db, batch=batch) if whole_batch else _undo_paths(db, file_id=fid)
+    return writer.start("undo", "Undo", paths, job, async_=async_)
 
 
 # --- titles (SPEC §10, §4.9 per-season expected / present / missing) -----------------

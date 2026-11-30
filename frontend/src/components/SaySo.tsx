@@ -63,7 +63,12 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
     setError(null);
     const sep = pending.path.includes("?") ? "&" : "?";
     try {
-      const r = await post<unknown>(`${pending.path}${sep}preview=false&preview_token=${encodeURIComponent(pending.prev.preview_token)}`, pending.body);
+      // The routes read the preview either from the query or from the body (the /items routes take a
+      // body model), so the apply says it both ways (Phase 10 part 5).
+      const token = pending.prev.preview_token;
+      const body = pending.body && typeof pending.body === "object" && !Array.isArray(pending.body)
+        ? { ...(pending.body as object), preview: false, preview_token: token } : pending.body;
+      const r = await post<unknown>(`${pending.path}${sep}preview=false&preview_token=${encodeURIComponent(token)}`, body);
       pending.resolve(r);
       setPending(null);
       refresh();

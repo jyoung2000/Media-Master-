@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -299,8 +299,10 @@ def items_sort(body: Common, _: AuthDep, db: DbDep) -> dict:
 
 
 @router.post("/items/scan")
-def items_scan(body: Common, _: AuthDep, db: DbDep) -> dict:
-    """Scan a folder (its watch rule) or re-read a selection's folders. Changes no file."""
+def items_scan(body: Common, _: AuthDep, db: DbDep, response: Response, wait: bool = Query(False)) -> dict:
+    """Scan a folder (its watch rule) or re-read a selection's folders. Changes no file. A job (plan §8.5):
+    it answers at once with `{job}` (202) and the activity bar shows it; `?wait=true` holds the answer
+    until the job ends (at most 170 s) for callers that want the finished job."""
     from mediamaster.models import WatchRule
     from mediamaster.pipeline.scan import scan_rule
 
@@ -325,7 +327,10 @@ def items_scan(body: Common, _: AuthDep, db: DbDep) -> dict:
 
     job = runner.start("scan", f"Scanning {Path(folder).name}", who="you", run=body_fn,
                        reader_key=f"wr:{rid}")
-    return {"job": runner.wait(job["id"], timeout=170), "job_id": job["id"]}
+    if wait:
+        return {"job": runner.wait(job["id"], timeout=170), "job_id": job["id"]}
+    response.status_code = status.HTTP_202_ACCEPTED
+    return {"job": job, "job_id": job["id"]}
 
 
 @router.post("/items/duplicates")

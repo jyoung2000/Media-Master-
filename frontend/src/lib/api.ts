@@ -232,6 +232,12 @@ export const keys = {
   compressStatus: ["compress", "status"] as const,
   compressList: ["compress", "candidates"] as const,
   compressQueue: ["compress", "queue"] as const,
+  activity: ["activity"] as const,
+  sizes: ["sizes"] as const,
+  files: ["files"] as const,
+  folderFiles: ["folder"] as const,
+  selection: ["selection"] as const,
+  pane: ["pane"] as const,
 };
 
 // --- Phase 6: routing rules (SPEC §6.3), media servers and webhook (SPEC §4.7) ---
@@ -338,6 +344,8 @@ export interface Candidate {
 
 export interface FileDetail {
   id: number;
+  /** The file's uid: History's `file` filter takes it (every change of the file, oldest first). */
+  uid?: string;
   path: string;
   category: string | null;
   size: number;
@@ -387,6 +395,8 @@ export interface FileDetail {
   } | null;
   duplicate_of: number | null;
   duplicate_group_id?: number | null;
+  /** Source links, built on the server (plan §8.8). */
+  links?: { label: string; url: string; kind: "episode" | "series" | "movie" }[];
 }
 
 export interface FolderRow {
@@ -737,4 +747,67 @@ export interface CompressPreview extends PreviewResult {
   est_saving_bytes?: number | null;
   container_changes?: number;
   keep_originals_days?: number;
+}
+
+// --- Phase 10 part 5: the activity model (plan §3.1, §3.6) and live sizes (plan §4) -------------
+
+export type JobStatus = "queued" | "counting" | "running" | "pausing" | "paused" | "stopping" | "done" | "stopped" | "failed";
+
+/** One job as the activity runner shows it (activity/runner.py `_job_dict`). */
+export interface Job {
+  id: number;
+  kind: string;
+  status: JobStatus;
+  title: string | null;
+  who: string | null;
+  phase: string | null;
+  current_path: string | null;
+  total_known: boolean;
+  total_items: number;
+  done_items: number;
+  total_bytes: number;
+  done_bytes: number;
+  pos_bytes: number;
+  seen_items: number;
+  files_left: number | null;
+  bytes_left: number | null;
+  percent: number | null;
+  rate_bps: number | null;
+  eta_seconds: number | null;
+  can_pause: boolean;
+  can_stop: boolean;
+  pause_words: string | null;
+  stop_words: string | null;
+  stop_asks: boolean;
+  reason: string | null;
+  queue_pos: number | null;
+  change_batch: string | null;
+  result: Record<string, unknown> | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface SizeRow {
+  scope: "folder" | "library" | "quarantine" | "all";
+  key: string;
+  files: number;
+  bytes: number;
+  other_files: number;
+  other_bytes: number;
+  checked_at: string | null;
+}
+
+export interface Activity {
+  epoch: string;
+  seq: number;
+  current: Job | null;
+  queued: Job[];
+  running: Job[];
+  finished_recent: Job[];
+  sizes: { rows: SizeRow[] };
+}
+
+export interface SizesView {
+  rows: SizeRow[];
 }

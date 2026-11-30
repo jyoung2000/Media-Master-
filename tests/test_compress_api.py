@@ -251,8 +251,8 @@ def test_scan_already_running_409(client, lib):
     finally:
         svc.scan_lock.release()
     r = client.post("/api/v1/compress/scan", json={"kind": "video"})
-    # the 202 answer also carries the job (plan §3.9, A-I7): the scanning flag is what this test checks
-    assert r.status_code == 202 and r.json()["scanning"] is True
+    # the old field, plus the job (Part 2's compatibility rule: old fields at the top, plus `job`)
+    assert r.status_code == 202 and r.json()["scanning"] is True and "job" in r.json(), r.text
     cu.wait_for(lambda: not client.get("/api/v1/compress/status").json()["scan"]["scanning"], 30)
 
 

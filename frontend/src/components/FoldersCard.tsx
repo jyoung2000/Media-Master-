@@ -1,68 +1,154 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, keys, type BrowseResult, type Libraries } from "../lib/api";
+import { api, keys, type BrowseResult, type FolderRow, type Libraries } from "../lib/api";
 import { useCard, type CardReg } from "../lib/saveRegistry";
+import { ConfirmDialog } from "./ConfirmDialog";
 
-/** UI_SPEC §4 Folders card and the SPEC §4.9 folder browser (folders only, inside the
- * browse roots). Reference: design/Settings.dc.html. */
+/** UI_SPEC v4 §4 Folders: four lists (Movies, TV, Anime, New files), add another, Remove with its
+ * question, and "New titles go here" (one radio per Movies, TV and Anime list). Saved through
+ * PUT /libraries; the server's validation words name both folders and show beside the list. */
 
-type Key = "movie" | "tv" | "anime" | "new";
-const FIELDS: { key: Key; label: string; help: string }[] = [
-  { key: "movie", label: "Movies folder", help: "Sorted movies go here, one folder per movie." },
-  { key: "tv", label: "TV folder", help: "Sorted shows go here, as Series › Season folders." },
-  { key: "anime", label: "Anime folder", help: "Sorted anime goes here, as Series › Season folders." },
-  { key: "new", label: "New files folder (optional)", help: "Where downloads arrive. mediaMaster watches it and sorts what it finds." },
+type Cat = "movie" | "tv" | "anime" | "new";
+const CATS: { key: Cat; label: string; one: string; need: string; help: string }[] = [
+  { key: "movie", label: "Movies", one: "Movies folder", need: "at least one", help: "Sorted movies go to these folders. Movies already in another of your Movies folders stay where they are." },
+  { key: "tv", label: "TV", one: "TV folder", need: "at least one", help: "Sorted shows go to these folders, as Series › Season folders." },
+  { key: "anime", label: "Anime", one: "Anime folder", need: "at least one", help: "Sorted anime goes to these folders, as Series › Season folders." },
+  { key: "new", label: "New files", one: "New files folder", need: "optional", help: "Where downloads arrive. mediaMaster watches these folders and sorts what it finds." },
 ];
+const NEW_TITLE_HELP: Partial<Record<Cat, string>> = {
+  movie: "New movies go to this folder. Movies already in another of your Movies folders stay where they are.",
+  tv: "New shows go to this folder. Shows already in another of your TV folders stay where they are.",
+  anime: "New anime goes to this folder. Anime already in another of your Anime folders stay where they are.",
+};
+
+type Row = { key: string; id: number | null; path: string; new_titles: boolean };
+type Lists = Record<Cat, Row[]>;
+
+const toLists = (d: Libraries): Lists => {
+  const one = (rows: FolderRow[] | undefined, cat: Cat): Row[] => {
+    const list = rows ?? [];
+    // One folder per category takes the new titles; the first when the server marks none.
+    const pick = cat === "new" ? -1 : Math.max(0, list.findIndex((r) => r.new_titles));
+    return list.map((r, i) => ({ key: r.key, id: r.id, path: r.path, new_titles: i === pick }));
+  };
+  return { movie: one(d.movie, "movie"), tv: one(d.tv, "tv"), anime: one(d.anime, "anime"), new: one(d.new, "new") };
+};
+
+const same = (a: Lists, b: Lists) => (Object.keys(a) as Cat[]).every((c) =>
+  a[c].length === b[c].length && a[c].every((r, i) => r.path === b[c][i].path && r.new_titles === b[c][i].new_titles && r.id === b[c][i].id));
 
 export default function FoldersCard({ reg }: { reg?: CardReg }) {
   const qc = useQueryClient();
   const { data, isPending, isError, error } = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
-  // Edits start from the saved folders (no effect needed: the card renders on first pass).
-  const [edited, setPaths] = useState<Record<Key, string> | null>(null);
-  // One path per category in this card (the first folder of each list; several folders come with Part 5).
-  const first = (rows: { path: string }[] | undefined) => rows?.[0]?.path ?? "";
-  const saved = data ? { movie: first(data.movie), tv: first(data.tv), anime: first(data.anime), new: first(data.new) } : null;
-  const paths = edited ?? saved;
-  const [picking, setPicking] = useState<Key | null>(null);
+  const saved = data ? toLists(data) : null;
+  const [edited, setEdited] = useState<Lists | null>(null);
+  const lists = edited ?? saved;
+  const [picking, setPicking] = useState<{ cat: Cat; index: number } | null>(null);
+  const [askRemove, setAskRemove] = useState<{ cat: Cat; index: number } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
 
-  const dirty = !!saved && !!paths && FIELDS.some((f) => (paths[f.key] ?? "") !== (saved[f.key] ?? ""));
+  const dirty = !!saved && !!lists && !same(saved, lists);
   useCard(reg, "folders", dirty, async () => {
-    const view = await api<Libraries>("/libraries", { method: "PUT", body: JSON.stringify(paths) });
+    if (!lists) return;
+    const body = {
+      movie: lists.movie.map((r) => ({ id: r.id, key: r.key, path: r.path.trim(), new_titles: r.new_titles })),
+      tv: lists.tv.map((r) => ({ id: r.id, key: r.key, path: r.path.trim(), new_titles: r.new_titles })),
+      anime: lists.anime.map((r) => ({ id: r.id, key: r.key, path: r.path.trim(), new_titles: r.new_titles })),
+      new: lists.new.map((r) => ({ id: r.id, key: r.key, path: r.path.trim() })),
+    };
+    const view = await api<Libraries>("/libraries", { method: "PUT", body: JSON.stringify(body) });
     qc.setQueryData(keys.libraries, view);
-    setPaths(null); // the card shows the saved folders again
+    setEdited(null);
+    setProblem(null);
     qc.invalidateQueries({ queryKey: keys.summary });
   });
 
+  const put = (next: Lists) => setEdited(next);
+  const setRow = (cat: Cat, index: number, patch: Partial<Row>) => {
+    if (!lists) return;
+    put({ ...lists, [cat]: lists[cat].map((r, i) => (i === index ? { ...r, ...patch } : r)) });
+  };
+  const chooseNew = (cat: Cat, index: number) => {
+    if (!lists) return;
+    put({ ...lists, [cat]: lists[cat].map((r, i) => ({ ...r, new_titles: i === index })) });
+  };
+  const add = (cat: Cat) => {
+    if (!lists) return;
+    put({ ...lists, [cat]: [...lists[cat], { key: "", id: null, path: "", new_titles: false }] });
+  };
+  const remove = (cat: Cat, index: number) => {
+    if (!lists) return;
+    const rows = lists[cat].filter((_, i) => i !== index);
+    // The "New titles go here" radio stays on one folder: the first when the chosen one is removed.
+    if (cat !== "new" && rows.length && !rows.some((r) => r.new_titles)) rows[0] = { ...rows[0], new_titles: true };
+    put({ ...lists, [cat]: rows });
+    setAskRemove(null);
+  };
+
   return (
-    <section className="mm-card" aria-labelledby="h-folders">
+    <section className="mm-card hs-folders" aria-labelledby="h-folders" id="folders">
       <div>
         <h2 id="h-folders">Folders</h2>
         <p className="mm-muted">mediaMaster sorts your media into these folders. Pick each one with Browse or type the path.</p>
       </div>
-      {isPending || !paths ? (
+      {isPending || !lists ? (
         <p className="mm-muted">{isError ? `Could not load folders. ${error?.message}` : "Loading folders…"}</p>
       ) : (
-        FIELDS.map((f) => (
-          <div className="mm-key" key={f.key}>
-            <label htmlFor={`folder-${f.key}`} className="mm-label">{f.label}</label>
-            <div className="mm-help">{f.help}</div>
+        CATS.map((c) => (
+          <fieldset key={c.key} className="mm-fieldset hs-list" aria-describedby={`help-${c.key}`}>
+            <legend>{c.label} <span className="mm-muted">({c.need})</span></legend>
+            <p id={`help-${c.key}`} className="mm-help">{c.help}</p>
+            {lists[c.key].length === 0 && <p className="mm-muted">No {c.label.toLowerCase()} folder yet.</p>}
+            {lists[c.key].map((r, i) => {
+              const id = `${c.key}-${i}`;
+              return (
+                <div className="hs-folder-row" key={`${c.key}-${r.id ?? "new"}-${i}`}>
+                  <div className="mm-key-row">
+                    <label htmlFor={`folder-${id}`} className="sr-only">{c.one} {i + 1}</label>
+                    <input id={`folder-${id}`} type="text" value={r.path} placeholder="No folder chosen" spellCheck={false}
+                      onChange={(e) => setRow(c.key, i, { path: e.target.value })} />
+                    <button type="button" className="mm-btn" aria-expanded={picking?.cat === c.key && picking.index === i}
+                      onClick={() => setPicking(picking?.cat === c.key && picking.index === i ? null : { cat: c.key, index: i })}>
+                      Browse
+                    </button>
+                    <button type="button" className="mm-btn danger" onClick={() => setAskRemove({ cat: c.key, index: i })}>
+                      Remove
+                    </button>
+                  </div>
+                  {c.key !== "new" && (
+                    <label className="hs-radio">
+                      <input type="radio" name={`newtitles-${c.key}`} checked={r.new_titles} onChange={() => chooseNew(c.key, i)} />
+                      New titles go here
+                    </label>
+                  )}
+                  {picking?.cat === c.key && picking.index === i && (
+                    <FolderPicker start={r.path || null} label={c.one}
+                      onPick={(p) => { setRow(c.key, i, { path: p }); setPicking(null); }}
+                      onCancel={() => setPicking(null)} />
+                  )}
+                </div>
+              );
+            })}
+            {c.key !== "new" && lists[c.key].length > 0 && (
+              <p className="mm-help">{NEW_TITLE_HELP[c.key]}</p>
+            )}
             <div className="mm-key-row">
-              <input id={`folder-${f.key}`} type="text" value={paths[f.key]} placeholder="No folder chosen"
-                onChange={(e) => setPaths({ ...paths, [f.key]: e.target.value })} spellCheck={false} />
-              <button type="button" className="mm-btn" aria-expanded={picking === f.key}
-                onClick={() => setPicking(picking === f.key ? null : f.key)}>
-                Browse
+              <button type="button" className="mm-btn" onClick={() => add(c.key)}>
+                Add another {c.label === "New files" ? "New files" : c.label} folder
               </button>
             </div>
-            {picking === f.key && (
-              <FolderPicker start={paths[f.key] || null} label={f.label}
-                onPick={(p) => { setPaths({ ...paths, [f.key]: p }); setPicking(null); }}
-                onCancel={() => setPicking(null)} />
-            )}
-          </div>
+          </fieldset>
         ))
       )}
+      {problem && <p className="mm-warn" role="alert">{problem}</p>}
       {data?.warnings.map((w) => <p key={w} className="mm-warn" role="note">{w}</p>)}
+      {askRemove && lists && (
+        <ConfirmDialog title="Stop using this folder?" confirm="Stop using it" cancel="Keep it" danger
+          onCancel={() => setAskRemove(null)} onConfirm={() => remove(askRemove.cat, askRemove.index)}>
+          <p>Stop using this folder? Files in it stay where they are. mediaMaster stops watching and sorting it.</p>
+          <p className="mm-muted">{lists[askRemove.cat][askRemove.index]?.path}</p>
+        </ConfirmDialog>
+      )}
     </section>
   );
 }

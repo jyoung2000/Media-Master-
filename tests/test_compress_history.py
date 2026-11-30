@@ -125,11 +125,14 @@ def test_overlap_sort_then_compress(client, lib, compress_media):
     j = cu.compress(client, [cu.cand(client, sorted_to.name)["id"]]).json()["jobs"][0]
     assert j["status"] == "done", j
     title = client.get(f"/api/v1/history/{j['change_id']}").json()["title"]
+    # Phase 10 part 4 (plan §5.5): no overlap refusal. The sort's file is now the compressed one,
+    # so the sort's revert refuses that file with its own words; the compress change goes first.
     r = client.post(f"/api/v1/history/{sort_id}/revert")
-    assert r.status_code == 409 and title in r.json()["detail"]
-    assert r.json()["blocked_by"]["id"] == j["change_id"]
-    assert client.post(f"/api/v1/history/{sort_id}/revert?preview=true&with_newer=true").json()["ops"]
-    r = say_so(client, f"/api/v1/history/{sort_id}/revert?with_newer=true")
+    assert r.status_code == 409 and "blocked_by" not in r.json()
+    assert sorted_to.exists()
+    r = say_so(client, f"/api/v1/history/{j['change_id']}/revert")
+    assert r.status_code == 200, r.text
+    r = say_so(client, f"/api/v1/history/{sort_id}/revert")
     assert r.status_code == 200 and r.json()["status"] == "done", r.text
     assert src.exists() and sha(src) == digest and not sorted_to.exists()
     assert cu.job(client, j["id"])["status"] == "restored"
@@ -139,9 +142,13 @@ def test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file(client, lib)
     cu.preview_off(client)
     src = _images(lib, 1)[0]
     j = _optimize(client, [src])[0]
-    _sort(src, lib["movie"] / "Elsewhere" / src.name)
+    elsewhere = lib["movie"] / "Elsewhere" / src.name
+    _sort(src, elsewhere)
+    # Phase 10 part 4 (plan §5.5, §5.6): the sort moved the compressed file; Restore original finds
+    # it by its uid, sets it aside and puts the original back where it was. No overlap refusal.
     r = client.post(f"/api/v1/history/ops/{j['op_id']}/revert")
-    assert r.status_code == 409 and "newer change" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    assert src.exists() and not elsewhere.exists()
 
 
 def _age_quarantine(job_id: int, days: float) -> None:

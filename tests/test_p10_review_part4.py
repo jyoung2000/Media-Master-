@@ -1,0 +1,238 @@
+"""Phase 10 part 4, independent review: reproduction tests (docs/audits/2026-11-30-phase10-part4-review.md).
+
+Each test asserts what the plan requires and fails on the code as reviewed; it is marked
+xfail(strict=True) with the finding id, so a fix turns it into an XPASS (and the strict marker
+then fails the run until the marker is removed). Generated fixtures in tmp_path only."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from pathlib import Path
+
+import pytest
+from mediamaster.db import dispose_db, init_db, new_session
+from mediamaster.history import Change
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, utcnow
+from mediamaster.organize.apply import rename_noreplace
+from mediamaster.restore import follow as F
+from p10_fixtures import make_file, tree_hashes
+from sqlalchemy import select
+
+
+@pytest.fixture
+def db(tmp_path):
+    init_db(tmp_path / "config" / "review4.db")
+    yield new_session
+    dispose_db()
+
+
+@pytest.fixture
+def lib(tmp_path, db):
+    root = tmp_path / "lib" / "Movies"
+    root.mkdir(parents=True)
+    with db() as s:
+        s.add(LibraryRoot(category="movie", path=str(root)))
+        s.commit()
+    return root
+
+
+def _live(s) -> None:
+    from mediamaster.settings_store import set_setting
+
+    set_setting(s, "dry_run", False)
+
+
+def _media(s, path: Path) -> MediaFile:
+    st = os.lstat(path)
+    m = MediaFile(path=str(path), unit_path=str(path), unit_kind="file", role="video", dev=st.st_dev,
+                  inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="planned", category="movie")
+    s.add(m)
+    s.commit()
+    return m
+
+
+def _move(s, batch: str, kind: str, m: MediaFile, dst: Path, op: str = "move") -> JournalOp:
+    """One real move, journaled as the app journals it (row first with identity, then the move)."""
+    ch = Change(s, batch, kind, "user", None)
+    cs = s.scalar(select(ChangeSet).where(ChangeSet.batch == batch))
+    if cs is None:
+        ch.ensure()
+    else:
+        ch.id = cs.id
+    src = m.path
+    row = ch.journal(m.id, op, src, str(dst), m.size, m.mtime)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    rename_noreplace(Path(src), dst)
+    row.status = "done"
+    m.path, m.unit_path = str(dst), str(dst)
+    s.commit()
+    ch.finish()
+    return row
+
+
+def _scan_touch(s) -> None:
+    """What every library scan does to each row it sees (pipeline/scan.py:166:
+    `row.last_seen_at = row.updated_at = now`)."""
+    for m in s.scalars(select(MediaFile).where(MediaFile.gone_at.is_(None))):
+        m.updated_at = utcnow()
+    s.commit()
+
+
+# --- P4-B1: step 3 takes any identical file the last scan saw, and moves it ---------------------
+
+
+@pytest.mark.xfail(strict=True, reason="P4-B1")
+def test_p4_b1_restore_never_moves_an_older_identical_file_of_another_uid(db, lib):
+    """Plan §5.3 step 3: candidates are rows created or merged after the file's last journaled
+    place. A file Y that existed before (its own uid, its own history) is not this file. The code
+    filters candidates by `updated_at`, which every scan sets on every row, so after one scan Y is
+    "the only proven candidate" and the restore moves Y to X's original place."""
+    with db() as s:
+        _live(s)
+        y = lib / "Other" / "y.mkv"
+        make_file(y, 900, 3)  # an identical copy that was there all along (another file)
+        my = _media(s, y)
+        x = lib / "incoming" / "x.mkv"
+        make_file(x, 900, 3)
+        mx = _media(s, x)
+        b = uuid.uuid4().hex
+        row = _move(s, b, "sort", mx, lib / "X (2001)" / "x.mkv")
+        os.remove(lib / "X (2001)" / "x.mkv")  # deleted outside the app
+        s.get(MediaFile, mx.id).gone_at = utcnow()
+        s.commit()
+        _scan_touch(s)
+        before = tree_hashes(lib)
+        plans = F.plan(s, [row])
+        if plans[0].state == "ok":
+            F.run(s, plans, title="Restored x")
+        assert tree_hashes(lib) == before, f"another file (uid {my.uid}) was moved"
+        assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
+
+
+@pytest.mark.xfail(strict=True, reason="P4-B2")
+def test_p4_b2_missing_quarantine_copy_never_falls_back_to_the_keeper(db, lib):
+    """Plan §5.3 step 2 and §5.8: a file whose chain ends in quarantine is proved by
+    quarantine_copy_problem only; a missing or changed copy answers "The copy in quarantine is
+    missing or changed" and nothing moves. The code goes on to step 3, where the duplicate's keeper
+    (same size, same fingerprint) is the one proven candidate, and moves the keeper."""
+    with db() as s:
+        _live(s)
+        keeper = lib / "Film (2001)" / "Film.mkv"
+        make_file(keeper, 1200, 11)
+        _media(s, keeper)
+        dup = lib / "Film copy" / "Film.mkv"
+        make_file(dup, 1200, 11)
+        md = _media(s, dup)
+        q = lib.parent / ".mediamaster-trash" / "2026-11-30" / "Movies" / "Film copy" / "Film.mkv"
+        row = _move(s, "dup-" + uuid.uuid4().hex, "duplicates", md, q, op="quarantine")
+        s.get(MediaFile, md.id).gone_at = utcnow()
+        s.commit()
+        os.remove(q)  # the quarantine copy is gone (cleared by hand)
+        _scan_touch(s)
+        before = tree_hashes(lib)
+        plans = F.plan(s, [row])
+        if plans[0].state == "ok":
+            F.run(s, plans, title="Restored Film")
+        assert keeper.exists() and tree_hashes(lib) == before, "the keeper was moved"
+        assert plans[0].state == "refused" and plans[0].reason == F.QUARANTINE_BAD
+
+
+# --- P4-I1: the import's target is never resolved, so a symlinked folder takes a file out ---------
+
+
+@pytest.mark.xfail(strict=True, reason="P4-I1")
+def test_p4_i1_import_never_moves_a_file_out_through_a_symlinked_folder(db, lib, tmp_path):
+    """Plan §6.4: the target "must resolve inside the root"; FILE_MANAGER_PROMPT §11: real paths are
+    resolved and checked before every write. `format.rebuild_path` only normalises the text, and
+    neither the plan (`_refusal`) nor the apply step (`_move_step`) resolves the target, so a `rel`
+    through a symlinked folder inside the library moves the file outside every configured folder."""
+    from mediamaster.backup import apply as IM
+    from mediamaster.backup import format as BF
+    from mediamaster.backup import plan as P
+    from mediamaster.organize import libraries
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (lib / "link").symlink_to(outside, target_is_directory=True)
+    f = lib / "Film" / "Film.mkv"
+    make_file(f, 500, 1)
+    with db() as s:
+        m = _media(s, f)
+        header = {"type": "header", "format": "mediamaster-backup", "version": 1,
+                  "created_at": "2026-11-30T00:00:00.000Z", "app_version": "0.0.1", "install_id": "abc",
+                  "counts": {"files": 1, "rules": 0},
+                  "roots": [{"category": "movie", "path": str(lib), "new_titles": False,
+                             "organize_in_place": True, "deletions_allowed": False}]}
+        rec = {"type": "file", "uid": m.uid, "parent_uid": None, "name": "Film.mkv", "category": "movie",
+               "root": str(lib), "rel": "link/Film.mkv", "status": "applied", "match": None,
+               "size": m.size, "mtime": m.mtime, "fingerprint": None, "dev": None, "inode": None,
+               "locked": False, "locked_by": None}
+        BF.check_file(rec, {str(lib)})
+        rec["path"] = BF.rebuild_path(str(lib), rec["rel"])  # accepted: the text stays below the root
+        plan = P.build(s, BF.Backup(header=header, files=[rec], rules=[]), file_sha="0" * 64)
+        item = next(it for it in plan.items if it.kind == "record")
+        if item.move_to:
+            ch = Change(s, uuid.uuid4().hex, "import", "user", None)
+            ch.ensure()
+            IM._move_step(s, ch, 0, item, libraries.allowed_roots(s), {})
+        assert not (outside / "Film.mkv").exists(), "the file was moved outside the library folders"
+        assert f.exists()
+
+
+# --- C-M1: a hard link that fell back to a copy leaves its partial after a kill -------------------
+
+
+@pytest.mark.xfail(strict=True, reason="C-M1")
+def test_c_m1_recovery_discards_the_partial_of_a_hardlink_that_fell_back_to_copy(db, lib, tmp_path):
+    """Plan §3.8 (sort by copy, hard link or symlink): "a restart discards a partial named by its
+    journaled copy row". A hard-link sort across filesystems falls back to `_copy_verified` while its
+    row still says `hardlink` (organize/apply.py `_do`; the row's op is set only after the step), so a
+    kill during that copy leaves a pending `hardlink` row, and `recover_interrupted` discards the
+    partial only for `op == "copy"` (history.py `recover_interrupted`)."""
+    from mediamaster import history
+
+    partial = lib / "Film" / ".Film.mkv.mm-partial"
+    make_file(partial, 300, 2)
+    with db() as s:
+        b = uuid.uuid4().hex
+        s.add(ChangeSet(batch=b, kind="sort", trigger="user", title="crash", status="running"))
+        s.add(JournalOp(batch=b, op="hardlink", src=str(tmp_path / "in" / "Film.mkv"),
+                        dst=str(lib / "Film" / "Film.mkv"), status="pending", created_at=utcnow()))
+        s.commit()
+        history.recover_interrupted(s)
+    assert not partial.exists(), "the partial copy is left in the library"
+
+
+# --- C-I1: a duplicate removal ignores the claim of a running job --------------------------------
+
+
+from test_p10_kinds import dups, org  # noqa: F401  (the kinds' duplicates fixture)
+
+
+@pytest.mark.xfail(strict=True, reason="C-I1")
+def test_c_i1_duplicate_removal_refuses_a_copy_a_running_job_claims(dups):  # noqa: F811
+    """Plan §3.4 and §3.8: a running job's paths are claimed and every writer refuses a claimed path
+    ("In use by a running job: <title>"); a compress encode is a reader that a writer on the same root
+    may run beside. `duplicates_remove` (duplicates/executor.py start_removal_job, execute_group) never
+    asks `runner.claimed_by`, so the copy being encoded goes to quarantine under the encoder."""
+    from mediamaster.activity.runner import runner
+
+    c, _lib = dups
+    assert c.post("/api/v1/duplicates/scan").status_code == 200
+    groups = c.get("/api/v1/duplicates?members=true").json()["items"]
+    alien = next(g for g in groups if g["label"] == "Alien (1979)")
+    assert c.post(f"/api/v1/duplicates/{alien['id']}/approve").status_code == 200
+    for lb in c.get("/api/v1/libraries").json()["libraries"]:
+        c.patch(f"/api/v1/libraries/{lb['id']}", json={"deletions_allowed": True})
+    assert c.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    copies = sorted(Path(m["path"]) for m in alien["members"])
+    assert len(copies) >= 2, alien
+    comp = runner.open_external("compress_video", "Compressing 2 videos",
+                                [(None, str(p), p.stat().st_size) for p in copies], claims=[str(p) for p in copies])
+    try:
+        c.post("/api/v1/duplicates/execute", json={})
+        still = [p for p in copies if p.exists()]
+    finally:
+        runner.close_external(comp["id"], "stopped")
+    assert still == copies, "a claimed copy was moved to quarantine while a job held it"

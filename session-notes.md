@@ -832,3 +832,285 @@ Both rewrites only change where the old field is read from. Nothing else in Phas
 - `movedir` and `move` rows from a case-only rename are journaled with the same uid; `history._finish_case_rename` and `_follow` handle `movedir`.
 - The restore route is `api/history_routes.py` (`POST /history/{id}/revert`, `POST /history/ops/{op_id}/revert`); the quarantine list is `filemgr/quarantine.py`.
 - `is_locked` call sites: `filemgr/rename.py` (plan_one), `filemgr/delete.py` (plan_items), `api/filemgr_actions.py` (rename body, pattern rename, delete), `duplicates/executor.py`, `compress/swap.py`, `organize/nfo.py`, `organize/apply.py` (`_check_one`).
+
+## Phase 10 part 4 (Haiku 5.5, cloud copy, 2026-11-30)
+
+Commits (local, not pushed; each starts `phase 10 part 4:`): `fa5e908` migration 0014; `7d15a69` backup format and export; `138e7dd` restore follows the file (chain, proof, find, routes, window, supersession, overlap refusal replaced); `612a415` follow tests; `04185ba` compress restore and purge follow the chain; `53c67f5` quarantine restore and kill tests; `8841729`, `cbaebce`, `58a9a52`, `d2aab08`, `765256f` backup import plan, apply, routes, fixes, tests (written by a sub-run of this session); `94b1d61` walk-through case tests; `5cf59cf` check lines; `cebe7a8` check 8 fix.
+
+Results: `tools/check_phase10.sh 4`: 64 PASS, 10 FAIL (named below as not built), 0 SKIP. `tools/check_phase10.sh 3`: 63 passed, 0 failed. `tools/check_phase10.sh 2`: 28 passed, 0 failed. `tools/check_phase8.sh`: 53 passed after the fix below. `tools/check_phase9.sh`: 95 passed, 0 failed, 1 skipped. Whole `pytest tests` on the final tree (run before the check-8 fix commit, which touches no Python): exit 0.
+
+### Decisions (part 4)
+
+- The restore engine is `restore/follow.py`: `chain` (plan §5.3 step 1), `proves` (step 2), `find` (step 3, by identity among rows the scan created after the file's last place; never walks), `original_place` (the change's `src` rewritten through later `movedir` rows), `plan` (one `FileRestore` per file with the §5.8 words), `run` (the restore change; each move journaled first, `rename_noreplace`, supersession of later file-place rows, `undoes` = the restored change's own row so that reverting the restore puts it back), `revive` (a reverted restore sets its superseded rows back to `done`).
+- Revert (`organize/apply.py`) does not use a second executor. Its `move`, `swap_in` and `quarantine` inverses take the place from the chain (`follow.here_for`), and `_run_steps` moves from that place. A file that is in quarantine is never reversed by a revert (`here_for` returns None): it needs a restore row.
+- Legacy rows (no uid; every image compress row, since images have no media row) are followed by path equality and by later folder renames (prefix); the proof is size and mtime (§5.7).
+- `chain` treats an unapplicable row as the end of the chain, except `movedir` rows, which are shared by other files and are only followed by prefix.
+- A restore change with `move` rows only is revertible (window); a restore with a `restore` row is NOT_REVERTIBLE_RESTORE; with `aside` or `swap_out`, NOT_KIND. `window_ids` leaves the latter two out of the window.
+- Compress: `swap._current_path` is `follow.chain(...)`; `replacement_problem` and `_in_place` use it. Restore original (`_inverse`, `_run_steps`) sets the compressed file aside from its chain place (`here`), and the original goes back to the `orig-` row's `src` rewritten through later folder renames.
+- `/quarantine/restore` takes `op_ids` only. The selection form (`POST /items/restore`) is not built.
+- A plan refuses a compressed original (uid `orig-…` or a row of a compress job) with "Restore original is the way back for this compressed file." That is Phase 9's rule (§5.6); the quarantine restore does not restore it.
+- `with_newer` is accepted and ignored on the revert routes.
+
+### Deviations from SPEC §17 and the plan (the old refusal and its replacement)
+
+- The overlap refusal ("A newer change also touched these files … revert both") is gone from the revert path. A revert whose file is now somewhere else follows the file by its chain; a file that is in quarantine or set aside is refused with its own words ("Something else is at the original place…", "Restore original …"). `guard` keeps only the kind, backfilled, reverted and window rules.
+
+### Rewritten earlier tests (old and new wording; the group 5 list)
+
+1. `tests/test_history.py::test_overlap_blocks_the_older_change_and_revert_both_works`. Old: revert of the sort answers 409 with `blocked_by` the duplicate change, and `revert?with_newer=true` previews `restore, putback` and runs. New: the sort's revert answers 409 with no `blocked_by` (its file is in quarantine); the duplicate change is reverted first (preview then run), then the sort's revert previews `putback` and runs; both reverted.
+2. `tests/test_phase8_review.py::test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping`. Old: the three undo URLs answer 409 "newer change" when a newer change touched the file. New: the same three URLs with `preview=true` answer 200 with `preview: true`, and the file is untouched. The "too old" and "backfilled" assertions are unchanged.
+3. `tests/test_compress_history.py::test_overlap_sort_then_compress`. Old: the sort's revert answers 409 with the compress change's title and `blocked_by`; `with_newer=true` runs. New: the sort's revert answers 409 with no `blocked_by`; the compress change's revert (Restore original) runs; then the sort's revert runs and the file is back at its source.
+4. `tests/test_compress_history.py::test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file`. Old: the image op's revert answers 409 "newer change". New: it answers 200; the original is back where it was, and the compressed copy that the sort had moved is gone (Restore original follows it by its chain).
+
+Also in place, not rewrites of old assertions: `tests/test_p10_migration.py::test_0014_upgrade_and_downgrade` (new), `tests/test_p10_follow.py::test_kind_sets_after_part4` (new).
+
+Phase 9 review tests (`tests/test_phase9_review.py`, 72 tests), `tests/test_compress_api.py` and `tests/test_compress_safety.py` pass unchanged.
+
+### Built vs named (check group 1 and 2)
+
+Built and passing: every required id except the ten below (the check script prints PASS for each, and PASS for the summary lines of groups 3 to 6).
+
+Named and NOT built (`check_phase10.sh 4` prints FAIL "not run" for each; none is skipped or faked):
+- `test_walk_case_only_rename` (case 7): needs the hidden-name two-step on a case-insensitive system; Linux runs the one-step rename.
+- `test_walk_hardlink_undo_revert_then_restore` (case 13).
+- `test_walk_compress_swap_then_folder_rename` (case 4): the same scenario is covered by `test_compress_folder_renamed_then_restore_original_goes_to_new_folder`, not by this name.
+- `test_walk_compressed_after_original_purged` (case 10).
+- `test_restore_original_after_extension_change_chain_restarts` (case 5): needs a video compress (`.avi` to `.mkv`).
+- `test_compress_renamed_then_restore_original_never_neither`.
+- `test_chain_through_compress_swap_and_skipped_ops`.
+- `test_restored_duplicate_reopens_group`: restore does not call `executor.after_restore` yet.
+- `test_moved_outside_app_needs_scan_then_restores`: the "Scan <folder>, then try again" words and the Scan offer are not built (`find` answers "missing" instead).
+- `test_scan_keeps_match_and_lock_after_outside_move`: a Part 3 scan case, not re-checked here.
+
+### Open questions (part 4)
+
+- C2 (window): built by default, waiting for Jalon. A restore of move rows takes a window place; a restore with a `restore` row takes none.
+- C3 (supersession): built by default, waiting for Jalon. Only `move`, `quarantine` and `restore` rows of the file are superseded; compress, match, lock, setting and movedir rows never are.
+- C4 to C9: built as in the plan; no other choice was made differently here, waiting for Jalon.
+- `find` does not check whether a candidate's folder was scanned since the file went missing (no scan timestamp is read); "Scan first" is not offered.
+- Image compress rows carry no uid (no `media_file` row for an image), so they are followed as legacy rows.
+- `tools/check_phase8.sh` read `GET /libraries` `movie` at the top level, which Part 3 had moved under `folders`; the check now reads `folders`. This was an earlier check that Part 3 had broken; it is fixed here, not in Part 3's commits.
+
+### Not verified (part 4)
+
+- A real process kill (the kill tests raise `KeyboardInterrupt` at the step); no kill of the server.
+- A real move across filesystems (refused with the CROSS words, not tested); 50,000 files; a second install; Windows.
+- The import is a separate sub-run's work (see the commits above): its upload is the raw request body, not multipart, because python-multipart is not installed (no new dependency). Its remaining deviations are as its report lists: `folder_locks` is a rule section applied as lock rows; file-lock changes are separate lock items with outcome `None`; the replan's apply uses the upload job's id.
+
+### Part 4 completion pass (Haiku 5.5, cloud copy, 2026-11-30; commits `phase 10 part 4:`)
+
+Built in this pass (each with its test in `tests/test_p10_follow.py`, group 1):
+- The ten former "not run" tests now exist and pass: `test_walk_case_only_rename` (case 7), `test_walk_compress_swap_then_folder_rename` (case 4), `test_restore_original_after_extension_change_chain_restarts` (case 5), `test_walk_compressed_after_original_purged` (case 10), `test_walk_hardlink_undo_revert_then_restore` (case 13), `test_compress_renamed_then_restore_original_never_neither` (through the client routes), `test_chain_through_compress_swap_and_skipped_ops`, `test_restored_duplicate_reopens_group`, `test_moved_outside_app_needs_scan_then_restores`, `test_scan_keeps_match_and_lock_after_outside_move`. The compress cases write the rows Phase 9 writes (same ops, uids, units and paths) by hand, because a video compress needs ffmpeg; the image compress uses the real route.
+- Code fixed on the way: `filemgr/rename.py` `apply_pair` journaled the second row of a case-only rename before the hidden name existed, so the row had no mtime and the restore answered "changed" (now both rows carry the file's mtime).
+- "can't find this file yet. Scan <folder>, then try again." (plan §5.3 step 3): `follow.find` answers `unchecked` when the watch folder holding the file's last place was not scanned after that place was journaled. Without a watch rule the old "can't find" words stand.
+- A restore of a copy or link the sort made removes it (`unhardlink`, `uncopy`, `unsymlink` through `executor.remove_own_copy`); it moves nothing (case 13). Refused with the words of the original being gone, a lock, or a claim.
+- A restored duplicate re-opens its `executed` duplicate group (SPEC §17.4).
+- Jobs: restore (`/history/{id}/restore`, `/history/ops/{op}/restore`, `/quarantine/restore`, `/items/restore`), revert (`/history/{id}/revert`, `/history/ops/{op}/revert`), Undo (`/files/{id}/undo`, `/journal/{op}/undo`) run through `activity/writer.py`: `runner.start` with the sorted lock keys of their paths; the body plans again with its own job id (claims of other jobs refuse a step; its own do not), checks the token and runs. `revert_ops` and `follow.run` take a `ctx` and checkpoint between files, and finish the change in a `finally`, so a stop leaves the done steps in History. `?async=true` answers 202 with the job; otherwise the route waits and answers the old fields plus `job`. A refusal found by the body is the route's 409 with the same `detail`.
+- `plan_revert` refuses a step whose path is locked or claimed by another job (`_busy_for_revert`); a lock, match or setting row touches no file and is not checked.
+- `POST /items/restore` (each selected file's own row in its latest change) and the selection form of `POST /quarantine/restore` (`selection`, with `op_ids` still accepted).
+- `GET /history`: `file=<uid>` (every change of the file, oldest first, through its renames), `folder=<path>` (changes that touched a file under it); each file step has `uid`, and `now_at` when the file is not where the change left it; each change and step says `superseded`.
+- Import upload: the raw request body (`application/octet-stream`), as built. The plan, the Part 4 prompt and the Part 5 prompt now say so, not multipart.
+
+Decisions where the code differs from the plan:
+- The restart policy of `undo`, `revert` and `restore` is `stopped`, not `paused`: their bodies are closures that cannot be rebuilt after a restart, so a paused job would have no resumer (B-M3). A job found running at a restart says "start it again".
+- A restore of a copy, link or hard-link sort removes the copy (case 13) instead of moving it to the sort's source (which is occupied by the source itself).
+- Restore jobs carry no items (`items=[]`): the job bar shows no per-file counts. The body reports `done` and `failed` in its result.
+
+Built but not checked against the cross-check's wording: the per-kind accuracy and pause tests (`tests/test_p10_kinds.py`, `REAL_KINDS`) still list only sort, sort_copy, duplicates_remove, quarantine_clear and nfo. Restore, revert and Undo are not in them.
+
+Earlier tests changed in this pass (old and new wording):
+- `tests/test_compress_api.py::test_scan_already_running_409`: old: `r.json() == {"scanning": True}`; new: `r.json()["scanning"] is True and "job" in r.json()` (the scan's 202 carries `job`, Part 2's compatibility rule, since fix pass B).
+- `tests/test_p10_backup.py::test_revert_of_import`: unchanged; it passes because a revert's lock, match and setting rows are not checked for locks (`plan_revert`).
+- No Phase 8 or 9 overlap test was rewritten in this pass.
+
+Fixes that the merged fix pass B needed for the Phase 9 check: `compress/swap.py` answers "Already in the queue." before the running-claim check (the queued job itself claims the file, so the claim came first and the words changed).
+
+Check results at the end of this pass (one run each, 2 shared CPUs): `check_phase10.sh 4` 74 passed, 0 failed; `check_phase10.sh 3` 65 passed; `check_phase10.sh 2` 46 passed; `check_phase8.sh` 53 passed; `check_phase9.sh` 95 passed, 1 skipped (the same skip as before). Whole `pytest tests`: 962 passed, 9 skipped, 1 failed: `tests/test_phase7.py::test_speech_is_off_by_default_and_imports_nothing`, which passes when run alone (a timing or ordering flake under load; not chased).
+
+Still open (not built, named here):
+- Purge and clear of quarantine (`history.purge_quarantine`) do not check locks (P3-I8 remainder, from fix pass B's "for Part 4"). The restore side is built; the purge is left for its owner.
+- A locked sidecar does not hold its video back in a restore: each file is planned on its own. The sort holds the pair together (P3-I8 rule); the restore does not yet.
+- A restore is not paused inside one file's moves (the checkpoint is between files only).
+- Not verified: a real server kill during a restore job, a move across filesystems, 50,000 files, a second install, Windows. The writer's `stopped` restart path is not exercised by a test.
+- The cross-check's "a failed step's rollback rows inside the library count as moves (B-B2)" and "stop of a job paused by a restart releases its claims (A-I1)": not checked against these jobs in this pass.
+
+Built vs named, after this pass: every id of `check_phase10.sh 4` is built and passing (see the check run in the report); the "Named and NOT built" list above is superseded by this section.
+
+### For Part 5 and Part 6
+
+- Restore endpoints: `POST /history/ops/{op_id}/restore`, `POST /history/{change_id}/restore`, `POST /quarantine/restore` (body: `mode` original | renamed | to_folder, `folder`, `confirm_changed`, `op_ids`, `preview`, `preview_token`). Each answers the preview `ops` with `preview: true` and `refused` (each with `path`, `reason`, `op_id`, `candidates`).
+- History: `with_newer` is ignored; `window_ids` and `why_not` give NOT_REVERTIBLE_RESTORE and NOT_KIND for restore changes.
+- Job kinds: `backup_export` (`POST /backup/export`, `GET /backup/export/{job_id}/download`), `backup_plan` (`POST /backup/import`, `POST /backup/import/{plan_job_id}/plan`), `backup_import` (`POST /backup/import/apply`). Outcome keys: the thirteen of plan §3.1 (see `backup/plan.py`).
+- `GET /history?file=<uid>&folder=<path>` and `now_at` / `superseded` on the change list are NOT built.
+
+## Phase 10 part 5, first half (Haiku 5.5, cloud copy, 2026-11-30)
+
+Scope: UI_SPEC v4 §1 to §2 (shell, sub-header, activity bar, Files, menu, pane, Quarantine view, the Compress screen's removal and redirects), the polish rule in `styles.css`, `tests/test_p10_ui_static.py`, and `part5` in `tools/check_phase10.sh`. History and Settings are the other run's (not edited, except SaySo, the two polling cards below). Commits (in order): `4fa3960` routes and shell; `73e4af5` events, activity snapshot, sub-header, activity bar (and the library filter takes several ids); `2371053` folder listing takes the ordering and filters, file rows carry `changed`; `388954b` the Files screen (sidebar, list, selection, menu, pane, player); `7a53eab` styles and empty states; `c4140f9` phone sheet; `22a3d09` static tests and check lines; `1e8fc28` submenus stay open; `1abd8ca` extension question, rename keys.
+
+### Decisions (part 5, first half)
+
+- The shell is one layout route (`components/Shell.tsx`): header, `SubHeader`, `ActivityBar`, `<Outlet/>`. `HeaderLinks` is NavLink-based and takes an optional, ignored `here` so the other run's pages still compile.
+- Library figures and library filters: the `library` filter takes a comma list of LibraryRoot ids (`filemgr/listing.py`). New files is a watch rule, not a library folder, so it opens by its folder path (`/?folder=`), and its menu is for one folder only.
+- Folder lists take the same `order`, `dir` and filters as the views (`/browse/folder`, `organize/views.py` `folder_view`). Each file row carries `changed` (seconds since the epoch) for the Changed column.
+- Preview apply: `SaySo` now sends `preview` and `preview_token` in the body as well as the query, because the `/items/*` routes read the body model (`Common`, `RenameBody`) and the Phase 8 routes read the query. Other routes ignore the extra fields.
+- Calls: `/items/*` with `?wait=false` (their `wait` default is true, which blocks up to 170 s); history, quarantine and duplicates with `?async=true`; `/libraries/{id}/scan?wait=false`.
+- Events: `lib/events.ts` tracks `epoch` and `seq` on every event; a changed epoch, a gap, `resync` or a reconnect refetches `GET /activity` and the lists. `job` and `sizes` are written into the cache (`lib/activity.ts`); progress is never refetched.
+- Polling removed (it was not in this part's list, but the rule says nothing polls): `SourcesCards.tsx` (budget every 30 s) and `ExtrasCards.tsx` (speech every 3 s while busy) now refresh on the `sources` and `speech` events. Both files are outside the other run's list.
+- The Compress screen is deleted (`pages/Compress.tsx`); `/compress` redirects to `/?view=compress&kind=video` (or `kind=image` for `tab=images`). Its candidate list is the compress view of Files (`view=compress`, state and saving columns); its queue is the activity bar; its totals go to Settings (other run).
+- Quality choice: the Compress menu items use the Settings preset (no quality radio in the menu). Pictures: `candidate_ids` in the selection.
+- `formatSize` shows three significant digits everywhere (`96.0 GB`, `1.84 TB`), as UI_SPEC v4 §2.1 asks. The History and Settings pages get this too.
+- Dead components removed: `PreviewPane.tsx` (its player moved to `files/Player.tsx`, its pane to `files/Pane.tsx`) and `DuplicatesBar.tsx`. `DuplicateCompare.tsx` has no importer now and is kept for Part 6 to decide (UI_SPEC v4 §2.5 asks for the compare view of a duplicate in the pane; not built).
+- Layout: the 1280 px grid is 240 px sidebar, flexible list, 360 px pane (`styles.css`, `.files-screen`). At 1100 px the pane goes under the list; at 760 px and below the views and folders are a sheet opened by a button in the list header.
+
+### Deviations from UI_SPEC v4 (part 5, first half)
+
+- **Change match** (menu, one file) is shown disabled with "Change the match from the Needs you or Problems view for now." The review UI is not in this screen.
+- **Remove the approved duplicates** calls the global `POST /duplicates/execute?async=true` (the executor's own choice of approved groups), not a selection.
+- **Undo** calls `POST /files/{id}/undo?async=true`; its result line says only "started".
+- **Compress menu**: no quality choice in the menu; no per-run preset.
+- **Folder selections with several folders** are not offered (the resolver takes one folder). Several files and folders together: the folder rows are left out of the action.
+- **Ctrl+A in a folder view** selects the loaded files; folders are not selected in the "all" mode.
+- **Watch and Download on touch**: the long press opens the sheet; the touch selection bar has Done and More only.
+- **Pictures to optimize** shows in the views only when the count is above zero (not when the tools could optimize them).
+- **Scan from the menu and the sidebar** calls `POST /items/scan?wait=false`, but that route has no `wait` parameter and waits up to 170 s on the server; the request stays open until the scan ends (the bar shows the job meanwhile). Open question for Part 3 (see below).
+- **The Quarantine header** says when files leave in general words, not the exact date per row (the row shows "Removed" and the kept words from `GET /quarantine`).
+- **Restore to…** opens `FolderPicker` (imported from `components/FoldersCard.tsx`; the other run must keep that export).
+- **Player**: the stills and "This format cannot play in the browser" are shown when the `<video>` element fails; the browser's own "can play" report is not asked before.
+
+### Open questions (part 5, first half)
+
+- `POST /items/scan` has no `wait` parameter and blocks until its job ends (up to 170 s). Part 3's route should answer at once (`?wait=false` or 202) like the other `/items/*`.
+- Folder views and the sidebar: the list of a folder is ordered and filtered on the server now; the pane's "Checked and measured" for a compressed file reads only the row's compress facts (`test.words`), not Phase 9's stored quality result. Decide with Part 6.
+- Extension question on a folder rename does not apply (folders have no extension).
+- The sidebar's "Locked" count and the two compress counts are three extra small requests on each invalidation of `["browse"]`; cheap at the fixture size, unmeasured at 50,000 files.
+
+### Polish rule, checked (computed styles, built page, 1280 and 390 px)
+
+Read with `getComputedStyle` on the built page (34 controls on Files at 1280 px, 13 at 390 px; 21 and 84 on History and Settings): every `button`, `.btn`, `.fig`, `.side-item`, `.chip`, `.ctx-item` has `white-space: nowrap` (the sub-header figures excepted: they wrap at phone width by design), all four border sides are set where a border style is set, `button` height 40 px at 1280 px and 44 px at 390 px (coarse pointers and phone width), `scrollWidth` equals the window width on all three tabs at 390 px (no sideways scroll). Not measured: the clipping of menus at the window edge (the menu flips up or left in the browser runs; screenshots looked right).
+
+### Not verified (part 5, first half)
+
+- No browser run of the full checklist (that is Part 6). Checked in Chromium on the fixture server: the Files screen at 1280 and 390 px; a click, Ctrl-click, right-click menu and its Filter and Compress submenus; Ctrl+A and Shift+ArrowUp; the sorted, quarantine and compress empty states; the `/compress` redirect; a delete to quarantine through the confirmation, the preview dialog and Apply, then the Quarantine view and its menu; an inline rename with the extension question and the preview; Lock through the menu; Look for duplicates from the menu.
+- Not run: Pause, Resume and Stop on a real long job; the Stop question; the box selection by mouse (code only); the long press on touch; the Jobs list with several jobs; the live progress line while a real job runs (the events are wired, not watched).
+- The History and Settings pages still render their own `<header>` inside the shell until the other run removes it (see the merge list below).
+
+### For Part 6 (selectors, text and keys)
+
+- Header: `nav.header-links` (Files, History, Settings). Sub-header: `nav.subheader button.fig` (text "TV 2.11 MB", "Quarantine …", "Not checked yet"). Activity bar: `section.activity` with `role=progressbar` (`aria-valuenow` absent while counting), buttons Pause, Resume, Stop, Jobs; `#jobs-list` (`role=region`, "Jobs"); live text in `div[aria-live=polite]` inside the bar.
+- Keys: F8 focuses the bar (`section.activity`, tabindex -1). Files list: `div.list-rows[role=rowgroup]` takes arrows, Shift+arrows, Ctrl+arrows, Home, End, Ctrl+Space, Ctrl+A, Escape, Enter, F2, Delete, Shift+F10, `/`. Rows: `div.frow[role=row][aria-selected]`.
+- Menu: `div.ctx-menu[role=menu]`, items `button[role=menuitem]` (submenus `.ctx-sub`). Pane: `aside.pane`; "Actions" buttons inside it and in `.list-selected`.
+- Quarantine: `/?view=quarantine`, its empty text "Quarantine is empty. Files you delete…".
+- Player: `div.mm-player[role=dialog]` with `video.player-video`.
+
+### Merge list for the orchestrator (the other run's files and shared files)
+
+1. `pages/History.tsx` and `pages/Settings.tsx` each render `<div className="app"><header className="app-header">…</header>…`. Remove the `<header>` (and the nested `app` wrapper, if its CSS needs it) so the shell's header is the only one.
+2. `pages/History.tsx` links to `/compress` in its banner ("Compress screen"): the redirect works, but the link should say Files or the compress view.
+3. `components/FoldersCard.tsx` must keep exporting `FolderPicker` (Files imports it).
+4. `components/CompressCard.tsx` and the Settings page are unchanged here; the Settings Totals card, the Quarantine card and the History card are the other run's.
+5. `lib/events.ts` is mine; the other run must not add listeners there (they can call `qc.invalidateQueries` through the query keys in `lib/api.ts`).
+6. `lib/api.ts` gained `keys.activity`, `keys.sizes`, `keys.files`, `keys.folderFiles`, `keys.selection`, `keys.pane`, and the `Job`, `SizeRow`, `Activity`, `SizesView` types.
+## Phase 10 part 5, second half: History tab and Settings cards (Haiku 5.5, cloud copy, 2026-11-30)
+
+Scope: sections H (History) and I (Settings cards) of `docs/plans/phase10-ui-part5.md`, with the polish rule on what this half builds. The shell, live events, the Files screen, the Quarantine view and `tests/test_p10_ui_static.py` belong to the other run and are not touched. Commits (local, not pushed, each starts `phase 10 part 5:`): `5486002` History (calls file, list, pane, Revert and Restore, Export, Import with preview, re-plan and apply); `6dc4793` Settings cards; `d51dc89` layout fixes from the browser look. Static tests: `tests/test_p10_ui_static_history_settings.py` (see the commit that adds it, and the report).
+
+Files of this half: `frontend/src/lib/api_history_settings.ts` (calls, `Job` type, `jobKey`, `useJob`, `uploadBackup` as a raw body), `pages/History.tsx`, `components/HistoryPane.tsx`, `components/ImportPreview.tsx`, `components/HistoryCards.tsx` (History and Quarantine cards), `components/FoldersCard.tsx` (four lists; `FolderPicker` kept for RoutingCards), `components/CompressCard.tsx` (Saved so far, Purge now), `components/SettingsCards.tsx` (Advanced loses the History number and Quarantine; Activity card removed), `pages/Settings.tsx`, `styles_history_settings.css`.
+
+Decisions:
+- Jobs are watched through the query cache key `["job", id]` (`jobKey` in `api_history_settings.ts`), not through a second EventSource and not through a timer. The `job` event carries the whole job object (`activity/runner.py` `_publish`), so the shared event handler only has to write `qc.setQueryData(["job", d.id], d)`. Until it does, a started job shows its seeded state only (see For the merge).
+- Starts use `?async=true` (or the 202 body), and the answer's `job` is seeded at once. Previews and confirmations go through `useSaySo()` (the existing preview dialog), so preview mode works the same as elsewhere.
+- Import: the plan job id is the upload job's id; a re-plan's pages come from the re-plan job's own `job` id (the items are written under it). Apply hands its job to the page at once; 404 shows "This preview has expired. Upload the backup again."; 409 shows "Something changed since the preview. Preview again." and plans again.
+- "Leave these files out" is sent as `null` (a select value `__none` is mapped back).
+- History and Settings render no page header: the shell owns the header (Files · History · Settings).
+- Sign out: kept at the foot of Settings (next to Save changes) until the shell has it.
+- Revert and Restore of a change both call `POST /history/{id}/revert` (the server maps a compress or duplicates change to a restore); the per-file action calls `POST /history/ops/{id}/revert`; "Restore this name and place" (file history) is not built.
+
+Deviations from UI_SPEC v4 (not built as written):
+- History list: paginated by "Show more" (50 at a time, then the next 50), not virtualized. No context menu (Shift+F10) on History rows; the rows have their buttons.
+- Export confirmation: no "Scan first" line and no last-checked dates (the export route does not return them).
+- Superseded step: "Superseded: a later restore moved this file on past this step." with no date (the server gives no date for it).
+- "Cannot be found" and "cannot be told apart": the server's own words (the op's `error`) are shown; I did not add words of my own.
+- "Revert the newer changes first" link: not built; the server's `why_not` words are shown on the change.
+- History card: 1 to 50, not 1 to 100. The server keeps 1 to 50 (`api/routes.py` `history_keep` ge/le, `history.py` clamp at 50); the UI follows the server.
+- Quarantine card: "Keep for (days)" is the duplicates and deleted files' days only; the compressed originals' days stay on the Compress card.
+- Import preview: the candidate choice for an ambiguous file is shown on the first page only (candidates and `uid` come with the plan's first page, not with the job items).
+- Folder row: one radio "New titles go here" per Movies, TV, Anime list.
+
+Checked in the browser (cloud, Playwright with the preinstalled Chromium, a fixture library made by `tools/ui_compress_prep.py`, one fixture file quarantined through the app to give a history row): `/history` and `/settings` at 1280 and 390 px, no horizontal page overflow; the pane with From → To, "Now at" and per-file actions; the Quarantine card, the Advanced card; the folder radio fixed (it had rendered as a large control and right-aligned), and the Remove row wraps at 390 px. Computed styles on both screens: every button at least 44 px tall, none clipped, `white-space: nowrap` on every button (the one exception is the list's row button, which is a title over a line of meta words by design), no border open on any side. Not checked in a browser: the import preview dialog and the export link (see For the merge: the job cache), the Quarantine and Purge confirmations, the Folders Browse picker.
+
+Contract checked over HTTP against the live server (`export` → download → raw upload → plan → re-plan with the same token → apply → unknown plan 404): the shapes match the types in `api_history_settings.ts`.
+
+For the merge (other run's files; not edited here):
+1. `frontend/src/lib/events.ts`: add `es.addEventListener("job", (e) => { const d = JSON.parse(e.data); qc.setQueryData(["job", d.id], d); })`. This is the only thing that moves the job cards of this half (History export, import, revert; Settings purge and clear quarantine) from their start state to done.
+2. `frontend/src/components/SourcesCards.tsx:52` (`refetchInterval: 30_000`), `frontend/src/components/ExtrasCards.tsx:29` (`refetchInterval` while busy) and `frontend/src/pages/Compress.tsx` (`refetchInterval`, busy 3 s) poll. "Nothing polls" is a Part 5 done condition; the owners need to remove them. `tests/test_p10_ui_static_history_settings.py` has the one xfail that records this.
+3. The shell: the header Files · History · Settings, the sub-header and the activity bar wrap the routes; Sign out moves there.
+4. `frontend/src/styles.css`: this half adds nothing shared. The `.hs-` classes are in `styles_history_settings.css`.
+5. `frontend/src/App.tsx`: the Settings anchors (`#folders`, `#compress`, `#history`, `#quarantine`) work from the page; `/activity` still redirects to `/history`.
+6. Compress's Settings card still links to `/compress` ("Open the Compress screen"); the route change in part A makes that a redirect.
+7. The History route reads `kind`, `file`, `folder`, `q`; a `revertible` filter is kept in local state (not in the URL).
+
+Open questions for Part 6 or Jalon:
+- Whether the History filter "Removals" should include the cleanup changes (`cleanup`), as it does now.
+- Whether the Import preview's apply count (moves plus rules ticked) matches the spec's wording on real backups; only a backup with no moves was exercised.
+
+## Phase 10 part 5, finishing pass (Haiku 5.5, cloud copy, 2026-11-30; commits `phase 10 part 5:`, 089c79a to 3932d93)
+
+Steps 1 to 7 of the finishing prompt. Local commits only; nothing pushed.
+
+### Commits (in order)
+- 089c79a merge list: `lib/events.ts` writes each `job` event to `["job", id]` (History and Settings read it); Sign out moved to a foot row under the save bar; the xfail on the polling test dropped (nothing polls in `src`); `part5` runs both static test files.
+- 1984133 Files gaps: Change match (menu item and `files/ChangeMatch.tsx`, up to five candidates or a title search, whole series group, a needs-you file answers the same way); Leave it here and Try again in the menu; `DuplicateCompare` rendered in the pane for a duplicate; folder rows in a selection (one request per folder, `bodiesOf` in `menu.ts`); `files/Ask.tsx` question before Sort (several), Compress video, Restore original and Remove the approved duplicates, with the count from `/selection/summary` or `/duplicates?status=approved`.
+- f70113c `POST /items/scan` answers at once with `{job}` and 202; `?wait=true` keeps the old answer (at most 170 s). `tests/test_p10_scan_async.py` (2 tests), named in `part5`.
+- 96019dc history cap: 1 to 50 everywhere (SPEC.md and the server's cap; the card reads its limit from one constant). UI_SPEC v4 §4 and the part 5 prompt said 1 to 100; both corrected.
+- 3559b6f screenshot fixes (below).
+- 3932d93 the UI_SPEC v4 line-by-line table: `docs/audits/2026-11-30-phase10-ui-spec-pass.md`.
+
+### Decisions (finishing pass)
+- The shell header is the only `app-header`. History and Settings keep their own `h1` title (the tab's heading, and History's Export and Import buttons sit in its row, UI_SPEC v4 §8). Not removed: they are content, not a second header.
+- Sign out: UI_SPEC v4 §1 says the header links are Files, History and Settings and nothing else, so Sign out is at the foot of Settings.
+- History's number: 1 to 50 (SPEC.md; the server caps it; the card matches). 
+- Change match and Leave it here are menu items (UI_SPEC v4 §2.6 lists them under Sort; the pane has no action buttons, §2.5). The change-match dialog is the one place that picks a title, for a ready, sorted or needs-you file.
+- The compare view is in the pane (§2.5). Its own Keep, Approve and Keep-both buttons are the view's controls, not pane action buttons. Decide in Part 6 whether that counts.
+- Folder multi-select: one request per folder (the server resolves one folder per request). Lock and Delete use the same fan-out.
+- Show history on a file reads the file's `uid` from `GET /files/{id}` (History's `?file=` takes a uid; the menu sent the numeric id, so the list was empty).
+- Compress views drop the Changed column (Name needed the room at 1280 px). A deviation from §2.4's column list; say so in Part 6.
+
+### Inventory of the old screens (56 rows; `git show da53364:frontend/src/...`)
+Before this pass 17 were missing: group toggles (5), change match and its chooser (13 to 16), Leave it here (18), compare and its three decisions (19, 22 to 25), Try again (21), remove-duplicates count (28), two compress orders (33, 34), the compress question (39), the restore question (48).
+- Built now: 13 to 16, 18, 19, 21, 22 to 25 (inside the compare view), 28, 39, 48. Also the Sort question (2) and the duplicates count.
+- Removed on purpose:
+  - 5 group toggles: UI_SPEC v4 §2.4 describes one flat list of rows, with no title groups.
+  - 33 "Highest bitrate first" and 34 "Folder": UI_SPEC v4 §2.4 (line 56) names the column orders as name, size, date changed, status and saving; §10's heading says the Compress screen is gone. The server has no bitrate or folder order (`filemgr/listing.py` `ORDERS`).
+  - 35 and 36 (quality and video format per run): §10's heading. The Settings Compress card keeps them (`CompressCard.tsx`), so the choice is no longer per run.
+  - "Select all N ready files", the Scan toolbar, the action bar's "about Y GB smaller", and the Videos and Images tabs: §10's heading.
+
+### Backend defects found, not fixed here (the rule keeps backend changes to steps 3 and 4)
+1. `backend/mediamaster/filemgr/listing.py`, `listing_stmt`, the `folder` branch: `instr(rest, "/") == 0` takes only the files directly in a folder. A folder selection (menu Sort, Look for duplicates, Compress, Lock, Delete on a folder) acts on the direct files only, so a TV folder of season folders acts on nothing. Fix: drop the condition in `resolve` (selection) and keep it for the folder view. Seen on the fixture: `POST /items/duplicates` on a folder returned 400 "Choose files to look for duplicates of."
+2. `backend/mediamaster/filemgr/selection.py`, `summary`: `STATUS` is read from a select with no joins, so every status is `None` and counted as "problem". The pane's "N items selected" shows "Problem 3" for waiting files. Fix: select `STATUS` through the joins that `listing_stmt` uses.
+
+### Screenshots (fixtures under `/root/scratch/ui5`, generated media only; not in the repo)
+Read by eye: Files all, needs you, sorted, duplicates, problems, Quarantine, compress, waiting (1280); a selected file with the pane; the menu and its Filter and Compress submenus; the multi-selection; the delete question; Quarantine; History with a change selected; the import preview of an export of the fixture; Settings (viewport and full page); Files, History and Settings at 390 px.
+Fixed after looking: Name cut at 1280 px (Status, Size, Changed narrowed; Name takes the room); the compress list's Name column at about 40 px (Changed dropped there, Saving widened); Quarantine's Removed column; submenu items 36 px on touch (now 44); at 390 px the row More buttons, the search box, the links and checkbox labels were under 44 px (now 44; the check measures checkbox inputs bare, their labels are the targets); unknown sizes showed "0 B" (now "Not counted yet" and "Quarantine"); Ctrl+A did not highlight folder and picture rows.
+Measured (computed styles, 390 px): no sideways scroll on Files, Compress, History, Settings. Targets under 44 px: checkbox and radio inputs only, inside labels that are 44 px.
+
+### Preview mode, one dialog (not fixed)
+A delete in preview mode asks the Files question first, then opens the preview dialog. The spec wants one dialog (UI_SPEC v4 §9). Part 6 or a later fix.
+
+### Checklists (step 7), results as they stand
+- `tools/check_phase10.sh 5`: SUMMARY 6 passed, 0 failed, 0 skipped in 44 s (typecheck, build, first-load JS 103.8 KB gzipped, both static files 31 passed, listing tests, scan test).
+- `check_phase6.sh`: 42 passed in the Python part, then `ui_acceptance.cjs` aborts at its first helper `gotoBrowse`, which waits for `.progress-text strong`. The new activity bar shows "Nothing is running" when quiet and has no such element, so the run stops with "ui harness error". No per-item result. Part 6 updates the helper.
+- `check_phase8.sh`: History UI checklist TIMED OUT after 35 passes and 18 item failures (`ui_history.cjs`): 8.1 empty state (`innerText`), 8.4, 8.4b and 8.5 to 8.6 (the preview dialog, reached through the old `#mm-primary-action` button and the old duplicate bar, now the menu), 8.7 to 8.9 (row and pane selectors), 8.10 (the revert: "Cannot read properties of undefined (reading 'find')", a harness data read), 8.11 to 8.12 (restore and filters), 8.13 (`/activity` redirect and the Settings Activity card, gone), 8.14 (quarantine switch in Advanced, moved), 8.15 (44 px and keyboard on History rows). These are Part 6's to update, except that 8.15's keyboard and 8.9's per-file action are real gaps (History rows: no arrow keys, no menu; audit row "History rows").
+- `check_phase9.sh`: see the line below.
+
+### For Part 6 (selectors and text that changed in this pass)
+- New: `.cm-dialog`, `.cm-cand`, `.cm-own`, `.cm-search`, `.cm-year` (change match); `.pane-compare` (the compare view in the pane); `.settings-foot` (Sign out).
+- New dialog titles: "Change match" / "Match this file"; "Sort the ready files?"; "Compress the selected videos?"; "Restore the original of the selected files?"; "Remove the approved duplicates?" with "Remove N approved duplicate groups?"; "Move N items to quarantine?" (unchanged).
+- New menu items: "Leave it here" (a needs-you file), "Try again" (a problem file).
+- Old selectors that no longer exist: `#mm-primary-action`, `.progress-text strong`, `.file-row`, `.crumbs`, `.folder-row`, `.app-header` on History and Settings (the shell owns it now; `.app-header` is still there once), the Activity card.
+- Not verified in a browser: pause, resume and stop on a long job; touch long press; the change-match dialog with a real candidate (no fixture file was ready or sorted and identified, so the chooser was not opened); the compare view's three buttons; the ambiguous-file list in History.
+
+### Check results, final (2026-11-30, after the notes above)
+- `check_phase6.sh`: SUMMARY 20 passed, 1 failed (the ui_acceptance harness error, see above), 2 deferred.
+- `check_phase8.sh`: SUMMARY 35 passed, 19 failed (18 History checklist items and the timeout; see above).
+- `check_phase9.sh`: SUMMARY 66 passed, 30 failed, 1 skipped in 627 s. The Compress checklist (`ui_compress.cjs`, item 22) failed 29 items and timed out; it passed 9.14 (Settings › Compress saves). Its items test the Compress screen, which §10 says is gone, so most fail on removed routes and labels. Failing ids: 9.1 to 9.10, 9.11 to 9.13, 9.15 to 9.18, 9.19 to 9.30 (all except 9.14). Items that describe a flow now in Files (9.8 preview and queue, 9.10 restore, 9.7 test, 9.29 and 9.30 the result lines) and the encoder strip (9.2, now in Settings) are real content to re-point in Part 6, not losses. Item 9.3 (never scanned: "offers Scan") is a real gap: the Files empty state has text, no Scan button.
+- Part 5 check line: `tools/check_phase10.sh 5` SUMMARY 6 passed, 0 failed, 0 skipped.

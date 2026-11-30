@@ -20,6 +20,7 @@ from mediamaster.api.activity_routes import router as activity_router
 from mediamaster.api.filemgr_actions import router as filemgr_actions_router
 from mediamaster.api.filemgr_routes import router as filemgr_router
 from mediamaster.api.history_routes import router as history_router
+from mediamaster.api.backup_routes import router as backup_router
 from mediamaster.api.compress_routes import router as compress_router
 from mediamaster.api.post_routes import router as post_router
 from mediamaster.api.extras_routes import router as extras_router
@@ -203,6 +204,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mapping_router)
     app.include_router(duplicate_router)
     app.include_router(history_router)
+    app.include_router(backup_router)
     app.include_router(compress_router)
     app.include_router(post_router)
     app.include_router(extras_router)

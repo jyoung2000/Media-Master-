@@ -184,8 +184,11 @@ def apply_pair(ch, m_id: int | None, src: Path, dst: Path, size: int | None) -> 
     if src.name.casefold() == dst.name.casefold() and src.name != dst.name:
         tmp = src.with_name(f".{src.name}{HIDDEN_SUFFIX}")
         uid = db.get(MediaFile, m_id).uid if m_id is not None else None
-        j1 = ch.journal(m_id, "move", str(src), str(tmp), size, None, uid=uid, status="pending")
-        j2 = ch.journal(m_id, "move", str(tmp), str(dst), size, None, uid=uid, status="pending")
+        # both rows carry the file's mtime: the second row is journaled before the hidden name exists,
+        # so it cannot read the mtime itself (its proof would have no mtime; Part 4, case 7)
+        mt = os.lstat(src).st_mtime
+        j1 = ch.journal(m_id, "move", str(src), str(tmp), size, mt, uid=uid, status="pending")
+        j2 = ch.journal(m_id, "move", str(tmp), str(dst), size, mt, uid=uid, status="pending")
         try:
             rename_noreplace(src, tmp)
         except OSError as exc:

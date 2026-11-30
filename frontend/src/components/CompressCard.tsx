@@ -1,8 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, keys, post, type Capabilities, type CompressPreset, type PublicSettings } from "../lib/api";
+import { api, keys, post, type Capabilities, type CompressPreset, type CompressStatus, type PublicSettings } from "../lib/api";
 import { useCard, type CardReg } from "../lib/saveRegistry";
+import { errorWords, seedJob, useJob, type Job } from "../lib/api_history_settings";
+import { formatSize } from "../lib/format";
+import { useSaySo } from "./SaySo";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 /** UI_SPEC v3 §4 Settings › Compress (docs/plans/phase9-plan.md §7.6). Joins the page's Save. */
 
@@ -31,6 +35,19 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   const [lastDays, setLastDays] = useState(7);
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
+  // "Saved so far" and "Purge now" (UI_SPEC v4 §4): the totals of Compress, and the purge as a job.
+  const status = useQuery({ queryKey: keys.compressStatus, queryFn: () => api<CompressStatus>("/compress/status") });
+  const saySo = useSaySo();
+  const [purgeJob, setPurgeJob] = useState<number | null>(null);
+  const [askPurge, setAskPurge] = useState(false);
+  const [purgeBusy, setPurgeBusy] = useState(false);
+  const [purgeError, setPurgeError] = useState<string | null>(null);
+  const purge = useJob(purgeJob);
+  const totals = status.data?.totals;
+  const savedBytes = (totals?.video.saved_bytes ?? 0) + (totals?.image.saved_bytes ?? 0);
+  const savedFiles = (totals?.video.done ?? 0) + (totals?.image.done ?? 0);
+  const reclaimFiles = (totals?.video.reclaimable_files ?? 0) + (totals?.image.reclaimable_files ?? 0);
+  const reclaimBytes = (totals?.video.reclaimable_bytes ?? 0) + (totals?.image.reclaimable_bytes ?? 0);
   const saved = settings.data;
   const form = edited ?? saved ?? null;
   const dirty = !!form && !!saved && FIELDS.some((k) => JSON.stringify(form[k]) !== JSON.stringify(saved[k]));
@@ -66,7 +83,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   };
 
   return (
-    <section className="mm-card" aria-labelledby="h-compress">
+    <section className="mm-card" aria-labelledby="h-compress" id="compress">
       <div>
         <h2 id="h-compress">Compress</h2>
         <p className="mm-muted">
@@ -193,6 +210,52 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
         </div>
       )}
 
+      <div className="mm-toggle-row hs-saved">
+        <span className="mm-src-text">
+          <span className="mm-src-name">Saved so far</span>
+          <span className="mm-note" role="status">
+            {status.isPending ? "Counting…" : `${formatSize(savedBytes)} in ${savedFiles} ${savedFiles === 1 ? "file" : "files"}, compressed or optimized.`}
+          </span>
+          <span className="mm-note">
+            {reclaimFiles > 0
+              ? `Purge now would free ${formatSize(reclaimBytes)} from ${reclaimFiles} ${reclaimFiles === 1 ? "original" : "originals"} in quarantine.`
+              : "No originals are waiting in quarantine."}
+          </span>
+          {purgeError && <span className="mm-result" role="alert">{purgeError}</span>}
+          {purge && <span className="mm-note" role="status">{purgeWords(purge.status, purge.title, purge.reason)}</span>}
+        </span>
+        <button type="button" className="mm-btn" disabled={purgeBusy || reclaimFiles === 0}
+          onClick={() => setAskPurge(true)}>
+          Purge now
+        </button>
+      </div>
+      {askPurge && (
+        <ConfirmDialog title="Purge now?" confirm="Purge now" cancel="Cancel" danger busy={purgeBusy} error={null}
+          onCancel={() => setAskPurge(false)}
+          onConfirm={async () => {
+            setPurgeBusy(true);
+            setPurgeError(null);
+            try {
+              const r = await saySo<{ job?: Job }>("/purge?async=true", {});
+              if (r?.job) {
+                seedJob(qc, r.job);
+                setPurgeJob(r.job.id);
+              }
+              setAskPurge(false);
+            } catch (e) {
+              setPurgeError(errorWords(e));
+              setAskPurge(false);
+            } finally {
+              setPurgeBusy(false);
+            }
+          }}>
+          <p>
+            Originals of compressed files are deleted from quarantine: {reclaimFiles} {reclaimFiles === 1 ? "file" : "files"}, {formatSize(reclaimBytes)}.
+            They cannot be restored after that. Nothing else is deleted.
+          </p>
+        </ConfirmDialog>
+      )}
+
       <p className="mm-muted">HDR and Dolby Vision videos are always left alone in this version.</p>
 
       <div className="mm-toggle-row">
@@ -209,4 +272,10 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
       </div>
     </section>
   );
+}
+
+function purgeWords(status: string, title: string | null, reason: string | null): string {
+  if (status === "done") return `${title ?? "Purge"} is done.`;
+  if (status === "failed" || status === "stopped") return reason ?? `${title ?? "Purge"} did not finish.`;
+  return `${title ?? "Purge"} is running. Progress is in the activity bar.`;
 }

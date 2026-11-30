@@ -1,0 +1,171 @@
+import type { UiStatus } from "../../lib/api";
+
+/** What the Files screen shows, read from its URL (UI_SPEC v4 §1). Everything here is in the URL, so
+ * a reload or a shared link shows the same thing. */
+export interface FilesQuery {
+  view: string; // all | left | needs_you | sorted | duplicates | problems | compress | quarantine
+  folder: string | null;
+  library: string | null; // one or more library folder ids, comma separated
+  q: string;
+  order: string; // name | size | changed | status | saving
+  dir: "asc" | "desc";
+  status: string;
+  kind: string; // video | image (the compress views; a filter elsewhere)
+  locked: string; // true | false
+  compress: string; // can_shrink | queued | compressed | skipped
+  why: string; // quarantine reasons
+}
+
+export const STATUS_VIEWS: Record<string, string> = {
+  all: "All files",
+  left: "Left to sort",
+  needs_you: "Needs you",
+  sorted: "Sorted",
+  duplicates: "Duplicates",
+  problems: "Problems",
+  compress: "To make smaller",
+  quarantine: "Quarantine",
+};
+
+export function readQuery(sp: URLSearchParams): FilesQuery {
+  const view = sp.get("view") || "all";
+  return {
+    view,
+    folder: sp.get("folder") || null,
+    library: sp.get("library") || null,
+    q: sp.get("q") || "",
+    order: sp.get("order") || "name",
+    dir: sp.get("dir") === "desc" ? "desc" : "asc",
+    status: sp.get("status") || "",
+    kind: sp.get("kind") || (view === "compress" ? "video" : ""),
+    locked: sp.get("locked") || "",
+    compress: sp.get("compress") || "",
+    why: sp.get("why") || "",
+  };
+}
+
+/** The filters the server takes (`_filters` in organize_routes.py). */
+export function filtersOf(f: FilesQuery): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (f.status) out.status = f.status;
+  if (f.kind) out.kind = f.kind;
+  if (f.library) out.library = f.library;
+  if (f.locked) out.locked = f.locked;
+  if (f.compress) out.compress = f.compress;
+  return out;
+}
+
+/** The list query (GET /browse/files, or GET /browse/folder when a folder is open). */
+export function listSearch(f: FilesQuery, offset: number, limit: number): string {
+  const p = new URLSearchParams();
+  if (f.folder) {
+    p.set("path", f.folder);
+    p.set("view", f.view === "compress" || f.view === "quarantine" ? "all" : f.view);
+  } else {
+    p.set("view", f.view === "quarantine" ? "all" : f.view);
+  }
+  if (f.q) p.set("q", f.q);
+  p.set("order", f.order);
+  p.set("dir", f.dir);
+  for (const [k, v] of Object.entries(filtersOf(f))) p.set(k, v);
+  p.set("limit", String(limit));
+  p.set("offset", String(offset));
+  return p.toString();
+}
+
+/** A row of the list, whatever it is (a file, a folder, a picture to optimize, a quarantined file). */
+export interface Row {
+  key: string;
+  kind: "file" | "folder" | "image" | "quarantine";
+  id: number | null; // media file id (files); null for folders and pictures
+  candidateId: number | null; // compress candidate (pictures and compress rows)
+  opId: number | null; // journal op (quarantine rows)
+  path: string;
+  name: string;
+  sub: string;
+  status: UiStatus | null;
+  size: number | null;
+  changed: number | null; // seconds since the epoch
+  locked: boolean;
+  lockedBy: string | null;
+  compress: CompressFacts | null;
+  folderCount?: number;
+  folderSorted?: number;
+  recorded?: boolean;
+  why?: string;
+  kept?: string;
+}
+
+export interface CompressFacts {
+  state: "can_shrink" | "queued" | "compressed" | "skipped";
+  skipped_reason: string | null;
+  resolution: string | null;
+  codec: string | null;
+  bitrate: number | null;
+  saving_bytes: number | null;
+  test: { saving_pct?: number; fps?: number; words?: string } | null;
+  job: { id: number; status: string } | null;
+}
+
+/** A server row from /browse/files or /browse/folder (organize/views.py row_out, image rows). */
+export interface ServerRow {
+  id: number | null;
+  candidate_id?: number;
+  kind?: string;
+  name: string;
+  sub: string;
+  status: UiStatus;
+  size: number | null;
+  changed?: number | null;
+  path: string;
+  locked?: boolean;
+  locked_by?: string | null;
+  compress?: CompressFacts | null;
+}
+
+export function fromServer(r: ServerRow): Row {
+  const image = r.kind === "image";
+  return {
+    key: image ? `c:${r.candidate_id}` : `f:${r.id}`,
+    kind: image ? "image" : "file",
+    id: image ? null : r.id,
+    candidateId: image ? (r.candidate_id ?? null) : null,
+    opId: null,
+    path: r.path,
+    name: r.name,
+    sub: r.sub,
+    status: r.status,
+    size: r.size,
+    changed: r.changed ?? null,
+    locked: !!r.locked,
+    lockedBy: r.locked_by ?? null,
+    compress: r.compress ?? null,
+  };
+}
+
+export function folderRow(f: { name: string; path: string; count: number; sorted: number }): Row {
+  return {
+    key: `d:${f.path}`,
+    kind: "folder",
+    id: null,
+    candidateId: null,
+    opId: null,
+    path: f.path,
+    name: f.name,
+    sub: `${f.count} files`,
+    status: null,
+    size: null,
+    changed: null,
+    locked: false,
+    lockedBy: null,
+    compress: null,
+    folderCount: f.count,
+    folderSorted: f.sorted,
+  };
+}
+
+/** The media ids in a set of keys (the keys of recorded files). */
+export const mediaIdOf = (key: string): number | null => {
+  const m = /^f:(\d+)$/.exec(key);
+  return m ? Number(m[1]) : null;
+};

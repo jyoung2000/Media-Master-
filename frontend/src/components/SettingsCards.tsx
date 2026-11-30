@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
@@ -161,17 +160,13 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
     const l = libs.data?.libraries.find((x) => x.id === Number(id));
     return l && (l.organize_in_place !== v.organize_in_place || l.deletions_allowed !== v.deletions_allowed);
   });
-  const [askQuarantineOff, setAskQuarantineOff] = useState(false);
   const dirty = !!form && !!settings.data && (form.dry_run !== settings.data.dry_run ||
-    form.hardlink_fallback !== settings.data.hardlink_fallback || form.anime_layout !== settings.data.anime_layout ||
-    form.duplicate_trash !== settings.data.duplicate_trash || form.duplicate_trash_days !== settings.data.duplicate_trash_days ||
-    form.history_keep !== settings.data.history_keep) || libDirty;
+    form.hardlink_fallback !== settings.data.hardlink_fallback || form.anime_layout !== settings.data.anime_layout) || libDirty;
   useCard(reg, "advanced", dirty, async () => {
     // Only this card's own keys: a whole-settings PATCH would undo what another card
     // (Compress) saved a moment ago with the values this card loaded earlier.
     const own = form && {
       dry_run: form.dry_run, hardlink_fallback: form.hardlink_fallback, anime_layout: form.anime_layout,
-      duplicate_trash: form.duplicate_trash, duplicate_trash_days: form.duplicate_trash_days, history_keep: form.history_keep,
     };
     const s = await api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify(own) });
     qc.setQueryData(keys.settings, s);
@@ -225,43 +220,6 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
         )}
       </div>
       <DatasetsBlock />
-      <div className="mm-toggle-row">
-        <span className="mm-src-text">
-          <span className="mm-src-name">Quarantine</span>
-          <span className="mm-note">Removed duplicates go to quarantine first, so you can restore them. They wait in a .mediamaster-trash folder next to your library folders until their change is too old to revert and older than {form.duplicate_trash_days ?? 30} days.</span>
-        </span>
-        <button type="button" className={form.duplicate_trash !== false ? "mm-switch on" : "mm-switch"} aria-pressed={form.duplicate_trash !== false}
-          aria-label="Quarantine" onClick={() => {
-            if (form.duplicate_trash !== false) setAskQuarantineOff(true);
-            else setForm({ ...form, duplicate_trash: true });
-          }}>
-          {form.duplicate_trash !== false ? "On" : "Off"}
-        </button>
-      </div>
-      {askQuarantineOff && (
-        <div className="mm-warn" role="alertdialog" aria-label="Switch quarantine off">
-          <p>Deletions will be permanent and can't be restored from History.</p>
-          <div className="mm-key-row">
-            <button type="button" className="mm-btn" onClick={() => { setForm({ ...form, duplicate_trash: false }); setAskQuarantineOff(false); }}>
-              Switch quarantine off
-            </button>
-            <button type="button" className="mm-btn" onClick={() => setAskQuarantineOff(false)}>Keep it on</button>
-          </div>
-        </div>
-      )}
-      {form.duplicate_trash !== false && (
-        <div className="mm-key">
-          <label htmlFor="trash-days" className="mm-label">Keep quarantined copies for at least (days)</label>
-          <input id="trash-days" className="mm-select" type="number" min={1} max={365} value={form.duplicate_trash_days ?? 30}
-            onChange={(e) => setForm({ ...form, duplicate_trash_days: Math.max(1, Math.min(365, Number(e.target.value) || 30)) })} />
-        </div>
-      )}
-      <div className="mm-key">
-        <label htmlFor="history-keep" className="mm-label">How many recent changes you can undo</label>
-        <div className="mm-help">History can revert this many of the latest changes (1 to 50). Older ones stay listed, read-only.</div>
-        <input id="history-keep" className="mm-select" type="number" min={1} max={50} value={form.history_keep ?? 10}
-          onChange={(e) => setForm({ ...form, history_keep: Math.max(1, Math.min(50, Number(e.target.value) || 10)) })} />
-      </div>
       {libs.data?.libraries.map((l) => {
         const v = lib(l.id, l);
         return (
@@ -306,18 +264,6 @@ function DatasetsBlock() {
       </div>
       {refresh.error && <p className="mm-result" role="alert">{(refresh.error as Error).message}</p>}
     </div>
-  );
-}
-
-/** Phase 8: the journal moved to the History page (UI_SPEC v2 §8). */
-export function ActivityCard() {
-  return (
-    <section className="mm-card" aria-labelledby="h-activity">
-      <h2 id="h-activity">Activity</h2>
-      <p className="mm-muted">
-        All changes are on the <Link to="/history" className="history-link">History page</Link>.
-      </p>
-    </section>
   );
 }
 

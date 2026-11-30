@@ -362,6 +362,8 @@ class JournalOp(Base):
     dev: Mapped[int | None] = mapped_column(Integer, nullable=True)
     inode: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Phase 10 part 4 (0014): the batch of the restore that superseded this row (plan §5.5).
+    superseded_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
     __table_args__ = (Index("ix_journal_op_uid_id", "uid", "id"), Index("ix_journal_op_op_id", "op", "id"))
 
 

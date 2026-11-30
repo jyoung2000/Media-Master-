@@ -722,8 +722,46 @@ def _parents_allowed(p: Path, allowed: list[Path]) -> bool:
     return libraries.is_allowed(p, allowed)
 
 
+PUT_BACK_OPS = ("setting", "match", "lock")  # Phase 10 part 4: the import's database rows (plan §6.8)
+SETTING_CHANGED = "This setting was changed after the import, so it is left as it is"
+
+
+def _inverse_put_back(j: JournalOp) -> tuple[_Inverse, str | None]:
+    """A row of an import that put a value in: its reversal writes the previous value back. A setting
+    is put back only while the current value still equals what the import wrote (plan §6.8)."""
+    from sqlalchemy.orm import object_session
+
+    from mediamaster.backup import rules as R
+
+    inv = _Inverse(j, j.op, j.dst, j.src, "putback")
+    if j.op == "setting":
+        db = object_session(j)
+        key, want = R.setting_parts(j.dst)
+        if db is not None and R.dumps(R.current(db, key)) != R.dumps(want):
+            return inv, SETTING_CHANGED
+    return inv, None
+
+
+def _put_back(db: Session, j: JournalOp) -> None:
+    """Write the previous value of a put-back row (journaled by the caller)."""
+    from mediamaster.backup import rules as R
+
+    try:
+        if j.op == "setting":
+            key, prev = R.setting_parts(j.src)
+            R.write(db, key, prev)
+        elif j.op == "match":
+            R.write_match(db, j.media_file_id, json.loads(j.src))
+        else:  # lock: the previous state is in hash
+            R.set_lock(db, j.src, folder=j.uid is None, locked=j.hash == "locked")
+    except R.RuleRefused as exc:
+        raise ApplyError(str(exc)) from None
+
+
 def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, str | None]:
     """How to reverse one journal row, and why it would be refused (None: it can run)."""
+    if j.op in PUT_BACK_OPS:
+        return _inverse_put_back(j)
     redo = j.undoes is not None  # this row was itself a reversal: reversing it re-does
     if j.op == "movedir":  # plan §8.2: the folder goes back; refused while anything inside is locked
         inv = _Inverse(j, "movedir", j.dst, j.src, "movedir", arrive=j.src, leave=j.dst)
@@ -743,11 +781,19 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
             (j.src and is_locked(j.src) is not None) or (j.dst and is_locked(j.dst) is not None)):
         return _Inverse(j, j.op, j.dst, j.src, "putback", leave=j.dst), LOCKED
     if j.op == "move":
-        inv = _Inverse(j, "move", j.dst, j.src, "move" if redo else "putback",
-                       arrive=j.src, leave=j.dst)
+        # Phase 10 part 4 (plan §5.3): the file is where its chain says it is now, which is its
+        # dst unless a later move, rename or folder rename took it elsewhere.
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.restore import follow
+
+        db = object_session(j)
+        here = (follow.here_for(db, j) if db is not None else j.dst) or j.dst
+        inv = _Inverse(j, "move", here, j.src, "move" if redo else "putback",
+                       arrive=j.src, leave=here)
         if not _parents_allowed(Path(j.src), allowed):
             return inv, OUTSIDE
-        if not view.unchanged(j.dst, j.size, j.mtime):
+        if not view.unchanged(here, j.size, j.mtime):
             return inv, CHANGED
         if view.exists(j.src):
             return inv, OCCUPIED
@@ -769,10 +815,18 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
             return inv, EXISTS
         return inv, None
     if j.op == "quarantine":
-        inv = _Inverse(j, "restore", j.dst, j.src, "restore", arrive=j.src, leave=j.dst)
+        # Phase 10 part 4 (plan §5.4, §5.6): the original place is rewritten through the folder
+        # renames made since (a folder renamed while its file was in quarantine).
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.restore import follow
+
+        db = object_session(j)
+        target = follow.original_place(db, j) if db is not None else j.src
+        inv = _Inverse(j, "restore", j.dst, target, "restore", arrive=target, leave=j.dst)
         if not j.dst or not view.exists(j.dst):
             return inv, Q_GONE
-        if not _parents_allowed(Path(j.src), allowed):
+        if not _parents_allowed(Path(target), allowed):
             return inv, OUTSIDE
         if not view.unchanged(j.dst, j.size, j.mtime):
             return inv, Q_CHANGED
@@ -784,24 +838,30 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
                     return inv, Q_CHANGED
             except OSError:
                 return inv, Q_GONE
-        if view.exists(j.src):
+        if view.exists(target):
             return inv, Q_OCCUPIED
         return inv, None
     if j.op == "swap_in":  # Phase 9: remove the compressed file that took the original's name
-        inv = _Inverse(j, "swap_out", j.dst, "", "swap_out", leave=j.dst)
-        if not libraries.is_allowed(Path(j.dst), allowed):
+        from sqlalchemy.orm import object_session
+
+        from mediamaster.restore import follow
+
+        db = object_session(j)
+        here = (follow.here_for(db, j) if db is not None else j.dst) or j.dst
+        inv = _Inverse(j, "swap_out", here, "", "swap_out", leave=here)
+        if not libraries.is_allowed(Path(here), allowed):
             return inv, NEW_OUTSIDE
-        if not view.exists(j.dst):
+        if not view.exists(here):
             # Already gone: nothing to remove, and the original can come back (Phase 9 fix
             # pass; refusing here left the original in quarantine with no way back).
             return inv, None
-        if not view.unchanged(j.dst, j.size, j.mtime):
+        if not view.unchanged(here, j.size, j.mtime):
             return inv, NEW_CHANGED
-        if j.hash and view.real(j.dst) and not os.path.islink(j.dst):
+        if j.hash and view.real(here) and not os.path.islink(here):
             from mediamaster.duplicates.hashing import fingerprint
 
             try:
-                if fingerprint(Path(j.dst)) != j.hash:
+                if fingerprint(Path(here)) != j.hash:
                     return inv, NEW_CHANGED
             except OSError:
                 return inv, NEW_CHANGED
@@ -811,7 +871,26 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
     return _Inverse(j, "", j.dst, j.src, "putback"), NOT_BACK
 
 
-def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = None) -> list[_Group]:
+def _busy_for_revert(db: Session, paths: list[str], job_id: int | None) -> str | None:
+    """A lock or a claim by another running job on one of the paths refuses the step (plan §8.1: the
+    planner checks them, and the job checks them again when it runs). `job_id` is the asking job: its
+    own claims do not count."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.filemgr.locks import is_locked
+
+    for p in paths:
+        if not p:
+            continue
+        if is_locked(p, db) is not None:
+            return LOCKED
+        busy = runner.claimed_by(p, job_id)
+        if busy:
+            return f"In use by a running job: {busy}. Wait or stop it."
+    return None
+
+
+def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = None,
+                job_id: int | None = None) -> list[_Group]:
     """Group rows per file (per batch and media file; rows without a file stand alone),
     newest group first, and check each one. Changes nothing."""
     from mediamaster.history import kind_of_batch
@@ -846,6 +925,8 @@ def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = 
             if j.op in ("mkdir", "rmdir", "unnfo"):
                 continue  # folders follow the files
             inv, reason = _inverse(j, allowed, local)
+            if reason is None and j.op not in ("lock", "match", "setting"):  # database rows touch no file
+                reason = _busy_for_revert(db, [j.src, j.dst], job_id)
             local.apply(inv)
             g.inv.append(inv)
             if reason and g.refused is None:
@@ -948,15 +1029,16 @@ def _remove_left_folders(ch: Change, g: _Group, left: list[str], allowed: list[P
         db.commit()
 
 
-def _aside_of(g: _Group, j: JournalOp) -> str:
-    """Phase 9: where this Restore sets the compressed file aside ("" when it is already gone)."""
+def _aside_of(g: _Group, j: JournalOp, here: str) -> str:
+    """Phase 9: where this Restore sets the compressed file aside ("" when it is already gone).
+    `here` is where the compressed file is now (Phase 10 part 4: its chain, §5.6)."""
     from mediamaster.compress import swap
 
     q = next((i.j for i in g.inv if i.j.op == "quarantine"), None)
-    return swap.aside_path(q, j.dst, j.unit) if q is not None and os.path.lexists(j.dst) else ""
+    return swap.aside_path(q, here, j.unit) if q is not None and os.path.lexists(here) else ""
 
 
-def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str) -> None:
+def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str, here: str) -> None:
     """Phase 9: reverse a `swap_in` by setting the compressed file aside in quarantine (a
     rename beside the original's quarantine copy), only while it is unchanged since the swap
     and the group's original is still whole in quarantine. Nothing is removed here: the file
@@ -967,13 +1049,13 @@ def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str) -> None:
         raise ApplyError(NO_ORIGINAL)
     if not aside:
         return  # already gone (planned that way): nothing to set aside
-    if not libraries.is_allowed(Path(j.dst), allowed):
+    if not libraries.is_allowed(Path(here), allowed):
         raise ApplyError(NEW_OUTSIDE)
-    if executor.compressed_output_problem(j.dst, j.size, j.mtime, j.hash) is not None:
+    if executor.compressed_output_problem(here, j.size, j.mtime, j.hash) is not None:
         raise ApplyError(NEW_CHANGED)
     if executor.quarantine_copy_problem(q.dst, q.size, q.mtime, q.hash) is not None:
         raise ApplyError(executor.ORIGINAL_NOT_SAFE)
-    rename_noreplace(Path(j.dst), Path(aside))  # never over another file
+    rename_noreplace(Path(here), Path(aside))  # never over another file
 
 
 def _undo_step(j: JournalOp, src: Path, dst: Path, allowed: list[Path]) -> None:
@@ -1127,16 +1209,24 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             # while the step is in flight, and the new row in this change says what is done.
             j.status = "undoing"
             db.commit()
-            if j.op == "swap_in":  # Phase 9: set aside (src = its place, dst = where it waits)
-                aside = _aside_of(g, j)
-                row = ch.journal(g.fid, "aside", j.dst, aside, j.size, j.mtime, hash=j.hash, undoes=j.id,
+            if j.op in PUT_BACK_OPS:  # Phase 10 part 4: the reversal writes the previous value (journaled first)
+                row = ch.journal(g.fid, j.op, inv.src, inv.dst, j.size, j.mtime, undoes=j.id, uid=j.uid)
+                _put_back(db, j)
+            elif j.op == "swap_in":  # Phase 9: set aside (src = its place, dst = where it waits)
+                here = inv.src  # Phase 10 part 4: where the compressed file is now (its chain)
+                aside = _aside_of(g, j, here)
+                row = ch.journal(g.fid, "aside", here, aside, j.size, j.mtime, hash=j.hash, undoes=j.id,
                                  unit=j.unit)
-                _swap_out(j, g, allowed, aside)
+                _swap_out(j, g, allowed, aside, here)
             else:
                 row = ch.journal(g.fid, inv.op, inv.src if inv.op in ("move", "restore", "movedir") else j.src,
                                  inv.dst if inv.op in ("move", "restore", "movedir") else j.dst,
                                  j.size, j.mtime, hash=j.hash, undoes=j.id, unit=j.unit)
-                _undo_step(j, Path(j.src), Path(j.dst), allowed)
+                if inv.op == "move" or (inv.op == "restore" and j.op == "quarantine"):
+                    # Phase 10 part 4: from where the file is now, to where it goes (plan §5.3, §5.4)
+                    _undo_step(j, Path(inv.dst), Path(inv.src), allowed)
+                else:
+                    _undo_step(j, Path(j.src), Path(j.dst), allowed)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
             j.status = prev  # nothing was changed by the failed step
             msg = OCCUPIED if isinstance(exc, FileExistsError) else (
@@ -1221,12 +1311,15 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
 
 
 def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = False,
-               token: str | None = None, trigger: str = "user", title: str | None = None) -> dict:
-    """Plan, then preview or run, the reversal of these journal rows as one change."""
+               token: str | None = None, trigger: str = "user", title: str | None = None,
+               job_id: int | None = None, ctx=None) -> dict:
+    """Plan, then preview or run, the reversal of these journal rows as one change. As a job (`job_id`,
+    `ctx`), the plan is made by the job and a pause or stop is taken between files; the change is
+    finished either way, so the steps done stay in History."""
     from mediamaster.history import change_of, check_token, preview_payload
 
     allowed = libraries.allowed_roots(db)
-    groups = plan_revert(db, ops, allowed)
+    groups = plan_revert(db, ops, allowed, job_id=job_id)
     steps = [s for g in groups for s in g.steps()]
     if preview:
         return preview_payload(steps, title=title)
@@ -1238,29 +1331,44 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     _REVIVED.pop(id(db), None)
     out = {"put_back": 0, "restored": 0, "redone": 0}
     batches = {j.batch for j in ops}
-    for g in groups:
-        if g.refused:
-            for inv in g.inv:
-                ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, inv.j.size, status="refused",
-                           error=g.refused, unit=inv.j.unit)
-            continue
-        try:
-            got = _run_group(ch, g, allowed)
-        except ApplyError as exc:
-            db.rollback()
-            refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
-            got = getattr(exc, "got", None) or {}
-            if g.kind == "compress":  # Phase 9: a Restore that stopped partway is not "done"
-                from mediamaster.compress import swap
+    from mediamaster.activity.runner import Stopped
 
-                swap.reconcile(db, g.unit)
-        for k, v in got.items():
-            out[k] += v
+    try:
+        for g in groups:
+            if g.refused:
+                for inv in g.inv:
+                    ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, inv.j.size, status="refused",
+                               error=g.refused, unit=inv.j.unit)
+                continue
+            if ctx is not None:
+                ctx.checkpoint()  # a pause or a stop is taken between files
+            try:
+                got = _run_group(ch, g, allowed)
+            except ApplyError as exc:
+                db.rollback()
+                refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
+                got = getattr(exc, "got", None) or {}
+                if g.kind == "compress":  # Phase 9: a Restore that stopped partway is not "done"
+                    from mediamaster.compress import swap
+
+                    swap.reconcile(db, g.unit)
+            for k, v in got.items():
+                out[k] += v
+    except Stopped:  # a stop leaves the steps done so far in History; any other fault is left as it was
+        ch.finish(title)
+        raise
     row = ch.finish(title)
     # A change none of whose files is still in effect is reverted (by this change).
     from mediamaster.history import mark_reverted
 
     mark_reverted(db, batches, row.id if row else None)
+    # Phase 10 part 4 (plan §5.5): reverting a restore brings the rows it superseded back in effect.
+    from mediamaster.restore import follow
+
+    for b in batches:
+        cs = change_of(db, b)
+        if cs is not None and cs.kind == "restore":
+            follow.revive(db, b)
     # Changes whose rows came back into effect (an Undo was reverted) are live again.
     back = _REVIVED.pop(id(db), set())
     for b in back - batches:
@@ -1282,7 +1390,7 @@ def _latest_sort_op(db: Session, file_id: int) -> JournalOp | None:
 
 
 def undo_file(db: Session, file_id: int, *, preview: bool = False, token: str | None = None,
-              trigger: str = "user") -> dict:
+              trigger: str = "user", job_id: int | None = None, ctx=None) -> dict:
     """Undo the latest applied batch of operations for one file (SPEC §4.6). Recorded as an
     `undo` change; folders the sort made are removed once empty."""
     from mediamaster import history
@@ -1295,7 +1403,7 @@ def undo_file(db: Session, file_id: int, *, preview: bool = False, token: str | 
                                                   JournalOp.status == "done")))
     # History's rules (window, kind, backfilled, overlap): raises HistoryRefused.
     history.guard(db, history.change_of(db, last.batch), ops)
-    res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
+    res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger, job_id=job_id, ctx=ctx)
     if not res["preview"]:
         moved = res["put_back"] + res["restored"] + res["redone"]
         if res["refused"] and not moved:
@@ -1344,7 +1452,7 @@ def _owning_rule(db: Session, path: str) -> WatchRule | None:
 
 
 def undo_batch(db: Session, batch: str, *, preview: bool = False, token: str | None = None,
-               trigger: str = "user") -> dict:
+               trigger: str = "user", job_id: int | None = None, ctx=None) -> dict:
     """Undo every file of one batch, as one `undo` change, under History's rules (window,
     kind, backfilled, overlap: raises HistoryRefused)."""
     from mediamaster import history
@@ -1352,7 +1460,7 @@ def undo_batch(db: Session, batch: str, *, preview: bool = False, token: str | N
     ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == batch, JournalOp.status == "done")))
     history.guard(db, history.change_of(db, batch))
     try:
-        res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
+        res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger, job_id=job_id, ctx=ctx)
     except RevertRefused as exc:
         return {"preview": False, "undone_files": 0, "errors": [r["reason"] for r in exc.refused][:20],
                 "refused": exc.refused[:200]}

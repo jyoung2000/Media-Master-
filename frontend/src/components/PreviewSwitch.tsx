@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, type PublicSettings } from "../lib/api";
 
@@ -41,14 +41,14 @@ export function PreviewSwitch() {
   );
 }
 
-/** Header links to the other screens (UI_SPEC v3 §1: Browse, Compress, History, Settings). */
-export function HeaderLinks({ here }: { here: "browse" | "compress" | "history" | "settings" }) {
+/** The header links: exactly Files · History · Settings (UI_SPEC v4 §1). The current one is marked
+ * by NavLink (aria-current="page"). `here` is kept for the pages that still pass it. */
+export function HeaderLinks(_props: { here?: string }) {
   return (
     <nav className="header-links" aria-label="Screens">
-      {here !== "browse" && <Link to="/" className="btn">Files</Link>}
-      <Link to="/compress" className="btn" aria-current={here === "compress" ? "page" : undefined}>Compress</Link>
-      <Link to="/history" className="btn" aria-current={here === "history" ? "page" : undefined}>History</Link>
-      <Link to="/settings" className="btn" aria-current={here === "settings" ? "page" : undefined}>Settings</Link>
+      <NavLink to="/" end className="btn nav-link">Files</NavLink>
+      <NavLink to="/history" className="btn nav-link">History</NavLink>
+      <NavLink to="/settings" className="btn nav-link">Settings</NavLink>
     </nav>
   );
 }

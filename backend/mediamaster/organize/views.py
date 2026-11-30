@@ -264,8 +264,10 @@ def _image_page(db: Session, q: str | None, limit: int, offset: int, order: str 
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
-def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, offset: int) -> dict:
-    """Subfolders (with sorted / total) first, then the files directly in the folder."""
+def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, offset: int,
+                filters: dict | None = None, order: str | None = None, direction: str = "asc") -> dict:
+    """Subfolders (with sorted / total) first, then the files directly in the folder. Ordering and
+    filters are the same as the view's (Phase 10 part 5: the folder list is ordered on the server too)."""
     prefix = folder.rstrip("/") + "/"
     rest = func.substr(path_in(prefix), len(prefix) + 1)
     name = func.substr(rest, 1, func.instr(rest, "/") - 1).label("name")
@@ -275,7 +277,8 @@ def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, 
                    .where(*conds).group_by(name))
     folders = [{"name": n, "path": prefix + n, "count": c, "sorted": s or 0}
                for n, c, s in db.execute(stmt.order_by(func.lower(name)).limit(500)).all()]
-    files = list_files(db, view, q, limit, offset, folder=folder)
+    files = list_files(db, view, q, limit, offset, folder=folder, filters=filters, order=order,
+                       direction=direction)
     return {"path": folder, "folders": folders, "files": files}
 
 
@@ -329,6 +332,7 @@ def row_out(m: MediaFile, status: str, plan: PlanRow | None, mt: Match | None,
         "sub": sub,
         "status": status,
         "size": m.size,
+        "changed": m.mtime,  # seconds since the epoch: the Changed column (Phase 10 part 5)
         "duration": info.get("duration"),
         "title": ident.title if ident else None,
         "episode": episode_label(mt),
