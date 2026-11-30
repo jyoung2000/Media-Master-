@@ -480,9 +480,13 @@ part6b() {
   # Phase 8: History checklist, 20 items
   ui_run "Phase 8 checklist" p8 178 env CHECK8_UI_ONLY=1 bash tools/check_phase8.sh; r=$?
   [ $r -eq 0 ] && finish "Phase 8 checklist (ui_history.cjs)" 20 "$RUN_ITEMS" "$RUN_IDS"
-  # Phase 9: Compress checklist, 30 items (browser part 3 of check_phase9.sh)
-  ui_run "Phase 9 checklist" p9 178 env CHECK9_PART=3 bash tools/check_phase9.sh; r=$?
-  [ $r -eq 0 ] && finish "Phase 9 checklist (ui_compress.cjs)" 30 "$RUN_ITEMS" "$RUN_IDS"
+  # Phase 9: Compress checklist, 30 items, three halves (CHECK9_UI_PART a, b, c), each its own run
+  local n9=0 ids9="" h
+  for h in a b c; do
+    ui_run "Phase 9 checklist, part $h" "p9$h" 178 env CHECK9_PART=3 CHECK9_UI_PART=$h bash tools/check_phase9.sh; r=$?
+    if [ $r -eq 0 ]; then n9=$((n9 + RUN_ITEMS)); ids9="$ids9 $RUN_IDS"; fi
+  done
+  [ $n9 -gt 0 ] && finish "Phase 9 checklist (ui_compress.cjs)" 30 "$n9" "$ids9"
 }
 
 run() {

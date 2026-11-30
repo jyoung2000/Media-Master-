@@ -271,7 +271,7 @@ else
   if [ $have_pw -eq 0 ]; then
     skip "22. Compress UI checklist ($why; it runs where a browser is available)"
   else
-    for SUB in a b c; do
+    for SUB in ${CHECK9_UI_PART:-a b c}; do  # CHECK9_UI_PART=a, b or c runs one half (part 6b)
       # A fresh server, config and generated fixture library for each half (item 18 changed its own),
       # serving the frontend part 2 built. Preview mode is on, nothing is scanned yet.
       UPORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
