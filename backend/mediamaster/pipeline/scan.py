@@ -69,8 +69,14 @@ def _folder_words(path: Path) -> str:
 
 
 def _check_folder(db: Session, rule_id: int, path: Path) -> None:
+    """Before the walk: the folder must be a directory (a stat, no listing)."""
     if not path.is_dir():
         raise FolderUnavailable(_folder_words(path))
+
+
+def _check_empty(db: Session, rule_id: int, path: Path) -> None:
+    """After a walk that saw no file: a folder that cannot be listed, or is empty while the library holds live rows of
+    it, is not scanned (the listing is read only in that case, so a normal scan lists the folder once)."""
     try:
         with os.scandir(path) as entries:
             empty = next(entries, None) is None
@@ -287,6 +293,8 @@ def scan_rule(
                     ctx.seen(stats.files)
                 seen.update(str(m.path) for m in unit.members)
                 batch.add(unit)
+            if not seen:
+                _check_empty(db, rule_id, spec.path)  # rule I2: an empty folder that holds rows is not scanned
             batch.flush()
             stats.gone = _mark_gone(db, rule_id, seen)
             db.commit()
