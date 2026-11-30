@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Phase 10 check (docs/plans/phase10-plan.md §11; FILE_MANAGER_PROMPT.md §4 and §10).
-# Usage: bash tools/check_phase10.sh [PART]   (PART 1, 2, 3, 4, 5, 6a or 6b; no argument runs every part)
+# Usage: bash tools/check_phase10.sh [PART]   (PART 1, 2, 2a, 2b, 3, 3a to 3c, 4, 4a to 4g, 5, 6a or 6b; no argument runs every part)
 #
 # One line per item: PASS, FAIL (with the first lines of its log) or SKIP (with the reason).
 # A part that is not built yet prints exactly `SKIP part N: not built yet`. The phase is done
@@ -174,26 +174,24 @@ test_processor_pass_is_an_identify_job_then_a_sort_auto_job
 test_a_probe_is_a_job_only_when_it_runs_longer_than_the_threshold
 test_rename_is_refused_while_another_running_job_claims_the_file
 test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file"
-part2() {
-  # Two pytest calls, each under the limit: the activity, events, sizes, migration and compress files
-  # (with the single-deleter test), then the kinds converted in the completion run and the footprint.
-  local p=2 xa="$WORK/part2a.junit.xml" xb="$WORK/part2b.junit.xml" log="$WORK/part2.pytest.log" out
-  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xa" \
-    tests/test_p10_activity.py tests/test_p10_events.py tests/test_p10_sizes.py \
-    tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py \
-    tests/test_single_deleter.py >"$log" 2>&1
-  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xb" \
-    tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py \
-    tests/test_p10_shutdown_wait.py >>"$log" 2>&1
-  for x in "$xa" "$xb"; do
-    if [ ! -s "$x" ]; then
-      fail "part $p: pytest wrote no junit file ($x; log: $log)"; tail -n 5 "$log" | sed 's/^/        /'
-      return
-    fi
-  done
-  out="$(PART2_TESTS="$PART2_TESTS" uv run python - "$xa" "$xb" "$p" <<'PYEOF'
+p2_run() {  # p2_run LETTER FILES...: one pytest call of part 2 (group a or b); prints its time
+  local letter="$1"; shift
+  local x="$WORK/part2$letter.junit.xml" t0 t1 rc
+  t0=$(date +%s%N)
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$x" "$@" \
+    >"$WORK/part2$letter.pytest.log" 2>&1
+  rc=$?
+  t1=$(date +%s%N)
+  printf 'TIME  part 2%s: %d.%01d s for its pytest call (exit %s; limit 170 s)\n' "$letter" \
+    $(( (t1 - t0) / 1000000000 )) $(( (t1 - t0) / 100000000 % 10 )) "$rc"
+}
+part2_report() {  # part2_report FULL: the junit files that exist; FULL=1 checks every name (both groups ran)
+  local p=2 full="$1" xs=() x out
+  for x in "$WORK/part2a.junit.xml" "$WORK/part2b.junit.xml"; do [ -s "$x" ] && xs+=("$x"); done
+  if [ "${#xs[@]}" -eq 0 ]; then fail "part $p: pytest wrote no junit file (logs in $WORK)"; return; fi
+  out="$(PART2_TESTS="$PART2_TESTS" uv run python - "$full" "$p" "${xs[@]}" <<'PYEOF'
 import os, sys, xml.etree.ElementTree as ET
-xml_paths, part = sys.argv[1:-1], sys.argv[-1]
+full, part, xml_paths = sys.argv[1], sys.argv[2], sys.argv[3:]
 required = os.environ["PART2_TESTS"].split()
 cases = {}
 for tc in (t for x in xml_paths for t in ET.parse(x).iter("testcase")):
@@ -226,13 +224,14 @@ for name in required:
     elif st == "skip":
         print(f"SKIP  part {part}: {name}: {msg or 'skipped by the test'}")
     elif st == "missing":
-        print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
+        if full == "1":  # one group only: the names of the other group are checked by the full part
+            print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
     else:
         print(f"FAIL  part {part}: {name}: " + " ".join(msg.split())[:300])
 single = [(k, rs) for k, rs in cases.items() if k[0].startswith("tests.test_single_deleter")]
 if single and all(k == "pass" for _c, rs in single for k, _m in rs):
     print(f"PASS  part {part}: tests/test_single_deleter.py ({sum(len(rs) for _c, rs in single)} tests)")
-else:
+elif full == "1":
     print(f"FAIL  part {part}: tests/test_single_deleter.py: " + ("not run" if not single else "a test failed"))
 for label, prefix, what in (
         ("tests/test_p10_review_part2.py", "tests.test_p10_review_part2", "the review's findings"),
@@ -240,7 +239,7 @@ for label, prefix, what in (
     review = [(k, rs) for k, rs in cases.items() if k[0] == prefix]
     if review and all(k == "pass" for _c, rs in review for k, _m in rs):
         print(f"PASS  part {part}: {label} ({sum(len(rs) for _c, rs in review)} tests: {what})")
-    else:
+    elif full == "1":
         print(f"FAIL  part {part}: {label}: " + ("not run" if not review else "a test failed"))
 PYEOF
 )"
@@ -248,6 +247,16 @@ PYEOF
   PASSES=$((PASSES + $(printf '%s\n' "$out" | grep -c '^PASS')))
   FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
   SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
+}
+# Part 2: two pytest calls, groups a and b. `2` runs both and checks every name; `2a` or `2b` runs one group as its
+# own command (timed) and checks the names that group ran.
+part2() {
+  p2_run a tests/test_p10_activity.py tests/test_p10_events.py tests/test_p10_sizes.py \
+    tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py \
+    tests/test_single_deleter.py
+  p2_run b tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py \
+    tests/test_p10_shutdown_wait.py
+  part2_report 1
 }
 PART3_TESTS="test_0013_upgrade_and_downgrade test_case_insensitive_clash_refused_but_self_allowed
 test_case_only_rename_killed_between_steps_is_finished test_case_only_rename_two_steps
@@ -275,27 +284,24 @@ test_source_url_builders test_tidy_never_moves_between_tv_folders test_two_ident
 test_two_movies_and_two_tv_folders_round_trip test_unknown_id_404 test_unlock_then_handled_again
 test_unrecorded_files_listed_read_only test_view_query_with_filters_and_exceptions_equals_listing
 test_works_with_deletions_allowed_off"
-part3() {
-  local p=3 a="$WORK/part3a.junit.xml" b="$WORK/part3b.junit.xml" c="$WORK/part3c.junit.xml" out
-  local G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py
-tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py
-tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py
-tests/test_p10_fixb_part3.py"
-  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$a" $G1 \
-    >"$WORK/part3a.pytest.log" 2>&1
-  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$b" \
-    tests/test_p10_activity.py tests/test_p10_sizes.py >"$WORK/part3b.pytest.log" 2>&1
-  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$c" \
-    tests/test_single_deleter.py >"$WORK/part3c.pytest.log" 2>&1
-  for x in "$a" "$b" "$c"; do
-    if [ ! -s "$x" ]; then
-      fail "part $p: pytest wrote no junit file for $(basename "$x" .junit.xml) (logs in $WORK)"
-      return
-    fi
-  done
-  out="$(PART3_TESTS="$PART3_TESTS" uv run python - "$a" "$b" "$c" "$p" <<'PYEOF'
+p3_run() {  # p3_run LETTER FILES...: one pytest call of part 3 (group a, b or c); prints its time
+  local letter="$1"; shift
+  local x="$WORK/part3$letter.junit.xml" t0 t1 rc
+  t0=$(date +%s%N)
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$x" "$@" \
+    >"$WORK/part3$letter.pytest.log" 2>&1
+  rc=$?
+  t1=$(date +%s%N)
+  printf 'TIME  part 3%s: %d.%01d s for its pytest call (exit %s; limit 170 s)\n' "$letter" \
+    $(( (t1 - t0) / 1000000000 )) $(( (t1 - t0) / 100000000 % 10 )) "$rc"
+}
+part3_report() {  # part3_report FULL: the junit files that exist; FULL=1 checks every name (all groups ran)
+  local p=3 full="$1" xs=() x out
+  for x in "$WORK/part3a.junit.xml" "$WORK/part3b.junit.xml" "$WORK/part3c.junit.xml"; do [ -s "$x" ] && xs+=("$x"); done
+  if [ "${#xs[@]}" -eq 0 ]; then fail "part $p: pytest wrote no junit file (logs in $WORK)"; return; fi
+  out="$(PART3_TESTS="$PART3_TESTS" uv run python - "$full" "$p" "${xs[@]}" <<'PYEOF'
 import os, sys, xml.etree.ElementTree as ET
-xmls, part = sys.argv[1:4], sys.argv[4]
+full, part, xmls = sys.argv[1], sys.argv[2], sys.argv[3:]
 required = os.environ["PART3_TESTS"].split()
 cases = {}
 for xml_path in xmls:
@@ -329,7 +335,8 @@ for name in required:
     elif st == "skip":
         print(f"SKIP  part {part}: {name}: {msg or 'skipped by the test'}")
     elif st == "missing":
-        print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
+        if full == "1":  # one group only: the names of the other groups are checked by the full part
+            print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
     else:
         print(f"FAIL  part {part}: {name}: " + " ".join(msg.split())[:300])
 for label, prefix in (("tests/test_p10_review_part3.py", "tests.test_p10_review_part3"),
@@ -340,7 +347,7 @@ for label, prefix in (("tests/test_p10_review_part3.py", "tests.test_p10_review_
     n = sum(len(rs) for _c, rs in rows)
     if rows and all(k == "pass" for _c, rs in rows for k, _m in rs):
         print(f"PASS  part {part}: {label} ({n} tests)")
-    else:
+    elif full == "1":
         print(f"FAIL  part {part}: {label}: " + ("not run" if not rows else "a test failed"))
 PYEOF
 )"
@@ -349,34 +356,57 @@ PYEOF
   FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
   SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
 }
+# Part 3: three pytest calls, groups a, b and c. `3` runs all three and checks every name; `3a`, `3b`, `3c` run one
+# group as its own command (timed) and check the names that group ran.
+P3_G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py tests/test_p10_fixb_part3.py"
+part3() {
+  p3_run a $P3_G1
+  p3_run b tests/test_p10_activity.py tests/test_p10_sizes.py
+  p3_run c tests/test_single_deleter.py
+  part3_report 1
+}
 # Part 4 (docs/plans/phase10-opus-part4.md, "Check lines"): one pytest call per group, one junit file
 # each; every required test id is matched by name in the junit files of the groups.
 P4_NAMES="test_0014_upgrade_and_downgrade test_apply_after_upload_expired_404 test_chain_stops_when_src_is_not_expected_place test_chain_through_compress_swap_and_skipped_ops test_compress_folder_renamed_then_purge_waits_for_proof test_compress_folder_renamed_then_restore_original_goes_to_new_folder test_compress_middle_edit_with_same_fingerprint_keeps_original test_compress_renamed_then_restore_original_never_neither test_compressed_original_listed_and_restored_by_phase9_rules test_compressed_since_backup_recognised_through_journal test_copy_rows_never_in_source_chain test_deleted_outside_app_says_cannot_find test_export_changes_nothing_and_holds_no_secret test_fingerprint_computed_at_most_once_per_file test_folder_renamed_in_between_and_sidecars test_identical_files_one_missing_lists_both_and_moves_nothing test_import_is_one_change_and_revert_restores_all test_import_twice_reports_already_and_changes_nothing test_kill_at_each_step_recovers test_kill_between_journal_and_move_during_apply_recovers test_kind_sets_after_part4 test_locked_refused_and_stale_when_locked_or_moved test_moved_outside_app_needs_scan_then_restores test_moved_to_new_inode_found_by_fingerprint test_movedir_followed_by_prefix_and_not_superseded test_not_found_and_not_in_backup_untouched test_occupied_place_refused_then_renamed_works test_plan_changes_nothing_and_outcomes_are_exact test_plan_of_scale_fixture_lists_no_directory test_prefix_test_escapes_underscore test_quarantine_copy_changed_refused_no_confirm test_quarantine_occupied_refused_then_renamed_works test_quarantine_reported_and_stays test_quarantine_restore_after_folder_rename_goes_to_new_folder test_quarantine_restore_byte_identical_with_sidecars test_quarantine_restore_is_not_revertible test_quarantine_restore_outside_window test_quarantine_restore_to_other_folder test_replan_then_apply_uses_new_token test_restore_original_after_extension_change_chain_restarts test_restore_original_not_in_window_and_not_revertible test_restored_duplicate_reopens_group test_revert_newer_then_older_follows_reversal test_round_trip_rename_resort_folder_pattern_outside_move test_rules_only_import_is_not_marked_reverted_at_once test_rules_ticked_equal_backup_unticked_changes_nothing test_scan_keeps_match_and_lock_after_outside_move test_setting_revert_refused_after_user_change test_sort_rename_resort_pattern_each_intermediate_restore test_stale_step_refused_alone test_stop_halfway_then_second_import_finishes test_superseded_steps_and_revert_of_restore test_target_occupied_refused_others_placed test_token_stale_lock_refused_restore_of_restore test_truncated_wrong_version_oversized_absolute_dotdot_refused_whole test_tv_folder_not_configured_asks_then_places_or_leaves_out test_two_places_two_copies_placed_three_copies_two_places_user_picks test_walk_case_only_rename test_walk_compress_swap_then_folder_rename test_walk_compressed_after_original_purged test_walk_delete_then_quarantine_restore test_walk_hardlink_and_copy_sort test_walk_hardlink_undo_revert_then_restore test_walk_plain_sort_restores_in_one_move test_walk_sort_rename_resort_pattern test_walk_sorted_video_with_sidecar test_walk_undo_revert_then_restore test_window_and_legacy_rows"
-part4() {
-  local p=4 a="$WORK/part4a.junit.xml" b="$WORK/part4b.junit.xml" c="$WORK/part4c.junit.xml"
-  local d="$WORK/part4d.junit.xml" e="$WORK/part4e.junit.xml" f="$WORK/part4f.junit.xml" out x
-  local g="$WORK/part4g.junit.xml"
+# Part 4 runs seven groups, one pytest call each (each call must stay under 170 s on Jalon's PC). `4` runs them all
+# and checks every required name. `4a` ... `4g` run one group as its own command and check the names that group ran;
+# each prints its time. The labels of the groups:
+P4_GROUP_LABELS="a|group 1 test_p10_follow.py b|group 2 test_p10_backup.py c|group 3 lock, identity, migration, fix G, review 5 d|group 4 activity, sizes e|group 5 overlap node ids f|group 6 test_single_deleter.py g|group 7 test_p10_locks_everywhere.py"
+p4_group() {  # p4_group LETTER: one pytest call for one group; writes WORK/part4LETTER.junit.xml and prints its time
+  local p=4 letter="$1" x t0 t1 rc files
   local PYTEST="uv run pytest -p no:cacheprovider -o addopts= -q -W ignore"
   local G5="tests/test_history.py::test_overlap_blocks_the_older_change_and_revert_both_works tests/test_compress_history.py::test_overlap_sort_then_compress tests/test_compress_history.py::test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file tests/test_phase8_review.py::test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping"
-  timeout 175 $PYTEST --junitxml="$a" tests/test_p10_follow.py tests/test_p10_review_part4.py tests/test_p10_review_part4_2.py \
-    tests/test_p10_review_part4_3.py tests/test_p10_review_part4_4.py >"$WORK/part4a.log" 2>&1
-  timeout 175 $PYTEST --junitxml="$b" tests/test_p10_backup.py >"$WORK/part4b.log" 2>&1
-  timeout 175 $PYTEST --junitxml="$c" tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py \
-    tests/test_p10_fix_g.py tests/test_p10_review_part4_5.py tests/test_p10_review_part4_6.py \
-    tests/test_p10_fix_h.py >"$WORK/part4c.log" 2>&1
-  timeout 175 $PYTEST --junitxml="$d" tests/test_p10_activity.py tests/test_p10_sizes.py >"$WORK/part4d.log" 2>&1
-  timeout 175 $PYTEST --junitxml="$e" $G5 >"$WORK/part4e.log" 2>&1
-  timeout 175 $PYTEST --junitxml="$f" tests/test_single_deleter.py >"$WORK/part4f.log" 2>&1
-  timeout 175 $PYTEST --junitxml="$g" tests/test_p10_locks_everywhere.py >"$WORK/part4g.log" 2>&1
-  for x in "$a" "$b" "$c" "$d" "$e" "$f" "$g"; do
-    if [ ! -s "$x" ]; then fail "part $p: pytest wrote no junit file for $(basename "$x" .junit.xml) (logs in $WORK)"; return; fi
-  done
-  out="$(P4_NAMES="$P4_NAMES" uv run python - "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$p" <<'PYEOF'
+  case "$letter" in
+    a) files="tests/test_p10_follow.py tests/test_p10_review_part4.py tests/test_p10_review_part4_2.py tests/test_p10_review_part4_3.py tests/test_p10_review_part4_4.py" ;;
+    b) files="tests/test_p10_backup.py" ;;
+    c) files="tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_migration.py tests/test_p10_fix_g.py tests/test_p10_review_part4_5.py tests/test_p10_review_part4_6.py tests/test_p10_fix_h.py" ;;
+    d) files="tests/test_p10_activity.py tests/test_p10_sizes.py" ;;
+    e) files="$G5" ;;
+    f) files="tests/test_single_deleter.py" ;;
+    g) files="tests/test_p10_locks_everywhere.py" ;;
+  esac
+  x="$WORK/part4$letter.junit.xml"
+  t0=$(date +%s%N)
+  timeout 175 $PYTEST --junitxml="$x" $files >"$WORK/part4$letter.log" 2>&1
+  rc=$?
+  t1=$(date +%s%N)
+  printf 'TIME  part %s%s: %d.%01d s for its pytest call (exit %s; limit 170 s)\n' "$p" "$letter" \
+    $(( (t1 - t0) / 1000000000 )) $(( (t1 - t0) / 100000000 % 10 )) "$rc"
+  [ -s "$x" ] || fail "part $p: pytest wrote no junit file for group $letter (log: $WORK/part4$letter.log)"
+}
+p4_report() {  # p4_report FULL LETTERS...: reads the junit files of the groups that ran; FULL=1 checks every name
+  local p=4 full="$1"; shift
+  local xs=() letters=("$@") l out
+  for l in "${letters[@]}"; do [ -s "$WORK/part4$l.junit.xml" ] && xs+=("$WORK/part4$l.junit.xml"); done
+  [ "${#xs[@]}" -gt 0 ] || return 0
+  out="$(P4_NAMES="$P4_NAMES" P4_GROUP_LABELS="$P4_GROUP_LABELS" uv run python - "$full" "$p" "${letters[*]}" "${xs[@]}" <<'PYEOF'
 import os, sys, xml.etree.ElementTree as ET
-xmls, part = sys.argv[1:-1], sys.argv[-1]
+full, part, letters, xmls = sys.argv[1], sys.argv[2], sys.argv[3].split(), sys.argv[4:]
+import re
+label_of = dict(item.split("|", 1) for item in re.split(r" (?=[a-g]\|)", os.environ["P4_GROUP_LABELS"]))
 required = os.environ["P4_NAMES"].split()
 groups = {}
-for idx, xml_path in enumerate(xmls):
+for letter, xml_path in zip(letters, xmls):
     for tc in ET.parse(xml_path).iter("testcase"):
         base = tc.get("name", "").split("[")[0]
         kind, msg = "pass", ""
@@ -385,24 +415,24 @@ for idx, xml_path in enumerate(xmls):
                 kind, msg = "fail", (child.get("message") or child.text or "")
             elif child.tag == "skipped" and kind != "fail":
                 kind, msg = "skip", child.get("message") or ""
-        groups.setdefault(base, []).append((kind, msg, idx))
+        groups.setdefault(base, []).append((kind, msg, letter))
 for name in required:
     rows = groups.get(name, [])
     if not rows:
-        print(f"FAIL  part {part}: {name}: not run (no such test in the junit files)")
-    elif any(k == "fail" for k, _m, _i in rows):
-        m = next(m for k, m, _i in rows if k == "fail")
+        if full == "1":
+            print(f"FAIL  part {part}: {name}: not run (no such test in the junit files)")
+        continue  # one group only: the names of the other groups are checked by `4`
+    if any(k == "fail" for k, _m, _l in rows):
+        m = next(m for k, m, _l in rows if k == "fail")
         print(f"FAIL  part {part}: {name}: " + " ".join(m.split())[:300])
-    elif all(k == "skip" for k, _m, _i in rows):
-        m = next(m for k, m, _i in rows if k == "skip")
+    elif all(k == "skip" for k, _m, _l in rows):
+        m = next(m for k, m, _l in rows if k == "skip")
         print(f"SKIP  part {part}: {name}: {m or 'skipped by the test'}")
     else:
         print(f"PASS  part {part}: {name}")
-for idx, label in enumerate(["group 1 test_p10_follow.py", "group 2 test_p10_backup.py",
-                             "group 3 lock, identity, migration, fix G, review 5", "group 4 activity, sizes",
-                             "group 5 overlap node ids", "group 6 test_single_deleter.py",
-                             "group 7 test_p10_locks_everywhere.py"]):
-    cases = [(k, m) for rs in groups.values() for k, m, i in rs if i == idx]
+for letter in letters:
+    label = label_of[letter]
+    cases = [(k, m) for rs in groups.values() for k, m, l in rs if l == letter]
     if not cases:
         print(f"FAIL  part {part}: {label}: not run")
     elif all(k == "pass" for k, _m in cases):
@@ -416,6 +446,11 @@ PYEOF
   PASSES=$((PASSES + $(printf '%s\n' "$out" | grep -c '^PASS')))
   FAILS=$((FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL')))
   SKIPS=$((SKIPS + $(printf '%s\n' "$out" | grep -c '^SKIP')))
+}
+part4() {  # all seven groups, then the report that checks every required name
+  local g
+  for g in a b c d e f g; do p4_group "$g"; done
+  p4_report 1 a b c d e f g
 }
 part5() {
   local p=5 log="$WORK/part5_typecheck.log" blog="$WORK/part5_build.log" tlog="$WORK/part5_static.log"
@@ -506,9 +541,12 @@ part6b() { not_built 6b; }
 
 run() {
   case "$1" in
-    1) part1 ;; 2) part2 ;; 3) part3 ;; 4) part4 ;; 5) part5 ;; 6a) part6a ;; 6a1) part6a1 ;; 6a2) part6a2 ;; 6a3) part6a3 ;; 6a4) part6a4 ;; 6b) part6b ;;
+    1) part1 ;; 2) part2 ;; 3) part3 ;; 4) part4 ;;
+    2a|2b) p2_one="${1#2}"; p2_files=(); [ "$p2_one" = a ] && p2_files=(tests/test_p10_activity.py tests/test_p10_events.py tests/test_p10_sizes.py tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py tests/test_single_deleter.py) || p2_files=(tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py tests/test_p10_shutdown_wait.py); p2_run "$p2_one" "${p2_files[@]}"; part2_report 0 ;;
+    3a|3b|3c) p3_one="${1#3}"; case "$p3_one" in a) p3_files=($P3_G1) ;; b) p3_files=(tests/test_p10_activity.py tests/test_p10_sizes.py) ;; c) p3_files=(tests/test_single_deleter.py) ;; esac; p3_run "$p3_one" "${p3_files[@]}"; part3_report 0 ;;
+    4a|4b|4c|4d|4e|4f|4g) p4_group "${1#4}"; p4_report 0 "${1#4}" ;; 5) part5 ;; 6a) part6a ;; 6a1) part6a1 ;; 6a2) part6a2 ;; 6a3) part6a3 ;; 6a4) part6a4 ;; 6b) part6b ;;
     all) part1; part2; part3; part4; part5; part6a; part6b ;;
-    *) echo "usage: $0 [1 2 3 4 5 6a 6a1 6a2 6a3 6a4 6b]" >&2; exit 2 ;;
+    *) echo "usage: $0 [1 2 2a 2b 3 3a 3b 3c 4 4a 4b 4c 4d 4e 4f 4g 5 6a 6a1 6a2 6a3 6a4 6b]" >&2; exit 2 ;;
   esac
 }
 
