@@ -84,6 +84,14 @@ try:
                     "-f", "lavfi", "-i", "sine=frequency=440:duration=60", "-c:v", "libx264", "-preset", "veryfast",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(pause_file)], check=True, timeout=150)
     cu.age(pause_file)
+    # A second 60-second video for the Stop item (7.5): its own encode, so the Pause film stays as it is.
+    stop_dir = movies / "Stop Film (2024)"
+    stop_dir.mkdir(parents=True, exist_ok=True)
+    stop_file = stop_dir / "Stop Film (2024).mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=60:size=640x360:rate=25",
+                    "-f", "lavfi", "-i", "sine=frequency=330:duration=60", "-c:v", "libx264", "-preset", "veryfast",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(stop_file)], check=True, timeout=150)
+    cu.age(stop_file)
     # Waiting outside the library: a file in staging that the first sort will take.
     distinct(store.copy("mkv2", staging, as_name="The Matrix (1999).mkv"), "staged")
 
@@ -125,7 +133,7 @@ try:
         "compress": store.path("mkv2").name, "old": store.path("avi").name,
         "small": store.path("hevc").name, "locked": locked_file.name,
         "dup": dup.name, "broken": "Broken (2020).mkv", "long": store.path("long").name,
-        "pause": "Pause Film (2024).mkv", "series": "Breaking Bad (2008)", "office": "The Office (2005)", "staged": "The Matrix (1999).mkv",
+        "pause": "Pause Film (2024).mkv", "stop": "Stop Film (2024).mkv", "series": "Breaking Bad (2008)", "office": "The Office (2005)", "staged": "The Matrix (1999).mkv",
     }
     (data / "names.json").write_text(json.dumps(names, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"READY {len(rows['items'])} rows, locked {locked_file.name}", flush=True)

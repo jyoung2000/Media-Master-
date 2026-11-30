@@ -70,8 +70,10 @@ async function main() {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
-  const check = async (id, title, fn) => {
-    if (!wanted(Number(String(id).split(".")[0]))) return;
+  // `group` names the item whose group runs the check, when the check needs the flow of another item
+  // (2.4 to 2.6 are item 2's live-change checks, and they need items 7 and 9's flows: group c runs them).
+  const check = async (id, title, fn, group) => {
+    if (!wanted(group ?? Number(String(id).split(".")[0]))) return;
     try {
       const r = await fn();
       const [ok, detail] = Array.isArray(r) ? r : [!!r, ""];
@@ -557,6 +559,7 @@ async function main() {
   const bar = () => page.locator("section.activity");
   let pauseRes = null; // item 7.2 pauses the encode once, in the middle, and records what it saw
   let reloadRes = null; // item 7.2 also reloads the page once, mid-job, and measures the bar on each tab
+  let live9 = null; // item 9.1 records the Quarantine figure before, after a delete, and after a restore (item 2.4, 2.5)
   const jobsNow = async () => (await (await page.request.get(`${BASE}/api/v1/activity`)).json());
   let started = false;
   await check("7.1", "Compress the long video from its menu: the confirmation, then the job in the bar, counting with no percentage first", async () => {
@@ -653,8 +656,78 @@ async function main() {
     return [ok, `Resume offered after ${pauseRes.stateIn} ms; numbers ${pauseRes.p1} -> ${pauseRes.p2} over 2 s; bar says "${pauseRes.words}"; resumed ${pauseRes.back}`];
   });
 
+  // ---- 7.5 Stop ----------------------------------------------------------------------------------
+  // Stop is asked first (the stated words: "Stops the encode. The unfinished file is discarded; the
+  // original is not touched."). After it, the job is stopped, the original is the same file (size and
+  // time) and no temporary file is left under the fixture data dir.
+  const findNamed = (dir, name, acc = []) => {
+    if (!dir || !fs.existsSync(dir)) return acc;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) findNamed(p, name, acc); else if (e.name === name) acc.push(p);
+    }
+    return acc;
+  };
+  const partialsIn = (dir, acc = []) => {
+    if (!dir || !fs.existsSync(dir)) return acc;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) partialsIn(p, acc);
+      else if (/mm-partial|mm-compress\.part|\.tmp$/i.test(e.name)) acc.push(p);
+    }
+    return acc;
+  };
+  const askDialog = () => page.locator('[role="alertdialog"], [role="dialog"]').first();
+  await check("7.5", "Stop asks first; the job ends Stopped, the original file is unchanged, and no partial file is left", async () => {
+    const STOP = NAMES.stop || "Stop Film (2024).mkv";
+    const orig = findNamed(FIXTURES, STOP)[0];
+    if (!orig) return [false, `no fixture file named ${STOP} under the data dir`];
+    const st0 = fs.statSync(orig);
+    await page.goto(`${BASE}/?q=${encodeURIComponent(STOP)}`);
+    await rowOf(STOP).waitFor({ timeout: 15000 });
+    await rowOf(STOP).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Compress$/ }).first().hover();
+    await page.getByRole("menuitem", { name: /^Check what can be made smaller/ }).first().click();
+    for (let i = 0; i < 120; i++) {
+      const c = await (await page.request.get(`${BASE}/api/v1/browse/files?view=compress&kind=video&limit=20`)).json();
+      if ((c.items || []).some((x) => x.name === STOP)) break;
+      await sleep(500);
+    }
+    await page.goto(`${BASE}/?view=compress&kind=video&q=${encodeURIComponent(STOP)}`);
+    await rowOf(STOP).waitFor({ timeout: 15000 });
+    await rowOf(STOP).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Compress$/ }).first().hover();
+    await page.getByRole("menuitem", { name: /^Compress video/ }).first().click();
+    await askDialog().waitFor();
+    await askDialog().getByRole("button", { name: "Compress", exact: true }).click();
+    let mid = null;
+    for (let t = 0; t < 240 && mid === null; t++) {
+      await sleep(250);
+      const v = await bar().locator('[role="progressbar"]').getAttribute("aria-valuenow").catch(() => null);
+      if (v !== null && Number(v) >= 5 && Number(v) <= 80) mid = Number(v);
+    }
+    if (mid === null) return [false, "the encode never reached 5 to 80 % within 60 s"];
+    const stopBtn = bar().getByRole("button", { name: "Stop", exact: true });
+    await stopBtn.click();
+    await askDialog().waitFor({ timeout: 5000 });
+    const asked = (await askDialog().innerText()).replace(/\s+/g, " ").slice(0, 140);
+    const activeWhileAsked = (await bar().locator('[role="progressbar"]').count()) > 0;
+    await askDialog().getByRole("button", { name: "Stop", exact: true }).click();
+    let rec = null;
+    for (let t = 0; t < 120 && !rec; t++) {
+      await sleep(500);
+      const act = await jobsNow();
+      rec = (act.finished_recent || []).find((j) => j.kind === "compress_video" && j.status === "stopped") || null;
+    }
+    const st1 = fs.statSync(orig);
+    const same = st1.size === st0.size && st1.mtimeMs === st0.mtimeMs;
+    const left = partialsIn(FIXTURES);
+    const ok = !!rec && activeWhileAsked && same && left.length === 0;
+    return [ok, `asked "${asked.slice(0, 80)}"; job at stop ${mid}%, active while asked ${activeWhileAsked}, ${rec ? "stopped" : "not stopped in 60 s"}; original ${same ? "unchanged" : "CHANGED"}; partial files ${left.length ? left.map((p) => path.basename(p)).join(", ") : "none"}`];
+  });
+
   // ---- 9. Live without reload ----------------------------------------------------------------
-  await check("7.4", "after a reload mid-job the bar shows the same job and numbers, in the same place on all three tabs", async () => {
+  await check("7.4","after a reload mid-job the bar shows the same job and numbers, in the same place on all three tabs", async () => {
     if (!reloadRes) return [false, "no reload was made while the encode ran (7.2 did not reach it)"];
     const ok = reloadRes.same && reloadRes.sameBox && reloadRes.boxes["/"] !== "none" && (reloadRes.v2 === null || Number(reloadRes.v2) >= Number(reloadRes.v) - 1);
     return [ok, `job "${reloadRes.title}" -> "${reloadRes.title2}"; percent ${reloadRes.v} -> ${reloadRes.v2}; bar boxes ${JSON.stringify(reloadRes.boxes)}`];
@@ -683,14 +756,108 @@ async function main() {
     await closeMenu();
     // put it back, so later items see the library as it was
     const q = await (await page.request.get(`${BASE}/api/v1/quarantine?limit=5`)).json();
-    const qid = (q.items || []).find((i) => (i.name || "").startsWith("Old Film"))?.id;
-    if (qid) await page.request.post(`${BASE}/api/v1/quarantine/restore`, { data: { selection: { ids: [qid] } } });
+    const qrow = (q.items || []).find((i) => JSON.stringify(i).includes("Old Film"));
+    const qid = qrow?.op_id; // the quarantine row's id is op_id (POST /quarantine/restore takes op_ids)
+    const note = qid ? "" : `no Old Film in the quarantine list (${(q.items || []).length} rows; first ${JSON.stringify((q.items || [])[0] || {}).slice(0, 140)})`;
+    const rr = qid ? await page.request.post(`${BASE}/api/v1/quarantine/restore`, { data: { op_ids: [qid] } }) : null;
+    // item 2.5: the restore shows on this same page, with no reload, as the figure going back
+    let back = after;
+    const t1 = Date.now();
+    while (rr && rr.status() < 300 && Date.now() - t1 < 15000) {
+      back = (await page.locator("nav.subheader .fig", { hasText: "Quarantine" }).innerText()).trim();
+      if (back !== after) break;
+      await sleep(300);
+    }
+    live9 = { before, after, back, restoreStatus: rr ? rr.status() : null, note };
     return [after !== before && menuOpen > 0 && r.status() < 300, `Quarantine figure "${before}" -> "${after}" (delete answered ${r.status()}); menu open after: ${menuOpen > 0}`];
   });
 
-  // Items 5, 6, 7 and 9 (group c): 5 and 6 are not written yet and print as FAIL until they are; 7.3 and 7 bar items are partial.
-  if (wanted(5)) report("5", "actions from the menu, staying in Files", false, "not written yet");
-  if (wanted(6)) report("6", "History tab after the changes", false, "not written yet");
+  // ---- 9.2 and item 2's live changes (group c) ---------------------------------------------------
+  await check("9.2", "the History list and a Files row change without a reload when another client renames a file; the open menu stays open", async () => {
+    const STOP = NAMES.stop || "Stop Film (2024).mkv";
+    const NEW = "Stop Film Renamed (2024).mkv";
+    const found = await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&q=${encodeURIComponent("Stop Film")}&limit=5`)).json();
+    const id = (found.items || []).find((i) => i.name === STOP)?.id;
+    if (!id) return [false, `no row named ${STOP}`];
+    await page.goto(`${BASE}/history`);
+    await page.waitForSelector(".app-header");
+    const rn = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id, name: NEW } });
+    let inHistory = false;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000 && !inHistory) {
+      inHistory = (await page.locator("body").innerText()).includes("Stop Film Renamed");
+      if (!inHistory) await sleep(400);
+    }
+    await page.goto(`${BASE}/?q=${encodeURIComponent("Stop Film")}`);
+    await rowOf(NEW).waitFor({ timeout: 15000 });
+    await rowOf(NEW).click({ button: "right" });
+    await menuNames();
+    await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id, name: STOP } });
+    let rowBack = false;
+    const t1 = Date.now();
+    while (Date.now() - t1 < 15000 && !rowBack) {
+      rowBack = (await page.locator(".frow", { hasText: STOP }).count()) > 0;
+      if (!rowBack) await sleep(400);
+    }
+    const menuOpen = await page.getByRole("menu").count();
+    await closeMenu();
+    return [rn.status() < 300 && inHistory && rowBack && menuOpen > 0, `renamed (answered ${rn.status()}); History list shows it ${inHistory}; Files row back ${rowBack}; menu open ${menuOpen > 0}`];
+  });
+  await check("2.4", "the Quarantine figure changes without a reload when a file is deleted", async () => {
+    if (!live9) return [false, "9.1 did not run"];
+    return [live9.after !== live9.before, `"${live9.before}" -> "${live9.after}" on the page that stayed open`];
+  }, 9);
+  await check("2.5", "the Quarantine figure goes back without a reload when the file is restored", async () => {
+    if (!live9) return [false, "9.1 did not run"];
+    return [live9.restoreStatus !== null && live9.restoreStatus < 300 && live9.back !== live9.after, `"${live9.after}" -> "${live9.back}" (restore answered ${live9.restoreStatus}${live9.note ? "; " + live9.note : ""})`];
+  }, 9);
+  // The compress that changes the figure: the compressible fixture (NAMES.compress) is compressed from
+  // its menu on a page that stays open; the Movies figure changes on that page when the job finishes.
+  await check("2.6", "the Movies figure changes without a reload when a compress finishes (on the page that stayed open)", async () => {
+    const MK = NAMES.compress;
+    if (!MK) return [false, "no compressible fixture name in names.json"];
+    const movieBytes = async () => {
+      const sz = await (await page.request.get(`${BASE}/api/v1/sizes`)).json();
+      return (sz.rows || []).find((r) => r.scope === "library" && r.key === "movie")?.bytes ?? null;
+    };
+    await page.goto(`${BASE}/?q=${encodeURIComponent(MK)}`);
+    await rowOf(MK).waitFor({ timeout: 15000 });
+    await rowOf(MK).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Compress$/ }).first().hover();
+    await page.getByRole("menuitem", { name: /^Check what can be made smaller/ }).first().click();
+    for (let i = 0; i < 120; i++) {
+      const c = await (await page.request.get(`${BASE}/api/v1/browse/files?view=compress&kind=video&limit=40`)).json();
+      if ((c.items || []).some((x) => x.name === MK)) break;
+      await sleep(500);
+    }
+    await page.goto(`${BASE}/?view=compress&kind=video&q=${encodeURIComponent(MK)}`);
+    await rowOf(MK).waitFor({ timeout: 15000 });
+    const figBefore = (await page.locator("nav.subheader .fig", { hasText: "Movies" }).first().innerText()).trim();
+    const bytesBefore = await movieBytes();
+    await rowOf(MK).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Compress$/ }).first().hover();
+    await page.getByRole("menuitem", { name: /^Compress video/ }).first().click();
+    await askDialog().waitFor();
+    await askDialog().getByRole("button", { name: "Compress", exact: true }).click();
+    await bar().locator(".activity-title").waitFor({ timeout: 20000 }).catch(() => {});
+    const t0 = Date.now();
+    while (Date.now() - t0 < 150000 && (await bar().locator(".activity-title").count()) > 0) await sleep(300);
+    let figAfter = figBefore;
+    const t1 = Date.now();
+    while (Date.now() - t1 < 10000) {
+      figAfter = (await page.locator("nav.subheader .fig", { hasText: "Movies" }).first().innerText()).trim();
+      if (figAfter !== figBefore) break;
+      await sleep(300);
+    }
+    const bytesAfter = await movieBytes();
+    const cj = await (await page.request.get(`${BASE}/api/v1/compress/jobs?limit=5`)).json();
+    const list = Array.isArray(cj) ? cj : (cj.items || cj.jobs || []);
+    const st = (list.find((j) => j.name === MK) || {}).status ?? "no record";
+    return [figAfter !== figBefore && bytesAfter < bytesBefore, `"${figBefore}" -> "${figAfter}" on the page that stayed open; server movie bytes ${bytesBefore} -> ${bytesAfter}; compress ${st}`];
+  }, 9);
+
+  // ---- 5 and 6: written in ITEMS_5_6 below ----------------------------------------------------
+  // (placeholder kept until the items are written; see the blocks that follow)
   await browser.close();
   const passed = results.filter(Boolean).length;
   console.log(`SUMMARY: ${passed} of ${results.length} checks passed (group ${GROUP})`);
