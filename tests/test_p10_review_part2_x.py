@@ -362,7 +362,6 @@ def test_compress_scan_202_carries_the_job_in_its_body(client, admin, tmp_path):
 # --- A-B1 (part that holds here): the compress queue never asks the path claims -----------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-B1 (compress queue and claims)")
 def test_compress_does_not_offer_a_file_a_paused_sort_claims(client, admin, tmp_path, compress_media):
     """A sort paused part way keeps its claims (plan §3.4) and has released its folder lock. A compress of a
     file it claims must be refused with "In use by a running job: ...". compress/service.py has no
@@ -397,7 +396,23 @@ def test_compress_does_not_offer_a_file_a_paused_sort_claims(client, admin, tmp_
         assert "In use by a running job" in json.dumps(r.json())
     else:
         assert r.json().get("preview") is True, r.text
-        assert src.name not in json.dumps(r.json(), ensure_ascii=False), "the claimed file is offered for a swap"
+        # The preview lists the file as a refused step with the claim's words (as it lists a locked file);
+        # what must not happen is an ok step for it (the test first asserted that the name is absent).
+        steps = [d for d in _dicts(r.json()) if str(d.get("src", "")).endswith(src.name)]
+        assert steps, "the claimed file is not in the preview"
+        assert all(d.get("will") == "refused" for d in steps), f"the claimed file is offered: {steps}"
+        assert any("In use by a running job" in str(d.get("reason")) for d in steps), steps
+
+
+def _dicts(obj):
+    """Every dict inside a JSON value."""
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            yield from _dicts(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _dicts(v)
 
 
 # --- A-M1: the pause of an encoder waits on /proc while holding the runner lock ------------------------------
@@ -432,7 +447,6 @@ def test_runner_lock_is_free_while_pause_waits_for_the_encoder(xdb, monkeypatch)
 # --- A-M2: the compress queue is registered as a reader --------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="A-M2")
 def test_compress_queue_is_visible_to_a_filter_on_kinds_that_change_files():
     """kinds.py registers compress_video with writer=False; recovery and the claims special-case it
     (recovery.py:103, runner.py:1145). Code that filters on spec.writer misses the queue that swaps files."""

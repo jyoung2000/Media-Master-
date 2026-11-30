@@ -724,6 +724,9 @@ class CompressService:
             return scanmod.WORDS["hardlink"]
         if st.st_size != job.src_bytes or abs(st.st_mtime - (job.src_mtime or 0)) >= 1e-3:
             return CHANGED_QUEUED
+        holder = runner.claimed_by(job.path, self._act_of.get(job.id))  # a running job's claim (A-B1)
+        if holder:
+            return f"In use by a running job: {holder}."
         return None
 
     def _unchanged(self, job: CompressJob) -> bool:
@@ -1030,8 +1033,11 @@ class CompressService:
         # through the last rename. The signature is compared again inside it, against the one the encode started on.
         verdict, err = "swap", None
         with runner.writer_lock(keys):
+            holder = runner.claimed_by(job.path, owner)  # checked again in the locked section (A-B1)
             if not self._unchanged(job) or (sig is not None and self._signature(job.path) != sig):
                 verdict = "changed"
+            elif holder:
+                verdict, err = "claimed", f"In use by a running job: {holder}."
             elif get_setting(db, "dry_run") and job.id not in q.approved:
                 # Preview mode was switched on after this file was queued: no swap without the
                 # user's say-so. Back to the queue (its .part removed); the queue says why it waits.
@@ -1046,6 +1052,8 @@ class CompressService:
                     verdict, err = "error", exc
         if verdict == "changed":
             return self._finish(db, job, cand, "skipped", CHANGED)
+        if verdict == "claimed":
+            return self._finish(db, job, cand, "skipped", err)
         if verdict == "preview":
             return self._finish(db, job, cand, "queued", None)
         if verdict == "failed":

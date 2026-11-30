@@ -110,6 +110,8 @@ def plan_jobs(db: Session, *, kind: str, candidate_ids: list[int] | None = None,
             why = "This file is outside your folders."
         elif is_locked(c.path, db) is not None:
             why = "Locked: unlock it first."
+        elif _claimed_by_other(c.path) is not None:  # a running job's claim (A-B1)
+            why = f"In use by a running job: {_claimed_by_other(c.path)}."
         elif c.id in active:
             why = "Already in the queue."
         elif c.state == "done":
@@ -140,6 +142,13 @@ def preview_extra(db: Session, kind: str, steps: list[Step], cands: list, preset
             "bytes": sum(s.size or 0 for s, _c in ok), "est_saving_bytes": est,
             "container_changes": sum(1 for s, _c in ok if s.dst != s.src),
             "keep_originals_days": keep_days(db)}
+
+
+def _claimed_by_other(path: str) -> str | None:
+    """The title of the running job that claims this path (a paused sort keeps its claims), or None (A-B1)."""
+    from mediamaster.activity.runner import runner
+
+    return runner.claimed_by(path)
 
 
 def create_jobs(db: Session, kind: str, steps: list[Step], cands: list, *, preset: str,

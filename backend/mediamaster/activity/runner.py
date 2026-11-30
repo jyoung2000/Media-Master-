@@ -1192,7 +1192,7 @@ class JobRunner:
             jobs = db.scalars(select(Job).where(Job.status.in_(UNFINISHED))).all()
             writers = [j for j in jobs if K.KINDS.get(j.kind) and K.KINDS[j.kind].writer]
             for j in jobs:  # external jobs (the compress queue) keep their claims in their params
-                if K.KINDS.get(j.kind) and not K.KINDS[j.kind].writer and j.params:
+                if K.KINDS.get(j.kind) and K.KINDS[j.kind].changes_files and not K.KINDS[j.kind].writer and j.params:
                     claims = json.loads(j.params).get("claims") or []
                     with self._mu:
                         for c in claims:
