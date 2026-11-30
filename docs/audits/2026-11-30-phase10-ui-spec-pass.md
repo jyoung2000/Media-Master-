@@ -331,3 +331,22 @@ Paths are under `frontend/src/` unless they start with `backend/`.
 4. Quarantine header: size, folders and the retention line per folder.
 5. The duplicate compare view's three decision buttons sit inside the pane, which §2.5 forbids as "action buttons"; kept because §2.5 also requires the compare view. Decide in Part 6.
 6. Preview mode: a delete asks twice (the Files question, then the preview dialog).
+
+## Part 5 leftovers (phase 10 part 5, Haiku 5.5, cloud copy, 2026-11-30)
+
+Commits `phase 10 part 5:` (the payload, the pane, the encoder, History, the static tests, this table).
+Rows of §2.8 (Quarantine view) were left to the other run and are not changed here.
+
+**Checks:** `tools/check_phase10.sh 5`: SUMMARY 6 passed, 0 failed, 0 skipped (typecheck, build, first-load JS 103.9 KB gzipped, 44 static and payload tests, listing tests, scan test). `tests/test_p10_listapi.py`, `test_p10_download_links.py`, `test_p10_identity.py`: 22 passed.
+
+**Looked at in Chromium** (the fixture library from `tools/ui_files_prep.py`, Playwright with the preinstalled Chromium, screenshots kept in the cloud scratch folder, not committed): History with a change selected; the History row menu (Revert, Show history); the export confirmation with "Last checked" and "Scan first"; the pane of a matched episode (Matched to, Aired, Matched by); the series folder pane ("7 of 62 episodes here"); the pane at 390 px as a bottom sheet; the Settings Compress card with "CPU mode: slow" and its one-time look. **Not looked at:** the "No video encoder" state (no encoder in this fixture), the Not finished box, the refused list of a run, the file-history "Restore this name and place" button (no fixture of a compressed or refused change); those are built and typechecked but not seen.
+
+**Not built (named, not faked):**
+- §8 an ambiguous file: the candidates are listed in the run's summary, but the user cannot pick one. Picking needs a `pick` on the restore route (`restore/follow.py` plan, outside part 5's files).
+- §8 Revert, Restore, Show history in the row menu: Restore is the Revert entry's label (it reads "Restore" for a restore change); Show history selects the change, not its files.
+- §10 Test and Compress disabled: the buttons are on the Files compress view and in the menu, not in part 5's files. The helper is ready (see For the merge).
+
+**For the merge** (files outside part 5's ownership):
+1. `pages/Browse.tsx`: pass `onClose={() => setSel(EMPTY)}` to `<Pane>` so the phone sheet has its Close details control (without it the sheet shows no close control; Escape still clears the selection in the list).
+2. `components/files/menu.ts` and the Files compress view's Test and Compress buttons: `import { encoderView } from "../../lib/encoder"` with the caps from `keys.compressCaps`; disable Test and Compress when `!encoderView(caps).canEncodeVideo` and use `encoderView(caps).sentence` as their description.
+3. `components/files/FilesList.tsx` (history of a file, the quarantine rows): nothing from part 5 is needed there.
