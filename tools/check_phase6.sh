@@ -155,7 +155,15 @@ timeout 90 "$PY" tools/make_fixtures.py "$DATA/fx" --scale >"$WORK/fix.log" 2>&1
 mv "$DATA/fx/scale/Huge Show (2001)" "$DATA/fx/staging/tv/"
 rm -rf "$DATA/fx/scale"
 mkdir -p "$DATA/fx/staging/extra" "$DATA/lib/Movies" "$DATA/lib/TV" "$DATA/lib/Anime"
-head -c 2048 /dev/urandom >"$DATA/fx/staging/extra/Godzilla.1954.720p.WEB.mkv"  # a second copy → Duplicate
+# A second copy → Duplicate: the same bytes as the first copy (a different name), so the server groups them.
+FIRST_GODZILLA="$(find "$DATA/fx/staging" -name 'Godzilla.1954.1080p.mkv' -not -path '*/extra/*' | head -n1)"
+if [ -n "$FIRST_GODZILLA" ]; then cp "$FIRST_GODZILLA" "$DATA/fx/staging/extra/Godzilla.1954.720p.WEB.mkv"
+else head -c 2048 /dev/urandom >"$DATA/fx/staging/extra/Godzilla.1954.720p.WEB.mkv"; fi
+# A file the browser cannot play (MPEG-4 in an AVI container): the pane shows the stills (UI_SPEC v4 §2.5), Watch makes them (§3)
+if command -v ffmpeg >/dev/null 2>&1; then
+  ffmpeg -nostdin -hide_banner -loglevel error -y -f lavfi -i testsrc=size=160x90:rate=10:duration=1 \
+    -c:v mpeg4 -q:v 10 "$DATA/fx/staging/extra/Unplayable.Clip.2019.avi" || true
+fi
 timeout -k 5 300 "$PY" tests/fake_metadata_server.py "$WORK/stub.port" --scale >"$WORK/stub.log" 2>&1 &
 STUB_PID=$!
 for _ in $(seq 1 40); do [ -s "$WORK/stub.port" ] && break; sleep 0.25; done

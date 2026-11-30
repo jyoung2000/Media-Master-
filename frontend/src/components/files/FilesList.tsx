@@ -27,6 +27,8 @@ export interface ListProps {
   onDelete: (rows: Row[]) => void;
   onLoaded: (rows: Row[], total: number) => void;
   onClearFilters: () => void;
+  /** The never-scanned empty state's Scan (UI_SPEC v4 §2.9). */
+  onScan?: () => void;
   onSetParam: (k: string, v: string) => void;
   onMenuAt?: (row: Row, at: MenuAt) => void;
 }
@@ -287,7 +289,8 @@ export function FilesList(p: ListProps) {
   const selectedCount = count(sel, total);
   const chips = chipsOf(f, libs.data);
   const title = quarantine ? "Quarantine" : f.folder ? folderTitle(f.folder) : (STATUS_VIEWS[f.view] ?? "Files");
-  const filtered = chips.length > 0;
+  // A search with no match is a filter too (UI_SPEC v4 §2.4: "No file matches these filters.")
+  const filtered = chips.length > 0 || !!f.q;
 
   const rowTouchOn = touchMode;
   const cols = compressView ? "minmax(0,1fr) 120px 96px 88px 72px" : quarantine ? "minmax(0,1fr) 84px 190px" : "minmax(0,1fr) 100px 72px 100px";
@@ -511,6 +514,11 @@ export function FilesList(p: ListProps) {
                 </>
               ) : quarantine ? (
                 <p>Quarantine is empty. Files you delete and removed duplicates wait here before they're gone for good.</p>
+              ) : compressView && total === 0 ? (
+                <>
+                  <p>Nothing scanned yet. Scan looks through your Movies, TV and Anime folders. It changes nothing.</p>
+                  {p.onScan && <button type="button" className="btn btn-primary" onClick={p.onScan}>Scan</button>}
+                </>
               ) : compressView ? (
                 <p>Nothing to make smaller here. Everything is already efficient or was skipped. Check what can be made smaller from the menu of a folder.</p>
               ) : f.view === "sorted" ? (

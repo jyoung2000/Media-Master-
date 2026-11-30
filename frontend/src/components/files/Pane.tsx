@@ -179,6 +179,16 @@ export function findFolderKey(libs: Libraries | undefined, path: string): string
   return undefined;
 }
 
+/** UI_SPEC v4 §2.7: "Season N" (or "Specials"), "Episode N" (or the range for a multi-episode file).
+ * The server's code (S01E01, S01E01-E02) is read; anything else is shown as the server sent it. */
+export function episodeWords(code: string): string {
+  const m = /^S(\d+)E(\d+)(?:\s*-\s*E?(\d+))?$/i.exec(code.trim());
+  if (!m) return code;
+  const season = Number(m[1]) === 0 ? "Specials" : `Season ${Number(m[1])}`;
+  const ep = m[3] ? `Episodes ${Number(m[2])}–${Number(m[3])}` : `Episode ${Number(m[2])}`;
+  return `${season} · ${ep}`;
+}
+
 /** SPEC §7: tracks without a language tag are flagged, never guessed. The spoken-language guess (Phase 7)
  * is shown as detected beside the flag; a real tag always wins. Ported from the Part 5 PreviewPane. */
 function Untagged({ n, first, detected }: { n?: number; first: boolean; detected?: DetectedTrack[] }) {
@@ -211,13 +221,23 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           <span className="play" aria-hidden="true">▶</span>
         </button>
       </div>
+      {d?.playable === false && (
+        <div className="pane-stills">
+          <p className="muted">This format cannot play in the browser. The stills are at the start, a quarter, half and three quarters of the way through.</p>
+          <div className="stills">
+            {[0, 1, 2, 3].map((n) => (
+              <img key={n} src={`/api/v1/files/${id}/frames/${n}`} alt={`Still ${n + 1} of 4`} />
+            ))}
+          </div>
+        </div>
+      )}
       <h2 className="pane-title" title={row.path}>{row.name}</h2>
       {d && <StatusChip status={d.status} />}
       {d?.match && (
         <section className="matched" aria-label="Matched to">
           <h3>Matched to</h3>
           <p>{d.match.title}{d.match.year ? ` (${d.match.year})` : ""}</p>
-          {d.match.episode && <p>{d.match.episode}</p>}
+          {d.match.episode && <p>{episodeWords(d.match.episode)}</p>}
           {d.match.episode_title && <p>{d.match.episode_title}</p>}
           {m?.air_date && <p>Aired {m.air_date}</p>}
           {m?.absolute_episode != null && <p>Absolute episode {m.absolute_episode}</p>}

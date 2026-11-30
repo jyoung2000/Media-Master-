@@ -226,7 +226,7 @@ async function main() {
     const groups = await dialog().locator("h3").allInnerTexts();
     await page.getByRole("button", { name: /^Apply these 1 change$/ }).click();
     await dialog().waitFor({ state: "detached" });
-    await page.waitForFunction(() => /is done\./.test(document.querySelector(".hs-status")?.textContent ?? ""));
+    await page.waitForFunction(() => /put back \d+, restored \d+, refused \d+\./.test(document.querySelector(".hs-status")?.textContent ?? "")); // UI_SPEC v4 §8: the result summary
     // The list refreshes after the job: wait for the row to read Reverted (it is not a tracked job state).
     // The original change's row shows the Reverted chip; the new "Reverted: ..." row carries the counts.
     const rowOf = (re) => page.evaluate((src) => [...document.querySelectorAll(".hs-row")].map((r) => r.innerText)
@@ -251,7 +251,7 @@ async function main() {
     const groups = await dialog().locator("h3").allInnerTexts();
     await page.getByRole("button", { name: /^Apply these \d+ changes?$/ }).click();
     await dialog().waitFor({ state: "detached" });
-    await page.waitForFunction(() => /is done\./.test(document.querySelector(".hs-status")?.textContent ?? ""));
+    await page.waitForFunction(() => /put back \d+, restored \d+, refused \d+\./.test(document.querySelector(".hs-status")?.textContent ?? "")); // UI_SPEC v4 §8: the result summary
     const res = await page.locator(".hs-status").innerText();
     const after = (await api("/quarantine/summary")).files;
     return [/wherever it is now/.test(conf) && groups.some((g) => /^Restore \(\d+\)$/.test(g)) && after < before, `${res.replace(/\n/g, " ")}; quarantine ${before} to ${after}`];

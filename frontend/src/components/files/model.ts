@@ -28,7 +28,7 @@ export const STATUS_VIEWS: Record<string, string> = {
 };
 
 export function readQuery(sp: URLSearchParams): FilesQuery {
-  const view = sp.get("view") || "all";
+  const view = sp.get("view") || "left"; // Phase 10 part 6: the default view is Left to sort (the old screen; UI_SPEC v4 names no default)
   return {
     view,
     folder: sp.get("folder") || null,

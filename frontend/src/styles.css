@@ -59,6 +59,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* --- app shell (UI_SPEC §2; reference design/Main.dc.html) --- */
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 .app-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.app-header .nav-link { min-height: 44px; display: inline-flex; align-items: center; } /* the tabs are 44 px high (UI_SPEC v4 §5) */
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
 .spacer { flex: 1; }
 .progress-block { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -688,7 +689,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .col-btn { border: 0; background: none; padding: 6px 0; color: var(--muted); font-weight: 600; min-height: 32px; text-align: left; }
 .col-btn:hover { color: var(--text); text-decoration: underline; }
 .list-head [aria-sort="ascending"] .col-btn, .list-head [aria-sort="descending"] .col-btn { color: var(--text); }
-.list-scroll { position: relative; flex: 1; min-height: 240px; height: calc(100vh - 300px); overflow-y: auto; overflow-x: hidden; }
+.list-scroll { position: relative; flex: 0 0 auto; min-height: 240px; height: calc(100vh - 300px); overflow-y: auto; overflow-x: hidden; } /* flex-basis auto: the height applies, so rows outside the window are not laid out (UI_SPEC v4 §2.4: virtualized) */
 .list-rows { position: relative; outline: none; }
 .frow {
   position: absolute; left: 0; right: 0; box-sizing: border-box;

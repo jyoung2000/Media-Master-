@@ -31,7 +31,7 @@
 .hs-field.hs-grow { flex: 1 1 220px; }
 .hs-field.hs-grow input { width: 100%; }
 .hs-check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; white-space: nowrap; }
-.hs-check input { width: 20px; height: 20px; margin: 0; }
+.hs-check input { width: 44px; height: 44px; margin: 0; flex: none; accent-color: var(--accent, #1F5FD1); } /* a 44 px target (UI_SPEC v4 §5) */
 .hs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .hs-chip-filter {
   display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 6px 0 12px; border: 1px solid var(--control);

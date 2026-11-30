@@ -114,6 +114,9 @@ async function main() {
     return undefined;
   };
   const real = await realFile();
+  // The file the browser cannot play (check_phase6.sh makes it: MPEG-4 in an AVI container)
+  const unplayFile = async () => (await api("/browse/files?view=all&limit=50&q=Unplayable")).items[0];
+  const unplay = await unplayFile();
 
   // ---------------- §2 Browse: header ----------------
   await gotoBrowse();
@@ -121,25 +124,27 @@ async function main() {
     const t = await page.locator(".app-header").innerText();
     return [/mediaMaster/i.test(t), t.split("\n")[0]];
   });
-  await check("2.2", "progress sentence 'N of M sorted · X left to sort · Y need you' with a bar, live over SSE", async () => {
-    // v4 has no progress sentence on Files: the activity bar shows a bar only while a job runs.
-    if (!(await page.locator(".progress-text").count())) {
-      return [false, "no progress sentence on Files; the bar shows only while a job runs (UI_SPEC v4 §2.2)"];
-    }
-    const before = (await page.locator(".progress-text").innerText()).trim();
-    const m = before.match(/^(\d+) of (\d+) sorted · (\d+) left to sort · (\d+) need you$/);
-    if (!m) return [false, before];
-    const bar = await page.locator('[role="progressbar"]').count();
-    // Sort one Ready file through the API (not the page): the sentence must change by itself.
+  await check("2.2", "the counts Left to sort, Needs you and Sorted are in the sidebar and change by themselves when a file is sorted; the activity bar is quiet (\"Nothing is running\") (UI_SPEC v4 §2.2, §2.3: no header sentence, the bar shows only while a job runs)", async () => {
+    await gotoBrowse();
+    const cnt = async (label) => Number((await page.locator(".side .side-item", { hasText: label }).first().locator(".count").innerText()).replace(/,/g, ""));
+    const quiet = await page.locator(".activity .activity-quiet").innerText().catch(() => "");
+    const leftBefore = await cnt("Left to sort");
+    const sortedBefore = await cnt("Sorted");
+    // Sort one Ready file through the API (not the page): the sidebar counts must change by themselves.
     const ready = await first("left");
-    // Preview mode is on: preview, then apply with the preview's token (Phase 8).
     const pv = await (await page.request.post(`${BASE}/api/v1/plans/apply`, { data: { file_ids: [ready.id] } })).json();
     const r = await page.request.post(`${BASE}/api/v1/plans/apply?preview=false&preview_token=${pv.preview_token}`,
       { data: { file_ids: [ready.id] } });
     if (!r.ok()) return [false, "apply failed"];
-    const want = `${Number(m[1]) + 1} of ${m[2]} sorted`;
-    await page.waitForFunction((w) => document.querySelector(".progress-text").innerText.startsWith(w), want, { timeout: 15000 });
-    return [bar === 1, `${before} → ${want} …`];
+    await page.waitForFunction(([l, s0]) => {
+      const items = [...document.querySelectorAll(".side .side-item")];
+      const count = (w) => Number((items.find((i) => i.textContent.includes(w))?.querySelector(".count")?.textContent || "").replace(/,/g, ""));
+      return count("Sorted") === s0 + 1 && count("Left to sort") < l;
+    }, [leftBefore, sortedBefore], { timeout: 15000 }).catch(() => undefined);
+    const leftAfter = await cnt("Left to sort");
+    const sortedAfter = await cnt("Sorted");
+    return [/Nothing is running/.test(quiet) && leftAfter === leftBefore - 1 && sortedAfter === sortedBefore + 1,
+      `quiet "${quiet.trim()}"; left ${leftBefore} → ${leftAfter}; sorted ${sortedBefore} → ${sortedAfter}`];
   });
   await check("2.3", "search box finds by file name and by matched title", async () => {
     await gotoBrowse("?view=all");
@@ -220,7 +225,7 @@ async function main() {
     const text = await page.locator(".files-list").innerText();
     return [ok && text.includes("Goes to "), `${r.sub.slice(0, 40)} | ${s.sub.slice(0, 30)} | ${d.sub.slice(0, 30)} | ${n.sub.slice(0, 30)}`];
   });
-  await check("2.11", "folder views: title, folders first with 'sorted / total', then files", async () => {
+  await check("2.11", "folder views: the list title, folders first with their file count (\"N files\", UI_SPEC v4 §2.3 and §2.4: no breadcrumb, no sorted / total), then files", async () => {
     await gotoBrowse();
     await page.locator(".side .lib-head", { hasText: "New files" }).first().click();
     await page.waitForSelector('.frow[data-key^="d:"], .frow[data-key^="f:"]');
@@ -229,8 +234,8 @@ async function main() {
     const sub = hasFolder ? (await folder.locator(".cell-status").innerText()).trim() : "no folder row";
     const title = (await page.locator(".list-title").innerText()).trim();
     const firstKey = await page.locator(".frow").first().getAttribute("data-key");
-    return [hasFolder && /^\d+ \/ \d+ sorted$/.test(sub) && firstKey.startsWith("d:") && title.length > 0,
-      `title ${title}; first folder row says '${sub}' (v4 shows N files, no sorted / total or breadcrumb)`];
+    return [hasFolder && /^[\d,]+ files?$/.test(sub) && firstKey.startsWith("d:") && title.length > 0,
+      `title ${title}; first folder row says '${sub}'`];
   });
   await check("2.12", "status views group files under a collapsible title row ('Series · N files · M sorted')", async () => {
     await gotoBrowse();
@@ -307,18 +312,19 @@ async function main() {
     return page.locator(MENU).first().innerText();
   };
   await check("2.16", "player area 16:9 with poster frame and play button, then four stills (start, 25%, 50%, 75%)", async () => {
-    if (!real) return [false, "no decodable fixture video (ffmpeg missing?)"];
-    await open(real);
+    if (!unplay) return [false, "no unplayable fixture file (ffmpeg missing?)"];
+    await open(unplay);
     const box = await page.locator(".pane .pane-player").boundingBox();
     const ratio = box.width / box.height;
     const play = await page.locator(".pane .pane-player .play").count();
-    // The pane shows no stills: they open in Watch, and only after the browser fails to play (v4 §2.5 puts them in the pane).
+    // A format the browser cannot play: the pane shows its four stills and the words (UI_SPEC v4 §2.5).
     const stills = await page.locator(".pane .stills img").count();
-    return [Math.abs(ratio - 16 / 9) < 0.05 && play === 1 && stills === 4,
+    const words = await page.locator(".pane").innerText();
+    return [Math.abs(ratio - 16 / 9) < 0.05 && play === 1 && stills === 4 && /cannot play in the browser/.test(words),
       `ratio ${ratio.toFixed(2)}, play ${play}, stills in the pane ${stills}`];
   });
   await check("2.17", "status chip, matched title and 'Season · Episode · Title' or 'Movie'", async () => {
-    const ep = await first("left");
+    const ep = (await api("/browse/files?view=left&limit=200")).items.find((f) => /S\d+E\d+/i.test(f.name));
     await open(ep);
     const t = (await page.locator(".pane").innerText()).replace(/\n/g, " | ");
     const mv = (await api("/browse/files?view=sorted&limit=50")).items.find((f) => f.sub.startsWith("Movies/"));
@@ -345,6 +351,8 @@ async function main() {
     return [t.includes("Where it is now") && t.includes("Where it will go"), t.replace(/\n/g, " | ").slice(0, 120)];
   });
   await check("2.21", "actions by status (the menu of the pane's Actions): Ready, Sorted, Needs you, Duplicate, Problem", async () => {
+    // The duplicate groups come from "Look for duplicates" (POST /duplicates/scan); the fixture's second copy has the same bytes.
+    await page.request.post(`${BASE}/api/v1/duplicates/scan`);
     const want = {
       left: ["Sort this file", "Change match"],
       sorted: ["Undo", "Change match"],
@@ -394,20 +402,23 @@ async function main() {
     return [a.status() === 200 && /image\/jpeg/.test(a.headers()["content-type"]) && b.status() === 200 && dims <= 320,
       `${a.status()} ${a.headers()["content-type"]}, ${dims} px, cache ${a.headers()["cache-control"]}`];
   });
-  await check("3.3", "stills are made only when a file is opened in Watch", async () => {
+  await check("3.3", "stills are made only when a file is opened (the pane, or Watch when the browser cannot play it), never while browsing the list (UI_SPEC v4 §2.5, v3 §3)", async () => {
     requests.length = 0;
     await gotoBrowse("?view=all");
     await page.waitForTimeout(500);
     const before = requests.filter((u) => /\/frames\//.test(u)).length;
-    if (!real) return [before === 0, "no decodable video to open"];
-    await open(real);
+    if (!unplay) return [before === 0, "no unplayable fixture file to open"];
     requests.length = 0;
+    await open(unplay);
+    await page.waitForSelector(".pane .stills img", { timeout: 15000 }).catch(() => undefined);
+    await page.waitForTimeout(800);
+    const opened = requests.filter((u) => /\/frames\//.test(u)).length;
+    // Watch: the browser cannot play the file, so the dialog shows the same four stills.
     await page.locator(".pane .poster").click();
-    await page.waitForSelector(".mm-player");
-    await page.waitForTimeout(1500);
-    const after = requests.filter((u) => /\/frames\//.test(u)).length;
-    const playing = (await page.locator(".mm-player video").count()) > 0;
-    return [before === 0 && after >= 4, `${before} still requests while browsing, ${after} after opening in Watch (${playing ? "the fixture plays in the browser, so no stills are made: not tested" : "no video"})`];
+    await page.waitForSelector(".mm-player .stills img", { timeout: 15000 }).catch(() => undefined);
+    const watchStills = await page.locator(".mm-player .stills img").count();
+    return [before === 0 && opened >= 4 && watchStills === 4,
+      `${before} still requests while browsing, ${opened} when the file is opened, ${watchStills} stills in Watch`];
   });
   await check("3.4", "never pre-generate for a whole library: thumbnails only for rows shown", async () => {
     await gotoBrowse("?view=all");

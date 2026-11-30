@@ -216,7 +216,7 @@ export default function History() {
         {summary.data && summary.data.files > 0 ? (
           <p>
             In quarantine: {summary.data.files} {summary.data.files === 1 ? "file" : "files"}, {formatSize(summary.data.bytes)}
-            {summary.data.folders.length > 0 && <> in <span title={summary.data.folders.join(", ")}>{summary.data.folders.map((f) => midTrim(f, 48)).join(", ")}</span></>}.
+            {summary.data.folders.length > 0 && <> in <span title={summary.data.folders.join(", ")}>{summary.data.folders.map(lastParts).join(", ")}</span></>}.
             {" "}<Link to="/settings#quarantine">Clear old files from quarantine</Link>
           </p>
         ) : (
@@ -398,6 +398,11 @@ export function summaryWords(j: Job): string {
   const num = (k: string) => (typeof r[k] === "number" ? (r[k] as number) : 0);
   const refused = Array.isArray(r.refused) ? r.refused.length : num("refused_count");
   return `${title}: put back ${num("put_back")}, restored ${num("restored") || num("done")}, refused ${refused}.`;
+}
+
+/** The folder's last two parts (`data/.mediamaster-trash`): the name stays on the screen; the full path is on hover. */
+function lastParts(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).slice(-2).join("/");
 }
 
 function refusedOf(j: Job): Refused[] {

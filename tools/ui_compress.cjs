@@ -177,27 +177,27 @@ async function main() {
     return [ok && btn === 1, t.slice(0, 120)];
   });
 
-  await check("9.3", "never scanned: the empty state says what Scan does, that it changes nothing, and offers Scan", async () => {
-    await openView("");
+  await check("9.3", "never scanned: the empty state says what Scan does, that it changes nothing, and offers Scan (UI_SPEC v4 §2.9)", async () => {
+    await openView("view=compress&kind=video");
     const e = page.locator(".list-table .empty");
     const t = flat(await e.innerText());
     const btn = await e.getByRole("button", { name: "Scan" }).count();
     await shot("never-1280");
-    return [/Nothing scanned yet\./.test(t) && /Scan looks through your Movies, TV and Anime folders and lists what can be made smaller\. It changes nothing\./.test(t) && btn === 1, t.slice(0, 120)];
+    return [/Nothing scanned yet\./.test(t) && /Scan looks through your Movies, TV and Anime folders\. It changes nothing\./.test(t) && btn === 1, t.slice(0, 120)];
   });
 
   await check("9.4", "Scan fills the table with the ready videos; Skipped shows each reason in words", async () => {
     // Scan is the sidebar's (one folder at a time, until every folder is checked); then the
     // menu's Check what can be made smaller on every file of the library fills the compress views.
     for (let i = 0; i < 8; i++) {
-      await openView("");
+      await openView("view=compress&kind=video");
       const scan = page.locator(".side").getByRole("button", { name: "Scan", exact: true });
       if (!(await scan.count())) break;
       await scan.first().click();
       await sleep(400);
       await actIdle().catch(() => {});
     }
-    await openView("");
+    await openView("view=compress&kind=video");
     await page.locator(".list-rows").focus();
     await page.keyboard.press("Control+a");
     await page.locator(".list-selected").getByRole("button", { name: "Actions" }).click();

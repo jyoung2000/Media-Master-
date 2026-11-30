@@ -267,7 +267,7 @@ function filterEntries(t: Target, h: Handlers): MenuEntry[] {
 }
 
 function hasFilter(f: FilesQuery) {
-  return !!(f.status || f.kind || f.library || f.locked || f.compress);
+  return !!(f.status || f.kind || f.library || f.locked || f.compress || f.q);
 }
 
 type AskRun = (a: Omit<Ask, "go">, path: string, label: string, shape?: (b: Record<string, unknown>) => Record<string, unknown>) => void;
