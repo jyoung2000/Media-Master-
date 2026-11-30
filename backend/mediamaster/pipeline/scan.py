@@ -24,7 +24,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, merge_moved
+from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, merge_moved, merge_weak
 from mediamaster.models import MediaFile, ParsedNameRow, WatchRule, new_uid
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
 from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, WalkSink, walk_rule
@@ -259,13 +259,20 @@ def scan_rule(
                     seen.update(str(m.path) for m in unit.members)
                     batch.add(unit)
             batch.flush()
-            stats.gone = _mark_gone(db, rule_id, seen)
+            gone_ids: list[int] = []
+            stats.gone = _mark_gone(db, rule_id, seen, gone_ids)
             db.commit()
-            # plan §5.1: a file that moved (inside the app or outside it) keeps its row, uid and lock
-            merge_moved(db, scan_start)
+            # plan §5.1 and fix pass F rule 1A: a file that moved inside one filesystem keeps its row, uid and lock,
+            # whichever folder is scanned first (the same inode proves it)
+            merge_moved(db, scan_start, gone_ids)
             rule = db.get(WatchRule, rule_id)
             if rule is not None:
+                # fix pass F: a scan that completes sets both times; one that fails or is stopped sets neither
+                rule.last_scan_started_at = scan_start
                 rule.last_scan_at = _now_dt()
+            db.commit()
+            # fix pass F rule 1B: the same content, once every enabled folder has been scanned since the file went gone
+            merge_weak(db)
             db.commit()
             if spec.path.is_dir():
                 # Phase 10 (plan §4): the folder's figures are set from what this scan saw.
@@ -279,7 +286,7 @@ def scan_rule(
         lock.release()
 
 
-def _mark_gone(db: Session, rule_id: int, seen: set[str]) -> int:
+def _mark_gone(db: Session, rule_id: int, seen: set[str], gone_ids: list[int] | None = None) -> int:
     gone = 0
     now = _now_dt()
     last_id = 0
@@ -296,6 +303,8 @@ def _mark_gone(db: Session, rule_id: int, seen: set[str]) -> int:
             if r.path not in seen:
                 r.gone_at = now
                 gone += 1
+                if gone_ids is not None:
+                    gone_ids.append(r.id)
         last_id = rows[-1].id
         db.commit()
         db.expunge_all()

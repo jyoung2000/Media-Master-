@@ -303,3 +303,345 @@ def test_sidecar_uid_not_video_uid_in_chain(tmp_path, world_client):
                                     for r in vid_rows)
             video_uid = s.scalar(select(MediaFile.parent_uid).where(MediaFile.path == sm.dst))
             assert video_uid and video_uid != sm.uid
+
+
+# --- fix pass F, rule 1: the merge (filemgr/merge.py). Real scans; generated files under tmp_path. -----------
+
+import shutil  # noqa: E402
+import time  # noqa: E402
+import uuid  # noqa: E402
+
+from mediamaster.models import ChangeSet  # noqa: E402
+
+
+def _mv(src, dst) -> None:
+    """A move made outside the app: the folder of the destination is made first (a test helper only)."""
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
+    os.rename(src, dst)
+
+
+def _cp(src, dst) -> None:
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def _history(sf, uid: str, path: str) -> None:
+    """A journal row of this uid, as a sort writes one (the row has history of its own)."""
+    with sf() as s:
+        s.add(JournalOp(batch=uuid.uuid4().hex, op="move", src=path, dst=path + ".moved", status="done",
+                        uid=uid, created_at=utcnow()))
+        s.commit()
+
+
+def _other_filesystem(sf, path: Path) -> None:
+    """Test-only: the stored dev and inode of the row at `path` are rewritten, as if the file had moved to another
+    filesystem (a copy and a delete there). The file itself is untouched; a move afterwards keeps its mtime."""
+    with sf() as s:
+        m = s.scalar(select(MediaFile).where(MediaFile.path == str(path)))
+        m.dev, m.inode = m.dev + 1000, m.inode + 1000
+        s.commit()
+
+
+def _uid_at(sf, path) -> str | None:
+    r = _row(sf, path)
+    return None if r is None else r.uid
+
+
+def _live_uids(sf) -> set[str]:
+    with sf() as s:
+        return {m.uid for m in s.scalars(select(MediaFile).where(MediaFile.gone_at.is_(None)))}
+
+
+def test_rule1a_hand_move_keeps_uid_match_lock_and_history_source_scanned_first(db, tmp_path):
+    """A file moved by hand inside one filesystem: the source folder is scanned first (it marks the row gone), then
+    the destination. The same inode proves it: the row keeps uid, lock and history, and nothing is searched."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    f = make_file(w1 / "a" / "x.mkv", 700, 1)
+    scan_rule(db, r1)
+    with db() as s:
+        uid = s.scalar(select(MediaFile.uid).where(MediaFile.path == str(f)))
+        set_file_lock(s, str(f), True)
+        s.commit()
+    _history(db, uid, str(f))
+    dst = w2 / "x.mkv"
+    _mv(f, dst)
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    assert _uid_at(db, dst) == uid
+    with db() as s:
+        assert is_locked(str(dst), s) is not None and is_locked(str(f), s) is None
+        assert s.scalar(select(MediaFile).where(MediaFile.uid == uid).limit(1)) is not None
+        assert s.scalar(select(MediaFile.id).where(MediaFile.path == str(f))) is None
+        assert s.scalar(select(JournalOp.id).where(JournalOp.uid == uid).limit(1)) is not None
+
+
+def test_rule1a_hand_move_keeps_uid_when_the_destination_is_scanned_first(db, tmp_path):
+    """The destination folder is scanned first: its new row proves the old row (which is live, its file gone from
+    its path). The source scan that follows finds nothing to do."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    f = make_file(w1 / "x.mkv", 700, 2)
+    scan_rule(db, r1)
+    uid = _uid_at(db, f)
+    dst = w2 / "x.mkv"
+    _mv(f, dst)
+    scan_rule(db, r2)
+    assert _uid_at(db, dst) == uid
+    scan_rule(db, r1)
+    assert _uid_at(db, dst) == uid and _row(db, f) is None
+    with db() as s:
+        assert s.scalar(select(MediaFile).where(MediaFile.uid == uid)) is not None
+
+
+def test_rule1a_hand_move_inside_one_scan_keeps_uid_and_lock(db, tmp_path):
+    """Source and destination in one watched folder, both changed in the same scan: the row follows the file."""
+    root = tmp_path / "W"
+    rid = _rule(db, root)
+    f = make_file(root / "a" / "x.mkv", 700, 3)
+    scan_rule(db, rid)
+    uid = _uid_at(db, f)
+    with db() as s:
+        set_file_lock(s, str(f), True)
+        s.commit()
+    dst = root / "b" / "x.mkv"
+    dst.parent.mkdir()
+    _mv(f, dst)
+    scan_rule(db, rid)
+    assert _uid_at(db, dst) == uid
+    with db() as s:
+        assert is_locked(str(dst), s) is not None
+
+
+def test_rule1a_a_cp_p_copy_in_a_scanned_folder_never_takes_the_uid(db, tmp_path):
+    """R4-B1: an identical copy with the mtime kept, scanned while the file is in its place; then the file is moved
+    by hand to a second watched folder, and the first folder is scanned. The copy keeps its own uid and lock (it has
+    none). The destination's scan then gives the moved file its uid back."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    f = make_file(w1 / "x.mkv", 700, 4)
+    scan_rule(db, r1)
+    uid = _uid_at(db, f)
+    time.sleep(0.01)
+    copy = w1 / "bak" / "x copy.mkv"
+    copy.parent.mkdir()
+    _cp(f, copy)  # cp -p: the same mtime, another inode
+    scan_rule(db, r1)
+    copy_uid = _uid_at(db, copy)
+    assert copy_uid != uid
+    dst = w2 / "x.mkv"
+    dst.parent.mkdir()
+    _mv(f, dst)
+    scan_rule(db, r1)
+    assert _uid_at(db, copy) == copy_uid
+    with db() as s:
+        assert is_locked(str(copy), s) is None
+    scan_rule(db, r2)
+    assert _uid_at(db, dst) == uid
+    assert _uid_at(db, copy) == copy_uid
+
+
+def test_rule1a_hard_link_with_one_partner_is_merged(db, tmp_path):
+    """A hard link made outside the app, then the original path removed: the one new row with that inode is the
+    file the original row was, so the uid follows it."""
+    root = tmp_path / "W"
+    rid = _rule(db, root)
+    p = make_file(root / "P.mkv", 700, 5)
+    scan_rule(db, rid)
+    uid = _uid_at(db, p)
+    link = root / "L" / "P link.mkv"
+    link.parent.mkdir()
+    os.link(p, link)
+    os.remove(p)
+    scan_rule(db, rid)
+    assert _uid_at(db, link) == uid
+    assert _row(db, p) is None
+
+
+def test_rule1a_hard_links_with_two_partners_are_never_merged(db, tmp_path):
+    """Two new hard links with the inode of the removed original: each row has two partners, so no merge."""
+    root = tmp_path / "W"
+    rid = _rule(db, root)
+    p = make_file(root / "P.mkv", 700, 6)
+    scan_rule(db, rid)
+    uid = _uid_at(db, p)
+    l1, l2 = root / "L" / "one.mkv", root / "L" / "two.mkv"
+    l1.parent.mkdir()
+    os.link(p, l1)
+    os.link(p, l2)
+    os.remove(p)
+    scan_rule(db, rid)
+    assert _uid_at(db, l1) not in (None, uid) and _uid_at(db, l2) not in (None, uid)
+    assert _uid_at(db, l1) != _uid_at(db, l2)
+    with db() as s:
+        assert s.scalar(select(MediaFile.gone_at).where(MediaFile.uid == uid)) is not None
+
+
+def test_rule1b_weak_proof_waits_for_a_scan_that_started_after_the_gone_mark(db, tmp_path):
+    """Another filesystem (the stored dev and inode of the old row are rewritten, test-only): the same content and
+    mtime prove it (rule 1B). Not merged until every enabled folder has started a scan after the row went gone:
+    the scan that marks it gone is too early, the destination's scan is too early, and the next scan of the source
+    completes the proof."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    f = make_file(w1 / "x.mkv", 800, 9)
+    scan_rule(db, r1)
+    uid = _uid_at(db, f)
+    _other_filesystem(db, f)
+    dst = w2 / "x.mkv"
+    _mv(f, dst)
+    scan_rule(db, r1)  # marks the old row gone (its start is before the mark)
+    scan_rule(db, r2)  # the new row; W1 has not started a scan since the mark
+    assert _uid_at(db, dst) != uid
+    scan_rule(db, r1)  # every enabled folder has now started a scan after the mark
+    assert _uid_at(db, dst) == uid
+    with db() as s:
+        assert s.scalar(select(MediaFile.id).where(MediaFile.uid == uid, MediaFile.path == str(dst))) is not None
+
+
+def test_rule1b_two_fresh_candidates_are_never_merged(db, tmp_path):
+    """The moved file and an identical copy (cp -p) both prove the old row: two candidates, so no merge. Both keep
+    their own uids."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    f = make_file(w1 / "x.mkv", 800, 10)
+    scan_rule(db, r1)
+    uid = _uid_at(db, f)
+    _other_filesystem(db, f)
+    dst = w2 / "x.mkv"
+    copy = w2 / "x copy.mkv"
+    w2.mkdir(exist_ok=True)
+    _cp(f, copy)
+    _mv(f, dst)
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    scan_rule(db, r1)
+    assert _uid_at(db, dst) not in (None, uid) and _uid_at(db, copy) not in (None, uid)
+    assert _uid_at(db, dst) != _uid_at(db, copy)
+    with db() as s:
+        assert s.scalar(select(MediaFile.gone_at).where(MediaFile.uid == uid)) is not None
+
+
+def test_rule1b_a_candidate_with_history_of_its_own_is_not_merged(db, tmp_path):
+    """The one live row of the content has journal history of its own (another file's identity): no merge."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    f = make_file(w1 / "x.mkv", 800, 11)
+    scan_rule(db, r1)
+    uid = _uid_at(db, f)
+    _other_filesystem(db, f)
+    dst = w2 / "x.mkv"
+    _mv(f, dst)
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    other = _uid_at(db, dst)
+    _history(db, other, str(dst))
+    scan_rule(db, r1)
+    assert _uid_at(db, dst) == other and other != uid
+    with db() as s:
+        assert s.scalar(select(MediaFile.gone_at).where(MediaFile.uid == uid)) is not None
+
+
+def test_rule1b_locked_file_locks_every_fresh_copy_with_a_note(db, tmp_path):
+    """A locked file moved to another filesystem, with an identical copy in the library: the two cannot be told
+    apart, so each fresh row gets a lock of its own with the note the UI shows. Unlocking one leaves the other locked."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    f = make_file(w1 / "x.mkv", 800, 12)
+    scan_rule(db, r1)
+    with db() as s:
+        set_file_lock(s, str(f), True)
+        s.commit()
+    _other_filesystem(db, f)
+    dst = w2 / "x.mkv"
+    copy = w2 / "x copy.mkv"
+    w2.mkdir(exist_ok=True)
+    _cp(f, copy)
+    _mv(f, dst)
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    scan_rule(db, r1)
+    with db() as s:
+        assert is_locked(str(dst), s) is not None and is_locked(str(copy), s) is not None
+        note = s.scalar(select(Lock.note).where(Lock.path == str(dst)))
+        assert note == f"This may be the locked file {f}. Unlock it if it is not."
+        set_file_lock(s, str(copy), False)
+        s.commit()
+    with db() as s:
+        assert is_locked(str(copy), s) is None
+        assert is_locked(str(dst), s) is not None
+
+
+def test_rule1b_a_switched_off_folder_withholds_the_weak_merge_not_the_inode_merge(db, tmp_path):
+    """Review 4, R4-I3 (decision recorded in session-notes.md): a switched-off watch folder may hold the file, so no
+    weak (content) merge happens while one exists. The inode merge (rule 1A) is not blocked by it."""
+    w1, w2, w3 = tmp_path / "W1", tmp_path / "W2", tmp_path / "W3"
+    r1, r2, r3 = _rule(db, w1), _rule(db, w2), _rule(db, w3)
+    f = make_file(w1 / "x.mkv", 800, 13)
+    scan_rule(db, r1)
+    uid = _uid_at(db, f)
+    _other_filesystem(db, f)
+    dst = w2 / "x.mkv"
+    _mv(f, dst)
+    with db() as s:
+        s.get(WatchRule, r3).enabled = False
+        s.commit()
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    scan_rule(db, r1)
+    assert _uid_at(db, dst) != uid  # the content proof is withheld
+    g = tmp_path / "W1" / "y.mkv"
+    _mv(dst, g)  # an inode move (same dev, same inode in the database for the next scan)
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    with db() as s:
+        assert s.scalar(select(MediaFile.uid).where(MediaFile.path == str(g))) is not None
+
+
+def test_rule1b_zero_byte_files_and_identical_small_files_never_merge_by_weak_proof(db, tmp_path):
+    """Many empty files exist in real libraries: a zero-byte file never merges by content, and two identical small
+    files (smaller than the fingerprint sample) are not one file while two of them exist."""
+    w1, w2 = tmp_path / "W1", tmp_path / "W2"
+    r1, r2 = _rule(db, w1), _rule(db, w2)
+    empty = make_file(w1 / "empty.mkv", 0, 1)
+    for i in range(3):
+        make_file(w1 / f"also{i}.mkv", 0, 2 + i)
+    small = make_file(w1 / "s.mkv", 1000, 20)
+    scan_rule(db, r1)
+    e_uid, s_uid = _uid_at(db, empty), _uid_at(db, small)
+    _other_filesystem(db, empty)
+    _other_filesystem(db, small)
+    _mv(empty, w2 / "empty.mkv")
+    _cp(small, w2 / "s copy.mkv")
+    _mv(small, w2 / "s.mkv")
+    scan_rule(db, r1)
+    scan_rule(db, r2)
+    scan_rule(db, r1)
+    assert _uid_at(db, w2 / "empty.mkv") != e_uid
+    assert _uid_at(db, w2 / "s.mkv") != s_uid
+
+
+def test_scan_stamps_are_set_only_by_a_completed_scan(db, tmp_path):
+    """Fix pass F (0015): a completed scan sets the start time (not after the end time); a stopped scan sets neither."""
+    root = tmp_path / "W"
+    rid = _rule(db, root)
+    make_file(root / "a.mkv", 300, 1)
+
+    class Stop:
+        def checkpoint(self):
+            raise RuntimeError("stopped by the user")
+
+        def seen(self, n):
+            pass
+
+    make_file(root / "b.mkv", 300, 2)
+    with pytest.raises(RuntimeError):
+        scan_rule(db, rid, ctx=Stop())
+    with db() as s:
+        r = s.get(WatchRule, rid)
+        assert r.last_scan_started_at is None and r.last_scan_at is None
+    scan_rule(db, rid)
+    with db() as s:
+        r = s.get(WatchRule, rid)
+        assert r.last_scan_started_at is not None and r.last_scan_at is not None
+        assert r.last_scan_started_at <= r.last_scan_at
