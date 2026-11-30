@@ -993,3 +993,45 @@ Read with `getComputedStyle` on the built page (34 controls on Files at 1280 px,
 4. `components/CompressCard.tsx` and the Settings page are unchanged here; the Settings Totals card, the Quarantine card and the History card are the other run's.
 5. `lib/events.ts` is mine; the other run must not add listeners there (they can call `qc.invalidateQueries` through the query keys in `lib/api.ts`).
 6. `lib/api.ts` gained `keys.activity`, `keys.sizes`, `keys.files`, `keys.folderFiles`, `keys.selection`, `keys.pane`, and the `Job`, `SizeRow`, `Activity`, `SizesView` types.
+## Phase 10 part 5, second half: History tab and Settings cards (Haiku 5.5, cloud copy, 2026-11-30)
+
+Scope: sections H (History) and I (Settings cards) of `docs/plans/phase10-ui-part5.md`, with the polish rule on what this half builds. The shell, live events, the Files screen, the Quarantine view and `tests/test_p10_ui_static.py` belong to the other run and are not touched. Commits (local, not pushed, each starts `phase 10 part 5:`): `5486002` History (calls file, list, pane, Revert and Restore, Export, Import with preview, re-plan and apply); `6dc4793` Settings cards; `d51dc89` layout fixes from the browser look. Static tests: `tests/test_p10_ui_static_history_settings.py` (see the commit that adds it, and the report).
+
+Files of this half: `frontend/src/lib/api_history_settings.ts` (calls, `Job` type, `jobKey`, `useJob`, `uploadBackup` as a raw body), `pages/History.tsx`, `components/HistoryPane.tsx`, `components/ImportPreview.tsx`, `components/HistoryCards.tsx` (History and Quarantine cards), `components/FoldersCard.tsx` (four lists; `FolderPicker` kept for RoutingCards), `components/CompressCard.tsx` (Saved so far, Purge now), `components/SettingsCards.tsx` (Advanced loses the History number and Quarantine; Activity card removed), `pages/Settings.tsx`, `styles_history_settings.css`.
+
+Decisions:
+- Jobs are watched through the query cache key `["job", id]` (`jobKey` in `api_history_settings.ts`), not through a second EventSource and not through a timer. The `job` event carries the whole job object (`activity/runner.py` `_publish`), so the shared event handler only has to write `qc.setQueryData(["job", d.id], d)`. Until it does, a started job shows its seeded state only (see For the merge).
+- Starts use `?async=true` (or the 202 body), and the answer's `job` is seeded at once. Previews and confirmations go through `useSaySo()` (the existing preview dialog), so preview mode works the same as elsewhere.
+- Import: the plan job id is the upload job's id; a re-plan's pages come from the re-plan job's own `job` id (the items are written under it). Apply hands its job to the page at once; 404 shows "This preview has expired. Upload the backup again."; 409 shows "Something changed since the preview. Preview again." and plans again.
+- "Leave these files out" is sent as `null` (a select value `__none` is mapped back).
+- History and Settings render no page header: the shell owns the header (Files · History · Settings).
+- Sign out: kept at the foot of Settings (next to Save changes) until the shell has it.
+- Revert and Restore of a change both call `POST /history/{id}/revert` (the server maps a compress or duplicates change to a restore); the per-file action calls `POST /history/ops/{id}/revert`; "Restore this name and place" (file history) is not built.
+
+Deviations from UI_SPEC v4 (not built as written):
+- History list: paginated by "Show more" (50 at a time, then the next 50), not virtualized. No context menu (Shift+F10) on History rows; the rows have their buttons.
+- Export confirmation: no "Scan first" line and no last-checked dates (the export route does not return them).
+- Superseded step: "Superseded: a later restore moved this file on past this step." with no date (the server gives no date for it).
+- "Cannot be found" and "cannot be told apart": the server's own words (the op's `error`) are shown; I did not add words of my own.
+- "Revert the newer changes first" link: not built; the server's `why_not` words are shown on the change.
+- History card: 1 to 50, not 1 to 100. The server keeps 1 to 50 (`api/routes.py` `history_keep` ge/le, `history.py` clamp at 50); the UI follows the server.
+- Quarantine card: "Keep for (days)" is the duplicates and deleted files' days only; the compressed originals' days stay on the Compress card.
+- Import preview: the candidate choice for an ambiguous file is shown on the first page only (candidates and `uid` come with the plan's first page, not with the job items).
+- Folder row: one radio "New titles go here" per Movies, TV, Anime list.
+
+Checked in the browser (cloud, Playwright with the preinstalled Chromium, a fixture library made by `tools/ui_compress_prep.py`, one fixture file quarantined through the app to give a history row): `/history` and `/settings` at 1280 and 390 px, no horizontal page overflow; the pane with From → To, "Now at" and per-file actions; the Quarantine card, the Advanced card; the folder radio fixed (it had rendered as a large control and right-aligned), and the Remove row wraps at 390 px. Computed styles on both screens: every button at least 44 px tall, none clipped, `white-space: nowrap` on every button (the one exception is the list's row button, which is a title over a line of meta words by design), no border open on any side. Not checked in a browser: the import preview dialog and the export link (see For the merge: the job cache), the Quarantine and Purge confirmations, the Folders Browse picker.
+
+Contract checked over HTTP against the live server (`export` → download → raw upload → plan → re-plan with the same token → apply → unknown plan 404): the shapes match the types in `api_history_settings.ts`.
+
+For the merge (other run's files; not edited here):
+1. `frontend/src/lib/events.ts`: add `es.addEventListener("job", (e) => { const d = JSON.parse(e.data); qc.setQueryData(["job", d.id], d); })`. This is the only thing that moves the job cards of this half (History export, import, revert; Settings purge and clear quarantine) from their start state to done.
+2. `frontend/src/components/SourcesCards.tsx:52` (`refetchInterval: 30_000`), `frontend/src/components/ExtrasCards.tsx:29` (`refetchInterval` while busy) and `frontend/src/pages/Compress.tsx` (`refetchInterval`, busy 3 s) poll. "Nothing polls" is a Part 5 done condition; the owners need to remove them. `tests/test_p10_ui_static_history_settings.py` has the one xfail that records this.
+3. The shell: the header Files · History · Settings, the sub-header and the activity bar wrap the routes; Sign out moves there.
+4. `frontend/src/styles.css`: this half adds nothing shared. The `.hs-` classes are in `styles_history_settings.css`.
+5. `frontend/src/App.tsx`: the Settings anchors (`#folders`, `#compress`, `#history`, `#quarantine`) work from the page; `/activity` still redirects to `/history`.
+6. Compress's Settings card still links to `/compress` ("Open the Compress screen"); the route change in part A makes that a redirect.
+7. The History route reads `kind`, `file`, `folder`, `q`; a `revertible` filter is kept in local state (not in the URL).
+
+Open questions for Part 6 or Jalon:
+- Whether the History filter "Removals" should include the cleanup changes (`cleanup`), as it does now.
+- Whether the Import preview's apply count (moves plus rules ticked) matches the spec's wording on real backups; only a backup with no moves was exercised.
