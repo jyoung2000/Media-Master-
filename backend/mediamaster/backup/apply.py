@@ -45,6 +45,7 @@ LOCKED = "Locked: unlock it first."
 BUSY = "In use by a running job: {title}. Wait or stop it."
 TARGET = "Something else is at {target}, so this file is not moved. It is not overwritten."
 CROSS = "The target is on another filesystem, so this file can't be moved safely."
+FOLLOW = "Its video was not moved, so this sidecar is left in place."
 GONE = "The file is no longer where it was found, so it was not moved."
 PHASES = ("rule", "move", "match", "lock")
 
@@ -134,6 +135,8 @@ def _move_step(db: Session, ch: Change, ctx_job: int, it: P.Item, allowed: list[
         return "refused", GONE, "stale"
     if not libraries.is_allowed(Path(target), allowed):  # checked again before the write (P4-I1)
         return "refused", P.OUTSIDE, "refused_target"
+    if it.follows is not None and it.follows not in moved:  # the video did not move: neither does this
+        return "refused", FOLLOW, "refused_target"
     if is_locked(place, db) is not None or is_locked(target, db) is not None:
         return "refused", LOCKED, "refused_locked"
     busy = runner.claimed_by(place, ctx_job)

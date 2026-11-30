@@ -347,3 +347,56 @@ def test_p4_i3_restore_into_a_locked_folder_that_does_not_exist_yet_is_refused(d
         plans = F.plan(s, [row])
         assert plans[0].state == "refused" and plans[0].reason == F.LOCKED
         assert tree_hashes(lib) == before
+
+
+def test_p4_i4_a_sidecar_is_not_moved_when_its_video_is_refused(db, lib):
+    """P4-I4 (Part 4 §I, plan §6.5): a sidecar is planned only as a follower of its video's move.
+    The video is locked, so its move is refused; its sidecar must not be planned as a move either,
+    or the pair is split. The variant (the video is free) plans both moves, the sidecar after its
+    video."""
+    from mediamaster.backup import format as BF
+    from mediamaster.backup import plan as P
+    from mediamaster.filemgr.locks import set_file_lock
+
+    def header():
+        return {"type": "header", "format": "mediamaster-backup", "version": 1,
+                "created_at": "2026-11-30T00:00:00.000Z", "app_version": "0.0.1", "install_id": "abc",
+                "counts": {"files": 2, "rules": 0},
+                "roots": [{"category": "movie", "path": str(lib), "new_titles": False,
+                           "organize_in_place": True, "deletions_allowed": False}]}
+
+    def rec(m, name, rel, parent=None):
+        r = {"type": "file", "uid": m.uid, "parent_uid": parent, "name": name, "category": "movie",
+             "root": str(lib), "rel": rel, "status": "applied", "match": None, "size": m.size,
+             "mtime": m.mtime, "fingerprint": None, "dev": None, "inode": None, "locked": False,
+             "locked_by": None}
+        BF.check_file(r, {str(lib)})
+        r["path"] = BF.rebuild_path(str(lib), rel)
+        return r
+
+    for locked in (True, False):
+        with db() as s:
+            _live(s)
+            vid = lib / "incoming" / f"Film{locked}.mkv"
+            side = lib / "incoming" / f"Film{locked}.srt"
+            make_file(vid, 500, 1)
+            make_file(side, 40, 2)
+            mv = _media(s, vid)
+            ms = _media(s, side)
+            ms.role = "sidecar"
+            ms.parent_uid = mv.uid
+            s.commit()
+            if locked:
+                set_file_lock(s, str(vid), True)
+            files = [rec(mv, vid.name, f"Film (2001)/Film{locked}.mkv"),
+                     rec(ms, side.name, f"Film (2001)/Film{locked}.srt", parent=mv.uid)]
+            backup = BF.Backup(header=header(), files=files, rules=[])
+            plan = P.build(s, backup, file_sha="0" * 64)
+            moves = {it.uid: it.outcome for it in plan.items if it.kind == "record"}
+            if locked:
+                assert moves.get(mv.uid) == "refused_locked"
+                assert ms.uid not in moves or moves[ms.uid] != "move", "the sidecar moves alone"
+            else:
+                assert moves.get(mv.uid) == "move" and moves.get(ms.uid) == "move"
+                order = [it.seq for it in plan.items if it.uid in (mv.uid, ms.uid)]
+                assert order == sorted(order) and order[0] == next(it.seq for it in plan.items if it.uid == mv.uid)

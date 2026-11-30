@@ -176,6 +176,7 @@ class Item:
     lock: dict | None = None  # {"folder": bool, "locked": bool}
     root_id: int | None = None  # the local folder a record is about (unchecked and not found)
     candidates: list[dict] | None = None  # an ambiguous record: the copies to choose from ({id, path})
+    follows: str | None = None  # a sidecar's move follows its video's move: the video's uid (P4-I4)
     seq: int = 0
     token: str = ""
 
@@ -628,10 +629,21 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
             outcomes[p.n] = _not_found(ctx, p.rec, p.root)
     items: list[Item] = [_rule_item(s) for s in sections if s["ticked"]]
     rec_items: list[Item] = []
-    for n in sorted(outcomes):
+    # A sidecar is planned only as a follower of its video's move (§6.5, P4-I4): every video comes
+    # before every sidecar, so a sidecar's video is planned (and run) first.
+    order = sorted(outcomes, key=lambda n: (backup.files[n].get("parent_uid") is not None, n))
+    by_uid = {backup.files[n]["uid"]: outcomes[n].outcome for n in outcomes}
+    for n in order:
         it = outcomes[n]
-        rec_items.append(it)
         rec = backup.files[n]
+        if rec.get("parent_uid") is not None:
+            parent = by_uid.get(rec["parent_uid"])
+            if parent not in ("move", "already"):  # the video is refused, not found, or left out
+                left_out += 1
+                continue
+            if parent == "move" and it.outcome == "move":
+                it.follows = rec["parent_uid"]
+        rec_items.append(it)
         if it.outcome in ("already", "move", "match") and it.fid is not None:
             li = _lock_item(ctx, rec, it)
             if li is not None:
