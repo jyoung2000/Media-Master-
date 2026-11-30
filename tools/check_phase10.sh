@@ -163,7 +163,8 @@ part2() {
   local p=2 xml="$WORK/part2.junit.xml" log="$WORK/part2.pytest.log" out
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xml" \
     tests/test_p10_activity.py tests/test_p10_events.py tests/test_p10_sizes.py \
-    tests/test_p10_migration.py tests/test_single_deleter.py >"$log" 2>&1
+    tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py \
+    tests/test_single_deleter.py >"$log" 2>&1
   if [ ! -s "$xml" ]; then
     fail "part $p: pytest wrote no junit file (log: $log)"; tail -n 5 "$log" | sed 's/^/        /'
     return
@@ -207,6 +208,11 @@ if single and all(k == "pass" for _c, rs in single for k, _m in rs):
     print(f"PASS  part {part}: tests/test_single_deleter.py ({sum(len(rs) for _c, rs in single)} tests)")
 else:
     print(f"FAIL  part {part}: tests/test_single_deleter.py: " + ("not run" if not single else "a test failed"))
+review = [(k, rs) for k, rs in cases.items() if k[0].startswith("tests.test_p10_review_part2")]
+if review and all(k == "pass" for _c, rs in review for k, _m in rs):
+    print(f"PASS  part {part}: tests/test_p10_review_part2.py ({sum(len(rs) for _c, rs in review)} tests: the review's findings)")
+else:
+    print(f"FAIL  part {part}: tests/test_p10_review_part2.py: " + ("not run" if not review else "a test failed"))
 PYEOF
 )"
   printf '%s\n' "$out"
