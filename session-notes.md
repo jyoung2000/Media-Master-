@@ -880,6 +880,36 @@ Named and NOT built (`check_phase10.sh 4` prints FAIL "not run" for each; none i
 - A real move across filesystems (refused with the CROSS words, not tested); 50,000 files; a second install; Windows.
 - The import is a separate sub-run's work (see the commits above): its upload is the raw request body, not multipart, because python-multipart is not installed (no new dependency). Its remaining deviations are as its report lists: `folder_locks` is a rule section applied as lock rows; file-lock changes are separate lock items with outcome `None`; the replan's apply uses the upload job's id.
 
+### Part 4 completion pass (Haiku 5.5, cloud copy, 2026-11-30; commits `phase 10 part 4:`)
+
+Built in this pass (each with its test in `tests/test_p10_follow.py`, group 1):
+- The ten former "not run" tests now exist and pass: `test_walk_case_only_rename` (case 7), `test_walk_compress_swap_then_folder_rename` (case 4), `test_restore_original_after_extension_change_chain_restarts` (case 5), `test_walk_compressed_after_original_purged` (case 10), `test_walk_hardlink_undo_revert_then_restore` (case 13), `test_compress_renamed_then_restore_original_never_neither` (through the client routes), `test_chain_through_compress_swap_and_skipped_ops`, `test_restored_duplicate_reopens_group`, `test_moved_outside_app_needs_scan_then_restores`, `test_scan_keeps_match_and_lock_after_outside_move`. The compress cases write the rows Phase 9 writes (same ops, uids, units and paths) by hand, because a video compress needs ffmpeg; the image compress uses the real route.
+- Code fixed on the way: `filemgr/rename.py` `apply_pair` journaled the second row of a case-only rename before the hidden name existed, so the row had no mtime and the restore answered "changed" (now both rows carry the file's mtime).
+- "can't find this file yet. Scan <folder>, then try again." (plan §5.3 step 3): `follow.find` answers `unchecked` when the watch folder holding the file's last place was not scanned after that place was journaled. Without a watch rule the old "can't find" words stand.
+- A restore of a copy or link the sort made removes it (`unhardlink`, `uncopy`, `unsymlink` through `executor.remove_own_copy`); it moves nothing (case 13). Refused with the words of the original being gone, a lock, or a claim.
+- A restored duplicate re-opens its `executed` duplicate group (SPEC §17.4).
+- Jobs: restore (`/history/{id}/restore`, `/history/ops/{op}/restore`, `/quarantine/restore`, `/items/restore`), revert (`/history/{id}/revert`, `/history/ops/{op}/revert`), Undo (`/files/{id}/undo`, `/journal/{op}/undo`) run through `activity/writer.py`: `runner.start` with the sorted lock keys of their paths; the body plans again with its own job id (claims of other jobs refuse a step; its own do not), checks the token and runs. `revert_ops` and `follow.run` take a `ctx` and checkpoint between files, and finish the change in a `finally`, so a stop leaves the done steps in History. `?async=true` answers 202 with the job; otherwise the route waits and answers the old fields plus `job`. A refusal found by the body is the route's 409 with the same `detail`.
+- `plan_revert` refuses a step whose path is locked or claimed by another job (`_busy_for_revert`); a lock, match or setting row touches no file and is not checked.
+- `POST /items/restore` (each selected file's own row in its latest change) and the selection form of `POST /quarantine/restore` (`selection`, with `op_ids` still accepted).
+- `GET /history`: `file=<uid>` (every change of the file, oldest first, through its renames), `folder=<path>` (changes that touched a file under it); each file step has `uid`, and `now_at` when the file is not where the change left it; each change and step says `superseded`.
+- Import upload: the raw request body (`application/octet-stream`), as built. The plan, the Part 4 prompt and the Part 5 prompt now say so, not multipart.
+
+Decisions where the code differs from the plan:
+- The restart policy of `undo`, `revert` and `restore` is `stopped`, not `paused`: their bodies are closures that cannot be rebuilt after a restart, so a paused job would have no resumer (B-M3). A job found running at a restart says "start it again".
+- A restore of a copy, link or hard-link sort removes the copy (case 13) instead of moving it to the sort's source (which is occupied by the source itself).
+- Restore jobs carry no items (`items=[]`): the job bar shows no per-file counts. The body reports `done` and `failed` in its result.
+
+Built but not checked against the cross-check's wording: the per-kind accuracy and pause tests (`tests/test_p10_kinds.py`, `REAL_KINDS`) still list only sort, sort_copy, duplicates_remove, quarantine_clear and nfo. Restore, revert and Undo are not in them.
+
+Still open (not built, named here):
+- Purge and clear of quarantine (`history.purge_quarantine`) do not check locks (P3-I8 remainder, from fix pass B's "for Part 4"). The restore side is built; the purge is left for its owner.
+- A locked sidecar does not hold its video back in a restore: each file is planned on its own. The sort holds the pair together (P3-I8 rule); the restore does not yet.
+- A restore is not paused inside one file's moves (the checkpoint is between files only).
+- Not verified: a real server kill during a restore job, a move across filesystems, 50,000 files, a second install, Windows. The writer's `stopped` restart path is not exercised by a test.
+- The cross-check's "a failed step's rollback rows inside the library count as moves (B-B2)" and "stop of a job paused by a restart releases its claims (A-I1)": not checked against these jobs in this pass.
+
+Built vs named, after this pass: every id of `check_phase10.sh 4` is built and passing (see the check run in the report); the "Named and NOT built" list above is superseded by this section.
+
 ### For Part 5 and Part 6
 
 - Restore endpoints: `POST /history/ops/{op_id}/restore`, `POST /history/{change_id}/restore`, `POST /quarantine/restore` (body: `mode` original | renamed | to_folder, `folder`, `confirm_changed`, `op_ids`, `preview`, `preview_token`). Each answers the preview `ops` with `preview: true` and `refused` (each with `path`, `reason`, `op_id`, `candidates`).
