@@ -445,7 +445,8 @@ PY
   if [ $? -eq 0 ]; then pass "part $p: POST /items/scan answers at once with the job, 202 (tests/test_p10_scan_async.py)"; else fail "part $p: POST /items/scan answers at once"; tail -n 8 "$WORK/part5_scan.log" | sed 's/^/        /'; fi
 }
 # Part 6a: the browser checklist of the Files screen (tools/ui_files.cjs), in three groups so each
-# stays under 180 s: 6a1 = items 1, 2, 4, 8, 10, 13; 6a2 = items 3, 11, 12; 6a3 = items 5, 6, 7, 9.
+# stays under 170 s: 6a1 = items 1, 2, 4, 8, 10, 13; 6a2 = items 3, 11, 12; 6a3 = items 7, 9 and 2.4 to 2.6;
+# 6a4 = items 5, 6.
 # Each group gets its own fixture library (tools/ui_files_prep.py, generated files only, under $WORK)
 # and its own server with the metadata stub (tests/fake_metadata_server.py), as check_phase8.sh does.
 # Without Playwright or Chromium the checklist prints one SKIP line with the reason.
@@ -493,14 +494,15 @@ part6a_group() {
 part6a1() { part6a_group a; }
 part6a2() { part6a_group b; }
 part6a3() { part6a_group c; }
-part6a() { part6a1; part6a2; part6a3; }
+part6a4() { part6a_group d; }
+part6a() { part6a1; part6a2; part6a3; part6a4; }
 part6b() { not_built 6b; }
 
 run() {
   case "$1" in
-    1) part1 ;; 2) part2 ;; 3) part3 ;; 4) part4 ;; 5) part5 ;; 6a) part6a ;; 6a1) part6a1 ;; 6a2) part6a2 ;; 6a3) part6a3 ;; 6b) part6b ;;
+    1) part1 ;; 2) part2 ;; 3) part3 ;; 4) part4 ;; 5) part5 ;; 6a) part6a ;; 6a1) part6a1 ;; 6a2) part6a2 ;; 6a3) part6a3 ;; 6a4) part6a4 ;; 6b) part6b ;;
     all) part1; part2; part3; part4; part5; part6a; part6b ;;
-    *) echo "usage: $0 [1 2 3 4 5 6a 6a1 6a2 6a3 6b]" >&2; exit 2 ;;
+    *) echo "usage: $0 [1 2 3 4 5 6a 6a1 6a2 6a3 6a4 6b]" >&2; exit 2 ;;
   esac
 }
 

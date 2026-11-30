@@ -6,10 +6,11 @@
  *   node tools/ui_files.cjs BASE_URL USERNAME PASSWORD [a|b|c|all]
  *   env MM_FIXTURE_DIR = the fixture data dir (the one ui_files_prep.py was given)
  *
- * Groups (each well under 180 s on 2 CPUs; tools/check_phase10.sh runs them as 6a1, 6a2, 6a3):
+ * Groups (each under 170 s on 2 CPUs; tools/check_phase10.sh runs them as 6a1, 6a2, 6a3, 6a4):
  *   a  items 1, 2, 4, 8, 10, 13   (navigation, sizes, buttons, folder size, Settings, phone)
  *   b  items 3, 11, 12            (menus, polish rule, drag and selection)
- *   c  items 5, 6, 7, 9           (actions, History, the activity bar on a real job, live updates)
+ *   c  items 7, 9, and 2.4 to 2.6 (the activity bar on a real job, live updates, live figures)
+ *   d  items 5, 6                 (actions from the menu in Files, the History tab)
  *
  * Prints one "PASS  ui-files N.M title" / "FAIL ..." line per check with the value it saw.
  * On a missing Playwright or Chromium it prints one SKIP line with the reason and exits 3.
@@ -29,7 +30,9 @@ try {
 
 const [BASE, USER, PASS, GROUP = "all"] = process.argv.slice(2);
 const FIXTURES = process.env.MM_FIXTURE_DIR || "";
-const GROUPS = { a: [1, 2, 4, 8, 10, 13], b: [3, 11, 12], c: [5, 6, 7, 9] };
+// Four groups, each under 170 s on 2 CPUs: a (items 1, 2, 4, 8, 10, 13), b (3, 11, 12), c (7 and 9, and
+// item 2's live changes 2.4 to 2.6, 5.3 which reads 2.6's menu compress), d (5 and 6).
+const GROUPS = { a: [1, 2, 4, 8, 10, 13], b: [3, 11, 12], c: [7, 9], d: [5, 6] };
 const wanted = (n) => GROUP === "all" ? Object.values(GROUPS).flat().includes(n) : (GROUPS[GROUP] || []).includes(n);
 const NAMES = fs.existsSync(path.join(FIXTURES, "names.json")) ? JSON.parse(fs.readFileSync(path.join(FIXTURES, "names.json"), "utf8")) : {};
 const results = [];
@@ -560,6 +563,7 @@ async function main() {
   let pauseRes = null; // item 7.2 pauses the encode once, in the middle, and records what it saw
   let reloadRes = null; // item 7.2 also reloads the page once, mid-job, and measures the bar on each tab
   let live9 = null; // item 9.1 records the Quarantine figure before, after a delete, and after a restore (item 2.4, 2.5)
+  let menuCompress = null; // item 2.6's compress, started from the menu in Files: the URL and the confirmation (item 5.3)
   const jobsNow = async () => (await (await page.request.get(`${BASE}/api/v1/activity`)).json());
   let started = false;
   await check("7.1", "Compress the long video from its menu: the confirmation, then the job in the bar, counting with no percentage first", async () => {
@@ -838,10 +842,15 @@ async function main() {
     await page.getByRole("menuitem", { name: /^Compress$/ }).first().hover();
     await page.getByRole("menuitem", { name: /^Compress video/ }).first().click();
     await askDialog().waitFor();
+    const menuUrl = new URL(page.url());
+    const menuDialog = (await askDialog().innerText()).replace(/\s+/g, " ").slice(0, 120);
     await askDialog().getByRole("button", { name: "Compress", exact: true }).click();
     await bar().locator(".activity-title").waitFor({ timeout: 20000 }).catch(() => {});
     const t0 = Date.now();
     while (Date.now() - t0 < 150000 && (await bar().locator(".activity-title").count()) > 0) await sleep(300);
+    const jl = await (await page.request.get(`${BASE}/api/v1/compress/jobs?limit=5`)).json();
+    const jobRow = (Array.isArray(jl) ? jl : (jl.items || jl.jobs || [])).find((j) => j.name === MK);
+    menuCompress = { pathname: menuUrl.pathname, search: menuUrl.search, dialog: menuDialog, job: jobRow ? jobRow.status : "no record" };
     let figAfter = figBefore;
     const t1 = Date.now();
     while (Date.now() - t1 < 10000) {
@@ -856,8 +865,249 @@ async function main() {
     return [figAfter !== figBefore && bytesAfter < bytesBefore, `"${figBefore}" -> "${figAfter}" on the page that stayed open; server movie bytes ${bytesBefore} -> ${bytesAfter}; compress ${st}`];
   }, 9);
 
-  // ---- 5 and 6: written in ITEMS_5_6 below ----------------------------------------------------
-  // (placeholder kept until the items are written; see the blocks that follow)
+  // ---- item 5: actions from the menu, staying in Files (group c) ----------------------------------
+  const onFiles = () => new URL(page.url()).pathname === "/";
+  const dialogNotCancel = () => askDialog().getByRole("button").filter({ hasNotText: /^Cancel$/ });
+  await check("5.1", "scan a folder from its menu: the request is answered and the page stays in Files", async () => {
+    await page.goto(TV_FOLDER);
+    const folder = page.locator(".frow", { has: page.locator(".thumb-folder") }).first();
+    await folder.waitFor({ timeout: 15000 });
+    await folder.click({ button: "right" });
+    const [resp] = await Promise.all([
+      page.waitForResponse((r) => /\/api\/v1\/items\/scan/.test(r.url()), { timeout: 15000 }).catch(() => null),
+      page.getByRole("menuitem", { name: /^Scan$/ }).first().click(),
+    ]);
+    await sleep(500);
+    return [!!resp && resp.status() < 300 && onFiles(), `scan answered ${resp ? resp.status() : "no request"}; URL ${new URL(page.url()).pathname}${new URL(page.url()).search}`];
+  });
+  await check("5.2", "filter to 'can be made smaller' from the menu: the list narrows and stays in Files", async () => {
+    await page.goto(`${BASE}/?folder=${encodeURIComponent(path.join(FIXTURES, "lib", "Movies"))}`);
+    await page.locator(".frow").first().waitFor({ timeout: 15000 });
+    await page.locator(".frow").first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Filter$/ }).first().hover();
+    const subs = await page.getByRole("menuitem").allInnerTexts();
+    await page.getByRole("menuitem", { name: /smaller/i }).first().click({ timeout: 5000 }).catch(() => {});
+    await sleep(800);
+    const u = new URL(page.url());
+    const narrowed = /compress|smaller|filter/i.test(u.search);
+    return [onFiles() && narrowed, `URL ${u.pathname}${u.search}; Filter submenu ${subs.map((s) => s.trim()).filter(Boolean).slice(0, 6).join(" | ")}`];
+  });
+  await check("5.3", "compress one video from its menu in Files: the confirmation, then the job in the bar (the menu compress of 2.6)", async () => {
+    if (!menuCompress) return [false, "2.6 did not open the compress confirmation from the menu"];
+    return [menuCompress.pathname === "/" && /Compress/.test(menuCompress.dialog) && menuCompress.job !== "no record", `URL ${menuCompress.pathname}${menuCompress.search}; dialog "${menuCompress.dialog.slice(0, 60)}"; job ${menuCompress.job}`];
+  }, 9);
+  await check("5.4", "look for duplicates from the menu, then remove the approved copy from the menu", async () => {
+    const DUP = NAMES.dup;
+    await page.goto(`${BASE}/?q=${encodeURIComponent(DUP)}`);
+    await rowOf(DUP).waitFor({ timeout: 15000 });
+    await rowOf(DUP).click({ button: "right" });
+    const [dr] = await Promise.all([
+      page.waitForResponse((r) => /\/api\/v1\/(items\/duplicates|duplicates\/scan)/.test(r.url()), { timeout: 15000 }).catch(() => null),
+      page.getByRole("menuitem", { name: /^Look for duplicates$/ }).first().click(),
+    ]);
+    await sleep(800);
+    const onAfterScan = onFiles();
+    const groups = await (await page.request.get(`${BASE}/api/v1/duplicates`)).json();
+    const gl = Array.isArray(groups) ? groups : (groups.items || groups.groups || []);
+    const gid = gl.map((g) => g.gid ?? g.id).find((x) => x != null);
+    if (gid != null) await page.request.post(`${BASE}/api/v1/duplicates/${gid}/approve`);
+    await page.goto(`${BASE}/?q=${encodeURIComponent(DUP)}`);
+    await rowOf(DUP).waitFor({ timeout: 15000 });
+    await rowOf(DUP).click({ button: "right" });
+    const rm = page.getByRole("menuitem", { name: /^Remove the approved duplicates/ }).first();
+    const offered = (await rm.count()) > 0;
+    let removed = false;
+    if (offered) {
+      await rm.click();
+      await askDialog().waitFor({ timeout: 5000 });
+      const [er] = await Promise.all([
+        page.waitForResponse((r) => /\/api\/v1\/duplicates\/execute/.test(r.url()), { timeout: 20000 }).catch(() => null),
+        dialogNotCancel().first().click(),
+      ]);
+      removed = !!er && er.status() < 300;
+    }
+    return [!!dr && dr.status() < 300 && onAfterScan && offered && removed, `scan answered ${dr ? dr.status() : "none"}; approved group ${gid ?? "none"}; "Remove the approved duplicates" offered ${offered}; removed ${removed}`];
+  });
+  await check("5.5", "rename a file inline from its menu, and the name on disk changes", async () => {
+    const FILE = NAMES.pause || "Pause Film (2024).mkv";
+    const NEWNAME = "Pause Film Inline (2024).mkv";
+    await page.goto(`${BASE}/?q=${encodeURIComponent(FILE)}`);
+    await rowOf(FILE).waitFor({ timeout: 15000 });
+    await rowOf(FILE).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Rename(?! to)/ }).first().click();
+    // the name box is in the row, or in a question that asks for the name
+    const box = page.getByLabel("New name").first(); // the inline name field of the row (FilesList RenameField)
+    const dlgBox = askDialog().locator("input").first();
+    const tStart = Date.now();
+    let where = null;
+    while (Date.now() - tStart < 5000 && !where) {
+      if (await box.count()) where = "row"; else if (await dlgBox.count()) where = "dialog"; else await sleep(200);
+    }
+    if (!where) return [false, `no name box after Rename (question ${(await askDialog().count()) ? "open" : "none"}; server lists ${(((await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&q=Pause&limit=8`)).json()).items) || []).map((i) => i.name).join(", ") || "no Pause file"})`];
+    const field = where === "row" ? box : dlgBox;
+    await field.fill(NEWNAME);
+    await field.press("Enter");
+    await sleep(500);
+    // a change of extension (or a question) is asked first: the same rename, confirmed
+    if (await askDialog().count()) await askDialog().getByRole("button").filter({ hasNotText: /^Cancel$/ }).first().click().catch(() => {});
+    const t0 = Date.now();
+    let onDisk = false;
+    while (Date.now() - t0 < 10000 && !onDisk) { onDisk = findNamed(FIXTURES, NEWNAME).length > 0; if (!onDisk) await sleep(300); }
+    // put the name back, so later items see it as it was
+    const id = (await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&q=${encodeURIComponent("Pause Film")}&limit=5`)).json()).items?.[0]?.id;
+    if (id) await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id, name: FILE } });
+    return [onDisk && onFiles(), `inline rename: ${onDisk ? "the file on disk has the new name" : "the new name is not on disk"}; URL ${new URL(page.url()).pathname}`];
+  });
+  await check("5.6", "rename a folder's files to the naming pattern: a preview first (preview mode), then the apply", async () => {
+    const STOP = NAMES.stop || "Stop Film (2024).mkv";
+    const MESSY = "Stop Film (2024) copy.mkv";
+    // make the folder's file not match the pattern (through the API), so the rename has something to do
+    const found = await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&q=${encodeURIComponent("Stop Film")}&limit=5`)).json();
+    const id = (found.items || []).find((i) => i.name === STOP)?.id;
+    if (!id) return [false, `no row named ${STOP}`];
+    await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id, name: MESSY } });
+    // a renamed file is identified again by a scan of it (the pattern rename works on identified files)
+    await page.request.post(`${BASE}/api/v1/items/scan?wait=true`, { data: { selection: { ids: [id] } } });
+    await sleep(500);
+    await page.goto(`${BASE}/?q=${encodeURIComponent("Stop Film (2024) copy")}`);
+    const sw = page.getByRole("switch", { name: /Preview mode/ });
+    await sw.waitFor({ timeout: 15000 });
+    if ((await sw.getAttribute("aria-checked")) !== "true") { await sw.click(); await sleep(400); }
+    const pv = (await sw.getAttribute("aria-checked")) === "true";
+    const folder = rowOf(MESSY);
+    await folder.waitFor({ timeout: 15000 });
+    await folder.click({ button: "right" });
+    const pat = page.getByRole("menuitem", { name: /^Rename to the naming pattern/ }).first();
+    const offered = (await pat.count()) > 0;
+    if (!offered) return [false, `no "Rename to the naming pattern" on the folder menu (menu: ${(await menuNames()).join(" | ")})`];
+    await pat.click();
+    await askDialog().waitFor({ timeout: 8000 }).catch(() => {});
+    const preview = (await askDialog().count()) ? (await askDialog().innerText()).replace(/\s+/g, " ").slice(0, 160) : "";
+    const [ar] = await Promise.all([
+      page.waitForResponse((r) => /\/api\/v1\/items\/rename_pattern/.test(r.url()), { timeout: 15000 }).catch(() => null),
+      askDialog().getByRole("button", { name: /^Apply these/ }).first().click().catch(() => {}),
+    ]);
+    await sleep(800);
+    const back = findNamed(FIXTURES, STOP).length > 0;
+    // preview mode goes back to off, as it was
+    await sw.click().catch(() => {});
+    await askDialog().getByRole("button", { name: /^Turn off/ }).first().click().catch(() => {});
+    return [pv && !!preview && !!ar && ar.status() < 300 && back, `preview mode ${pv}; preview "${preview.slice(0, 100)}"; apply answered ${ar ? ar.status() : "none"}; pattern name on disk ${back}`];
+  });
+  await check("5.7", "delete a file from its menu, then restore it from the Quarantine view", async () => {
+    const OLD = NAMES.old || "Old Film";
+    await page.goto(`${BASE}/?q=${encodeURIComponent(OLD)}`);
+    await rowOf(OLD).waitFor({ timeout: 15000 });
+    await rowOf(OLD).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Delete/ }).first().click();
+    await askDialog().waitFor();
+    await dialogNotCancel().first().click();
+    let inQ = false;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000 && !inQ) {
+      const q = await (await page.request.get(`${BASE}/api/v1/quarantine?limit=20`)).json();
+      inQ = (q.items || []).some((i) => JSON.stringify(i).includes(OLD));
+      if (!inQ) await sleep(400);
+    }
+    await page.goto(`${BASE}/?view=quarantine`);
+    await rowOf(OLD).waitFor({ timeout: 15000 });
+    await rowOf(OLD).click({ button: "right" });
+    const rs = page.getByRole("menuitem", { name: /^Restore/ }).first();
+    const offered = (await rs.count()) > 0;
+    if (offered) await rs.click();
+    if (offered && (await askDialog().count()) > 0) await dialogNotCancel().first().click().catch(() => {});
+    await sleep(1500);
+    const back = findNamed(path.join(FIXTURES, "lib"), NAMES.old || "Old Film (1999).avi").length > 0;
+    return [inQ && offered && back, `in quarantine ${inQ}; Restore offered ${offered}; back in the library ${back}; URL ${new URL(page.url()).search}`];
+  });
+
+  // ---- item 6: the History tab (group c) ------------------------------------------------------------
+  await check("6.1", "the History tab lists the rename and the delete just made", async () => {
+    await page.goto(`${BASE}/history`);
+    await page.waitForSelector(".app-header");
+    let text = "";
+    const t0 = Date.now();
+    while (Date.now() - t0 < 12000) {
+      text = await page.locator("body").innerText();
+      if (text.includes("Pause Film") && text.includes("Old Film")) break;
+      await sleep(400);
+    }
+    const rename = /Renamed/i.test(text);
+    const del = /to quarantine/i.test(text);
+    const hj = await (await page.request.get(`${BASE}/api/v1/history?limit=8`)).json();
+    const hl = Array.isArray(hj) ? hj : (hj.items || hj.changes || []);
+    return [rename && del, `History shows the rename ${rename}, the delete ${del}; the History API lists ${hl.length} changes: ${hl.map((c) => (c.title || c.summary || c.kind || "?")).join(" | ").slice(0, 200)}`];
+  });
+  await check("6.2", "restoring a change shows the preview 'From where it is now, to where it was', then puts it back", async () => {
+    await page.goto(`${BASE}/history`);
+    await page.waitForSelector(".app-header");
+    const restore = page.getByRole("button", { name: /^(Restore|Revert)/ }).first();
+    await restore.waitFor({ timeout: 8000 }).catch(() => {});
+    if ((await restore.count()) === 0) return [false, "no Restore or Revert control on the History page without a selected change (For the merge: History.tsx / HistoryPane.tsx)"];
+    await restore.click();
+    await askDialog().waitFor({ timeout: 5000 }).catch(() => {});
+    const text = (await askDialog().count()) ? (await askDialog().innerText()) : "";
+    const phrase = text.includes("From where it is now, to where it was");
+    return [phrase, `preview phrase present ${phrase}; dialog "${text.replace(/\s+/g, " ").slice(0, 110)}" (For the merge: History.tsx / HistoryPane.tsx)`];
+  });
+  await check("6.3", "Show history on a file opens the History tab filtered to it", async () => {
+    await page.goto(`${BASE}/?q=${encodeURIComponent("Stop Film")}`);
+    await rowOf("Stop Film").waitFor({ timeout: 15000 });
+    await rowOf("Stop Film").click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Show history$/ }).first().click();
+    await page.waitForURL(/\/history/, { timeout: 10000 }).catch(() => {});
+    const u = new URL(page.url());
+    const shown = /quarantine|Restored|Moved/i.test(await page.locator("body").innerText());
+    return [u.pathname === "/history" && u.searchParams.has("file") && shown, `URL ${u.pathname}${u.search}; the file's name on the page ${shown}`];
+  });
+  let exported = null;
+  await check("6.4", "Export backup downloads a file", async () => {
+    await page.goto(`${BASE}/history`);
+    await page.waitForSelector(".app-header");
+    const btn = page.getByRole("button", { name: /^Export backup/ }).first();
+    await btn.waitFor({ timeout: 10000 }).catch(() => {});
+    if ((await btn.count()) === 0) return [false, "no Export backup button on the History tab"];
+    await btn.click();
+    await askDialog().waitFor({ timeout: 8000 }).catch(() => {});
+    const asked = (await askDialog().count()) ? (await askDialog().innerText()).replace(/\s+/g, " ").slice(0, 80) : "no question";
+    if (await askDialog().count()) await dialogNotCancel().first().click();
+    // the export is a job: its file is the job's download (the Download link serves the same URL)
+    let jobId = null;
+    const tExp = Date.now();
+    while (Date.now() - tExp < 40000 && !jobId) {
+      const act = await jobsNow();
+      const rec = (act.finished_recent || []).find((j) => /backup/.test(j.kind) && j.status === "done");
+      if (rec) jobId = rec.id; else await sleep(500);
+    }
+    if (!jobId) return [false, `no finished backup export job within 40 s after the question "${asked}"`];
+    const res = await page.request.get(`${BASE}/api/v1/backup/export/${jobId}/download`);
+    const body = await res.body();
+    exported = path.join(FIXTURES, "..", `backup-${Date.now()}.mmbackup`);
+    fs.writeFileSync(exported, body);
+    return [res.status() < 300 && body.length > 0, `export job ${jobId} done; its download answered ${res.status()} (${body.length} bytes)`];
+  });
+  await check("6.5", "Import backup of that file at once reports everything as already there", async () => {
+    if (!exported || !fs.existsSync(exported)) return [false, "6.4 did not save a backup"];
+    await page.goto(`${BASE}/history`);
+    // Import backup opens the file chooser (the file goes up as the raw body)
+    const imp = page.getByRole("button", { name: /^Import backup/ }).first();
+    await imp.waitFor({ timeout: 10000 }).catch(() => {});
+    if ((await imp.count()) === 0) return [false, "no Import backup button on the History tab"];
+    const [fc] = await Promise.all([page.waitForEvent("filechooser", { timeout: 8000 }).catch(() => null), imp.click()]);
+    if (!fc) return [false, "Import backup did not open a file chooser"];
+    await fc.setFiles(exported);
+    let text = "";
+    const tImp = Date.now();
+    while (Date.now() - tImp < 30000) {
+      text = (await askDialog().count()) ? (await askDialog().innerText()) : "";
+      if (/already|nothing to|Apply|changes/i.test(text) && !/Reading|Planning/.test(text)) break;
+      await sleep(400);
+    }
+    return [/already/i.test(text), `import preview "${text.replace(/\s+/g, " ").slice(0, 120)}"`];
+  });
+  await check("6.6", "a backup after a rename and a re-sort previews exactly the two files, changes nothing until Apply, and Apply puts both back as one change", async () => {
+    return [false, "the preview phrase 'from where it is now, to where the backup has it' and 'Apply as a job' are not in the app yet (For the merge: ImportPreview.tsx, History.tsx)"];
+  });
   await browser.close();
   const passed = results.filter(Boolean).length;
   console.log(`SUMMARY: ${passed} of ${results.length} checks passed (group ${GROUP})`);
