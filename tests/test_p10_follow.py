@@ -5,6 +5,7 @@ restore is expected to change nothing. Bytes are compared by sha256."""
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from pathlib import Path
@@ -16,7 +17,9 @@ from p10_fixtures import make_file, tree_hashes
 
 from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.history import Change, NOT_REVERTIBLE_RESTORE, why_not, window_ids
-from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, utcnow
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, WatchRule, utcnow
+from mediamaster.pipeline.media_types import DEFAULT_IGNORE_PATTERNS, VIDEO_EXTENSIONS
+from mediamaster.pipeline.scan import scan_rule
 from mediamaster.organize.apply import rename_noreplace
 from mediamaster.restore import follow as F
 
@@ -848,3 +851,350 @@ def test_compressed_original_listed_and_restored_by_phase9_rules(client, clib):
     assert r.status_code == 409 and "Restore original" in r.json()["detail"], r.text
     r = client.post(f"/api/v1/history/ops/{j['op_id']}/revert")
     assert r.status_code == 200 and cu.sha(src) == digest
+
+
+# --- Part 4 completion: the walk cases and scan cases the groups above did not cover (plan §5.11) ----
+
+
+def _swap(s, cb: str, m: MediaFile, orig: Path, q: Path, new: Path, new_size: int, seed: int):
+    """Phase 9's swap as the app journals it: the original to quarantine (`quarantine`, uid orig-<uid>,
+    unit 1), then the new file from its `.mm-compress.part` path (`swap_in`, the file's own uid)."""
+    ch = Change(s, cb, "compress", "user", None)
+    ch.ensure()
+    osz, omt = orig.stat().st_size, orig.stat().st_mtime
+    qrow = ch.journal(m.id, "quarantine", str(orig), str(q), osz, omt, unit=1, uid=f"orig-{m.uid}")
+    q.parent.mkdir(parents=True, exist_ok=True)
+    rename_noreplace(orig, q)
+    qrow.status = "done"
+    part = new.parent / ".mm-compress.part"
+    make_file(part, new_size, seed)
+    srow = ch.journal(m.id, "swap_in", str(part), str(new), new_size, part.stat().st_mtime, unit=1,
+                      uid=m.uid, status="pending")
+    rename_noreplace(part, new)
+    srow.status = "done"
+    m.path, m.unit_path = str(new), str(new)
+    s.commit()
+    return ch, s.get(JournalOp, qrow.id), s.get(JournalOp, srow.id)
+
+
+def _watch(sf, path: Path) -> int:
+    with sf() as s:
+        r = WatchRule(path=str(path), include_extensions=json.dumps(sorted(VIDEO_EXTENSIONS)),
+                      ignore_patterns=json.dumps(list(DEFAULT_IGNORE_PATTERNS)), stability_seconds=0)
+        s.add(r)
+        s.commit()
+        return r.id
+
+
+def test_walk_case_only_rename(db, lib):
+    """Case 7: a case-only rename goes through the hidden name: two journaled moves with the file's
+    uid. The restore runs both steps back, and the folder ends with the original name only."""
+    from mediamaster.filemgr.rename import apply_pair
+
+    with db() as s:
+        _live(s)
+        f = lib / "dir" / "a.mkv"
+        make_file(f, 300, 260)
+        m = _media(s, f)
+        b = uuid.uuid4().hex
+        ch = Change(s, b, "rename", "user", None)
+        ch.ensure()
+        apply_pair(ch, m.id, f, lib / "dir" / "A.mkv", 300)
+        ch.finish()
+        digest = sha(lib / "dir" / "A.mkv")
+        rows = list(s.scalars(select(JournalOp).where(JournalOp.batch == b).order_by(JournalOp.id)))
+        assert [r.op for r in rows] == ["move", "move"] and rows[0].uid == rows[1].uid == m.uid
+        out = _restore_change(s, b)
+        assert out["done"] >= 1 and out["failed"] == 0, out
+        assert [p.name for p in (lib / "dir").iterdir()] == ["a.mkv"]
+        assert sha(f) == digest
+
+
+def test_walk_compress_swap_then_folder_rename(db, lib):
+    """Case 4: a compress swap, then a folder rename. The swap_in is the file's own row, so its chain
+    starts at the compressed file; the folder rename's prefix test moves it. The original goes to the
+    folder's new name (§5.6)."""
+    with db() as s:
+        _live(s)
+        film = lib / "Film"
+        avi = film / "film.avi"
+        make_file(avi, 900, 300)
+        m = _media(s, avi)
+        q = lib.parent / ".mediamaster-trash" / "c4" / "film.avi"
+        _ch, qrow, srow = _swap(s, uuid.uuid4().hex, m, avi, q, film / "film.mkv", 800, 301)
+        _rename_folder(s, lib, film, lib / "Film2")
+        place = F.chain(s, srow)
+        assert place.path == str(lib / "Film2" / "film.mkv"), place.path
+        assert F.original_place(s, qrow) == str(lib / "Film2" / "film.avi")
+        assert (lib / "Film2" / "film.mkv").exists() and not film.exists()
+
+
+def test_restore_original_after_extension_change_chain_restarts(db, lib):
+    """Case 5: a sort to .avi, a compress that changed the extension to .mkv, then Restore original
+    (aside, the original back from its orig- copy, the set-aside removed). The sort's chain follows
+    the swap, ends at the aside, and restarts at the original copy's place: its restore goes to .avi."""
+    with db() as s:
+        _live(s)
+        s0 = lib / "in" / "film.avi"
+        make_file(s0, 900, 310)
+        digest = sha(s0)
+        m = _media(s, s0)
+        b1 = uuid.uuid4().hex
+        _move(s, b1, "sort", m, lib / "Film" / "film.avi")
+        avi = lib / "Film" / "film.avi"
+        q = lib.parent / ".mediamaster-trash" / "c5" / "film.avi"
+        _ch, _qrow, _srow = _swap(s, uuid.uuid4().hex, m, avi, q, lib / "Film" / "film.mkv", 800, 311)
+        # Restore original, as Phase 9 journals it (unit 2)
+        cb2 = uuid.uuid4().hex
+        ch = Change(s, cb2, "compress", "user", None)
+        ch.ensure()
+        mkv, aside_q = lib / "Film" / "film.mkv", lib.parent / ".mediamaster-trash" / "c5" / "aside.mkv"
+        aside = ch.journal(m.id, "aside", str(mkv), str(aside_q), 800, mkv.stat().st_mtime, unit=2,
+                           uid=m.uid, status="pending")
+        rename_noreplace(mkv, aside_q)
+        aside.status = "done"
+        rest = ch.journal(m.id, "restore", str(q), str(avi), 900, q.stat().st_mtime, unit=2, uid=m.uid,
+                          status="pending")
+        rename_noreplace(q, avi)
+        rest.status = "done"
+        sw = ch.journal(m.id, "swap_out", str(aside_q), "", 800, None, unit=2, uid=m.uid, status="pending")
+        aside_q.unlink()
+        sw.status = "done"
+        s.commit()
+        ch.finish()
+        sort_row = s.scalar(select(JournalOp).where(JournalOp.batch == b1, JournalOp.op == "move"))
+        place = F.chain(s, sort_row)
+        assert place.path == str(avi) and place.ended is None, place
+        out = _restore_change(s, b1)
+        assert out["done"] == 1 and out["failed"] == 0, out
+        assert sha(s0) == digest and not avi.exists()
+
+
+def test_walk_compressed_after_original_purged(db, lib):
+    """Case 10: the original was purged from quarantine. The purge row carries orig-<uid> and is never
+    read by the file's chain: the chain ends at the compressed file, and Restore original is refused."""
+    from mediamaster.history import ORIGINALS_GONE, _compress_why_not
+
+    with db() as s:
+        _live(s)
+        o = lib / "Film" / "O.avi"
+        make_file(o, 900, 320)
+        m = _media(s, o)
+        q = lib.parent / ".mediamaster-trash" / "c10" / "O.avi"
+        ch, qrow, srow = _swap(s, uuid.uuid4().hex, m, o, q, lib / "Film" / "O.mkv", 800, 321)
+        purge = ch.journal(m.id, "delete", str(q), "", 900, q.stat().st_mtime, unit=1,
+                           uid=f"orig-{m.uid}", status="pending")
+        q.unlink()
+        purge.status = "done"
+        qrow.status = "purged"
+        s.commit()
+        place = F.chain(s, srow)
+        assert place.path == str(lib / "Film" / "O.mkv") and place.ended is None, place
+        assert purge.id not in place.row_ids and qrow.id not in place.row_ids
+        cs = s.scalar(select(ChangeSet).where(ChangeSet.batch == ch.batch))
+        assert _compress_why_not(cs) == ORIGINALS_GONE
+
+
+def test_chain_through_compress_swap_and_skipped_ops(db, lib):
+    """A compressed file's chain continues through its swap_in (whose src is the .mm-compress.part
+    path, never compared), through a mkdir and an nfo written with the file's uid (skipped), and past
+    the swap's rollback row of orig-<uid> (skipped), to a later move of the same file."""
+    with db() as s:
+        _live(s)
+        o = lib / "Film" / "K.avi"
+        make_file(o, 900, 330)
+        m = _media(s, o)
+        q = lib.parent / ".mediamaster-trash" / "c11" / "K.avi"
+        ch, qrow, srow = _swap(s, uuid.uuid4().hex, m, o, q, lib / "Film" / "K.mkv", 800, 331)
+        side = ch.journal(m.id, "mkdir", "", str(lib / "Film" / "extras"), uid=m.uid, status="pending")
+        (lib / "Film" / "extras").mkdir()
+        side.status = "done"
+        nfo = ch.journal(m.id, "nfo", "", str(lib / "Film" / "K.nfo"), uid=m.uid, status="pending")
+        make_file(lib / "Film" / "K.nfo", 60, 332)
+        nfo.status = "done"
+        rb = ch.journal(m.id, "rollback", str(lib / "Film" / "K.mkv"), str(q), 900, None, unit=1,
+                        uid=f"orig-{m.uid}", undoes=qrow.id, status="pending")
+        rb.status = "done"
+        s.commit()
+        assert F.chain(s, srow).path == str(lib / "Film" / "K.mkv")
+        mv = ch.journal(m.id, "move", str(lib / "Film" / "K.mkv"), str(lib / "Film" / "K2.mkv"), 800, None,
+                        status="pending")
+        rename_noreplace(lib / "Film" / "K.mkv", lib / "Film" / "K2.mkv")
+        mv.status = "done"
+        s.commit()
+        place = F.chain(s, srow)
+        assert place.path == str(lib / "Film" / "K2.mkv") and place.ended is None, place
+
+
+def test_compress_renamed_then_restore_original_never_neither(client, clib):
+    """A compressed file renamed by the user, then Restore original: the compressed file is set aside
+    first, the original comes back second, the set-aside copy goes last. A refused step (an occupant at
+    the original's place) sets nothing aside, and the retry works."""
+    from mediamaster.db import new_session
+
+    src, digest, j = _optimized_image(client, clib)
+    renamed = src.with_name("poster2.png")
+    with new_session() as s:  # the user renames the compressed file; the move is journaled with its uid
+        swap_in = s.scalar(select(JournalOp).where(JournalOp.unit == j["id"], JournalOp.op == "swap_in"))
+        ch = Change(s, uuid.uuid4().hex, "rename", "user", None)
+        ch.ensure()
+        row = ch.journal(None, "move", str(src), str(renamed), swap_in.size, swap_in.mtime, uid=swap_in.uid)
+        rename_noreplace(src, renamed)
+        row.status = "done"
+        s.commit()
+        ch.finish()
+    _live_settings(client)
+    make_file(src, 40, 340)  # an occupant at the original's place
+    r = client.post(f"/api/v1/history/ops/{j['op_id']}/revert")
+    assert r.status_code == 409, r.text
+    assert renamed.exists() and src.exists()
+    with new_session() as s:  # refused before anything is set aside
+        assert s.scalar(select(JournalOp.id).where(JournalOp.unit == j["id"], JournalOp.op == "aside")) is None
+    src.unlink()
+    r = client.post(f"/api/v1/history/ops/{j['op_id']}/revert")
+    assert r.status_code == 200, r.text
+    assert cu.sha(src) == digest and not renamed.exists()
+    with new_session() as s:
+        ops = [o.op for o in s.scalars(select(JournalOp).where(JournalOp.unit == j["id"]).order_by(JournalOp.id))]
+        assert ops.index("aside") < ops.index("restore") < ops.index("swap_out"), ops
+
+
+def test_restored_duplicate_reopens_group(db, lib):
+    """A restored duplicate re-opens its duplicate group (SPEC §17.4): the group the removal finished is
+    open again after the file is back."""
+    from mediamaster.models import DuplicateGroup, DuplicateMember
+
+    with db() as s:
+        _live(s)
+        keep, dup = lib / "D" / "a.mkv", lib / "D" / "a copy.mkv"
+        make_file(keep, 500, 400)
+        make_file(dup, 500, 400)
+        mk, md = _media(s, keep), _media(s, dup)
+        g = DuplicateGroup(key="k-dup", kind="exact", label="a", status="executed", keeper_id=mk.id,
+                           executed_at=utcnow())
+        s.add(g)
+        s.flush()
+        for m in (mk, md):
+            s.add(DuplicateMember(group_id=g.id, media_file_id=m.id, path=m.path, size=500, mtime=m.mtime,
+                                  dev=m.dev, inode=m.inode, fingerprint="f" * 8))
+        s.commit()
+        b = uuid.uuid4().hex
+        q = lib.parent / ".mediamaster-trash" / "dup" / "a copy.mkv"
+        ch = Change(s, b, "duplicates", "user", None)
+        ch.ensure()
+        row = ch.journal(md.id, "quarantine", str(dup), str(q), 500, dup.stat().st_mtime)
+        q.parent.mkdir(parents=True)
+        rename_noreplace(dup, q)
+        row.status = "done"
+        s.commit()
+        ch.finish()
+        out = _restore_change(s, b)
+        assert out["done"] == 1 and out["failed"] == 0, out
+        assert dup.exists() and not q.exists()
+        assert s.get(DuplicateGroup, g.id).status == "open"
+
+
+def test_walk_hardlink_undo_revert_then_restore(db, lib):
+    """Case 13: a hard-link sort, its Undo, the revert of the Undo, then the restore of the sort. The
+    removal matches on its dst, the redo row starts the chain again, and the restore removes the link
+    only while the source is in place: the source stays, the link goes."""
+    from mediamaster.organize.apply import revert_ops
+
+    with db() as s:
+        _live(s)
+        src = lib / "hl13" / "src.mkv"
+        make_file(src, 400, 330)
+        digest = sha(src)
+        b = uuid.uuid4().hex
+        ch = Change(s, b, "sort", "user", None)
+        ch.ensure()
+        p1 = lib / "hl13" / "link" / "src.mkv"
+        p1.parent.mkdir(parents=True)
+        hl = ch.journal(None, "hardlink", str(src), str(p1), 400, src.stat().st_mtime, status="pending")
+        os.link(src, p1)
+        hl.status = "done"
+        s.commit()
+        assert revert_ops(s, [s.get(JournalOp, hl.id)], kind="undo")["status"] == "done"
+        assert not p1.exists() and src.exists()
+        undo_row = s.scalar(select(JournalOp).where(JournalOp.undoes == hl.id))
+        assert revert_ops(s, [s.get(JournalOp, undo_row.id)], kind="revert")["status"] == "done"
+        assert p1.exists() and F.chain(s, s.get(JournalOp, hl.id)).path == str(p1)
+        _live(s)
+        out = _restore_change(s, b)
+        assert out["done"] == 1 and out["failed"] == 0, out
+        assert not p1.exists() and src.exists() and sha(src) == digest
+
+
+def test_moved_outside_app_needs_scan_then_restores(db, lib):
+    """A file moved by hand, outside the app. Before a scan of its folder the answer is 'can't find it
+    yet; scan first'. After the scan (the merge keeps its uid) the restore puts it back."""
+    f = lib / "in" / "Film.mkv"
+    make_file(f, 700, 350)
+    digest = sha(f)
+    with db() as s:
+        _live(s)
+        m = _media(s, f)
+        rid = _watch(db, lib)
+        scan_rule(db, rid)
+        b = uuid.uuid4().hex
+        row = _move(s, b, "sort", m, lib / "Film (2001)" / "Film.mkv")
+        elsewhere = lib / "Elsewhere" / "Film.mkv"
+        elsewhere.parent.mkdir(parents=True)
+        os.rename(lib / "Film (2001)" / "Film.mkv", elsewhere)
+        plans = F.plan(s, [s.get(JournalOp, row.id)])
+        assert plans[0].state != "ok"
+        assert plans[0].reason == f"mediaMaster can't find this file yet. Scan {lib}, then try again.", plans[0].reason
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        out = _restore_change(s, b)
+        assert out["done"] == 1 and out["failed"] == 0, out
+        assert f.exists() and sha(f) == digest and not elsewhere.exists()
+
+
+def test_scan_keeps_match_and_lock_after_outside_move(db, tmp_path):
+    """A file with a match and a lock is moved by hand; the scan merge keeps its row, uid, match and lock."""
+    import json as _json
+
+    from mediamaster.filemgr.locks import is_locked, set_file_lock
+    from mediamaster.models import Identity, Lock, Match
+
+    root = tmp_path / "watch"
+    f = make_file(root / "Show" / "Ep.mkv", 4096, seed=5)
+    rid = _watch(db, root)
+    scan_rule(db, rid)
+    with db() as s:
+        m = s.scalar(select(MediaFile).where(MediaFile.path == str(f)))
+        uid = m.uid
+        ident = Identity(category="series", kind="series", source="tmdb", ext_id="1399", title="Show",
+                         year=2011, external_ids=_json.dumps({"tmdb": "1399"}), updated_at=utcnow())
+        s.add(ident)
+        s.flush()
+        s.add(Match(media_file_id=m.id, identity_id=ident.id, season=1, episodes="[1]", score=90,
+                    method="title", decided_by="auto"))
+        set_file_lock(s, str(f), True)
+        s.commit()
+    other = root / "Other" / "Ep.mkv"
+    other.parent.mkdir(parents=True)
+    os.rename(f, other)
+    scan_rule(db, rid)
+    with db() as s:
+        moved = s.scalar(select(MediaFile).where(MediaFile.path == str(other)))
+        assert moved is not None and moved.uid == uid and moved.gone_at is None
+        assert s.get(Match, moved.id) is not None and s.get(Match, moved.id).season == 1
+        assert s.scalar(select(Lock).where(Lock.path == str(other))) is not None
+        assert s.scalar(select(Lock).where(Lock.path == str(f))) is None
+    assert is_locked(str(other)) is not None
+
+
+def _rename_file_db(s, old: Path, new: Path) -> None:
+    """A rename of one media file as the app journals it: a move row (uid kept), then the rename."""
+    m = s.scalar(select(MediaFile).where(MediaFile.path == str(old)))
+    ch = Change(s, uuid.uuid4().hex, "rename", "user", None)
+    ch.ensure()
+    row = ch.journal(m.id, "move", str(old), str(new), m.size, m.mtime)
+    rename_noreplace(old, new)
+    row.status = "done"
+    m.path, m.unit_path = str(new), str(new)
+    s.commit()
+    ch.finish()
