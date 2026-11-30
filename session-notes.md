@@ -1091,3 +1091,9 @@ A delete in preview mode asks the Files question first, then opens the preview d
 - New menu items: "Leave it here" (a needs-you file), "Try again" (a problem file).
 - Old selectors that no longer exist: `#mm-primary-action`, `.progress-text strong`, `.file-row`, `.crumbs`, `.folder-row`, `.app-header` on History and Settings (the shell owns it now; `.app-header` is still there once), the Activity card.
 - Not verified in a browser: pause, resume and stop on a long job; touch long press; the change-match dialog with a real candidate (no fixture file was ready or sorted and identified, so the chooser was not opened); the compare view's three buttons; the ambiguous-file list in History.
+
+### Check results, final (2026-11-30, after the notes above)
+- `check_phase6.sh`: SUMMARY 20 passed, 1 failed (the ui_acceptance harness error, see above), 2 deferred.
+- `check_phase8.sh`: SUMMARY 35 passed, 19 failed (18 History checklist items and the timeout; see above).
+- `check_phase9.sh`: SUMMARY 66 passed, 30 failed, 1 skipped in 627 s. The Compress checklist (`ui_compress.cjs`, item 22) failed 29 items and timed out; it passed 9.14 (Settings › Compress saves). Its items test the Compress screen, which §10 says is gone, so most fail on removed routes and labels. Failing ids: 9.1 to 9.10, 9.11 to 9.13, 9.15 to 9.18, 9.19 to 9.30 (all except 9.14). Items that describe a flow now in Files (9.8 preview and queue, 9.10 restore, 9.7 test, 9.29 and 9.30 the result lines) and the encoder strip (9.2, now in Settings) are real content to re-point in Part 6, not losses. Item 9.3 (never scanned: "offers Scan") is a real gap: the Files empty state has text, no Scan button.
+- Part 5 check line: `tools/check_phase10.sh 5` SUMMARY 6 passed, 0 failed, 0 skipped.
