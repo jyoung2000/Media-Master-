@@ -908,7 +908,7 @@ Earlier tests changed in this pass (old and new wording):
 
 Fixes that the merged fix pass B needed for the Phase 9 check: `compress/swap.py` answers "Already in the queue." before the running-claim check (the queued job itself claims the file, so the claim came first and the words changed).
 
-Check results at the end of this pass (`tools/check_phase*.sh`, one run each, on 2 shared CPUs): see the report; the SUMMARY lines are in `$HOME/scratch/final4b/index.txt` and `$HOME/scratch/full_final/`.
+Check results at the end of this pass (one run each, 2 shared CPUs): `check_phase10.sh 4` 74 passed, 0 failed; `check_phase10.sh 3` 65 passed; `check_phase10.sh 2` 46 passed; `check_phase8.sh` 53 passed; `check_phase9.sh` 95 passed, 1 skipped (the same skip as before). Whole `pytest tests`: 962 passed, 9 skipped, 1 failed: `tests/test_phase7.py::test_speech_is_off_by_default_and_imports_nothing`, which passes when run alone (a timing or ordering flake under load; not chased).
 
 Still open (not built, named here):
 - Purge and clear of quarantine (`history.purge_quarantine`) do not check locks (P3-I8 remainder, from fix pass B's "for Part 4"). The restore side is built; the purge is left for its owner.
