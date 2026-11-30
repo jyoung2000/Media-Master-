@@ -901,6 +901,15 @@ Decisions where the code differs from the plan:
 
 Built but not checked against the cross-check's wording: the per-kind accuracy and pause tests (`tests/test_p10_kinds.py`, `REAL_KINDS`) still list only sort, sort_copy, duplicates_remove, quarantine_clear and nfo. Restore, revert and Undo are not in them.
 
+Earlier tests changed in this pass (old and new wording):
+- `tests/test_compress_api.py::test_scan_already_running_409`: old: `r.json() == {"scanning": True}`; new: `r.json()["scanning"] is True and "job" in r.json()` (the scan's 202 carries `job`, Part 2's compatibility rule, since fix pass B).
+- `tests/test_p10_backup.py::test_revert_of_import`: unchanged; it passes because a revert's lock, match and setting rows are not checked for locks (`plan_revert`).
+- No Phase 8 or 9 overlap test was rewritten in this pass.
+
+Fixes that the merged fix pass B needed for the Phase 9 check: `compress/swap.py` answers "Already in the queue." before the running-claim check (the queued job itself claims the file, so the claim came first and the words changed).
+
+Check results at the end of this pass (`tools/check_phase*.sh`, one run each, on 2 shared CPUs): see the report; the SUMMARY lines are in `$HOME/scratch/final4b/index.txt` and `$HOME/scratch/full_final/`.
+
 Still open (not built, named here):
 - Purge and clear of quarantine (`history.purge_quarantine`) do not check locks (P3-I8 remainder, from fix pass B's "for Part 4"). The restore side is built; the purge is left for its owner.
 - A locked sidecar does not hold its video back in a restore: each file is planned on its own. The sort holds the pair together (P3-I8 rule); the restore does not yet.
