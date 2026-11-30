@@ -187,7 +187,6 @@ def test_rollback_inside_the_library_is_a_move_not_a_restore(xdb):
 
 
 @POSIX_SUSPEND
-@pytest.mark.xfail(strict=True, reason="B-I2")
 def test_encoder_recorded_after_a_pause_is_suspended(xdb):
     """Pause while the file is being prepared (no encoder yet) persists `paused` at once
     (runner.py:661-662). The encode then starts and set_encoder (runner.py:1027) records it without
@@ -410,7 +409,6 @@ def test_compress_does_not_offer_a_file_a_paused_sort_claims(client, admin, tmp_
 
 
 @POSIX_SUSPEND
-@pytest.mark.xfail(strict=True, reason="A-M1")
 def test_runner_lock_is_free_while_pause_waits_for_the_encoder(xdb, monkeypatch):
     """_pause_external (runner.py:653-655) calls _wait_stopped, which polls /proc for up to 1 s, with the
     runner lock held, so claimed_by, start and dispatch block meanwhile."""

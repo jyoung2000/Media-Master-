@@ -118,6 +118,7 @@ class Ctl:
     encoder_pid: int | None = None  # the recorded encoder of the current encode or sample
     suspended: bool = False
     pause_started: float | None = None
+    stop_wait_pid: int | None = None  # a pid just sent SIGSTOP: pause() waits for it outside the lock (A-M1)
     paused_total: float = 0.0
     discarding: bool = False
 
@@ -643,7 +644,10 @@ class JobRunner:
             else:
                 ctl.pause_req = True
                 self._persist(job_id, status="pausing")
+            wait_pid, ctl.stop_wait_pid = ctl.stop_wait_pid, None
             self._notify()
+        if wait_pid:
+            _wait_stopped(wait_pid)  # outside the lock: other callers are not held up (A-M1)
         self._publish(job_id)
         if hook is not None:
             hook(job_id)  # the owner's own pause (outside the lock)
@@ -657,8 +661,10 @@ class JobRunner:
             raise JobConflict(ctl.check_words or "Checking the new file. Pause is available after the check.")
         if ctl.encoder_pid and _SUSPEND:
             if _signal(ctl.encoder_pid, signal.SIGSTOP):
-                _wait_stopped(ctl.encoder_pid)  # the stop lands in well under a second; "paused" waits for it
                 ctl.suspended, ctl.pause_started = True, time.monotonic()
+                # the stop lands in well under a second; "paused" is persisted after it (A-M1: the wait
+                # runs outside the runner lock, in pause(), see _wait_suspended)
+                ctl.stop_wait_pid = ctl.encoder_pid
             self._persist(job_id, status="paused", reason=PAUSED_BY_YOU, can_pause=False, can_stop=True)
         elif ctl.encoder_pid:  # no suspend here: the file in progress finishes first
             ctl.pause_req = True
@@ -1047,8 +1053,18 @@ class JobRunner:
             ctl = self._ctls.get(job_id)
             if ctl is not None:
                 ctl.encoder_pid = pid
+                # An encoder recorded while the job is paused (a Pause taken while the file was being
+                # prepared, or between two samples) starts suspended, so the bar and the process agree (B-I2).
+                if pid and ctl.external and _SUSPEND and not ctl.suspended and self._is_paused(job_id):
+                    if _signal(pid, signal.SIGSTOP):
+                        ctl.suspended = True
+                        ctl.pause_started = time.monotonic()
             self._update_params(job_id, encoder_pid=pid, part_path=part_path if pid else None,
                                 encoder_start=proc_start_ticks(pid) if pid else None)
+
+    def _is_paused(self, job_id: int) -> bool:
+        row = self._row(job_id)
+        return bool(row and row["status"] in ("paused", "pausing"))
 
     def end_encoder(self, job_id: int, check_words: str | None = None) -> None:
         """The encode ended. In one locked step the encoder is forgotten and, when the file goes on to
