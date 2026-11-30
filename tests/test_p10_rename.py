@@ -328,3 +328,20 @@ def test_preview_mode_changes_nothing(client, admin, tmp_path):
     assert tree_hashes(lib) == before
     with new_session() as s:
         assert s.query(JournalOp).count() == 0
+
+
+def test_sidecar_clash_refused_at_plan_time_before_the_video_moves(db, lib):
+    """P3-M5: a sidecar whose new name is taken refuses the whole rename when it is planned. Before the fix
+    the video was renamed and then the sidecar's move was refused, leaving the two with different stems."""
+    movie = make_file(lib / "Film" / "Film.mkv", 3000, 2)
+    sub = make_file(lib / "Film" / "Film.en.srt", 120, 3)
+    make_file(lib / "Film" / "Film Two.en.srt", 50, 4)  # the sidecar's new name is taken
+    with db() as s:
+        v = _mf(s, movie)
+        _mf(s, sub, role="sidecar", parent=v)
+        vid = v.id
+    with db() as s:
+        m = s.get(MediaFile, vid)
+        with pytest.raises(RN.RenameError):
+            RN.plan_one(s, m, "Film Two.mkv")
+    assert movie.is_file() and sub.is_file(), "the video moved although its sidecar cannot"
