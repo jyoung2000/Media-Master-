@@ -183,6 +183,8 @@ class JobRunner:
     def __init__(self) -> None:
         self._mu = threading.RLock()
         self._state_cv = threading.Condition(self._mu)
+        self._pub_mu = threading.RLock()  # orders the job snapshots on the bus (R3-I2); never held around _mu
+        self._revs: dict[int, int] = {}  # job id -> the revision of its last published snapshot
         self._conds: dict[str, threading.Condition] = {}
         self._owner: dict[str, int] = {}  # writer key -> job id holding it
         self._readers: set[tuple[str, str]] = set()  # (kind, key) of running readers
@@ -251,8 +253,8 @@ class JobRunner:
             pause_words = ctl.check_words
         stop_words = None if spec is None else spec.stop_words
         return {
-            "id": job.id, "kind": job.kind, "status": job.status, "title": job.title or job.detail,
-            "who": job.who, "phase": job.phase, "current_path": job.current_path,
+            "id": job.id, "rev": self._revs.get(job.id, 0), "kind": job.kind, "status": job.status,
+            "title": job.title or job.detail, "who": job.who, "phase": job.phase, "current_path": job.current_path,
             "total_known": bool(job.total_known), "total_items": total_items, "done_items": done_items,
             "total_bytes": total_bytes, "done_bytes": done_bytes, "pos_bytes": job.pos_bytes or 0,
             "seen_items": job.seen_items or 0, "files_left": files_left, "bytes_left": bytes_left,
@@ -287,12 +289,20 @@ class JobRunner:
         return 100.0, 0.0
 
     def _publish(self, job_id: int) -> None:
-        with new_session() as db:
-            job = db.get(Job, job_id)
-            if job is None:
-                return
-            d = self._job_dict(db, job)
-        bus.publish("job", d)
+        """Publish the job's snapshot. The read and the publish are one step under `_pub_mu` (R3-I2), so the
+        snapshots of one job reach the bus in the order they were read: a later read is never published
+        before an earlier one. Each snapshot carries `rev`, the job's revision (per process; the events carry
+        the epoch): it rises with every published snapshot, so a client drops an event not above the last one."""
+        with self._pub_mu:
+            with new_session() as db:
+                job = db.get(Job, job_id)
+                if job is None:
+                    return
+                d = self._job_dict(db, job)
+            rev = self._revs.get(job_id, 0) + 1
+            self._revs[job_id] = rev
+            d["rev"] = rev
+            bus.publish("job", d)
 
     def _notify(self) -> None:
         """Wake the threads waiting in wait(), and call the watchers whose job has settled (no polling:

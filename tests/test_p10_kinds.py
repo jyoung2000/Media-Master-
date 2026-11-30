@@ -606,6 +606,9 @@ def test_accuracy_sequence_per_kind(org, tmp_path, monkeypatch, kind):
         sizes = [r.size or 0 for r in db.query(JobItem).filter(JobItem.job_id == jid)]
     assert done["total_bytes"] == sum(sizes)
     assert mine[-1]["status"] == "done"
+    # R3-I2: each snapshot carries a revision that rises with every published snapshot of the job
+    revs = [e["rev"] for e in mine]
+    assert all(a < b for a, b in zip(revs, revs[1:])), revs
 
 
 def _dups_tree(c, tmp_path: Path) -> None:

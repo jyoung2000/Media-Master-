@@ -172,7 +172,6 @@ def activity_db(tmp_path):
     dispose_db()
 
 
-@pytest.mark.xfail(strict=True, reason="R3-I2")
 def test_r3_i2_the_last_job_event_is_the_final_state(activity_db, monkeypatch):
     """`runner.start` publishes the new job once more after it releases `_mu` (runner.py `start`, the
     `self._publish(job_id)` after the `with self._mu:` block). `_publish` reads the job row, then calls
