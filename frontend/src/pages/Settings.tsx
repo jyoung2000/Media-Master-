@@ -71,10 +71,13 @@ export default function Settings() {
       <AboutCard />
       <div className="mm-savebar settings-save">
         <span role="status" className={failed ? "mm-result" : "mm-muted"}>{note}</span>
-        <button type="button" className="mm-btn" disabled={logout.isPending} onClick={() => logout.mutate()}>Sign out</button>
         <button type="button" className="mm-primary" disabled={!dirty || saving} onClick={() => saveAll()}>
           {saving ? "Saving…" : "Save changes"}
         </button>
+      </div>
+      {/* UI_SPEC v4 §1: the header links are Files, History and Settings only, so Sign out sits at the foot of Settings. */}
+      <div className="settings-foot">
+        <button type="button" className="mm-btn" disabled={logout.isPending} onClick={() => logout.mutate()}>Sign out</button>
       </div>
     </div>
   );

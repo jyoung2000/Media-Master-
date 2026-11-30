@@ -436,8 +436,8 @@ PY
   else
     fail "part $p: first-load JS: frontend/dist is not built"
   fi
-  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_ui_static.py >"$tlog" 2>&1
-  if [ $? -eq 0 ]; then pass "part $p: tests/test_p10_ui_static.py ($(tail -n 1 "$tlog" | sed 's/ in .*//'))"; else fail "part $p: tests/test_p10_ui_static.py"; tail -n 8 "$tlog" | sed 's/^/        /'; fi
+  timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_ui_static.py tests/test_p10_ui_static_history_settings.py >"$tlog" 2>&1
+  if [ $? -eq 0 ]; then pass "part $p: tests/test_p10_ui_static.py and tests/test_p10_ui_static_history_settings.py ($(tail -n 1 "$tlog" | sed 's/ in .*//'))"; else fail "part $p: tests/test_p10_ui_static.py and tests/test_p10_ui_static_history_settings.py"; tail -n 8 "$tlog" | sed 's/^/        /'; fi
   timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_listapi.py tests/test_p10_fixb_part3.py >"$WORK/part5_earlier.log" 2>&1
   if [ $? -eq 0 ]; then pass "part $p: earlier listing tests still pass (tests/test_p10_listapi.py, tests/test_p10_fixb_part3.py)"; else fail "part $p: earlier listing tests"; tail -n 8 "$WORK/part5_earlier.log" | sed 's/^/        /'; fi
 }

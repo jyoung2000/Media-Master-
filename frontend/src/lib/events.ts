@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { keys, type CompressJob, type CompressStatus, type Job, type PublicSettings, type SizeRow } from "./api";
 import { mergeSizes, putJob } from "./activity";
+import { jobKey } from "./api_history_settings";
 
 /** Query families that show lists or counts (refetched when a change to files or history lands). */
 const LIST_KEYS: readonly (readonly string[])[] = [
@@ -62,6 +63,8 @@ export function useLiveUpdates(enabled: boolean) {
       track(d);
       if (!d || typeof d.id !== "number") return;
       putJob(qc, d);
+      // The History and Settings cards read one job by its key (useJob); the same event fills it.
+      qc.setQueryData(jobKey(d.id), d);
       // A job that finished changes what the lists show (its files, its history change).
       if (d.status === "done" || d.status === "stopped" || d.status === "failed") refresh();
     });

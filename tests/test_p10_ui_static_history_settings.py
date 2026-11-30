@@ -111,8 +111,6 @@ def test_no_setinterval_anywhere_in_the_frontend():
     assert "setInterval" not in all_frontend_source()
 
 
-@pytest.mark.xfail(strict=True, reason="other files of Settings (SourcesCards, ExtrasCards) and Compress poll with refetchInterval; "
-                   "they are outside this part's files and go to the merge (see session-notes.md)")
 def test_no_refetch_interval_anywhere_in_the_frontend():
     assert "refetchInterval" not in all_frontend_source()
 
