@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 from mediamaster.db import new_session
-from mediamaster.models import LibraryRoot, MediaFile
+from mediamaster.models import LibraryRoot, MediaFile, utcnow
 from mediamaster.pipeline import scan as S
 from p10_fixtures import make_file
 from sqlalchemy import select
@@ -103,3 +103,27 @@ def test_i4_restore_words_name_the_folder_and_its_reason(db, tmp_path):
     full.mkdir()
     make_file(full / "a.mkv", 10, 705)
     assert F._blocking_folders([str(full)]) == f"{full} (not scanned since this change)"
+
+
+# --- R6-M6: the selection summary reads its ids in chunks (SQLite's variable limit is 32,766) ----------------------
+
+
+def test_m6_selection_summary_reads_more_ids_than_one_chunk(db, tmp_path, monkeypatch):
+    from mediamaster.filemgr import selection
+    from mediamaster.models import MediaFile as MF
+
+    lib_root = tmp_path / "lib"
+    lib_root.mkdir()
+    with db() as s:
+        ids = []
+        for k in range(1200):
+            path = str(lib_root / f"f{k}.mkv")
+            m = MF(path=path, size=10, mtime=1.0, uid=f"u{k}", state="discovered", first_seen_at=utcnow(),
+                   unit_path=path, unit_kind="file", role="video", dev=1, inode=k + 1)
+            s.add(m)
+        s.commit()
+        ids = list(s.scalars(select(MF.id)))
+    monkeypatch.setattr(selection, "resolve", lambda db_, sel: ids)
+    with db() as s:
+        out = selection.summary(s, {})
+    assert out["files"] == 1200 and out["bytes"] == 12000

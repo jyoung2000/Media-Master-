@@ -47,14 +47,20 @@ def _ancestors(path: str) -> list[str]:
     return out
 
 
-def is_locked(path: str, db: Session | None = None) -> LockInfo | None:
-    """The lock that covers `path`, if any: its own file lock first, then the nearest folder lock."""
+def file_locks_exist(db: Session) -> bool:
+    """True when any file lock exists (one query). A loop over many paths asks once and passes the answer on."""
+    return db.scalar(select(Lock.id).where(Lock.kind == "file").limit(1)) is not None
+
+
+def is_locked(path: str, db: Session | None = None, *, file_locks: bool | None = None) -> LockInfo | None:
+    """The lock that covers `path`, if any: its own file lock first, then the nearest folder lock. `file_locks` (fix
+    pass H, R6-M3): the caller's `file_locks_exist(db)` answer, for a loop; None asks the database."""
     p = str(path)
     if db is None:
         from mediamaster.db import new_session
 
         with new_session() as own:
-            return is_locked(p, own)
+            return is_locked(p, own, file_locks=file_locks)
     rows = {r.path: r for r in db.scalars(select(Lock).where(Lock.path.in_(_ancestors(p))))}
     own = rows.get(p)
     if own is not None and own.kind == "file":
@@ -65,15 +71,15 @@ def is_locked(path: str, db: Session | None = None) -> LockInfo | None:
             return LockInfo(kind="folder", path=anc, by_folder=os.path.basename(anc.rstrip("/")) or anc)
     if own is not None:  # a folder lock on the path itself
         return LockInfo(kind="folder", path=p, by_folder=None)
-    by_inode = _lock_by_inode(db, p)  # rule L1 (b): the file now at this path is a locked file
+    by_inode = _lock_by_inode(db, p, file_locks)  # rule L1 (b): the file now at this path is a locked file
     if by_inode is not None:
         return LockInfo(kind="file", path=by_inode.path, by_folder=None, note=by_inode.note)
     return None
 
 
-def _lock_by_inode(db: Session, path: str) -> Lock | None:
+def _lock_by_inode(db: Session, path: str, file_locks: bool | None = None) -> Lock | None:
     """The file lock whose stored (dev, inode) is the file now at `path` (one lstat, one indexed lookup)."""
-    if db.scalar(select(Lock.id).where(Lock.kind == "file").limit(1)) is None:
+    if file_locks is False or (file_locks is None and not file_locks_exist(db)):
         return None
     try:
         st = os.lstat(path)
