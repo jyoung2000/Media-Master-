@@ -67,7 +67,9 @@ export function Sidebar(props: {
     { id: "locked", label: "Locked", count: lockedCount.data?.total, href: "/?locked=true", active: view === "all" && library === null && folder === null && lockedOn },
     { id: "compress-video", label: "Videos to make smaller", count: videos.data?.total, href: "/?view=compress&kind=video", active: view === "compress" && kind !== "image" },
   ];
-  if ((pictures.data?.total ?? 0) > 0) {
+  // Shown when pictures can be optimized, and always while a compress view is open, so the two views
+  // can be reached with the arrow keys (UI_SPEC v4 §2.3; check 9.6).
+  if ((pictures.data?.total ?? 0) > 0 || view === "compress") {
     views.push({ id: "compress-image", label: "Pictures to optimize", count: pictures.data?.total, href: "/?view=compress&kind=image", active: view === "compress" && kind === "image" });
   }
 

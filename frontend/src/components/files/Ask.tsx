@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { api, keys } from "../../lib/api";
+import { api, keys, type PublicSettings } from "../../lib/api";
 import { formatSize } from "../../lib/format";
 import { ConfirmDialog } from "../ConfirmDialog";
 import type { SelectionSummary } from "./Pane";
@@ -21,7 +21,8 @@ export function AskDialog({ ask, onClose }: { ask: AskSpec; onClose: () => void 
     queryFn: () => api<{ total: number }>("/duplicates?status=approved&limit=1"),
     enabled: !!ask.countDups,
   });
-  const pending = sums.some((s) => s.isPending) || (!!ask.countDups && dups.isPending);
+  const settings = useQuery({ queryKey: keys.settings, queryFn: () => api<PublicSettings>("/settings"), enabled: !!ask.detailFor });
+  const pending = sums.some((s) => s.isPending) || (!!ask.countDups && dups.isPending) || (!!ask.detailFor && settings.isPending);
   const failed = sums.find((s) => s.isError)?.error ?? (ask.countDups && dups.isError ? dups.error : null);
   const files = sums.reduce((a, s) => a + (s.data?.files ?? 0), 0);
   const bytes = sums.reduce((a, s) => a + (s.data?.bytes ?? 0), 0);
@@ -48,7 +49,7 @@ export function AskDialog({ ask, onClose }: { ask: AskSpec; onClose: () => void 
       onConfirm={() => { onClose(); ask.go(); }}
     >
       <p><strong>{question}</strong></p>
-      <p>{ask.detail}</p>
+      <p>{ask.detailFor && settings.data ? ask.detailFor(settings.data) : ask.detail}</p>
     </ConfirmDialog>
   );
 }

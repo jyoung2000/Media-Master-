@@ -86,6 +86,11 @@ async function main() {
       report(id, title, ok, detail);
     } catch (e) {
       report(id, title, false, String(e.message || e).split("\n").slice(0, 3).join(" ").replace(/\s+/g, " ").slice(0, 260));
+      // a failed item may leave its question or preview open: close it, so the next item starts on the page
+      for (let i = 0; i < 3 && (await page.locator("[role=dialog], [role=alertdialog]").count().catch(() => 0)); i++) {
+        await page.keyboard.press("Escape").catch(() => {});
+        await sleep(300);
+      }
     }
   };
   const SHOTS = process.env.MM_SHOTS;  // debug: a folder to save screenshots in
@@ -143,7 +148,28 @@ async function main() {
   if (UI_PART === "b") {
     await api("/items/scan?wait=true", { method: "POST", data: { selection: { folder: path.join(DATA, "lib", "Movies") } } });
     await api("/compress/scan?wait=true", { method: "POST", data: { kind: "video" } });
+    // Items 9.8 to 9.13 and 9.19 read the runs that 9.8 and 9.11 make in part a: part b makes them here,
+    // through the API, each run with preview mode off until its jobs are done, then preview mode is back on.
+    const approvedRun = async (kind, ids) => {
+      await api("/settings", { method: "PATCH", data: { dry_run: false } });
+      try {
+        const q = await api("/compress/jobs", { method: "POST", data: { kind, candidate_ids: ids } });
+        await until(async () => {
+          const j = (await api("/compress/jobs?limit=100")).items;
+          return q.job_ids.every((id) => j.some((x) => x.id === id && (x.status === "done" || x.status === "failed"))) ? true : null;
+        }, 120000);
+      } finally {
+        await api("/settings", { method: "PATCH", data: { dry_run: true } });
+      }
+    };
+    await api("/compress/scan?wait=true", { method: "POST", data: { kind: "image" } });
+    const pics = await api("/compress/candidates?kind=image&state=all&limit=500");
+    const pic = pics.items.find((x) => x.name === "poster.png");
+    if (pic) await approvedRun("image", [pic.id]);
+    // The video run (both videos) is made by 9.12 itself, after 9.17 has read the files as they are.
+    globalThis.approvedRun = approvedRun;
   }
+
 
   await check("9.1", "navigation: the header has exactly Files · History · Settings on each tab; the Files sidebar has 'Videos to make smaller', marked current on its view; /compress opens that view", async () => {
     const seen = [];
@@ -198,6 +224,8 @@ async function main() {
       await actIdle().catch(() => {});
     }
     await openView("view=all");
+    // the rows come from the list's first page: Ctrl + A needs them in place
+    await page.locator(".frow").first().waitFor({ timeout: 30000 });
     await page.locator(".list-rows").focus();
     await page.keyboard.press("Control+a");
     await page.locator(".list-selected").getByRole("button", { name: "Actions" }).click();
@@ -217,6 +245,7 @@ async function main() {
   });
 
   await check("9.17", "a file that changes container: 'becomes .mkv' is whole and the trimmed folder keeps its closing characters, at 1280 px, 800 px and 390 px", async () => {
+    await openView("view=compress&kind=video");
     const seen = [];
     let ok = true;
     for (const width of [1280, 800, 390]) {
@@ -241,7 +270,7 @@ async function main() {
           cut: tail ? inner.width > box.width + 0.02 : false,
         };
       });
-      seen.push(`${width}: "${m.becomes}" whole ${m.whole}, ${m.missing ? "no 'becomes' line in the Files row" : m.room < 0 ? "no folder on the phone row" : m.room === 0 ? "no room for the folder" : `folder end shown ${m.end}${m.cut ? " (cut at its start)" : " (whole)"}`}`);
+      seen.push(`${width}: "${m.becomes}" whole ${m.whole}, row "${flat(await row(AVI).innerText()).slice(0, 90)}"`+ "" + `, ${m.missing ? "no 'becomes' line in the Files row" : m.room < 0 ? "no folder on the phone row" : m.room === 0 ? "no room for the folder" : `folder end shown ${m.end}${m.cut ? " (cut at its start)" : " (whole)"}`}`);
       if (!(m.becomes === "becomes .mkv ·" && m.whole && m.end && (width === 390 || m.tail === "/Old Film (1999)") && (width !== 1280 || !m.cut))) ok = false;
       await shot(`becomes-${width}`);
     }
@@ -296,6 +325,9 @@ async function main() {
     await menuTo(row(MKV), ["Compress", "Test compression"]);
     await sleep(500);
     await actIdle();
+    // The row is read once the list has taken the test's saved numbers (the activity bar can read idle a moment first).
+    await page.waitForFunction((name) => [...document.querySelectorAll(".frow")].some((r) => r.textContent.includes(name)
+      && /about \d+ %/.test(r.textContent)), MKV, { timeout: 8000 }).catch(() => {});
     const t = flat(await row(MKV).innerText());
     const st = await api("/compress/status");
     await shot("tested-1280");
@@ -310,6 +342,10 @@ async function main() {
     await row(MKV).click();
     const measured = page.locator("aside.pane .compress-facts");
     const t = (await measured.count()) ? flat(await measured.innerText()) : "(no line)";
+    // read while the pane is open (the next steps leave this screen)
+    const shownNow = (await measured.count()) > 0;
+    const wholeNow = shownNow ? await whole(measured) : false;
+    const asideNow = flat(await page.locator("aside").first().innerText().catch(() => "(no aside)")).slice(0, 120);
     const want = `Test on ${plural(c.test.samples)} · picture checked: SSIM ${two(q.ssim)}, worst frame ${two(q.ssim_min)}`;
     await menuTo(row(MKV), ["Compress", VIDEO_LABEL]);
     await confirm().waitFor();
@@ -321,8 +357,8 @@ async function main() {
     const okPresets = options.join(" | ") === "Transparent: best quality, largest files | Balanced: smaller files, same quality check | Smaller: smallest files; grainy videos are refused more often"
       && !/loss|tell apart|looks the same/i.test(options.join(" "));
     const okLegend = /at least 0\.91 on average and 0\.89 on its worst frame/.test(askText + " " + options.join(" "));
-    return [q.passed === true && t.includes(want) && await whole(measured) && okIntro && okPresets && okLegend,
-      `pane: ${t.slice(0, 90)}; server: SSIM ${q.ssim} / ${q.ssim_min}, PSNR ${q.psnr} / ${q.psnr_min} dB, ${q.frames} frames; intro ${okIntro}, quality choices ${okPresets}, legend ${okLegend}`];
+    return [q.passed === true && t.includes(want) && wholeNow && okIntro && okPresets && okLegend,
+      `pane (${shownNow ? "facts shown" : `no facts; aside: ${asideNow}`}): ${t.slice(0, 90)}; server: SSIM ${q.ssim} / ${q.ssim_min}, PSNR ${q.psnr} / ${q.psnr_min} dB, ${q.frames} frames; intro ${okIntro}, quality choices ${okPresets}, legend ${okLegend}`];
   });
 
   await check("9.8", "preview mode on: Compress video asks first (how many, how big, quarantine days, the .mkv change), then the preview dialog lists the files; Apply queues them and the rows end as Done", async () => {
@@ -345,6 +381,9 @@ async function main() {
     await preview().getByRole("button", { name: "Apply these 2 changes" }).click();
     await page.waitForFunction(() => /Compressing|Waiting/.test(document.querySelector(".activity")?.textContent || ""), null, { timeout: 15000 });
     await actIdle();
+    // The rows take the finished jobs a moment after the activity bar reads idle: wait for their Done lines.
+    await page.waitForFunction(() => [...document.querySelectorAll(".frow")].filter((r) => /Old Film|Twö Subs/.test(r.textContent)
+      && /Done/.test(r.textContent) && /saved/.test(r.textContent)).length === 2, null, { timeout: 15000 }).catch(() => {});
     const done = (await page.locator(".frow").allInnerTexts()).map(flat).filter((d) => /Old Film|Twö Subs/.test(d));
     await shot("done-1280");
     const okDone = done.length === 2 && done.every((d) => /Done/.test(d) && /saved/.test(d));
@@ -373,8 +412,9 @@ async function main() {
     try {
       await h.goto(`${BASE}/history?kind=compress`);
       await h.locator(".hs-row", { hasText: /Compressed 2 videos/ }).locator(".hs-row-main").click();
-      await h.locator(".hs-pane .hs-op").nth(1).waitFor();
-      hist = (await h.locator(".hs-pane .hs-op").allInnerTexts()).map(flat);
+      // The line is the op's own element (.hs-quality, UI_SPEC v4 §8.1); the op's text also holds its name and paths.
+      await h.locator(".hs-pane .hs-quality").nth(1).waitFor();
+      hist = (await h.locator(".hs-pane .hs-quality").allInnerTexts()).map(flat);
     } finally {
       await h.close();
     }
@@ -384,7 +424,7 @@ async function main() {
   });
 
   await check("9.18", "a notice does not outlive what it describes: 'Testing 1 file' went with the test result, and '2 videos are in the queue.' is gone once the activity bar says 'Nothing is running'", async () => {
-    await actIdle();
+    await actIdle().catch(() => {});
     const act = await actText();
     const body = flat(await bodyText());
     const leftover = /Testing 1 file|are in the queue\./.test(body);
@@ -442,12 +482,17 @@ async function main() {
     const noPreset = await page.locator("#cmp-preset").count();
     await row("poster.png").click();
     await menuTo(row("poster.png"), ["Compress", IMAGE_LABEL]);
-    // the Optimize item asks nothing: the preview comes next (the preview mode's list)
+    // the Optimize item asks first (the question), then the preview comes (the preview mode's list)
+    await confirm().waitFor();
     const asked = await confirm().count();
+    await confirm().getByRole("button", { name: "Optimize", exact: true }).click();
     await preview().waitFor();
     const p = flat(await preview().innerText());
     await preview().getByRole("button", { name: "Apply these 1 change" }).click();
     await actIdle();
+    // the row takes the finished job a moment after the activity bar reads idle
+    await page.waitForFunction(() => [...document.querySelectorAll(".frow")].some((x) => /poster\.png/.test(x.textContent)
+      && /Done/.test(x.textContent)), null, { timeout: 20000 }).catch(() => {});
     const r = flat(await row("poster.png").innerText());
     await shot("images-1280");
     const okText = asked === 1 && /rewritten smaller with identical pixels and checked/.test(p) && /quarantine for 7 days/.test(p);
@@ -455,6 +500,12 @@ async function main() {
   });
 
   await check("9.12", "History: kind filter 'Compress'; a video run says 'N compressed', the image run says '1 optimized' and its file 'Optimized'; each file has 'Restore this file' (which asks first)", async () => {
+    if (UI_PART === "b" && !globalThis.videoRunDone) {
+      globalThis.videoRunDone = true;
+      const vids = await api("/compress/candidates?kind=video&state=all&limit=500");
+      const vid = [AVI, MKV].map((n) => vids.items.find((x) => x.name === n)).filter(Boolean).map((x) => x.id);
+      if (vid.length === 2) await globalThis.approvedRun("video", vid);
+    }
     await page.goto(`${BASE}/history?kind=compress`);
     await page.locator(".hs-row").first().waitFor();
     const kind = await page.getByLabel("Kind of change").inputValue();
@@ -475,7 +526,8 @@ async function main() {
       && /1 optimized/.test(imageRow) && !/compressed/.test(imageRow) && /2 compressed/.test(videoRow)
       && nOps === 1 && /Optimized/.test(op) && !/Compressed/.test(op) && !/mm-compress\.part/.test(op)
       && q.includes("Restore the original of poster.png?") && /The optimized file is removed/.test(q);
-    return [ok, `${rows.length} rows; ${imageRow.slice(0, 70)}; file: ${op.slice(0, 60)}`];
+    const parts = [kind === "compress", rows.length >= 2, /1 optimized/.test(imageRow), !/compressed/.test(imageRow), /2 compressed/.test(videoRow), nOps === 1, /Optimized/.test(op), !/Compressed/.test(op), q.includes("Restore the original of poster.png?"), /The optimized file is removed/.test(q)];
+    return [ok, `${rows.length} rows [${rows.map((r) => r.slice(0, 60)).join(" | ")}]; parts ${parts.map((x) => (x ? 1 : 0)).join("")}; image row "${imageRow.slice(0, 140)}"; ops ${nOps}; file: ${op.slice(0, 60)}; question "${q.slice(0, 90)}"`];
   });
 
   await check("9.19", "History banner: after its own count (removed duplicates), one sentence says the originals of compressed files are counted on the Compress screen (a link), with their number", async () => {
@@ -745,6 +797,8 @@ async function main() {
     await shot("purge-refused-preview-1280");
     await preview().getByRole("button", { name: `Apply these ${changes(can)}`, exact: true }).click();
     await page.waitForFunction(() => !document.querySelector("[role=dialog]"), null, { timeout: 15000 });
+    // the purge runs as a job: the totals say what is left once it is done
+    await until(async () => ((await api("/compress/status")).totals.video.reclaimable_files === 0 ? true : null), 60000);
     const cardNow = await settingsCompress();
     const none = flat(await cardNow.innerText());
     const buttons = await cardNow.getByRole("button", { name: "Purge now" }).count();
@@ -756,7 +810,7 @@ async function main() {
       && /^Not deleted, stays in quarantine \(1\)/.test(kept) && kept.includes("Wait Two (2002).mkv") && /The compressed file that replaced it is gone/.test(kept);
     const okNone = /Nothing that can be cleared now\. 1 other original waits in quarantine \([\d.]+ [KMG]?B\) and is not cleared: its file was not finished, or the new file is gone or changed\. Restore from History\./.test(none)
       && buttons === 0 && after.reclaimable_files === 0 && after.held_files === 1;
-    return [okConfirm && okPrev && okNone, `in quarantine ${total}; confirm ${okConfirm}: ${q.slice(0, 50)}; preview ${okPrev}: ${kept.slice(0, 60)}; Purge now buttons ${buttons}; totals: ${none.slice(0, 120)}`];
+    return [okConfirm && okPrev && okNone, `in quarantine ${total}; confirm ${okConfirm}: ${q.slice(0, 50)}; preview ${okPrev}: ${kept.slice(0, 60)}; Purge now buttons ${buttons}; totals: ${none.slice(none.indexOf("Saved so far"), none.indexOf("Saved so far") + 260)}; reclaim ${after.reclaimable_files}, held ${after.held_files}`];
   });
 
   // The next two items show a file whose swap or Restore stopped halfway (a failed job whose
@@ -785,11 +839,15 @@ async function main() {
       await page.goto(`${BASE}/history?kind=compress`);
       const at = (await api("/history?kind=compress&limit=50")).items.findIndex((c) => c.id === w2Job.change_id);
       await page.locator(".hs-row").nth(at).locator(".hs-row-main").click();
-      const op = page.locator(".hs-pane .hs-op", { hasText: W2 }).first();
+      const op = page.locator('.hs-pane .hs-op[data-op="swap_in"]', { hasText: W2 }).first();
       await op.waitFor({ timeout: 5000 });
       li = flat(await op.innerText());
       others = await page.locator(".hs-pane .hs-op").count() - 1;
       await shot("history-held-1280");
+      if (!(await op.getByRole("button", { name: "Restore this file" }).count())) {
+        const held = await page.locator(".hs-needs").count();
+        return [false, `no Restore button in the new file's row (needs-you box ${held}): ${flat(await op.innerText()).slice(0, 160)}`];
+      }
       await op.getByRole("button", { name: "Restore this file" }).click();
       q = flat(await page.getByRole("alertdialog").innerText());
       await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
@@ -803,8 +861,8 @@ async function main() {
       });
       await phone.goto(`${BASE}/history?kind=compress`);
       await phone.locator(".hs-row").nth(at).locator(".hs-row-main").click();
-      await phone.locator(".hs-pane .hs-op", { hasText: W2 }).first().waitFor();
-      await phone.locator(".hs-pane .hs-op", { hasText: W2 }).first().scrollIntoViewIfNeeded();
+      await phone.locator('.hs-pane .hs-op[data-op="swap_in"]', { hasText: W2 }).first().waitFor();
+      await phone.locator('.hs-pane .hs-op[data-op="swap_in"]', { hasText: W2 }).first().scrollIntoViewIfNeeded();
       await shot("history-held-390", phone);
       await phone.close();
     } finally {

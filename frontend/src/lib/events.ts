@@ -68,7 +68,13 @@ export function useLiveUpdates(enabled: boolean) {
       // The History and Settings cards read one job by its key (useJob); the same event fills it.
       qc.setQueryData(jobKey(d.id), d);
       // A job that finished changes what the lists show (its files, its history change).
-      if (d.status === "done" || d.status === "stopped" || d.status === "failed") refresh();
+      if (d.status === "done" || d.status === "stopped" || d.status === "failed") {
+        // A compress job's measured numbers are saved as the job closes: the list asks now and once more.
+        if (String(d.kind ?? "").startsWith("compress")) {
+          for (const k of LIST_KEYS) qc.invalidateQueries({ queryKey: k });
+          window.setTimeout(() => { for (const k of LIST_KEYS) qc.invalidateQueries({ queryKey: k }); }, 400);
+        } else refresh();
+      }
     });
     es.addEventListener("sizes", (e) => {
       const d = parse(e) as { rows?: SizeRow[]; seq?: number; epoch?: string } | null;
@@ -126,6 +132,8 @@ export function useLiveUpdates(enabled: boolean) {
         cTimer = window.setTimeout(() => {
           cTimer = undefined;
           qc.invalidateQueries({ queryKey: keys.compress });
+          // A finished test or job changes the Files rows too (their compress line and saving).
+          for (const k of LIST_KEYS) qc.invalidateQueries({ queryKey: k });
         }, 250);
       }
     });

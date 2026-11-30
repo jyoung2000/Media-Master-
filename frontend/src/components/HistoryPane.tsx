@@ -3,8 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { api, keys } from "../lib/api";
 import { exactTime, formatSize, midTrim, relativeTime } from "../lib/format";
 import { errorWords, type HChange, type HChangeDetail, type HOp } from "../lib/api_history_settings";
+import type { CompressJob } from "../lib/api";
+import { doneWords } from "./compress/facts";
 import { useSaySo } from "./SaySo";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { changeWords, compressWord, opName, PICTURE } from "./compress/historyCompress";
 
 /** The pane of one change (UI_SPEC v4 §8 "Expanding a change"): its files, each with From → To,
  * where it is now, and what refuses it. Paginated by "Show more". */
@@ -28,6 +31,14 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const restoreKind = change.revert_label === "Restore";
+  // A compress job's temporary file is named by its final name in the pane (check 9.12).
+  const pathOf = (p: string) => (change.kind === "compress" ? opName(p) : p);
+  // A compressed video's picture check, from its job (UI_SPEC v4 §8.1; the same line as the Files pane).
+  const jobs = useQuery({
+    queryKey: ["compress", "jobs", "all"],
+    queryFn: () => api<{ items: CompressJob[] }>("/compress/jobs?limit=500"),
+    enabled: change.kind === "compress",
+  });
 
   const run = async (path: string, body?: unknown, after?: () => void) => {
     setBusy(true);
@@ -50,16 +61,17 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
   const total = d?.ops_total ?? 0;
   // UI_SPEC v4 §8.1: a compressed file whose new file was not finished while its original is whole in quarantine
   const unfinished = change.kind === "compress" && d
-    ? d.ops.find((o) => o.uid && o.status !== "done" && o.status !== "superseded" && !o.superseded) : undefined;
+    ? d.ops.find((o) => (o.uid || opName(o.name)) && o.status !== "done" && o.status !== "superseded" && !o.superseded) : undefined;
   const original = unfinished && d
-    ? d.ops.find((x) => x.uid === unfinished.uid && x.status === "done" && (x.op === "swap_out" || x.op === "quarantine"))
+    ? d.ops.find((x) => (unfinished.uid ? x.uid === unfinished.uid : opName(x.name) === opName(unfinished.name))
+      && x.status === "done" && (x.op === "swap_out" || x.op === "quarantine"))
     : undefined;
   return (
     <section className="hs-pane" aria-labelledby="hs-pane-title">
       <h2 id="hs-pane-title">{name}</h2>
       <p className="hs-muted">
         <span title={exactTime(change.created_at)}>{relativeTime(change.created_at)}</span>
-        {" · "}{triggerWords(change.trigger)}{" · "}{countWords(change.counts)}
+        {" · "}{triggerWords(change.trigger)}{" · "}{changeWords(change)}
       </p>
       {change.superseded && <p className="hs-note">Some files of this change were restored to an earlier place since. Those steps are marked superseded.</p>}
       {change.revertible ? (
@@ -88,25 +100,33 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
             </section>
           )}
           <ol className="hs-ops">
-            {d.ops.map((o) => (
-              <li key={o.id} className="hs-op">
+            {shownOps(d.ops, change.kind).map((o) => (
+              <li key={o.id} className="hs-op" data-op={o.op} data-held={unfinished && original && o.id === unfinished.id ? "true" : undefined}>
                 <div className="hs-op-top">
-                  <span className="hs-op-name" title={o.src ?? o.dst ?? o.name}>{o.name}</span>
-                  <span className="hs-muted">{opWords(o.op)}{o.size != null ? ` · ${formatSize(o.size)}` : ""}</span>
+                  <span className="hs-op-name" title={o.src ?? o.dst ?? o.name}>{change.kind === "compress" ? opName(o.name) : o.name}</span>
+                  <span className="hs-muted">{unfinished && original && o.id === unfinished.id ? "Not finished" : change.kind === "compress" ? compressWord(o.name) : opWords(o.op)}{o.size != null ? ` · ${formatSize(o.size)}` : ""}</span>
                 </div>
                 <div className="hs-op-path">
-                  {o.src && <span title={o.src}>From {midTrim(o.src, 90)}</span>}
-                  {o.dst && o.dst !== o.src && <span title={o.dst}>To {midTrim(o.dst, 90)}</span>}
+                  {o.src && <span title={pathOf(o.src)}>From {midTrim(pathOf(o.src), 90)}</span>}
+                  {o.dst && o.dst !== o.src && <span title={pathOf(o.dst)}>To {midTrim(pathOf(o.dst), 90)}</span>}
                 </div>
                 {o.now_at && (
                   <p className="hs-note">Now at {midTrim(o.now_at, 90)}, changed since {o.at ? relativeTime(o.at) : "this change"}.</p>
                 )}
                 {o.superseded && <p className="hs-note">Superseded: a later restore moved this file on past this step. Not offered as a way back.</p>}
+                {change.kind === "compress" && o.status === "done" && (o.op === "swap_in" || o.op === "compress") && (() => {
+                  const job = jobs.data?.items.find((j) => j.op_id === o.id) ?? jobs.data?.items.find((j) => j.out_path === o.dst);
+                  const line = doneWords(job?.quality);
+                  return line ? <p className="hs-quality">{line}</p> : null;
+                })()}
                 <p className="hs-op-result">
-                  <span>{resultWords(o.status)}</span>
+                  <span>{unfinished && original && o.id === unfinished.id ? "Original in quarantine" : resultWords(o.status)}</span>
                   {o.error && <span className="hs-error-line"> {o.error}</span>}
                 </p>
                 <div className="hs-op-actions">
+                  {unfinished && original && o.id === unfinished.id && (
+                    <button type="button" className="btn-primary" disabled={busy} onClick={() => setAskOrig(original)}>Restore this file</button>
+                  )}
                   {o.can_revert && !o.superseded && (
                     <button type="button" className="btn" disabled={busy} onClick={() => setAskOp(o)}>
                       {restoreKind || o.action?.startsWith("Restore") ? "Restore this file" : "Put this file back"}
@@ -179,7 +199,9 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
             setAskOp(null);
             void run(`/history/ops/${o.id}/revert?async=true`);
           }}>
-          <p>{askOp.name} goes back to where it was. Nothing is overwritten.</p>
+          {change.kind === "compress"
+            ? <p>Restore the original of {opName(askOp.name)}? The {PICTURE.test(opName(askOp.name)) ? "optimized" : "compressed"} file is removed and the original comes back from quarantine.</p>
+            : <p>{askOp.name} goes back to where it was. Nothing is overwritten.</p>}
         </ConfirmDialog>
       )}
     </section>
@@ -189,6 +211,15 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
 export function triggerWords(t: string): string {
   return ({ you: "You", user: "You", auto: "Automatic", automatic: "Automatic", nightly: "Nightly" } as Record<string, string>)[t]
     ?? (t ? t[0].toUpperCase() + t.slice(1) : "");
+}
+
+/** A compressed file is one row (UI_SPEC v3 §8.1): the original's own step (set aside or quarantined) is
+ * part of the new file's row, so it is not listed twice. Other changes list every step. */
+function shownOps<T extends { op: string; uid?: string | null; name: string }>(ops: T[], kind: string): T[] {
+  if (kind !== "compress") return ops;
+  const newFile = (x: T) => x.op === "swap_in" || x.op === "compress";
+  return ops.filter((o) => !((o.op === "quarantine" || o.op === "swap_out")
+    && ops.some((x) => newFile(x) && ((o.uid && x.uid === o.uid) || opName(x.name) === opName(o.name)))));
 }
 
 const OP_WORDS: Record<string, string> = {

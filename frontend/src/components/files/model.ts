@@ -1,4 +1,5 @@
-import type { UiStatus } from "../../lib/api";
+import type { CompressTest, UiStatus } from "../../lib/api";
+import { parseTest } from "../compress/facts";
 
 /** What the Files screen shows, read from its URL (UI_SPEC v4 §1). Everything here is in the URL, so
  * a reload or a shared link shows the same thing. */
@@ -111,7 +112,8 @@ export interface CompressFacts {
   codec: string | null;
   bitrate: number | null;
   saving_bytes: number | null;
-  test: { saving_pct?: number; fps?: number; words?: string } | null;
+  /** The candidate's test (components/compress/facts.ts parses the listing's JSON text). */
+  test: CompressTest | null;
   job: { id: number; status: string } | null;
 }
 
@@ -147,7 +149,7 @@ export function fromServer(r: ServerRow): Row {
     changed: r.changed ?? null,
     locked: !!r.locked,
     lockedBy: r.locked_by ?? null,
-    compress: r.compress ?? null,
+    compress: r.compress ? { ...r.compress, test: parseTest(r.compress.test) } : null,
   };
 }
 
