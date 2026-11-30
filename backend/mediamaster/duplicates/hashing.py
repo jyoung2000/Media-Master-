@@ -22,12 +22,16 @@ def fingerprint(path: str | Path) -> str:
     return h.hexdigest()
 
 
-def full_hash(path: str | Path) -> str:
-    """sha256 of the whole file; only for fingerprint collisions."""
+def full_hash(path: str | Path, tick=None) -> str:
+    """sha256 of the whole file; only for fingerprint collisions. `tick` (a job's checkpoint) is
+    called after every 1 MiB, so Pause and Stop take effect while a large file is read (plan §3.4).
+    The digest does not depend on the read size."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
-        while chunk := f.read(4 * CHUNK):
+        while chunk := f.read(CHUNK):
             h.update(chunk)
+            if tick is not None:
+                tick()
     return h.hexdigest()
 
 

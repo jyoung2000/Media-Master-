@@ -127,19 +127,44 @@ def _entry(path: Path, st: os.stat_result) -> FileEntry:
     return FileEntry(path, st.st_dev, st.st_ino, st.st_size, st.st_mtime, st.st_ctime)
 
 
-def _scan_dir(d: Path) -> tuple[list[tuple[str, os.stat_result]], list[str]]:
+class WalkSink:
+    """What a walk listed, for the folder's size figures (B-M4): every regular file of each folder the walk
+    listed, hidden files included, so the figures need no second walk. `complete` is False when the walk
+    did not list the whole folder (a hidden folder is skipped, or the rule is not recursive); the caller
+    then walks the folder itself."""
+
+    def __init__(self) -> None:
+        self.files: list[tuple[str, int]] = []  # (path, size), regular files only, no symlinks
+        self.complete = True
+
+    def hidden(self, d: Path, e: os.DirEntry) -> None:
+        try:
+            if e.is_dir(follow_symlinks=False):
+                self.complete = False
+            elif e.is_file(follow_symlinks=False):
+                self.files.append((os.path.join(str(d), e.name), e.stat(follow_symlinks=False).st_size))
+        except OSError:
+            pass
+
+
+def _scan_dir(d: Path, sink: WalkSink | None = None) -> tuple[list[tuple[str, os.stat_result]], list[str]]:
     files: list[tuple[str, os.stat_result]] = []
     dirs: list[str] = []
     try:
         with os.scandir(d) as it:
             for e in it:
                 if e.name.startswith("."):
+                    if sink is not None:
+                        sink.hidden(d, e)
                     continue  # hidden files and in-progress rsync temp files
                 try:
                     if e.is_dir(follow_symlinks=False):
                         dirs.append(e.name)
                     elif e.is_file(follow_symlinks=True):
-                        files.append((e.name, e.stat(follow_symlinks=True)))
+                        st = e.stat(follow_symlinks=True)
+                        files.append((e.name, st))
+                        if sink is not None and not e.is_symlink():
+                            sink.files.append((os.path.join(str(d), e.name), st.st_size))
                 except OSError:
                     continue
     except OSError:
@@ -149,12 +174,12 @@ def _scan_dir(d: Path) -> tuple[list[tuple[str, os.stat_result]], list[str]]:
     return files, dirs
 
 
-def _walk_attached(d: Path) -> list[FileEntry]:
+def _walk_attached(d: Path, sink: WalkSink | None = None) -> list[FileEntry]:
     out: list[FileEntry] = []
     stack = [d]
     while stack:
         cur = stack.pop()
-        files, dirs = _scan_dir(cur)
+        files, dirs = _scan_dir(cur, sink)
         out.extend(_entry(cur / n, st) for n, st in files)
         stack.extend(cur / n for n in reversed(dirs))
     return out
@@ -173,8 +198,10 @@ def _is_disc_dir(name: str, subdirs: list[str]) -> bool:
     return name.lower() in DISC_FOLDER_MARKERS or any(s.lower() in DISC_FOLDER_MARKERS for s in subdirs)
 
 
-def walk_rule(spec: RuleSpec, now: float) -> Iterator[ReleaseUnit]:
+def walk_rule(spec: RuleSpec, now: float, sink: WalkSink | None = None) -> Iterator[ReleaseUnit]:
     root = spec.path
+    if sink is not None and not spec.recursive:
+        sink.complete = False  # only the top folder is listed
     ignored = _ignore_matcher(spec.ignore_patterns)
     include = {e.lower() for e in spec.include_extensions}
     stack: list[tuple[Path, bool]] = [(root, False)]
@@ -189,9 +216,9 @@ def walk_rule(spec: RuleSpec, now: float) -> Iterator[ReleaseUnit]:
     while stack:
         d, in_extras = stack.pop()
         in_extras = in_extras or (d != root and (bool(_EXTRA_DIRS.match(d.name)) or ignored(d.name)))
-        files, subdirs = _scan_dir(d)
+        files, subdirs = _scan_dir(d, sink)
         if d != root and _is_disc_dir(d.name, subdirs):
-            members = _walk_attached(d)
+            members = _walk_attached(d, sink)
             yield finish(
                 ReleaseUnit("disc", d, None, [_role(m, "disc") for m in members], "disc folder")
             )
@@ -229,7 +256,7 @@ def walk_rule(spec: RuleSpec, now: float) -> Iterator[ReleaseUnit]:
             # A folder holding one release: everything here plus attached subfolders.
             members = [*videos, *sidecars, *extras, *others]
             for s in attached_dirs:
-                for m in _walk_attached(d / s):
+                for m in _walk_attached(d / s, sink):
                     members.append(_classify_member(m, include, ignored))
             yield finish(ReleaseUnit("folder", d, videos[0], members))
         else:

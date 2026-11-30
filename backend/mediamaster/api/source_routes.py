@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from mediamaster.auth import AuthDep, DbDep
@@ -161,7 +162,9 @@ def put_credentials(source_id: str, body: CredentialsBody, _: AuthDep, db: DbDep
 @router.post("/{source_id}/test")
 async def test_source(source_id: str, _: AuthDep) -> dict:
     _known(source_id)
-    return await run_test(source_id, get_scheduler())
+    from mediamaster.activity.probe import run_probe  # a probe job only when it runs past two seconds
+
+    return await run_probe(f"Testing the {source_id} source", run_test(source_id, get_scheduler()))
 
 
 # --- offline anime datasets (SPEC §5.5) ------------------------------------------------
@@ -175,17 +178,31 @@ def datasets_status(_: AuthDep, db: DbDep) -> dict:
 
 
 @router.post("/local/datasets/refresh")
-async def datasets_refresh(_: AuthDep) -> dict:
-    """Download the datasets now (conditional; the previous copy stays on failure)."""
+async def datasets_refresh(_: AuthDep, async_: bool = Query(False, alias="async")):
+    """Download the datasets now (conditional; the previous copy stays on failure). It runs as a
+    dataset_refresh job (Phase 10): this answers when it has ended, with the old fields and `job`;
+    `?async=true` answers with the job at once. The download runs on the app's loop."""
     import asyncio
 
+    from mediamaster.activity.runner import runner
     from mediamaster.anime.datasets import dataset_status, refresh
     from mediamaster.config import get_settings
     from mediamaster.db import new_session
 
     s = get_settings()
     urls = {"aod": s.anime_offline_db_url, "lists": s.anime_lists_url}
-    outcome = await refresh(get_scheduler(), new_session, s.config_dir, urls, force=True)
+    loop = asyncio.get_running_loop()
+
+    def body(ctx):
+        return asyncio.run_coroutine_threadsafe(
+            refresh(get_scheduler(), new_session, s.config_dir, urls, force=True), loop).result()
+
+    job = runner.start("dataset_refresh", "Refreshing the anime datasets", "you", items=None, run=body,
+                       reader_key="datasets", busy="refuse")
+    if async_:
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"job": job})
+    done = await asyncio.to_thread(runner.wait, job["id"])
+    outcome = done.get("result") or {}  # refresh() answers {dataset: outcome}
 
     def _st() -> dict:
         with new_session() as db:
@@ -193,7 +210,7 @@ async def datasets_refresh(_: AuthDep) -> dict:
 
     st = await asyncio.to_thread(_st)
     bus.publish("sources", {"datasets": outcome})
-    return {"outcome": outcome, **st}
+    return {"outcome": outcome, **st, "job": done}
 
 
 # SPEC §10 "Mapping": the same two actions at the paths the SPEC names (audit M10).

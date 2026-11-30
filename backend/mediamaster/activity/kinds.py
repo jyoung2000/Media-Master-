@@ -19,6 +19,13 @@ class Kind:
     restart: str  # "paused" (writers), "stopped" (readers), "continue" (speech with its setting on)
     phases: tuple[tuple[str, int], ...]  # (phase name, share of the bar in %), summing to 100
     title: str  # the title pattern the bar shows
+    # True when the kind changes files: writers do, and so does the compress queue, which is not a writer
+    # (it claims its paths from its own params and has no folder lock) (A-M2). None means "as writer".
+    changes_files: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self.changes_files is None:
+            object.__setattr__(self, "changes_files", self.writer)
 
 
 _MOVE = (("moving", 98), ("removing folders", 2))
@@ -87,7 +94,8 @@ KINDS: dict[str, Kind] = {k.name: k for k in [
     Kind("compress_video", False, True, True,
          "Pauses the encode within a second, and it keeps its place. Resume continues the encode.",
          "Stops the encode. The unfinished file is discarded; the original is not touched.",
-         True, "paused", (("encoding", 90), ("checking", 8), ("swapping", 2)), "Compressing video"),
+         True, "paused", (("encoding", 90), ("checking", 8), ("swapping", 2)), "Compressing video",
+         changes_files=True),
     Kind("optimize_images", True, True, True,
          "Pauses between images. Resume continues optimizing.",
          "Stops after the image in progress. Images already optimized stay so.",

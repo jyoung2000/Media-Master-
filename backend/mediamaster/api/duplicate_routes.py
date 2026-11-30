@@ -12,7 +12,6 @@ from sqlalchemy import func, select
 
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.duplicates import executor
-from mediamaster.duplicates.scan import scan as run_scan
 from mediamaster.events import bus
 from mediamaster.models import (
     DeletionAudit,
@@ -75,11 +74,21 @@ def _get(db, gid: int) -> DuplicateGroup:
 
 
 @router.post("/duplicates/scan")
-def scan_duplicates(_: AuthDep, db: DbDep) -> dict:
-    """On demand. Reads only what it must (fingerprints for same-size files); never deletes."""
-    out = run_scan(db)
-    bus.publish("duplicates", {"status": "scanned", **out})
-    return out
+def scan_duplicates(_: AuthDep, async_: bool = Query(False, alias="async")):
+    """On demand. Reads only what it must (fingerprints for same-size files); never deletes. It runs
+    as a job (Phase 10): this answers when the scan has ended, with the old fields and `job`;
+    `?async=true` answers with the job at once (plan §3.9)."""
+    from mediamaster.activity.runner import JobBusy, runner
+    from mediamaster.duplicates.scan import start_scan_job
+
+    try:
+        job = start_scan_job()
+    except JobBusy as exc:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
+    if async_:
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"job": job})
+    done = runner.wait(job["id"])
+    return {**(done.get("result") or {}), "job": done}
 
 
 @router.get("/duplicates")
@@ -219,15 +228,24 @@ class ExecuteBody(BaseModel):
 
 @router.post("/duplicates/execute")
 def execute(body: ExecuteBody, _: AuthDep, db: DbDep, preview: bool | None = None,
-            preview_token: str | None = None):
+            preview_token: str | None = None, async_: bool = Query(False, alias="async")):
     """Carry out approved groups through the one delete executor (SPEC §8.5). In preview
     mode it answers with the exact operations (quarantine / delete / subtitle moves) and
-    changes nothing; it runs with preview=false and the preview's token (Phase 8)."""
+    changes nothing; it runs with preview=false and the preview's token (Phase 8). A real run is a
+    job (Phase 10, duplicates_remove): this answers when it has ended, with the old fields and
+    `job`; `?async=true` answers with the job at once."""
     from mediamaster import history
+    from mediamaster.activity.runner import runner
 
     try:
-        out = executor.execute_approved(db, body.group_ids, dry_run=history.wants_preview(db, preview),
-                                        token=preview_token or body.preview_token, require_token=True)
+        if history.wants_preview(db, preview):
+            out = executor.execute_approved(db, body.group_ids, dry_run=True)
+        else:
+            job = executor.start_removal_job(db, body.group_ids, token=preview_token or body.preview_token)
+            if async_:
+                return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"job": job})
+            done = runner.wait(job["id"])
+            out = {**(done.get("result") or {}), "job": done}
     except history.StaleToken as exc:
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
     bus.publish("duplicates", {"status": "executed", "dry_run": out["dry_run"],

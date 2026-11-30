@@ -226,10 +226,27 @@ def write_one(db: Session, path: Path, content: str, fid: int, batch: str,
     return "written"
 
 
-def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = None) -> dict:
+def planned_paths(db: Session, file_ids: list[int]) -> list[tuple[int, str]]:
+    """The NFO files the run would write: (media file id, path), each path once. Used for a job's
+    items (plan §3.8, nfo) and by write_for_files."""
+    out: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for fid in file_ids:
+        m = db.get(MediaFile, fid)
+        if m is None or m.state != "applied" or m.gone_at is not None:
+            continue
+        for path, _content in targets(db, m):
+            if str(path) not in seen and not os.path.lexists(path):
+                seen.add(str(path))
+                out.append((fid, str(path)))
+    return out
+
+
+def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = None, ctx=None) -> dict:
     """Write NFO files for sorted files (after a sort, or the Settings "write now" run).
 
-    Off → nothing. Preview mode on → nothing is written; the result lists what would be."""
+    Off → nothing. Preview mode on → nothing is written; the result lists what would be. `ctx` is the
+    job context of the run (plan §3.8): a checkpoint before each file, and each path is marked."""
     out = {"written": 0, "would_write": 0, "left_alone": 0, "paths": [], "notes": []}
     if not get_setting(db, SETTING):
         return out
@@ -237,6 +254,8 @@ def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = Non
     allowed = libraries.allowed_roots(db)
     seen: set[str] = set()
     for fid in file_ids:
+        if ctx is not None:
+            ctx.checkpoint()  # Pause and Stop act between files
         m = db.get(MediaFile, fid)
         if m is None or m.state != "applied" or m.gone_at is not None:
             continue
@@ -254,6 +273,7 @@ def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = Non
                         out["paths"].append(str(path))
                 continue
             res = write_one(db, path, content, fid, b, allowed)
+            _mark_nfo(ctx, path, res)
             if res == "written":
                 out["written"] += 1
                 if len(out["paths"]) < 50:
@@ -263,6 +283,35 @@ def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = Non
                 if len(out["notes"]) < 20:
                     out["notes"].append(f"{path}: {res}")
     return out
+
+
+def _mark_nfo(ctx, path: Path, res: str) -> None:
+    if ctx is None:
+        return
+    from mediamaster.activity.runner import runner
+
+    if res == "written":
+        runner.mark_item(ctx.job_id, str(path), "done")
+    else:
+        runner.mark_item(ctx.job_id, str(path), "skipped", res)
+
+
+def start_nfo_job(db: Session, file_ids: list[int], who: str = "you") -> dict:
+    """POST /nfo/run as an nfo job (plan §3.8): writer; the items are the NFO files to write."""
+    from mediamaster.activity.keys import keys_for
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+
+    planned = planned_paths(db, file_ids)
+    items = [(fid, path, 0) for fid, path in planned]
+    keys = keys_for(db, [p for _f, p in planned])
+
+    def body(ctx):
+        with new_session() as sdb:
+            return write_for_files(sdb, file_ids, ctx=ctx)
+
+    return runner.start("nfo", f"Writing NFO files for {len(items)} files", who, items=items,
+                        lock_keys=keys, run=body)
 
 
 def sorted_file_ids(db: Session) -> list[int]:

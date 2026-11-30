@@ -224,7 +224,7 @@ def sha(p):
 def line(ok, text):
     print(("PASS  " if ok else "FAIL  ") + text, flush=True)
 call("POST", "/auth/login", {"username": "admin", "password": "correct horse"})
-data = os.path.dirname(os.path.dirname(call("GET", "/libraries")[1]["folders"]["movie"]))  # Part 3: folders
+data = os.path.dirname(os.path.dirname(call("GET", "/libraries")[1]["folders"]["movie"]))  # P3-B1: the path string is under folders
 st, plans = call("GET", "/plans?status=planned&limit=500")
 p = next(x for x in plans["items"] if x["action"] in ("hardlink", "move", "copy"))
 before = snap(data); digest = sha(p["src"])

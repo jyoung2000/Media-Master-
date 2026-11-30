@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mediamaster.filemgr.locks import is_locked
 from mediamaster.models import (
     Identity,
     Match,
@@ -179,6 +180,22 @@ class Target:
         self.error_state = "matched"
 
 
+def _existing_title_path(db: Session, m: MediaFile, ident, category: str) -> str | None:
+    """The path of another applied file of the same identity, in one of this category's folders."""
+    from mediamaster.organize import libraries as lib
+
+    roots = [r.path for r in lib.roots(db) if r.category == category]
+    if not roots:
+        return None
+    rows = db.scalars(select(MediaFile.path).join(Match, Match.media_file_id == MediaFile.id).where(
+        Match.identity_id == ident.id, MediaFile.id != m.id, MediaFile.state == "applied",
+        MediaFile.gone_at.is_(None)).order_by(MediaFile.id)).all()
+    for p in rows:
+        if any(Path(p).is_relative_to(r) for r in roots):
+            return p
+    return None
+
+
 def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
     t = Target()
     t.match = mt = db.get(Match, m.id)
@@ -204,7 +221,9 @@ def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
         root, _r = routing.pick_root(db, cfg["routing"], category,
                                      routing.facts_for(ident, parsed, media, langs))
     if root is None:
-        root = libraries.root_for(db, category)
+        # A title that already has a folder in one of the category's folders goes there (plan §7, P3-I7):
+        # the folder of its applied file, looked up by identity, so that a series is not split.
+        root = libraries.root_for(db, category, near=_existing_title_path(db, m, ident, category))
     if root is None:
         t.error = NO_ROOT.format(label=libraries.LABELS[category])
         return t
@@ -241,6 +260,9 @@ def item_key(t: Target) -> tuple:
     return ("movie", part, (getattr(p, "edition", None) or "").lower())
 
 
+LOCKED_PLAN = "Locked: unlock it first."
+
+
 def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
               claimed: dict[str, int]) -> PlanRow | None:
     plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == m.id))
@@ -259,6 +281,11 @@ def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
     plan.sidecars = json.dumps(sidecar_targets(db, m, dst) if str(dst) != m.path else [])
     key = str(dst).casefold()
     m.updated_at = utcnow()
+    if str(dst) != m.path and is_locked(m.path, db) is not None:
+        # A locked file is not planned to move (P3-I8): it waits as held, and the apply refuses it too.
+        plan.action, plan.status, plan.reason = t.action, "held", LOCKED_PLAN
+        m.state, m.state_reason = "planned", LOCKED_PLAN
+        return plan
     if dup_of is None and str(dst) == m.path:
         plan.action, plan.status = "none", "applied"
         claimed[key] = m.id

@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, merge_moved
 from mediamaster.models import MediaFile, ParsedNameRow, WatchRule, new_uid
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
-from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, walk_rule
+from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, WalkSink, walk_rule
 from mediamaster.pipeline.media_types import EXTRA_REASON
 from mediamaster.pipeline.parse import parse_path
 
@@ -250,8 +250,9 @@ def scan_rule(
             batch = _Batch(db, rule_id, hint, stats, {"threshold": threshold, "title_index": title_index},
                            scan_start)
             seen: set[str] = set()
+            sink = WalkSink()  # the walk lists the folder; the figures below reuse what it saw (B-M4)
             if spec.path.is_dir():
-                for unit in walk_rule(spec, time.time() if now is None else now):
+                for unit in walk_rule(spec, time.time() if now is None else now, sink):
                     if ctx is not None:
                         ctx.checkpoint()  # a Pause or Stop takes effect between units (plan §3.4)
                         ctx.seen(stats.files)
@@ -270,7 +271,7 @@ def scan_rule(
                 # Phase 10 (plan §4): the folder's figures are set from what this scan saw.
                 from mediamaster import sizes
 
-                sizes.reconcile_folder(db, str(spec.path))
+                sizes.reconcile_folder(db, str(spec.path), sink.files if sink.complete else None)
                 db.commit()
             stats.seconds = round(time.monotonic() - t0, 3)
             return stats

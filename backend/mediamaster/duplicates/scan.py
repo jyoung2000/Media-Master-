@@ -128,9 +128,13 @@ def _sidecar_names(path: str) -> list[str]:
         return []
 
 
-def scan(db: Session, *, file_ids: list[int] | None = None, probe=None) -> dict:
+def scan(db: Session, *, file_ids: list[int] | None = None, probe=None, ctx=None) -> dict:
     """Full scan of the library roots (optionally staging), or an incremental scan around
-    `file_ids` (SPEC §8.2: whenever applying hits an existing destination)."""
+    `file_ids` (SPEC §8.2: whenever applying hits an existing destination). `ctx` is the job
+    context of the scan (plan §3.8): a checkpoint before each file, each hash block and each group."""
+    tick = (lambda: ctx.checkpoint()) if ctx is not None else None
+    if ctx is not None:
+        ctx.phase("hashing")
     staging = bool(get_setting(db, "duplicate_scan_staging"))
     editions = bool(get_setting(db, "duplicate_editions"))
     scopes = _scopes(db, staging)
@@ -152,6 +156,8 @@ def scan(db: Session, *, file_ids: list[int] | None = None, probe=None) -> dict:
     by_inode: dict[tuple[int, int], Cand] = {}
     stats = {"files": 0, "fingerprinted": 0, "hashed": 0, "linked": 0}
     for f, pdata, match, ident in rows:
+        if tick is not None:
+            tick()
         if wanted is not None and f.id not in wanted:
             continue
         if not (_in(f.path, scopes) or (incremental and f.id in set(file_ids))):
@@ -222,7 +228,7 @@ def scan(db: Session, *, file_ids: list[int] | None = None, probe=None) -> dict:
                 continue
             by_full: dict[str, list[Cand]] = {}
             for c in same:
-                c.full = _full(c, stats)
+                c.full = _full(c, stats, tick)
                 if c.full:
                     by_full.setdefault(c.full, []).append(c)
             for exact in by_full.values():
@@ -246,6 +252,8 @@ def scan(db: Session, *, file_ids: list[int] | None = None, probe=None) -> dict:
     made = updated = 0
     cfg = get_setting(db, "duplicate_rank") or {}
     for members in groups:
+        if tick is not None:
+            tick()
         for c in members:  # every member needs a fingerprint for the executor's check
             if c.fp is None:
                 c.fp = _fingerprint(c, stats)
@@ -290,11 +298,11 @@ def _fingerprint(c: Cand, stats: dict) -> str | None:
     return fp
 
 
-def _full(c: Cand, stats: dict) -> str | None:
+def _full(c: Cand, stats: dict, tick=None) -> str | None:
     if c.m.full_hash and c.m.fingerprint_key == stat_key(c.st):
         return c.m.full_hash
     try:
-        h = full_hash(c.path)
+        h = full_hash(c.path, tick)
     except OSError:
         return None
     stats["hashed"] += 1
@@ -383,6 +391,23 @@ def _upsert(db: Session, key: str, kind: str, members: list[Cand], sig: str, cfg
     return g, created
 
 
+def start_scan_job(who: str = "you") -> dict:
+    """The duplicate scan of the library roots as a reader job (plan §3.8, duplicates_scan). Its
+    total is open-ended: the bar counts files as it goes, with no percentage."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+    from mediamaster.events import bus
+
+    def body(ctx):
+        with new_session() as db:
+            out = scan(db, ctx=ctx)
+        bus.publish("duplicates", {"status": "scanned", **out})
+        return out
+
+    return runner.start("duplicates_scan", "Looking for duplicates in your library", who,
+                        items=None, run=body, reader_key="all", busy="refuse")
+
+
 class ScanTimer:
     """One sleeping task: a full duplicate scan every `duplicate_scan_hours` (SPEC §8.2).
     The last run is kept in the setting table so a restart does not rescan early."""
@@ -420,10 +445,16 @@ class ScanTimer:
             await asyncio.sleep(max(wait, 600.0))
 
             def _once() -> None:
+                from mediamaster.activity.runner import JobBusy, runner
+
                 with self._sf() as db:
                     set_setting(db, "duplicate_scan_last", time.time())
                     db.commit()
-                    scan(db)
+                try:
+                    job = start_scan_job(who="automatic")
+                except JobBusy:  # a scan of the same roots is running: this period is not needed
+                    return
+                runner.wait(job["id"])
 
             try:
                 await asyncio.to_thread(_once)

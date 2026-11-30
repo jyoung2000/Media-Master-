@@ -107,7 +107,7 @@ check "dataset download / weekly conditional refresh / no retry / file removed a
 [ $rc -ne 0 ] && show_fail "$WORK/ds.log"
 
 # ---- 7. rest of the pytest suite ------------------------------------------------------
-offline_pytest 110 tests --ignore=tests/test_p10_activity.py --ignore=tests/test_p10_compress.py --ignore=tests/test_p10_events.py --ignore=tests/test_p10_migration.py --ignore=tests/test_p10_review_part2.py --ignore=tests/test_p10_sizes.py --ignore=tests/test_anime.py --ignore=tests/test_anime_e2e.py \
+offline_pytest 110 tests --ignore-glob='tests/test_p10_*' --ignore=tests/test_anime.py --ignore=tests/test_anime_e2e.py \
   --ignore=tests/test_provider_anilist.py --ignore=tests/test_provider_anidb.py \
   --ignore=tests/test_provider_jikan.py --ignore=tests/test_provider_tvdb.py \
   --ignore=tests/test_audit_5b.py --ignore=tests/test_watch_on.py \

@@ -171,8 +171,13 @@ async def test_webhook(_: AuthDep) -> dict:
     if not w["url"]:
         return {"ok": False, "message": "Enter the webhook address and save first."}
     try:
-        async with post.client(_transport()) as http:
-            await post.send_webhook(http, w["url"], "test", [])
+        from mediamaster.activity.probe import run_probe
+
+        async def _send() -> None:
+            async with post.client(_transport()) as http:
+                await post.send_webhook(http, w["url"], "test", [])
+
+        await run_probe("Testing the webhook", _send())  # a probe job only if it runs past two seconds
         return {"ok": True, "message": "The webhook answered."}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": post.failure_words(exc, "The webhook")}

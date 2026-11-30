@@ -153,6 +153,7 @@ def _merge(db: Session, n: MediaFile, g: MediaFile) -> None:
         db.delete(pn)
     for child in db.scalars(select(MediaFile).where(MediaFile.parent_id == n_id)).all():
         child.parent_id = g.id
+        child.parent_uid = g.uid  # the child's parent is G now, so its uid is G's (P3-M7)
     db.delete(n)
     db.flush()
     g.path = new_path

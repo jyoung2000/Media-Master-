@@ -146,3 +146,34 @@ def test_works_with_deletions_allowed_off(db, lib):
         mid = _mf(s, f).id
     moved, _ = _delete(db, [mid])
     assert moved == 1 and not f.exists()
+
+
+def test_preview_mode_changes_nothing(client, admin, tmp_path):
+    """Preview mode (plan §8, prompt §C): a delete preview of a file moves nothing into quarantine, writes no
+    row and journals nothing. (The rename's preview is in test_p10_rename.py; the check line names both.)"""
+    import os as _os
+
+    from p10_fixtures import make_file, tree_hashes
+
+    from mediamaster.db import new_session
+    from mediamaster.models import JournalOp, LibraryRoot, MediaFile, utcnow
+
+    lib = tmp_path / "Lib"
+    with new_session() as s:
+        s.add(LibraryRoot(category="movie", path=str(lib), organize_in_place=True, deletions_allowed=True))
+        s.commit()
+        p = make_file(lib / "Film 0" / "Film 0.mkv", 1000, 100)
+        st = _os.lstat(p)
+        m = MediaFile(path=str(p), unit_path=str(p), unit_kind="file", role="video", dev=st.st_dev,
+                      inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="applied",
+                      first_seen_at=utcnow(), last_seen_at=utcnow(), updated_at=utcnow())
+        s.add(m)
+        s.commit()
+        mid = m.id
+    assert client.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    before = tree_hashes(lib)
+    r = client.post("/api/v1/items/delete", json={"selection": {"ids": [mid]}, "preview": True})
+    assert r.status_code == 200 and r.json()["preview"] is True, r.text
+    assert tree_hashes(lib) == before
+    with new_session() as s:
+        assert s.query(JournalOp).count() == 0

@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.filemgr.locks import is_locked, locks_under
+from mediamaster.filemgr.locks import is_locked, locks_under, path_under
 from mediamaster.history import Step
 from mediamaster.models import Lock, MediaFile, utcnow
 
@@ -92,6 +92,7 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
     dst = folder / name
     if src.name == name:
         raise RenameError("That is already the name.")
+    _inside_folders(db, src, dst)
     if is_locked(str(src), db) is not None:
         raise RenameError("Locked: unlock it first.", 409)
     if check_running is not None:
@@ -110,10 +111,46 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
         sp = Path(sc.path)
         sdst = folder / _sidecar_name(src.stem, dst.stem, sp.name)
         if sdst != sp:
+            if os.path.lexists(sdst):  # refused here, not after the video has moved (P3-M5)
+                raise RenameError(f"There is already a file called {sdst.name}.", 409)
             plan.pairs.append((sp, sdst, sc.size))
     for s, d, size in plan.pairs:
         plan.steps.append(Step("move", str(s), str(d), size))
     return plan
+
+
+def _inside_folders(db: Session, src: Path, dst: Path | None = None) -> None:
+    """The real path of the source (and target) must be inside a folder of the library (P3-I3): a folder
+    replaced by a symlink to a place outside the folders must not be renamed through it."""
+    from mediamaster.organize import libraries
+
+    allowed = libraries.allowed_roots(db)
+    for p in (src, dst):
+        if p is not None and not libraries.is_allowed(p, allowed):
+            raise RenameError("This file is outside your folders.")
+
+
+def check_now(db: Session, src: str, dst: str, claimed=None) -> None:
+    """The checks a rename runs again when its job runs, for each pair (sidecars too): the real path, the
+    lock on the source, and a claim by another running job (`claimed(path)` gives its title). Raises
+    RenameError, which marks the item refused; nothing is written before it (P3-I2, P3-I3, P3-M5)."""
+    _inside_folders(db, Path(src), Path(dst))
+    if is_locked(src, db) is not None:
+        raise RenameError("Locked since the preview, so it was left in place.", 409)
+    title = claimed(src) if claimed is not None else None
+    if title:
+        raise RenameError(f"In use by a running job: {title}. Wait or stop it.", 409)
+
+
+def check_folder_now(db: Session, src: str, claimed=None) -> None:
+    """The folder rename's checks at run time (P3-I2): inside the folders, no lock on it or a parent or
+    below it, and no claim by another job."""
+    _inside_folders(db, Path(src))
+    if is_locked(src, db) is not None or locks_under(db, src):
+        raise RenameError("Locked since the preview, so it was left in place.", 409)
+    title = claimed(src) if claimed is not None else None
+    if title:
+        raise RenameError(f"In use by a running job: {title}. Wait or stop it.", 409)
 
 
 def rename_title(old: str, new: str) -> str:
@@ -124,11 +161,11 @@ def move_rows(db: Session, old: str, new: str) -> None:
     """Rewrite every media row and every lock at or below `old` to `new` (a folder rename, or its
     revert). `old` itself is matched as well (a file rename uses the same rule for its own row)."""
     prefix = old.rstrip("/") + "/"
-    for r in db.scalars(select(MediaFile).where(MediaFile.path.startswith(prefix))):
+    for r in db.scalars(select(MediaFile).where(path_under(MediaFile.path, prefix))):
         r.path = new.rstrip("/") + "/" + r.path[len(prefix):]
         if r.unit_path and r.unit_path.startswith(prefix):
             r.unit_path = new.rstrip("/") + "/" + r.unit_path[len(prefix):]
-    for lk in db.scalars(select(Lock).where(Lock.path.startswith(prefix))):
+    for lk in db.scalars(select(Lock).where(path_under(Lock.path, prefix))):
         lk.path = new.rstrip("/") + "/" + lk.path[len(prefix):]
     for r in db.scalars(select(MediaFile).where(MediaFile.path == old)):
         r.path = new
@@ -162,10 +199,17 @@ def apply_pair(ch, m_id: int | None, src: Path, dst: Path, size: int | None) -> 
         except OSError as exc:
             j2.status, j2.error = "failed", str(exc)
             db.commit()
-            try:
-                rename_noreplace(tmp, src)  # put the first step back, journaled as a rollback
-                ch.journal(m_id, "rollback", str(tmp), str(src), size, None, undoes=j1.id, status="done",
-                           uid=uid)
+            try:  # put the first step back: its rollback row is journaled before the rename (P3-I4)
+                rb = ch.journal(m_id, "rollback", str(tmp), str(src), size, None, undoes=j1.id, status="pending",
+                                uid=uid)
+                try:
+                    rename_noreplace(tmp, src)
+                except OSError:
+                    rb.status = "failed"
+                    db.commit()
+                    raise
+                rb.status = "done"
+                db.commit()
             except OSError:
                 raise RenameError(f"The rename did not finish; the file is at {tmp}.") from None
             raise RenameError(f"The rename did not finish ({exc.strerror or exc}); the name is as it was.") from None
@@ -202,10 +246,17 @@ def plan_folder(db: Session, folder: str, new_name: str, *, check_running=None) 
     for root in libraries.roots(db):
         if Path(root.path) == src:
             raise RenameError("This is one of your library folders; change it in Settings.")
+    from mediamaster.models import WatchRule
+
+    if db.scalar(select(WatchRule.id).where(WatchRule.path == str(src))) is not None:
+        # a New files folder (watch rule) is refused like a library folder: its rule would point at nothing (P3-M9)
+        raise RenameError("This is one of your New files folders; change it in Settings.")
     if not libraries.is_allowed(src, libraries.allowed_roots(db)):
         raise RenameError("That folder is not one of your folders.")
     if A._renameat2 is None:
         raise RenameError("This system can't rename a folder safely here, so the folder was not renamed.")
+    if is_locked(str(src), db) is not None:  # a folder lock on a parent covers this folder too (P3-I2)
+        raise RenameError("A lock covers this folder: unlock it first.", 409)
     below = locks_under(db, str(src))
     if below:
         raise RenameError(f"Something inside this folder is locked: {Path(below[0].path).name}. "

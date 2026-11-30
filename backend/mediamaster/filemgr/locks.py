@@ -90,9 +90,17 @@ def locks_under(db: Session, path: str) -> list[Lock]:
     """Every lock on `path` or below it (the rename and the delete refuse when any exists)."""
     prefix = path.rstrip("/") + "/"
     return list(db.scalars(select(Lock).where(Lock.path == path)).all()) + [
-        lk for lk in db.scalars(select(Lock).where(Lock.path.like(_like(prefix), escape="\\")))
+        lk for lk in db.scalars(select(Lock).where(path_under(Lock.path, prefix)))
         if lk.path != path
     ]
+
+
+def path_under(column, prefix: str):
+    """An exact, case-sensitive "starts with" test for a path column. SQLite's LIKE reads `_` and `%` as
+    wildcards and ignores case for ASCII, so a folder `a_b` would take the rows of `aXb` (P3-I1)."""
+    from sqlalchemy import func
+
+    return func.substr(column, 1, len(prefix)) == prefix
 
 
 def _like(prefix: str) -> str:

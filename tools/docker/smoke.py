@@ -456,7 +456,7 @@ def _flow_with_stub() -> None:
     status, s = api("GET", "/summary")
     status, folders = api("GET", "/libraries")
     (STATE_DIR / "state.json").write_text(json.dumps({
-        "summary": s, "folders": {k: folders.get(k) for k in ("movie", "tv", "anime", "new")},
+        "summary": s, "folders": {k: (folders.get("folders") or {}).get(k) for k in ("movie", "tv", "anime", "new")},
         "sorted_paths": [p["dst"] for p in done_items if p["file_id"] not in undone]}))
     rss = int(proc_status(APP_PID)["VmRSS"].split()[0]) // 1024
     size = sum(f.stat().st_size for f in CONFIG.rglob("*") if f.is_file()) // 1024
@@ -688,7 +688,7 @@ def phase_after_restart() -> None:
     status, s = api("GET", "/settings")
     check(status == 200 and s.get("dry_run") is True, "preview mode is still on")
     status, f = api("GET", "/libraries")
-    check(status == 200 and {k: f.get(k) for k in ("movie", "tv", "anime", "new")} == saved["folders"],
+    check(status == 200 and {k: (f.get("folders") or {}).get(k) for k in ("movie", "tv", "anime", "new")} == saved["folders"],
           "the folders are still set")
     want = saved["summary"]
     s = {}

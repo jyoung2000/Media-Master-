@@ -108,7 +108,7 @@ grep -qE '^(FAILED|ERROR)' "$WORK/budget.log" && grep -E '^(FAILED|ERROR)' "$WOR
 # Phase 4's anime tests (scale fixture, corpus) have their own check (check_phase4.sh); the
 # limit is a hang guard and was raised from 60 s when the suite grew in Phase 4. Phase 5's
 # duplicate / executor tests have their own check (check_phase5.sh).
-offline_pytest 120 --ignore=tests/test_p10_activity.py --ignore=tests/test_p10_compress.py --ignore=tests/test_p10_events.py --ignore=tests/test_p10_migration.py --ignore=tests/test_p10_review_part2.py --ignore=tests/test_p10_sizes.py --ignore=tests/test_budget.py --ignore=tests/test_provider_tmdb.py \
+offline_pytest 120 --ignore-glob='tests/test_p10_*' --ignore=tests/test_budget.py --ignore=tests/test_provider_tmdb.py \
   --ignore=tests/test_provider_tvmaze.py --ignore=tests/test_provider_kitsu.py \
   --ignore=tests/test_anime.py --ignore=tests/test_anime_e2e.py \
   --ignore=tests/test_audit_5b.py --ignore=tests/test_watch_on.py \

@@ -118,6 +118,8 @@ class Ctl:
     encoder_pid: int | None = None  # the recorded encoder of the current encode or sample
     suspended: bool = False
     pause_started: float | None = None
+    user_stop: bool = False  # the user asked Stop (not the shutdown): a stop pending at shutdown stays a stop (P3-M2)
+    stop_wait_pid: int | None = None  # a pid just sent SIGSTOP: pause() waits for it outside the lock (A-M1)
     paused_total: float = 0.0
     discarding: bool = False
 
@@ -229,12 +231,18 @@ class JobRunner:
             percent = 100
         elif job.total_known and job.status != "counting":
             if total_bytes > 0:
-                frac = (done_bytes + (job.pos_bytes or 0)) / total_bytes
+                # The phase shares apply inside the item in progress, so a run of several files never goes
+                # back when the next file starts (A-I2): done bytes, plus the current item's share of its size.
+                cur = self._current_size(db, job.id)
+                if cur:
+                    share, before = self._phase_share(job, ctl) if spec else (100.0, 0.0)
+                    within = min((job.pos_bytes or 0) / cur, 1.0)
+                    frac = (done_bytes + cur * (before + share * within) / 100.0) / total_bytes
+                else:
+                    frac = done_bytes / total_bytes
             else:
                 frac = done_items / total_items if total_items else 1.0
-            share, shares_before = self._phase_share(job, ctl)
-            pct = shares_before + share * frac if spec else frac * 100
-            percent = min(99.0, round(pct, 1))
+            percent = min(99.0, round(frac * 100, 1))
         checking = bool(ctl is not None and ctl.checking)
         can_pause = bool(spec and spec.pausable and job.status in ("counting", "running") and ctl is not None
                          and not checking)
@@ -254,10 +262,17 @@ class JobRunner:
             "pause_words": pause_words, "stop_words": stop_words,
             "stop_asks": bool(spec and spec.stop_asks and ctl is not None and ctl.discarding),
             "reason": job.reason, "queue_pos": job.queue_pos, "change_batch": job.change_batch,
-            "result": json.loads(job.result) if job.result else None, "seq": job.seq or 0,
+            "result": json.loads(job.result) if job.result else None,
             "created_at": iso_utc(job.created_at), "started_at": iso_utc(job.started_at),
             "finished_at": iso_utc(job.finished_at),
         }
+
+    @staticmethod
+    def _current_size(db, job_id: int) -> int | None:
+        """The size of the item in progress, or None between items."""
+        size = db.scalars(select(JobItem.size).where(JobItem.job_id == job_id, JobItem.state == "running")
+                           .order_by(JobItem.seq).limit(1)).first()
+        return int(size) if size else None
 
     @staticmethod
     def _phase_share(job: Job, ctl: Ctl | None) -> tuple[float, float]:
@@ -296,7 +311,7 @@ class JobRunner:
     def start(self, kind: str, title: str, who: str = "you", *, items: list[tuple[int | None, str, int]] | None = None,
               params: dict[str, Any] | None = None, lock_keys: list[str] | tuple[str, ...] = (),
               run: Callable[[JobContext], Any] | None = None, reader_key: str | None = None,
-              busy: str = "queue", change_batch: str | None = None) -> dict[str, Any]:
+              busy: str = "queue", change_batch: str | None = None, wait: bool = False) -> dict[str, Any]:
         """Create the job and its items, and start it as soon as its locks are free. Returns the
         job object. `items` None means open-ended (a walk): the total is never known.
         `busy="refuse"` raises JobBusy instead of waiting when a reader of this kind is running on
@@ -339,6 +354,8 @@ class JobRunner:
             self._dispatch()
             self._positions()
         self._publish(job_id)
+        if wait:  # the prompt's wait=True: block until the job is settled, as wait() means it (A-M4)
+            return self.wait(job_id)
         return self._row(job_id) or {}
 
     def running_reader(self, kind: str, reader_key: str) -> dict[str, Any] | None:
@@ -381,6 +398,8 @@ class JobRunner:
         if st in TERMINAL or st == "paused":
             return True
         if st == "queued":
+            if job_id not in self._queue:  # dropped by shutdown: nothing will run it, so no waiter waits on it
+                return True
             with new_session() as db:
                 for jid in self._queue:
                     if jid == job_id:
@@ -485,7 +504,7 @@ class JobRunner:
                 self._queue.remove(ctl.job_id)
             # A writer that the app closes is not stopped: it ends paused with its items still pending,
             # so the next start-up resumes it (plan §3.4). Its item in progress goes back to pending.
-            keep = ctl.shutting and ctl.writer and status == "stopped"
+            keep = ctl.shutting and ctl.writer and status == "stopped" and not ctl.user_stop
             if keep:
                 status, reason = "paused", K.RESTART_REASON
             pending_left = 0
@@ -538,6 +557,9 @@ class JobRunner:
                     self._release_keys(ctl)
                 self._persist(ctl.job_id, status="paused", reason=reason or "Paused by you.",
                               can_pause=False, can_stop=True)
+                if ctl.writer:  # the keys are free now: a job queued behind this one starts (B-B1)
+                    self._dispatch()
+                    self._positions()
                 self._notify()
             self._publish(ctl.job_id)
             ctl.resume.wait()
@@ -638,7 +660,10 @@ class JobRunner:
             else:
                 ctl.pause_req = True
                 self._persist(job_id, status="pausing")
+            wait_pid, ctl.stop_wait_pid = ctl.stop_wait_pid, None
             self._notify()
+        if wait_pid:
+            _wait_stopped(wait_pid)  # outside the lock: other callers are not held up (A-M1)
         self._publish(job_id)
         if hook is not None:
             hook(job_id)  # the owner's own pause (outside the lock)
@@ -652,8 +677,10 @@ class JobRunner:
             raise JobConflict(ctl.check_words or "Checking the new file. Pause is available after the check.")
         if ctl.encoder_pid and _SUSPEND:
             if _signal(ctl.encoder_pid, signal.SIGSTOP):
-                _wait_stopped(ctl.encoder_pid)  # the stop lands in well under a second; "paused" waits for it
                 ctl.suspended, ctl.pause_started = True, time.monotonic()
+                # the stop lands in well under a second; "paused" is persisted after it (A-M1: the wait
+                # runs outside the runner lock, in pause(), see _wait_suspended)
+                ctl.stop_wait_pid = ctl.encoder_pid
             self._persist(job_id, status="paused", reason=PAUSED_BY_YOU, can_pause=False, can_stop=True)
         elif ctl.encoder_pid:  # no suspend here: the file in progress finishes first
             ctl.pause_req = True
@@ -730,6 +757,7 @@ class JobRunner:
                         f"{row['files_left'] or 0} waiting files leave the queue. Files that are already "
                         "done stay done.")
                 ctl.stop_req = True
+                ctl.user_stop = True
                 if ctl.suspended:  # SIGCONT before SIGTERM: a suspended process does not act on it
                     _signal(ctl.encoder_pid or 0, signal.SIGCONT)
                     ctl.suspended = False
@@ -749,6 +777,7 @@ class JobRunner:
                         f"{row['files_left'] or 0} waiting files leave the queue. Files that are already "
                         "done stay done.")
                 ctl.stop_req = True
+                ctl.user_stop = True
                 if ctl.paused:
                     ctl.resume.set()
                 self._persist(job_id, status="stopping")
@@ -768,8 +797,9 @@ class JobRunner:
             db.commit()
         if ctl is not None:
             self._release_keys(ctl)
-            self._drop_claims(job_id, ctl.claims)
             ctl.done_ev.set()
+        # every claim this job holds, also those of a job a restart paused (it has no control object) (A-I1)
+        self._drop_claims(job_id, [p for p, holders in list(self._claims.items()) if job_id in holders])
         self._claim_titles.pop(job_id, None)
         self._persist(job_id, status="stopped", finished_at=_now(), queue_pos=None, can_pause=False,
                       can_stop=False, reason="Stopped.")
@@ -874,6 +904,21 @@ class JobRunner:
             for ctl in ctls:
                 if ctl.thread is not None and not ctl.thread.is_alive():
                     self._ctls.pop(ctl.job_id, None)
+                elif ctl.thread is not None:
+                    # A body that did not return in time (for example one waiting on the app's loop,
+                    # which is closing): its row is settled now, so no waiter waits for it (restart rules).
+                    row = self._row(ctl.job_id)
+                    if row is not None and row["status"] not in TERMINAL:
+                        if ctl.user_stop:  # the user's Stop wins over the restart pause (P3-M2)
+                            self._persist(ctl.job_id, status="stopped", reason="Stopped.",
+                                          can_pause=False, can_stop=False)
+                        elif ctl.writer:
+                            self._persist(ctl.job_id, status="paused", reason=K.RESTART_REASON,
+                                          can_pause=False, can_stop=True)
+                        else:
+                            self._persist(ctl.job_id, status="stopped", reason=K.RESTART_STOP_REASON,
+                                          can_pause=False, can_stop=False)
+            self._notify()
             self._closing = False
 
     # --- writer locks taken by an owner (the compress swap) ------------------------------------
@@ -1030,8 +1075,18 @@ class JobRunner:
             ctl = self._ctls.get(job_id)
             if ctl is not None:
                 ctl.encoder_pid = pid
+                # An encoder recorded while the job is paused (a Pause taken while the file was being
+                # prepared, or between two samples) starts suspended, so the bar and the process agree (B-I2).
+                if pid and ctl.external and _SUSPEND and not ctl.suspended and self._is_paused(job_id):
+                    if _signal(pid, signal.SIGSTOP):
+                        ctl.suspended = True
+                        ctl.pause_started = time.monotonic()
             self._update_params(job_id, encoder_pid=pid, part_path=part_path if pid else None,
                                 encoder_start=proc_start_ticks(pid) if pid else None)
+
+    def _is_paused(self, job_id: int) -> bool:
+        row = self._row(job_id)
+        return bool(row and row["status"] in ("paused", "pausing"))
 
     def end_encoder(self, job_id: int, check_words: str | None = None) -> None:
         """The encode ended. In one locked step the encoder is forgotten and, when the file goes on to
@@ -1143,7 +1198,7 @@ class JobRunner:
             jobs = db.scalars(select(Job).where(Job.status.in_(UNFINISHED))).all()
             writers = [j for j in jobs if K.KINDS.get(j.kind) and K.KINDS[j.kind].writer]
             for j in jobs:  # external jobs (the compress queue) keep their claims in their params
-                if K.KINDS.get(j.kind) and not K.KINDS[j.kind].writer and j.params:
+                if K.KINDS.get(j.kind) and K.KINDS[j.kind].changes_files and not K.KINDS[j.kind].writer and j.params:
                     claims = json.loads(j.params).get("claims") or []
                     with self._mu:
                         for c in claims:
@@ -1170,7 +1225,7 @@ class JobRunner:
             unfinished = db.scalars(select(Job).where(Job.status.in_(UNFINISHED)).order_by(Job.id)).all()
             finished = db.scalars(select(Job).where(
                 Job.status.in_(TERMINAL), or_(Job.finished_at.is_(None), Job.finished_at >= cutoff))
-                .order_by(Job.id.desc()).limit(20)).all()
+                .order_by(Job.finished_at.desc(), Job.id.desc()).limit(20)).all()  # by finish time (P3-M4)
             rows = [self._job_dict(db, j) for j in unfinished]
             finished_recent = [self._job_dict(db, j) for j in finished]
             sizes_rows = sizes.snapshot(db)

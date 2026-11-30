@@ -108,13 +108,29 @@ def nightly(db: Session, now: datetime | None = None) -> dict:
     compress_keep_originals_days (both through the executor's single deleter)."""
     out = prune(db, now)
     if get_setting(db, "dry_run") is False:
-        from mediamaster.compress.swap import purge_originals
-        from mediamaster.history import purge_quarantine
+        # Phase 10: the two clearings are quarantine_clear jobs of the nightly run (plan §3.8).
+        from mediamaster.activity.runner import runner
+        from mediamaster.compress.swap import start_purge_originals_job
+        from mediamaster.history import start_quarantine_job
 
-        out["quarantine"] = purge_quarantine(db, preview=False, now=now, trigger="maintenance")
-        out["compress"] = purge_originals(db, preview=False, token=None, now=now, trigger="maintenance",
-                                          automatic=True)
+        job = start_quarantine_job(db, now=now, trigger="maintenance", who="nightly")
+        out["quarantine"] = runner.wait(job["id"]).get("result")
+        job = start_purge_originals_job(db, token=None, now=now, trigger="maintenance", automatic=True,
+                                        who="nightly")
+        out["compress"] = runner.wait(job["id"]).get("result")
     return out
+
+
+def start_maintenance_job(who: str = "nightly") -> dict:
+    """The nightly maintenance as a job (plan §3.8, maintenance): not pausable, no Stop."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.db import new_session
+
+    def body(ctx):
+        with new_session() as db:
+            return nightly(db)
+
+    return runner.start("maintenance", "Tidying old history", who, items=None, run=body)
 
 
 def seconds_until_next(now: datetime, last: float, at: tuple[int, int] = RUN_AT) -> float:
@@ -150,8 +166,10 @@ class MaintenanceTimer:
             await asyncio.sleep(seconds_until_next(datetime.now(), last))
 
             def _once() -> dict:
-                with self._sf() as db:
-                    return nightly(db)
+                from mediamaster.activity.runner import runner
+
+                job = start_maintenance_job()
+                return runner.wait(job["id"]).get("result") or {}
 
             try:
                 log.info("maintenance: %s", await asyncio.to_thread(_once))

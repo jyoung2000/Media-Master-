@@ -32,7 +32,10 @@ committed() { git cat-file -e "HEAD:$1" 2>/dev/null; }
 not_built() { printf 'SKIP part %s: not built yet\n' "$1"; SKIPS=$((SKIPS + 1)); }
 
 part1() {
-  local p=1
+  local p=1 tf
+  for tf in tests/test_p10_*.py; do  # every Phase 10 test file runs in some part (P3, fix pass B)
+    check "part $p: $(basename "$tf") is named in this script" grep -q "$(basename "$tf")" tools/check_phase10.sh
+  done
   check "part $p: plan is committed (docs/plans/phase10-plan.md)" committed docs/plans/phase10-plan.md
   check "part $p: UI_SPEC.md v4 is committed" bash -c 'git cat-file -e HEAD:UI_SPEC.md && git show HEAD:UI_SPEC.md | head -1 | grep -q "UI spec v4"'
   local f
@@ -158,23 +161,41 @@ test_pause_during_check_verdict_unchanged test_restart_pauses_compress_in_every_
 test_earlier_endpoints_keep_their_answers test_unfinished_jobs_are_kept test_paused_job_releases_locks test_start_up_order
 test_seq_epoch_and_resync test_reconnect_repairs_picture test_scripted_series_equals_fresh_walk
 test_behind_the_back_wrong_until_scan test_reads_list_no_directory test_only_sizes_writes_size_total
-test_idle_threads_and_memory_return test_no_timer_while_idle test_0012_upgrade_and_downgrade"
+test_idle_threads_and_memory_return test_no_timer_while_idle test_0012_upgrade_and_downgrade
+test_copy_sort_is_chunked_with_checkpoints_and_keeps_the_original
+test_stop_during_copy_discards_the_partial_and_keeps_the_original test_restart_discards_a_partial_named_by_a_copy_row
+test_duplicates_scan_answers_as_before_and_runs_as_a_job test_duplicates_scan_checkpoints_while_it_hashes
+test_duplicates_removal_is_a_writer_job_that_goes_through_the_deleter
+test_quarantine_clear_is_a_writer_job_that_clears_the_rows_due test_purge_checks_each_row_again_when_it_runs
+test_maintenance_runs_as_a_job_and_keeps_unfinished_jobs test_nfo_run_is_a_writer_job_with_one_item_per_file
+test_optimize_images_run_as_an_optimize_images_job test_dataset_refresh_runs_as_a_job_and_answers_as_before
+test_speech_model_download_is_a_job_that_ends_with_the_download
+test_processor_pass_is_an_identify_job_then_a_sort_auto_job
+test_a_probe_is_a_job_only_when_it_runs_longer_than_the_threshold
+test_rename_is_refused_while_another_running_job_claims_the_file
+test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file"
 part2() {
-  local p=2 xml="$WORK/part2.junit.xml" log="$WORK/part2.pytest.log" out
-  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xml" \
+  # Two pytest calls, each under the limit: the activity, events, sizes, migration and compress files
+  # (with the single-deleter test), then the kinds converted in the completion run and the footprint.
+  local p=2 xa="$WORK/part2a.junit.xml" xb="$WORK/part2b.junit.xml" log="$WORK/part2.pytest.log" out
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xa" \
     tests/test_p10_activity.py tests/test_p10_events.py tests/test_p10_sizes.py \
     tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py \
     tests/test_single_deleter.py >"$log" 2>&1
-  if [ ! -s "$xml" ]; then
-    fail "part $p: pytest wrote no junit file (log: $log)"; tail -n 5 "$log" | sed 's/^/        /'
-    return
-  fi
-  out="$(PART2_TESTS="$PART2_TESTS" uv run python - "$xml" "$p" <<'PYEOF'
+  timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xb" \
+    tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py >>"$log" 2>&1
+  for x in "$xa" "$xb"; do
+    if [ ! -s "$x" ]; then
+      fail "part $p: pytest wrote no junit file ($x; log: $log)"; tail -n 5 "$log" | sed 's/^/        /'
+      return
+    fi
+  done
+  out="$(PART2_TESTS="$PART2_TESTS" uv run python - "$xa" "$xb" "$p" <<'PYEOF'
 import os, sys, xml.etree.ElementTree as ET
-xml_path, part = sys.argv[1], sys.argv[2]
+xml_paths, part = sys.argv[1:-1], sys.argv[-1]
 required = os.environ["PART2_TESTS"].split()
 cases = {}
-for tc in ET.parse(xml_path).iter("testcase"):
+for tc in (t for x in xml_paths for t in ET.parse(x).iter("testcase")):
     base = tc.get("name", "").split("[")[0]
     cls = tc.get("classname", "")
     kind, msg = "pass", ""
@@ -184,8 +205,12 @@ for tc in ET.parse(xml_path).iter("testcase"):
         elif child.tag == "skipped" and kind != "fail":
             kind, msg = "skip", child.get("message") or ""
     cases.setdefault((cls, base), []).append((kind, msg))
+def match(k, name):
+    # a required name is `test_name`, or `test_module:test_name` when the name is defined in several files (P3-M10)
+    mod, _, base = name.rpartition(":")
+    return k[1] == base and (not mod or mod in k[0].split("."))
 def status_of(keys):
-    rows = [r for k, rs in cases.items() for r in rs if k[1] in keys]
+    rows = [r for k, rs in cases.items() for r in rs if any(match(k, n) for n in keys)]
     if not rows:
         return "missing", ""
     if any(k == "fail" for k, _ in rows):
@@ -208,11 +233,14 @@ if single and all(k == "pass" for _c, rs in single for k, _m in rs):
     print(f"PASS  part {part}: tests/test_single_deleter.py ({sum(len(rs) for _c, rs in single)} tests)")
 else:
     print(f"FAIL  part {part}: tests/test_single_deleter.py: " + ("not run" if not single else "a test failed"))
-review = [(k, rs) for k, rs in cases.items() if k[0].startswith("tests.test_p10_review_part2")]
-if review and all(k == "pass" for _c, rs in review for k, _m in rs):
-    print(f"PASS  part {part}: tests/test_p10_review_part2.py ({sum(len(rs) for _c, rs in review)} tests: the review's findings)")
-else:
-    print(f"FAIL  part {part}: tests/test_p10_review_part2.py: " + ("not run" if not review else "a test failed"))
+for label, prefix, what in (
+        ("tests/test_p10_review_part2.py", "tests.test_p10_review_part2", "the review's findings"),
+        ("tests/test_p10_review_part2_x.py", "tests.test_p10_review_part2_x", "the cross-check's findings")):
+    review = [(k, rs) for k, rs in cases.items() if k[0] == prefix]
+    if review and all(k == "pass" for _c, rs in review for k, _m in rs):
+        print(f"PASS  part {part}: {label} ({sum(len(rs) for _c, rs in review)} tests: {what})")
+    else:
+        print(f"FAIL  part {part}: {label}: " + ("not run" if not review else "a test failed"))
 PYEOF
 )"
   printf '%s\n' "$out"
@@ -236,7 +264,8 @@ test_moved_outside_app_is_merged_after_scan test_nested_duplicate_and_cross_cate
 test_new_episode_goes_to_second_tv_folder test_new_title_goes_to_new_titles_folder
 test_non_http_value_never_returned test_nothing_overwritten test_ordering_and_each_filter_on_scale_fixture
 test_path_outside_roots_refused test_pattern_rename_on_selection_and_folder_only_identified_unlocked
-test_prefs_round_trip test_preview_mode_changes_nothing test_preview_token_applies_exactly_previewed_operations
+test_prefs_round_trip test_p10_rename:test_preview_mode_changes_nothing test_p10_delete:test_preview_mode_changes_nothing
+test_preview_token_applies_exactly_previewed_operations
 test_quarantined_or_deleted_identity_never_merged test_range_gives_206 test_remove_folder_refused_while_job_runs
 test_same_inode_reuse_is_not_a_merge test_scan_moved_file_keeps_row_uid_and_lock
 test_sidecar_and_purge_rows_carry_their_own_uid test_sidecar_has_own_uid_and_parent_uid
@@ -249,7 +278,8 @@ part3() {
   local p=3 a="$WORK/part3a.junit.xml" b="$WORK/part3b.junit.xml" c="$WORK/part3c.junit.xml" out
   local G1="tests/test_p10_folders.py tests/test_p10_lock.py tests/test_p10_identity.py tests/test_p10_rename.py
 tests/test_p10_delete.py tests/test_p10_quarantine.py tests/test_p10_selection.py tests/test_p10_listapi.py
-tests/test_p10_download_links.py tests/test_p10_migration.py"
+tests/test_p10_download_links.py tests/test_p10_migration.py tests/test_p10_review_part3.py
+tests/test_p10_fixb_part3.py"
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$a" $G1 \
     >"$WORK/part3a.pytest.log" 2>&1
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$b" \
@@ -278,8 +308,12 @@ for xml_path in xmls:
             elif child.tag == "skipped" and kind != "fail":
                 kind, msg = "skip", child.get("message") or ""
         cases.setdefault((cls, base), []).append((kind, msg))
+def match(k, name):
+    # a required name is `test_name`, or `test_module:test_name` when the name is defined in several files (P3-M10)
+    mod, _, base = name.rpartition(":")
+    return k[1] == base and (not mod or mod in k[0].split("."))
 def status_of(name):
-    rows = [r for k, rs in cases.items() for r in rs if k[1] == name]
+    rows = [r for k, rs in cases.items() for r in rs if match(k, name)]
     if not rows:
         return "missing", ""
     if any(k == "fail" for k, _ in rows):
@@ -297,7 +331,8 @@ for name in required:
         print(f"FAIL  part {part}: {name}: not run (no such test in the junit file)")
     else:
         print(f"FAIL  part {part}: {name}: " + " ".join(msg.split())[:300])
-for label, prefix in (("tests/test_p10_activity.py", "tests.test_p10_activity"),
+for label, prefix in (("tests/test_p10_review_part3.py", "tests.test_p10_review_part3"),
+                      ("tests/test_p10_activity.py", "tests.test_p10_activity"),
                       ("tests/test_p10_sizes.py", "tests.test_p10_sizes"),
                       ("tests/test_single_deleter.py", "tests.test_single_deleter")):
     rows = [(k, rs) for k, rs in cases.items() if k[0].startswith(prefix)]

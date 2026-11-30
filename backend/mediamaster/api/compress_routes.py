@@ -67,7 +67,7 @@ class PurgeBody(BaseModel):
 
 
 def _job_header(job: dict | None) -> dict:
-    """A 202 answer keeps its body (existing callers compare it); its job id comes in a header."""
+    """A 202 answer keeps its body and adds `job` there (plan §3.9); the header stays for old callers."""
     return {"X-Job-Id": str(job["id"])} if job else {}
 
 
@@ -134,7 +134,7 @@ def scan(_: AuthDep, db: DbDep, body: ScanBody | None = None, wait: bool = False
         job = svc.start_scan(kinds, kind)
     except Busy as exc:
         return _conflict(str(exc))
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"scanning": True}, headers=_job_header(job))
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"scanning": True, "job": job}, headers=_job_header(job))
 
 
 STATE_FILTER = {"ready": ("ready",), "queued": ("queued", "running"), "done": ("done",),
@@ -206,7 +206,7 @@ def test(body: TestBody, _: AuthDep, db: DbDep, wait: bool = False):
         res = svc.run_tests_now(ok, preset, codec)
         return {"queued": 0, "results": res["results"], "refused": refused, "job": res["job"]}
     job = svc.queue_tests(ok, preset, codec)
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"queued": len(ok), "refused": refused},
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"queued": len(ok), "refused": refused, "job": job},
                         headers=_job_header(job))
 
 
@@ -248,7 +248,7 @@ def queue_jobs(body: JobsBody, _: AuthDep, db: DbDep, preview: bool | None = Non
     if approved:
         svc.approve(kind, job_ids)
     out = {"preview": False, "queued": len(job_ids), "job_ids": job_ids, "refused": refused}
-    activity = svc.open_video_job(job_ids) if kind == "video" else None  # the run's job (plan §3.9)
+    activity = svc.open_queue_job(kind, job_ids)  # the run's job (plan §3.9): video or optimize_images
     if wait:
         svc.run_now(kind, job_ids)
         db.expire_all()
@@ -324,11 +324,20 @@ def compress_status(_: AuthDep, db: DbDep) -> dict:
 
 @router.post("/purge")
 def purge(_: AuthDep, db: DbDep, body: PurgeBody | None = None, preview: bool | None = None,
-          preview_token: str | None = None):
+          preview_token: str | None = None, async_: bool = Query(False, alias="async")):
+    """"Purge now". A real run is a quarantine_clear job (Phase 10): it re-checks each original's
+    replacement when it runs. This answers when the job has ended, with the old fields and `job`;
+    `?async=true` answers with the job at once."""
     b = body or PurgeBody()
     if not swap.originals(db, job_ids=b.job_ids, kind=b.kind):
         return _conflict(NO_ORIGINALS)
     try:
-        return swap.purge_originals(db, preview=preview, token=preview_token, job_ids=b.job_ids, kind=b.kind)
+        if history.wants_preview(db, preview):
+            return swap.purge_originals(db, preview=True, token=preview_token, job_ids=b.job_ids, kind=b.kind)
+        job = swap.start_purge_originals_job(db, token=preview_token, job_ids=b.job_ids, kind=b.kind)
     except history.StaleToken as exc:
         return refused_response(exc)
+    if async_:
+        return JSONResponse(status_code=202, content={"job": job})
+    done = runner.wait(job["id"])
+    return {**(done.get("result") or {}), "job": done}

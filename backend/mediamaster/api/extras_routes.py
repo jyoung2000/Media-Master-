@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
 from mediamaster.auth import AuthDep, DbDep
@@ -74,13 +75,22 @@ def nfo_status(_: AuthDep, db: DbDep) -> dict:
 
 
 @router.post("/nfo/run")
-def nfo_run(_: AuthDep, db: DbDep) -> dict:
+def nfo_run(_: AuthDep, db: DbDep, async_: bool = Query(False, alias="async")):
     """Write NFO files for files sorted before NFO writing was turned on. In preview mode
-    nothing is written and the answer lists what would be."""
+    nothing is written and the answer lists what would be. A real run is an nfo job (Phase 10):
+    this answers when it has ended, with the old fields and `job`; `?async=true` answers with the
+    job at once."""
+    from mediamaster.activity.runner import runner
     from mediamaster.organize import nfo
 
     if not get_setting(db, nfo.SETTING):
         raise HTTPException(status.HTTP_409_CONFLICT, "Turn on NFO files first.")
-    res = nfo.write_for_files(db, nfo.sorted_file_ids(db))
-    res["dry_run"] = bool(get_setting(db, "dry_run"))
-    return res
+    if get_setting(db, "dry_run"):
+        res = nfo.write_for_files(db, nfo.sorted_file_ids(db))
+        res["dry_run"] = True
+        return res
+    job = nfo.start_nfo_job(db, nfo.sorted_file_ids(db))
+    if async_:
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"job": job})
+    done = runner.wait(job["id"])
+    return {**(done.get("result") or {}), "dry_run": False, "job": done}
