@@ -1035,3 +1035,59 @@ For the merge (other run's files; not edited here):
 Open questions for Part 6 or Jalon:
 - Whether the History filter "Removals" should include the cleanup changes (`cleanup`), as it does now.
 - Whether the Import preview's apply count (moves plus rules ticked) matches the spec's wording on real backups; only a backup with no moves was exercised.
+
+## Phase 10 part 5, finishing pass (Haiku 5.5, cloud copy, 2026-11-30; commits `phase 10 part 5:`, 089c79a to 3932d93)
+
+Steps 1 to 7 of the finishing prompt. Local commits only; nothing pushed.
+
+### Commits (in order)
+- 089c79a merge list: `lib/events.ts` writes each `job` event to `["job", id]` (History and Settings read it); Sign out moved to a foot row under the save bar; the xfail on the polling test dropped (nothing polls in `src`); `part5` runs both static test files.
+- 1984133 Files gaps: Change match (menu item and `files/ChangeMatch.tsx`, up to five candidates or a title search, whole series group, a needs-you file answers the same way); Leave it here and Try again in the menu; `DuplicateCompare` rendered in the pane for a duplicate; folder rows in a selection (one request per folder, `bodiesOf` in `menu.ts`); `files/Ask.tsx` question before Sort (several), Compress video, Restore original and Remove the approved duplicates, with the count from `/selection/summary` or `/duplicates?status=approved`.
+- f70113c `POST /items/scan` answers at once with `{job}` and 202; `?wait=true` keeps the old answer (at most 170 s). `tests/test_p10_scan_async.py` (2 tests), named in `part5`.
+- 96019dc history cap: 1 to 50 everywhere (SPEC.md and the server's cap; the card reads its limit from one constant). UI_SPEC v4 §4 and the part 5 prompt said 1 to 100; both corrected.
+- 3559b6f screenshot fixes (below).
+- 3932d93 the UI_SPEC v4 line-by-line table: `docs/audits/2026-11-30-phase10-ui-spec-pass.md`.
+
+### Decisions (finishing pass)
+- The shell header is the only `app-header`. History and Settings keep their own `h1` title (the tab's heading, and History's Export and Import buttons sit in its row, UI_SPEC v4 §8). Not removed: they are content, not a second header.
+- Sign out: UI_SPEC v4 §1 says the header links are Files, History and Settings and nothing else, so Sign out is at the foot of Settings.
+- History's number: 1 to 50 (SPEC.md; the server caps it; the card matches). 
+- Change match and Leave it here are menu items (UI_SPEC v4 §2.6 lists them under Sort; the pane has no action buttons, §2.5). The change-match dialog is the one place that picks a title, for a ready, sorted or needs-you file.
+- The compare view is in the pane (§2.5). Its own Keep, Approve and Keep-both buttons are the view's controls, not pane action buttons. Decide in Part 6 whether that counts.
+- Folder multi-select: one request per folder (the server resolves one folder per request). Lock and Delete use the same fan-out.
+- Show history on a file reads the file's `uid` from `GET /files/{id}` (History's `?file=` takes a uid; the menu sent the numeric id, so the list was empty).
+- Compress views drop the Changed column (Name needed the room at 1280 px). A deviation from §2.4's column list; say so in Part 6.
+
+### Inventory of the old screens (56 rows; `git show da53364:frontend/src/...`)
+Before this pass 17 were missing: group toggles (5), change match and its chooser (13 to 16), Leave it here (18), compare and its three decisions (19, 22 to 25), Try again (21), remove-duplicates count (28), two compress orders (33, 34), the compress question (39), the restore question (48).
+- Built now: 13 to 16, 18, 19, 21, 22 to 25 (inside the compare view), 28, 39, 48. Also the Sort question (2) and the duplicates count.
+- Removed on purpose:
+  - 5 group toggles: UI_SPEC v4 §2.4 describes one flat list of rows, with no title groups.
+  - 33 "Highest bitrate first" and 34 "Folder": UI_SPEC v4 §2.4 (line 56) names the column orders as name, size, date changed, status and saving; §10's heading says the Compress screen is gone. The server has no bitrate or folder order (`filemgr/listing.py` `ORDERS`).
+  - 35 and 36 (quality and video format per run): §10's heading. The Settings Compress card keeps them (`CompressCard.tsx`), so the choice is no longer per run.
+  - "Select all N ready files", the Scan toolbar, the action bar's "about Y GB smaller", and the Videos and Images tabs: §10's heading.
+
+### Backend defects found, not fixed here (the rule keeps backend changes to steps 3 and 4)
+1. `backend/mediamaster/filemgr/listing.py`, `listing_stmt`, the `folder` branch: `instr(rest, "/") == 0` takes only the files directly in a folder. A folder selection (menu Sort, Look for duplicates, Compress, Lock, Delete on a folder) acts on the direct files only, so a TV folder of season folders acts on nothing. Fix: drop the condition in `resolve` (selection) and keep it for the folder view. Seen on the fixture: `POST /items/duplicates` on a folder returned 400 "Choose files to look for duplicates of."
+2. `backend/mediamaster/filemgr/selection.py`, `summary`: `STATUS` is read from a select with no joins, so every status is `None` and counted as "problem". The pane's "N items selected" shows "Problem 3" for waiting files. Fix: select `STATUS` through the joins that `listing_stmt` uses.
+
+### Screenshots (fixtures under `/root/scratch/ui5`, generated media only; not in the repo)
+Read by eye: Files all, needs you, sorted, duplicates, problems, Quarantine, compress, waiting (1280); a selected file with the pane; the menu and its Filter and Compress submenus; the multi-selection; the delete question; Quarantine; History with a change selected; the import preview of an export of the fixture; Settings (viewport and full page); Files, History and Settings at 390 px.
+Fixed after looking: Name cut at 1280 px (Status, Size, Changed narrowed; Name takes the room); the compress list's Name column at about 40 px (Changed dropped there, Saving widened); Quarantine's Removed column; submenu items 36 px on touch (now 44); at 390 px the row More buttons, the search box, the links and checkbox labels were under 44 px (now 44; the check measures checkbox inputs bare, their labels are the targets); unknown sizes showed "0 B" (now "Not counted yet" and "Quarantine"); Ctrl+A did not highlight folder and picture rows.
+Measured (computed styles, 390 px): no sideways scroll on Files, Compress, History, Settings. Targets under 44 px: checkbox and radio inputs only, inside labels that are 44 px.
+
+### Preview mode, one dialog (not fixed)
+A delete in preview mode asks the Files question first, then opens the preview dialog. The spec wants one dialog (UI_SPEC v4 §9). Part 6 or a later fix.
+
+### Checklists (step 7), results as they stand
+- `tools/check_phase10.sh 5`: SUMMARY 6 passed, 0 failed, 0 skipped in 44 s (typecheck, build, first-load JS 103.8 KB gzipped, both static files 31 passed, listing tests, scan test).
+- `check_phase6.sh`: 42 passed in the Python part, then `ui_acceptance.cjs` aborts at its first helper `gotoBrowse`, which waits for `.progress-text strong`. The new activity bar shows "Nothing is running" when quiet and has no such element, so the run stops with "ui harness error". No per-item result. Part 6 updates the helper.
+- `check_phase8.sh`: History UI checklist TIMED OUT after 35 passes and 18 item failures (`ui_history.cjs`): 8.1 empty state (`innerText`), 8.4, 8.4b and 8.5 to 8.6 (the preview dialog, reached through the old `#mm-primary-action` button and the old duplicate bar, now the menu), 8.7 to 8.9 (row and pane selectors), 8.10 (the revert: "Cannot read properties of undefined (reading 'find')", a harness data read), 8.11 to 8.12 (restore and filters), 8.13 (`/activity` redirect and the Settings Activity card, gone), 8.14 (quarantine switch in Advanced, moved), 8.15 (44 px and keyboard on History rows). These are Part 6's to update, except that 8.15's keyboard and 8.9's per-file action are real gaps (History rows: no arrow keys, no menu; audit row "History rows").
+- `check_phase9.sh`: see the line below.
+
+### For Part 6 (selectors and text that changed in this pass)
+- New: `.cm-dialog`, `.cm-cand`, `.cm-own`, `.cm-search`, `.cm-year` (change match); `.pane-compare` (the compare view in the pane); `.settings-foot` (Sign out).
+- New dialog titles: "Change match" / "Match this file"; "Sort the ready files?"; "Compress the selected videos?"; "Restore the original of the selected files?"; "Remove the approved duplicates?" with "Remove N approved duplicate groups?"; "Move N items to quarantine?" (unchanged).
+- New menu items: "Leave it here" (a needs-you file), "Try again" (a problem file).
+- Old selectors that no longer exist: `#mm-primary-action`, `.progress-text strong`, `.file-row`, `.crumbs`, `.folder-row`, `.app-header` on History and Settings (the shell owns it now; `.app-header` is still there once), the Activity card.
+- Not verified in a browser: pause, resume and stop on a long job; touch long press; the change-match dialog with a real candidate (no fixture file was ready or sorted and identified, so the chooser was not opened); the compare view's three buttons; the ambiguous-file list in History.
