@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from mediamaster.filemgr.identity import fingerprint as file_fingerprint
 from mediamaster.filemgr.locks import is_locked
 from mediamaster.history import TRASH_DIR, Change, Step, token_of
-from mediamaster.models import JournalOp, LibraryRoot, MediaFile, ParsedNameRow, WatchRule, utcnow
+from mediamaster.models import JournalOp, Lock, LibraryRoot, MediaFile, ParsedNameRow, WatchRule, utcnow
 
 ORIG = "orig-"
 DONE_LIKE = ("done", "undone", "undoing", "superseded", "purged", "kept")
@@ -43,7 +43,7 @@ REMOVE_OPS = ("uncopy", "unhardlink", "unsymlink")
 SUPERSEDABLE = ("move", "quarantine", "restore")
 
 NOT_FOUND = "mediaMaster can't find this file. It is not where it was left and no scanned file matches it."
-AMBIGUOUS = "More than one file matches this one: {list}. Choose which to restore."
+AMBIGUOUS = "This may be one of these files: {list}. Choose which to restore."
 PICK_NOT_A_MATCH = "That file is not one of the files that match this one."
 PICK_NOT_PROVEN = "The file you chose has changed since that change, so it can't be restored."
 CHANGED = "This file was changed after that change. Confirm that this is the file to restore its name and place."
@@ -215,49 +215,51 @@ def proves(place: Place, path: str, *, full_hash_ok: bool = False) -> str:
 
 
 def find(db: Session, uid: str, place: Place) -> tuple[str | None, str, list[str]]:
-    """§5.3 step 3. Returns (path or None, state, candidate paths). Never walks a folder."""
+    """§5.3 step 3, fix pass F rule 2. Returns (path or None, state, paths). Never walks a folder.
+
+    1. A live row has the record's uid (in an enabled watch folder): its file is the record's when it proves
+       `ok`; a missing file answers "unchecked" with that row's folder, so a scan can mark the row gone and the
+       merge can move the uid (rule 1). A row of a switched-off folder is not part of the library: it is skipped.
+    2. No live row has the uid: nothing moves by search. "unchecked" until every enabled watch folder has
+       *started* a completed scan since the record's place went stale; then the fresh live rows of other uids
+       inside the library that prove the place are the candidates ("ambiguous", the user picks one). No candidate
+       is "missing". A candidate may be locked or claimed: the pick is refused then, by plan()."""
+    from mediamaster.organize import libraries
+
+    folders = _enabled_folders(db)
     for m in db.scalars(select(MediaFile).where(MediaFile.uid == uid, MediaFile.gone_at.is_(None))):
         state = proves(place, m.path)
         if state == "ok":
             return m.path, "ok", []
+        if not _in_folders(m.path, folders):  # R4-M1: a switched-off folder is not part of the library
+            continue
         if state == "missing":
-            # R3-B1: the record's own row is live and its file is not there. It was moved by hand and no scan
-            # has seen it yet: only a scan can say where it is, so no other file is searched (plan §5.8).
+            # R3-B1: the record's own row is live and its file is not there. Only a scan can say where it is.
             return None, "unchecked", [_folder_of(db, m.path)]
         return None, state, [m.path]  # a file that is there but changed: the confirm targets that path (P4-M3)
-    from mediamaster.organize import libraries
-
-    allowed = libraries.allowed_roots(db)
     since = db.scalar(select(JournalOp.created_at).where(JournalOp.id.in_(place.row_ids))
                       .order_by(JournalOp.id.desc()))
     if since is None:  # no journaled place to compare with: no candidate can be shown to be the file
         return None, "missing", []
     if place.size == 0:  # R3-M1: every empty file matches an empty record; nothing can prove it is the file
         return None, "missing", []
-    # §5.3 step 3 (R2-B1). T is every row of another uid with the record's content, live or gone. A row
-    # that is not the file is never picked: a row that was not inserted after the file's last place is
-    # another file's identity, not a candidate (first_seen_at is the insert time, see merge.py).
-    rows = same_content_rows(db, uid, place)
-    if rows is None:  # more than SAME_SIZE_CAP rows have this size: nothing is read
-        return _ambiguous_or_missing(db, uid, place, None)
-    # R3-B1: a candidate is restored only once every folder has been scanned since the record's row went gone
     gone = db.scalar(select(func.max(MediaFile.gone_at)).where(MediaFile.uid == uid))
-    unscanned = _unscanned_folders(db, gone or since)
-    if not rows:
-        if unscanned:
-            return None, "unchecked", unscanned
-        folder = _unchecked_folder(db, place, since)
-        if folder is not None:
-            return None, "unchecked", [folder]
+    stale = _unscanned_rules(db, max(gone, since) if gone else since)
+    if stale:
+        return None, "unchecked", stale
+    allowed = libraries.allowed_roots(db)
+    cands = _candidates(db, uid, place, folders, allowed)
+    if not cands:
         return None, "missing", []
-    if len(rows) == 1:
-        m = rows[0]
-        if not _is_the_file(db, m, place, since, allowed):
-            return None, "missing", []  # one row, and it is another file's identity: nothing moves
-        if unscanned:
-            return None, "unchecked", unscanned
-        return m.path, "ok", []
-    return _ambiguous_or_missing(db, uid, place, rows)
+    return None, "ambiguous", cands
+
+
+def _enabled_folders(db: Session) -> list[str]:
+    return [r.path for r in db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True)))]
+
+
+def _in_folders(path: str, folders: list[str]) -> bool:
+    return any(under(path, f) for f in folders)
 
 
 def _folder_of(db: Session, path: str) -> str:
@@ -274,78 +276,39 @@ def _folder_of(db: Session, path: str) -> str:
     return best or os.path.dirname(path)
 
 
-def _unscanned_folders(db: Session, since: datetime) -> list[str]:
-    """R3-B1: the folders not scanned since `since` (the record's row went gone). Every enabled watch folder
-    must have finished a scan after it. A library folder that an enabled watch folder covers must be under a
-    watch folder that has (a library folder no watch folder covers is not scanned by any scan: it does not
-    hold up a restore). A folder with no stored scan time counts as not scanned. [] when none is."""
-    rules = list(db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True))))
+def _unscanned_rules(db: Session, since: datetime) -> list[str]:
+    """Fix pass F (R4-I2): the enabled watch folders whose last *started* completed scan is before `since`. A scan
+    that started earlier may have walked past the file. A switched-off folder is never required (R4-M1)."""
     t = _ts(since)
-
-    def fresh(r: WatchRule) -> bool:
-        return r.last_scan_at is not None and _ts(r.last_scan_at) >= t
-
-    out = [r.path for r in rules if not fresh(r)]
-    for lib in db.scalars(select(LibraryRoot)):
-        covering = [r for r in rules if under(lib.path, r.path)]  # a scan reaches a library folder through them
-        if covering and not any(fresh(r) for r in covering):
-            out.append(lib.path)
-    return sorted(set(out))
+    return sorted(r.path for r in db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True)))
+                  if r.last_scan_started_at is None or _ts(r.last_scan_started_at) < t)
 
 
 SAME_SIZE_CAP = 50
 
 
-def same_content_rows(db: Session, uid: str, place: Place) -> list[MediaFile] | None:
-    """Every row of another uid whose content may be the record's: the size is equal, and the stored
-    fingerprint (or one computed now for a live row without one, at most 2 MiB) is equal. A gone row
-    without a fingerprint, or a row that cannot be read, counts as matching: it cannot be shown to
-    differ. None when more than SAME_SIZE_CAP rows have the size (nothing is read then)."""
-    if place.size is None:
-        return None
-    cands = list(db.scalars(select(MediaFile).where(MediaFile.size == place.size, MediaFile.uid != uid)))
-    if len(cands) > SAME_SIZE_CAP:
-        return None
-    out = []
-    for m in cands:
-        if place.fingerprint is None:  # the record has no fingerprint: its size is all that is compared
-            out.append(m)
-            continue
-        fp = m.fingerprint
-        if fp is None and m.gone_at is None:
-            fp = file_fingerprint(m.path)  # None when the file cannot be read
-        if fp is None or fp == place.fingerprint:
-            out.append(m)
-    return out
-
-
-def _is_the_file(db: Session, m: MediaFile, place: Place, since: datetime, allowed) -> bool:
-    """The only row of T may be the file only when it is live, inside the roots, was inserted after the
-    file's last place, has no journal history of its own, and proves the place (§5.3 step 2)."""
+def _candidates(db: Session, uid: str, place: Place, folders: list[str], allowed) -> list[str]:
+    """Fix pass F rule 2: the live rows of other uids inside the library (an enabled watch folder, an allowed
+    root) that have no journal history of their own and prove the place (`proves` ok). Locked rows are listed
+    too (plan refuses the pick, with the lock's words). Above SAME_SIZE_CAP same-size rows nothing is read: the
+    first SAME_SIZE_CAP are listed unverified, and a pick still has to prove."""
     from mediamaster.organize import libraries
 
-    if m.gone_at is not None or m.first_seen_at is None or _ts(m.first_seen_at) < _ts(since):
-        return False
-    if not libraries.is_allowed(Path(m.path), allowed):
-        return False
-    if _has_history(db, m.uid):  # a row with its own journal history is another file's identity
-        return False
-    return proves(place, m.path) == "ok"
+    rows = [m for m in db.scalars(select(MediaFile).where(
+        MediaFile.size == place.size, MediaFile.uid != uid, MediaFile.gone_at.is_(None)).order_by(MediaFile.path))
+        if _in_folders(m.path, folders) and libraries.is_allowed(Path(m.path), allowed)
+        and not _has_history(db, m.uid)]
+    if len(rows) > SAME_SIZE_CAP:
+        return [m.path for m in rows[:SAME_SIZE_CAP]]
+    return [m.path for m in rows if proves(place, m.path) == "ok"]
 
 
-def _ambiguous_or_missing(db: Session, uid: str, place: Place,
-                          rows: list[MediaFile] | None) -> tuple[None, str, list[str]]:
-    """Two or more matches (or too many same-size rows, listed without reading them): "ambiguous" with
-    the live paths, ranked by dev and inode. With no live path there is nothing to choose from: "missing"."""
-    if rows is None:
-        rows = list(db.scalars(select(MediaFile).where(MediaFile.size == place.size, MediaFile.uid != uid)))
-    live = [m for m in rows if m.gone_at is None]
-    if not live:
-        return None, "missing", []
-    ranked = sorted(live, key=lambda m: not (m.dev == place.dev and m.inode == place.inode))
-    if len(ranked) == 1:  # R3-M4: one live path only: "apart" says so, it is not a choice to make
-        return None, "apart", [ranked[0].path]
-    return None, "ambiguous", [m.path for m in ranked]
+def _lock_words(db: Session, paths: list[str]) -> str:
+    """The lock's own words for each locked candidate, so the choice says why it cannot be picked."""
+    out = []
+    for lk in db.scalars(select(Lock).where(Lock.path.in_(paths), Lock.kind == "file")):
+        out.append(f"{lk.path}: {lk.note or 'Locked: unlock it first.'}")
+    return " ".join(out)
 
 
 def _in_trash(path: str) -> bool:
@@ -358,17 +321,6 @@ def _has_history(db: Session, uid: str) -> bool:
 
 def _ts(d: datetime) -> float:
     return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
-
-
-def _unchecked_folder(db: Session, place: Place, since: datetime | None) -> str | None:
-    """§5.3 step 3: the watch folder that holds the file's last place, when that folder has not been
-    scanned since the file was last journaled there. Only then can a scan find the file."""
-    for r in db.scalars(select(WatchRule).where(WatchRule.enabled.is_(True))):
-        if not under(place.path, r.path):
-            continue
-        if r.last_scan_at is None or (since is not None and _ts(r.last_scan_at) < _ts(since)):
-            return r.path
-    return None
 
 
 def original_place(db: Session, start: JournalOp) -> str:
@@ -508,12 +460,10 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                 if found is None:
                     if fstate == "ambiguous":
                         fr.candidates = cands
-                        fr.reason = AMBIGUOUS.format(list=", ".join(cands))
+                        fr.reason = " ".join(x for x in (AMBIGUOUS.format(list=", ".join(cands)),
+                                                         _lock_words(db, cands)) if x)
                     elif fstate == "unchecked":
                         fr.reason = UNCHECKED.format(folder=", ".join(cands))
-                    elif fstate == "apart":
-                        fr.candidates = cands
-                        fr.reason = APART.format(path=cands[0])
                     elif fstate == "changed" and not confirm_changed:
                         fr.reason = CHANGED
                     elif fstate == "quarantine":
@@ -631,8 +581,15 @@ def follow_rows(db: Session, uid: str | None, place: str, target: str) -> None:
     if uid:
         for other in list(db.scalars(select(MediaFile).where(MediaFile.path == place, MediaFile.uid != uid))):
             rec = next((m for m in recs if m.gone_at is not None or m.path == place), None)
+            if rec is None and not recs:
+                # fix pass F: the record has no row here at all, so the chosen row takes the record's uid and goes on
+                other.uid = uid
+                other.path, other.gone_at = target, None
+                if other.unit_path == place:
+                    other.unit_path = target
+                continue
             if rec is None:
-                other.gone_at = utcnow()  # no row of the record to take it: the next scan marks it gone
+                other.gone_at = utcnow()  # no live or gone row of the record to take it: the next scan marks it gone
                 continue
             _absorb(db, rec, other)
     for m in recs:

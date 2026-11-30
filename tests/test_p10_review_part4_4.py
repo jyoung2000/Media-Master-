@@ -98,7 +98,6 @@ def _sort(db, lib: Path, rid: int, size: int, seed: int) -> JournalOp:
 # --- R4-B1: the widened merge takes a copy that lived beside the record, while the record sits unscanned ------
 
 
-@pytest.mark.xfail(strict=True, reason="R4-B1")
 def test_r4_b1_a_copy_is_not_merged_into_the_record_while_the_record_sits_in_an_unscanned_folder(db, lib, tmp_path):
     """X is sorted in the library (watch folder W1) and locked. The user copies X into backup/ with its
     modification time kept (cp -p, rsync -a, or a Windows Explorer copy over SMB), and W1 is scanned: the copy
@@ -143,7 +142,6 @@ def test_r4_b1_a_copy_is_not_merged_into_the_record_while_the_record_sits_in_an_
 # --- R4-I1: following the "Scan, then try again" advice loses the file's uid and lock ----------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R4-I1")
 def test_r4_i1_a_locked_file_moved_by_hand_keeps_its_lock_when_a_later_copy_exists(db, lib):
     """R3-B1's own scenario, then the scan the new answer asks for. X is sorted and locked. A copy of X is
     made in backup/ and scanned. X is moved by hand to Moved/. The restore answers "Scan …, then try again"
@@ -178,7 +176,6 @@ def test_r4_i1_a_locked_file_moved_by_hand_keeps_its_lock_when_a_later_copy_exis
 # --- R4-I2: a scan that finished after the record went gone, but walked past the file before it came --------
 
 
-@pytest.mark.xfail(strict=True, reason="R4-I2")
 def test_r4_i2_a_scan_that_walked_past_the_moved_file_does_not_count_as_a_scan_after_it(db, lib, tmp_path):
     """X is sorted in the library (watch folder W1). A copy of X is made in backup/ and scanned. A second watch
     folder W2 (new/) is being scanned: its walk has listed new/ already. While it runs, X is moved by hand
@@ -229,7 +226,6 @@ def test_r4_i2_a_scan_that_walked_past_the_moved_file_does_not_count_as_a_scan_a
 # --- R4-M1: "Scan <folder>, then try again" names a folder no scan can reach -------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R4-M1")
 def test_r4_m1_a_record_under_a_switched_off_watch_folder_is_not_refused_forever(db, lib, tmp_path):
     """X is sorted in the library (watch folder W1). The user switches W1 off, then moves X by hand into a second
     watch folder W2 and scans W2 (every enabled folder is now scanned). X's own row is still live at its old

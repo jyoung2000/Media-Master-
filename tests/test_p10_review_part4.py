@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.history import Change
-from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, utcnow
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, WatchRule, utcnow
 from mediamaster.organize.apply import rename_noreplace
 from mediamaster.restore import follow as F
 from p10_fixtures import make_file, tree_hashes
@@ -33,6 +33,8 @@ def lib(tmp_path, db):
     root.mkdir(parents=True)
     with db() as s:
         s.add(LibraryRoot(category="movie", path=str(root)))
+        # fix pass F: a library folder has its watch rule (the app makes it with the library)
+        s.add(WatchRule(path=str(root), include_extensions="[]", ignore_patterns="[]", stability_seconds=0))
         s.commit()
     return root
 
@@ -76,6 +78,12 @@ def _scan_touch(s) -> None:
     `row.last_seen_at = row.updated_at = now`)."""
     for m in s.scalars(select(MediaFile).where(MediaFile.gone_at.is_(None))):
         m.updated_at = utcnow()
+    # fix pass F: a completed scan of every enabled folder, started now (the stamps a real scan writes)
+    from mediamaster.models import WatchRule
+
+    now = utcnow()
+    for r in s.scalars(select(WatchRule).where(WatchRule.enabled.is_(True))):
+        r.last_scan_started_at = r.last_scan_at = now
     s.commit()
 
 
@@ -106,7 +114,9 @@ def test_p4_b1_restore_never_moves_an_older_identical_file_of_another_uid(db, li
         if plans[0].state == "ok":
             F.run(s, plans, title="Restored x")
         assert tree_hashes(lib) == before, f"another file (uid {my.uid}) was moved"
-        assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND
+        # fix pass F rule 2: the identical file is offered as a candidate to pick, never restored by search
+        assert plans[0].state == "refused" and plans[0].candidates == [str(y)], plans[0].reason
+        assert plans[0].reason.startswith("This may be one of these files:")
 
 
 def test_p4_b2_missing_quarantine_copy_never_falls_back_to_the_keeper(db, lib):
@@ -159,7 +169,7 @@ def test_p4_b1_variant_three_identical_old_files_move_nothing(db, lib):
         assert tree_hashes(lib) == before
         # R2-B1: two rows with X's content are "cannot be told apart" (§5.3 step 3), not "not found"
         assert plans[0].state == "refused"
-        assert plans[0].reason.startswith("More than one file matches this one:")
+        assert plans[0].reason.startswith("This may be one of these files:")
 
 
 def test_p4_b1_variant_identical_file_first_seen_after_the_move_is_a_candidate(db, lib):
@@ -179,6 +189,9 @@ def test_p4_b1_variant_identical_file_first_seen_after_the_move_is_a_candidate(d
         _media(s, lib / "Arrived" / "x-copy.mkv")  # first seen after the move
         _scan_touch(s)
         plans = F.plan(s, [row])
+        # fix pass F rule 2: a lone candidate is listed, not restored by search
+        assert plans[0].state == "refused" and plans[0].reason.startswith("This may be one of these files:")
+        plans = F.plan(s, [row], pick={row.id: str(lib / "Arrived" / "x-copy.mkv")})
         assert plans[0].state == "ok", plans[0].reason
 
 

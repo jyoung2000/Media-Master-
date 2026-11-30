@@ -82,8 +82,8 @@ def _move(s, kind: str, m: MediaFile, dst: Path) -> JournalOp:
     return row
 
 
-def _restore(s, row: JournalOp):
-    plans = F.plan(s, [s.get(JournalOp, row.id)])
+def _restore(s, row: JournalOp, pick: dict | None = None):
+    plans = F.plan(s, [s.get(JournalOp, row.id)], pick=pick)
     if plans[0].state == "ok":
         F.run(s, plans, title="Restored", batch=uuid.uuid4().hex)
     return plans[0]
@@ -258,8 +258,11 @@ def test_r3_m2_after_restoring_a_candidate_the_record_still_merges_on_a_later_ha
     (lib / "copy").mkdir()
     (lib / "copy" / "x.mkv").write_bytes(content)
     scan_rule(db, rid)
+    scan_rule(db, rid)  # fix pass F: the scan that found the copy started before the record went gone; the next one counts
     with db() as s:
-        assert _restore(s, row).state == "ok"
+        # fix pass F rule 2: the copy's mtime is not X's, so no merge proves it: it is offered, and the user picks it
+        assert _restore(s, row).reason.startswith("This may be one of these files:")
+        assert _restore(s, row, pick={row.id: str(lib / "copy" / "x.mkv")}).state == "ok"
         stale = s.scalar(select(MediaFile).where(MediaFile.path == str(lib / "copy" / "x.mkv"),
                                                  MediaFile.gone_at.is_(None)))
     assert stale is None, "the copy's row is still live at copy/x.mkv, which is empty now"
@@ -304,9 +307,9 @@ def test_r3_m4_ambiguous_names_more_than_one_path(db, lib):
     (lib / "N").mkdir()
     os.rename(lib / "X (2001)" / "x.mkv", lib / "N" / "x.mkv")
     scan_rule(db, rid)
-    before = tree_hashes(lib)
     with db() as s:
         fr = _restore(s, row)
-    assert tree_hashes(lib) == before
-    assert fr.state == "refused"
-    assert not (fr.reason.startswith("More than one file matches this one") and len(fr.candidates) < 2), fr.reason
+    # fix pass F rule 1A: the moved file keeps its inode, the twin has another one, so the uid follows the file
+    # and the restore brings the moved file back (the twin is not touched)
+    assert fr.state == "ok", fr.reason
+    assert (lib / "incoming" / "x.mkv").exists() and not (lib / "N" / "x.mkv").exists()

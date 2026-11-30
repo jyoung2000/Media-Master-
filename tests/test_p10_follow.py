@@ -230,9 +230,11 @@ def test_identical_files_one_missing_lists_both_and_moves_nothing(db, lib):
         make_file(lib / "found2" / "x.mkv", 700, 5)
         _media(s, lib / "found1" / "x.mkv")
         _media(s, lib / "found2" / "x.mkv")
+        s.add(WatchRule(path=str(lib), include_extensions="[]", ignore_patterns="[]", stability_seconds=0,
+                        last_scan_started_at=utcnow(), last_scan_at=utcnow()))  # fix pass F: the library is scanned
         before = tree_hashes(lib)
         plans = F.plan(s, [row], mode="original")
-        assert plans[0].state == "refused" and plans[0].reason.startswith("More than one file matches")
+        assert plans[0].state == "refused" and plans[0].reason.startswith("This may be one of these files:")
         assert len(plans[0].candidates) == 2
         assert tree_hashes(lib) == before
 
@@ -254,6 +256,8 @@ def test_a_pick_of_one_identical_copy_is_proven_and_nothing_else_is(db, lib):
         make_file(f2, 700, 5)
         _media(s, f1)
         _media(s, f2)
+        s.add(WatchRule(path=str(lib), include_extensions="[]", ignore_patterns="[]", stability_seconds=0,
+                        last_scan_started_at=utcnow(), last_scan_at=utcnow()))  # a scan that started after the gone mark
         before = tree_hashes(lib)
         picked = F.plan(s, [row], mode="original", pick={row.id: str(f2)})
         assert picked[0].state == "ok" and picked[0].place == str(f2), (picked[0].state, picked[0].reason)
@@ -285,6 +289,10 @@ def test_deleted_outside_app_says_cannot_find(db, lib):
     with db() as s:
         plans = F.plan(s, [s.get(JournalOp, row_id)])
         assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=str(lib))
+    scan_rule(db, rid)  # the scan that marked it gone started before the mark: fix pass F asks for one more
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].reason.startswith("mediaMaster can't find this file yet")
     scan_rule(db, rid)
     with db() as s:
         plans = F.plan(s, [s.get(JournalOp, row_id)])
@@ -820,7 +828,12 @@ def test_moved_to_new_inode_found_by_fingerprint(db, lib):
         copy.write_bytes((lib / "N" / "a.mkv").read_bytes())  # a new inode, the same bytes
         os.remove(lib / "N" / "a.mkv")
         _media(s, copy)  # the scan that sees it creates its row now
+        s.add(WatchRule(path=str(lib), include_extensions="[]", ignore_patterns="[]", stability_seconds=0,
+                        last_scan_started_at=utcnow(), last_scan_at=utcnow()))  # a scan that started after the gone mark
         plans = F.plan(s, [row])
+        # fix pass F rule 2: the copy is offered; nothing is restored by search
+        assert plans[0].state == "refused" and plans[0].candidates == [str(copy)], plans[0].reason
+        plans = F.plan(s, [row], pick={row.id: str(copy)})
         assert plans[0].state == "ok", plans[0].reason
         assert plans[0].place == str(copy)
         out = F.run(s, plans, title="found by fingerprint")
@@ -1400,6 +1413,8 @@ def test_r2_b1_a_twin_the_scan_could_not_tell_apart_is_never_restored_as_x(db, l
     rid = _watch_rule(db, lib)
     make_file(lib / "incoming" / "x.mkv", 900, 4)
     make_file(lib / "Other" / "y.mkv", 900, 4)
+    # fix pass F: identical bytes with another mtime. Equal size and content alone are no proof (§5.3 step 2)
+    os.utime(lib / "Other" / "y.mkv", (1_000_000_000, 1_000_000_000))
     scan_rule(db, rid)
     with db() as s:
         _live(s)
@@ -1409,6 +1424,7 @@ def test_r2_b1_a_twin_the_scan_could_not_tell_apart_is_never_restored_as_x(db, l
     (lib / "Moved").mkdir()
     os.rename(lib / "Other" / "y.mkv", lib / "Moved" / "y.mkv")
     scan_rule(db, rid)
+    scan_rule(db, rid)  # fix pass F: the first scan started before X's row went gone
     before = tree_hashes(lib)
     with db() as s:
         _live(s)
@@ -1416,8 +1432,9 @@ def test_r2_b1_a_twin_the_scan_could_not_tell_apart_is_never_restored_as_x(db, l
         assert (lib / "Moved" / "y.mkv").exists(), f"the twin was moved to {fr.target}"
         assert tree_hashes(lib) == before
         assert fr.state == "refused"
-        # R3-M4: one live path only: the words say the file can't be told apart, and name that path
-        assert fr.reason == F.APART.format(path=str(lib / "Moved" / "y.mkv")), fr.reason
+        # fix pass F rule 2: the one live twin is offered to pick (the twin's uid moved with it, rule 1A); nothing moves
+        assert fr.candidates == [str(lib / "Moved" / "y.mkv")], fr.reason
+        assert fr.reason.startswith("This may be one of these files:"), fr.reason
 
 
 def test_r2_b1_three_identical_files_none_is_moved_for_the_record(db, lib):
@@ -1434,17 +1451,18 @@ def test_r2_b1_three_identical_files_none_is_moved_for_the_record(db, lib):
                     lib / "X (2001)" / "x.mkv")
     os.remove(lib / "X (2001)" / "x.mkv")
     scan_rule(db, rid)
+    scan_rule(db, rid)  # fix pass F: the first scan started before the row went gone
     before = tree_hashes(lib)
     with db() as s:
         _live(s)
         fr = _restore_first(s, row)
         assert tree_hashes(lib) == before
         assert fr.state == "refused"
-        assert fr.reason.startswith("More than one file matches this one:")
+        assert fr.reason.startswith("This may be one of these files:")
         assert "y.mkv" in fr.reason and "z.mkv" in fr.reason
 
 
-def test_r2_b1_a_copy_made_after_the_sort_is_the_file_and_is_restored(db, lib):
+def test_r2_b1_a_copy_made_after_the_sort_is_offered_and_restored_on_pick(db, lib):
     """X is sorted. Outside the app a copy of its content is written after the sort, and the original is
     deleted outside the app. The record's own row has X's uid, so the copy is the only row with X's
     content, it was inserted after X's last place, and it proves the place: the copy is restored (the
@@ -1461,10 +1479,16 @@ def test_r2_b1_a_copy_made_after_the_sort_is_the_file_and_is_restored(db, lib):
     (lib / "copy").mkdir()
     (lib / "copy" / "x.mkv").write_bytes(content)  # a copy made outside the app, a new identity
     scan_rule(db, rid)
+    scan_rule(db, rid)  # fix pass F: the first scan started before X's row went gone
     with db() as s:
         _live(s)
+        # fix pass F rule 2: the copy has another inode and mtime, so no merge proves it; it is offered, and a pick restores it
         fr = _restore_first(s, row)
-        assert fr.state == "ok", fr.reason
+        assert fr.state == "refused" and fr.candidates == [str(lib / "copy" / "x.mkv")], fr.reason
+        assert (lib / "copy" / "x.mkv").exists() and not (lib / "incoming" / "x.mkv").exists()
+        plans = F.plan(s, [s.get(JournalOp, row.id)], pick={row.id: str(lib / "copy" / "x.mkv")})
+        assert plans[0].state == "ok", plans[0].reason
+        F.run(s, plans, title="Restored x", batch=uuid.uuid4().hex)
         assert (lib / "incoming" / "x.mkv").read_bytes() == content
         assert not (lib / "copy" / "x.mkv").exists()
 
@@ -1531,13 +1555,14 @@ def test_r2_b1_fifty_one_rows_of_that_size_are_not_read(db, lib):
     for i in range(51):
         make_file(lib / "many" / f"f{i:02d}.mkv", 500, 100 + i)
     scan_rule(db, rid)
+    scan_rule(db, rid)  # fix pass F: the first scan started before the row went gone
     before = tree_hashes(lib)
     with db() as s:
         _live(s)
         fr = _restore_first(s, row)
         assert tree_hashes(lib) == before
         assert fr.state == "refused"
-        assert fr.reason.startswith("More than one file matches this one:")
+        assert fr.reason.startswith("This may be one of these files:")
 
 
 def test_r2_b1_scan_one_gone_row_proving_two_new_paths_merges_neither(db, lib):
@@ -1897,8 +1922,9 @@ def test_r3_b1_copy_and_hand_move_in_one_scan_is_ambiguous_and_moves_nothing(db,
     with db() as s:
         _live(s)
         fr = _restore_first(s, row)
-        assert fr.state == "refused"
-        assert tree_hashes(lib) == before
+        # fix pass F rule 1A: the moved file keeps its inode and mtime, so its uid follows it; the restore brings it back
+        assert fr.state == "ok", fr.reason
+        assert (lib / "backup" / "x copy.mkv").exists()
 
 
 def test_r3_b1_moved_to_another_watched_folder_restored_once_both_are_scanned(db, tmp_path, lib):
@@ -1924,8 +1950,9 @@ def test_r3_b1_moved_to_another_watched_folder_restored_once_both_are_scanned(db
     scan_rule(db, ra)
     with db() as s:
         plans = F.plan(s, [s.get(JournalOp, row_id)])
-        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=str(b)), plans[0].reason
+        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=f"{lib}, {b}"), plans[0].reason
     assert (b / "Film" / "x.mkv").exists() and not (lib / "incoming" / "x.mkv").exists()
+    scan_rule(db, ra)  # fix pass F: the first scan of the source started before the mark; both must start after it
     scan_rule(db, rb)
     with db() as s:
         _live(s)
@@ -1974,3 +2001,155 @@ def test_r3_m6_reverting_a_revert_brings_back_the_rows_it_superseded(db, lib):
         revert_ops(s, done_rev, kind="revert", preview=False)
         assert s.get(JournalOp, ren_id).status == "done", s.get(JournalOp, ren_id).status
         assert (lib / "X (2001)" / "X2.mkv").exists()
+
+
+# --- fix pass F, rule 2: the restore follows the uid and never searches by content. Real scans. -----------
+
+from datetime import timedelta  # noqa: E402
+
+from mediamaster.filemgr.locks import is_locked, set_file_lock  # noqa: E402
+
+
+def _sort_x(db, lib: Path, rid: int, size: int, seed: int) -> int:
+    """X is scanned in incoming/, then sorted to X (2001)/x.mkv through the journal. Returns the journal row's id."""
+    make_file(lib / "incoming" / "x.mkv", size, seed)
+    scan_rule(db, rid)
+    with db() as s:
+        _live(s)
+        row = _move(s, uuid.uuid4().hex, "sort", _row_at(s, lib / "incoming" / "x.mkv"), lib / "X (2001)" / "x.mkv")
+        return row.id
+
+
+def test_fix_f_rule2_a_record_whose_own_folder_is_switched_off_and_whose_file_is_in_place_is_restored(db, lib):
+    """A switched-off watch folder is not part of the library, but a file that is in place and proves the record
+    is still the record's: the restore of it is ok (rule 2.1)."""
+    rid = _watch_rule(db, lib)
+    row_id = _sort_x(db, lib, rid, 900, 61)
+    with db() as s:
+        s.get(WatchRule, rid).enabled = False
+        s.commit()
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "ok", plans[0].reason
+
+
+def test_fix_f_rule2_scan_times_are_start_times_compared_with_the_gone_mark(db, lib):
+    """The folder's last completed scan must have *started* at or after the place went gone. A scan that started
+    before the mark is not enough, even when it ended after it. Times are set explicitly here."""
+    rid = _watch_rule(db, lib)
+    row_id = _sort_x(db, lib, rid, 900, 62)
+    make_file(lib / "copy" / "x.mkv", 900, 62)
+    os.remove(lib / "X (2001)" / "x.mkv")
+    scan_rule(db, rid)  # marks X gone and sees the copy
+    with db() as s:
+        gone = s.scalar(select(MediaFile.gone_at).where(MediaFile.path == str(lib / "X (2001)" / "x.mkv")))
+        assert gone is not None
+        r = s.get(WatchRule, rid)
+        r.last_scan_started_at, r.last_scan_at = gone - timedelta(seconds=1), gone + timedelta(seconds=1)
+        s.commit()
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].reason.startswith("mediaMaster can't find this file yet")
+        r = s.get(WatchRule, rid)
+        r.last_scan_started_at = gone + timedelta(seconds=1)
+        s.commit()
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].candidates == [str(lib / "copy" / "x.mkv")], plans[0].reason
+
+
+def test_fix_f_rule2_a_pick_must_be_a_listed_candidate(db, lib):
+    """The user's pick is accepted only for a listed candidate. Any other path is refused, and nothing moves."""
+    rid = _watch_rule(db, lib)
+    row_id = _sort_x(db, lib, rid, 900, 63)
+    make_file(lib / "copy" / "x.mkv", 900, 63)
+    make_file(lib / "other" / "unrelated.mkv", 900, 64)
+    os.remove(lib / "X (2001)" / "x.mkv")
+    scan_rule(db, rid)
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)], pick={row_id: str(lib / "other" / "unrelated.mkv")})
+        assert plans[0].state == "refused" and plans[0].reason == F.PICK_NOT_A_MATCH, plans[0].reason
+    assert tree_hashes(lib) == before
+
+
+def test_fix_f_rule2_a_candidate_with_history_of_its_own_is_not_offered(db, lib):
+    """A live row with journal history of its own is another file's identity: it is not a candidate."""
+    rid = _watch_rule(db, lib)
+    row_id = _sort_x(db, lib, rid, 900, 65)
+    make_file(lib / "copy" / "x.mkv", 900, 65)
+    os.remove(lib / "X (2001)" / "x.mkv")
+    scan_rule(db, rid)
+    with db() as s:
+        copy = s.scalar(select(MediaFile).where(MediaFile.path == str(lib / "copy" / "x.mkv")))
+        s.add(JournalOp(batch=uuid.uuid4().hex, op="move", src="/elsewhere/a", dst="/elsewhere/b", status="done",
+                        uid=copy.uid, created_at=utcnow()))
+        s.commit()
+    scan_rule(db, rid)
+    before = tree_hashes(lib)
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].reason == F.NOT_FOUND, plans[0].reason
+        assert plans[0].candidates == []
+    assert tree_hashes(lib) == before
+
+
+def test_fix_f_rule2_a_locked_candidate_is_listed_with_its_note_and_refused_on_pick(db, lib):
+    """A locked candidate is listed, with the words of its lock; a pick of it is refused as locked."""
+    rid = _watch_rule(db, lib)
+    row_id = _sort_x(db, lib, rid, 900, 66)
+    make_file(lib / "copy" / "x.mkv", 900, 66)
+    os.remove(lib / "X (2001)" / "x.mkv")
+    scan_rule(db, rid)
+    scan_rule(db, rid)
+    with db() as s:
+        set_file_lock(s, str(lib / "copy" / "x.mkv"), True)
+        from mediamaster.models import Lock as LockRow
+
+        s.get(LockRow, s.scalar(select(LockRow.id).where(LockRow.path == str(lib / "copy" / "x.mkv")))).note = (
+            "This may be the locked file test. Unlock it if it is not.")
+        s.commit()
+    before = tree_hashes(lib)
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].candidates == [str(lib / "copy" / "x.mkv")]
+        assert "Unlock it if it is not." in plans[0].reason
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)], pick={row_id: str(lib / "copy" / "x.mkv")})
+        assert plans[0].state == "refused" and plans[0].reason == F.LOCKED, plans[0].reason
+        assert is_locked(str(lib / "copy" / "x.mkv"), s) is not None
+    assert tree_hashes(lib) == before
+
+
+def test_fix_f_rule2_the_file_moved_into_a_second_folder_is_restored_only_after_that_folder_is_scanned(db, tmp_path, lib):
+    """R4-B1 with the restore's answers (the identity test checks the merge): X is sorted in lib with a cp -p copy in
+    backup/ (scanned). X is moved by hand into a second watched folder, and only lib is scanned. The restore answers
+    "unchecked" and moves nothing. After the second folder's scan the file has its uid again, and the restore moves
+    that file (not the copy) back to its original place."""
+    rid = _watch_rule(db, lib)
+    w2 = tmp_path / "new"
+    rid2 = _watch_rule(db, w2)
+    row_id = _sort_x(db, lib, rid, 900, 67)
+    scan_rule(db, rid)
+    import shutil as _sh
+
+    (lib / "backup").mkdir()
+    _sh.copy2(lib / "X (2001)" / "x.mkv", lib / "backup" / "x copy.mkv")
+    scan_rule(db, rid)
+    w2.mkdir()
+    os.rename(lib / "X (2001)" / "x.mkv", w2 / "x.mkv")
+    scan_rule(db, rid)
+    before = (tree_hashes(lib), tree_hashes(w2))
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "refused" and plans[0].reason.startswith("mediaMaster can't find this file yet")
+    assert (tree_hashes(lib), tree_hashes(w2)) == before
+    scan_rule(db, rid2)
+    with db() as s:
+        plans = F.plan(s, [s.get(JournalOp, row_id)])
+        assert plans[0].state == "ok", plans[0].reason
+        assert plans[0].place == str(w2 / "x.mkv")
+        F.run(s, plans, title="Restored x", batch=uuid.uuid4().hex)
+    assert (lib / "incoming" / "x.mkv").exists() and not (w2 / "x.mkv").exists()
+    assert (lib / "backup" / "x copy.mkv").exists()
