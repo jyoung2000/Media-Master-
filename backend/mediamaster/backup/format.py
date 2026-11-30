@@ -33,6 +33,8 @@ from typing import Any
 FORMAT = "mediamaster-backup"
 VERSION = 1
 MAX_FILE = 512 * 1024 * 1024  # uncompressed bytes of the whole file
+MAX_FILE_RECORDS = 300_000  # file records one import holds in memory (P4-M4: refused by the header)
+MAX_RULE_RECORDS = 10_000
 MAX_LINE = 64 * 1024  # bytes of one line, without its newline
 MAX_STRING = 4 * 1024  # bytes of one string field
 MAX_PATH = 4096  # bytes of one path
@@ -217,6 +219,9 @@ def check_header(h: Any) -> dict[str, Any]:
         raise RecordError("damaged", "the counts are missing")
     _int(counts.get("files"), "counts.files", lo=0)
     _int(counts.get("rules"), "counts.rules", lo=0)
+    if counts["files"] > MAX_FILE_RECORDS or counts["rules"] > MAX_RULE_RECORDS:
+        # refused before any record is read: every record of an accepted file is held in memory (P4-M4)
+        raise RecordError("size", "the header counts more records than one import can hold")
     _str(h.get("created_at"), "created_at", max_bytes=64)
     _str(h.get("app_version"), "app_version", max_bytes=64)
     install = _str(h.get("install_id"), "install_id", max_bytes=128)
@@ -483,8 +488,12 @@ def read_backup(path: str | Path) -> Backup:
                         rec = check_file(obj, root_paths)
                         rec["path"] = rebuild_path(rec["root"], rec["rel"])
                         files.append(rec)
+                        if len(files) > header["counts"]["files"]:
+                            raise BackupRefused(INCOMPLETE, "more file records than the header counts")
                     elif kind == "rule":
                         rules.append(check_rule(obj))
+                        if len(rules) > header["counts"]["rules"]:
+                            raise BackupRefused(INCOMPLETE, "more rule records than the header counts")
                     else:
                         raise RecordError("damaged", "a line has an unknown type")
                 except RecordError as exc:

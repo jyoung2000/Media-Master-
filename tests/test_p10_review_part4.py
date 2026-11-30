@@ -427,3 +427,40 @@ def test_p4_m2_revert_of_a_sort_goes_back_under_a_folder_renamed_since(db, lib):
         revert_ops(s, [row], kind="sort", preview=False)
         assert (lib / "New" / "x.mkv").exists(), "the file did not go back under the folder's new name"
         assert not old.exists(), "the old folder name was re-made"
+
+
+def test_p4_m4_a_header_count_above_the_cap_is_refused_before_the_records(tmp_path):
+    """P4-M4 (SPEC §3.1): a header that counts more records than one import holds is refused as
+    TOO_LARGE on its first line, before any record is read; a file holding more records than its
+    header counts is refused as incomplete as soon as the surplus record is read."""
+    import gzip
+    import json
+
+    from mediamaster.backup import format as BF
+
+    def write(path, header_counts, n_records):
+        lines = [{"type": "header", "format": "mediamaster-backup", "version": 1,
+                  "created_at": "2026-11-30T00:00:00.000Z", "app_version": "0.0.1", "install_id": "abc",
+                  "counts": header_counts, "roots": []}]
+        lines += [{"type": "rule", "key": "naming", "value": "x"} for _ in range(n_records)]
+        body = [json.dumps(x, separators=(",", ":")) for x in lines]
+        import hashlib
+        raw = [b.encode() for b in body]
+        digest = hashlib.sha256(raw[0])
+        for r in raw[1:]:
+            digest.update(r)
+        trailer = {"type": "trailer", "lines": len(raw), "sha256": digest.hexdigest()}
+        with gzip.open(path, "wt", encoding="utf-8") as f:
+            for b in body:
+                f.write(b + "\n")
+            f.write(json.dumps(trailer, separators=(",", ":")) + "\n")
+        return path
+
+    big = write(tmp_path / "big.gz", {"files": BF.MAX_FILE_RECORDS + 1, "rules": 0}, 0)
+    with pytest.raises(BF.BackupRefused) as exc:
+        BF.read_backup(big)
+    assert exc.value.reason and "more records" in exc.value.reason
+    surplus = write(tmp_path / "surplus.gz", {"files": 0, "rules": 2}, 3)
+    with pytest.raises(BF.BackupRefused) as exc:
+        BF.read_backup(surplus)
+    assert "more rule records" in exc.value.reason
