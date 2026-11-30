@@ -77,6 +77,8 @@ class WatchRule(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # fix pass F (0015): when the last completed scan started; set with last_scan_at, never by a failed scan
+    last_scan_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 def new_uid() -> str:
@@ -89,6 +91,7 @@ class MediaFile(Base):
     __table_args__ = (
         Index("ix_media_file_state_role", "state", "role"),
         Index("ix_media_file_dev_inode", "dev", "inode"),
+        Index("ix_media_file_size", "size"),  # fix pass F (0015): same-content candidates by size
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -220,6 +223,8 @@ class Lock(Base):
     dev: Mapped[int | None] = mapped_column(Integer, nullable=True)
     inode: Mapped[int | None] = mapped_column(Integer, nullable=True)
     uid: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # fix pass F (0015): shown by the UI when the lock was placed because the file may be one of several copies
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

@@ -179,3 +179,39 @@ def test_0014_upgrade_and_downgrade(tmp_path):
         assert c.execute(sa.text("SELECT count(*) FROM change_set WHERE kind = 'compress'")).scalar() == 1
     _alembic(eng, "head")
     assert "superseded_by" in _cols(eng, "journal_op")
+
+
+def test_0015_upgrade_and_downgrade(tmp_path):
+    """Fix pass F (0015): watch_rule.last_scan_started_at, lock.note and the size index, on a database with watch
+    rules, locks and media rows; the downgrade drops them and keeps every row."""
+    from mediamaster.db import make_engine
+
+    eng = make_engine(tmp_path / "mm15.db")
+    _alembic(eng, "0014")
+    ts = "2026-11-20 10:00:00"
+    with eng.begin() as c:
+        c.execute(sa.text("INSERT INTO watch_rule (path, category_hint, recursive, action_mode, include_extensions, "
+                          "ignore_patterns, min_size_bytes, stability_seconds, rescan_minutes, enabled, created_at, "
+                          "last_scan_at) VALUES ('/w/a', 'auto', 1, 'hardlink', '[]', '[]', 0, 0, 60, 1, :t, :t)"),
+                  {"t": ts})
+        c.execute(sa.text("INSERT INTO lock (path, kind, created_at) VALUES ('/w/a/f.mkv', 'file', :t)"), {"t": ts})
+        c.execute(sa.text("INSERT INTO media_file (uid, path, unit_path, unit_kind, role, dev, inode, size, mtime, "
+                          "state, first_seen_at, last_seen_at, updated_at) VALUES ('u1', '/w/a/f.mkv', '/w/a/f.mkv', "
+                          "'file', 'video', 1, 2, 700, 1.0, 'classified', :t, :t, :t)"), {"t": ts})
+    _alembic(eng, "head")
+    assert "last_scan_started_at" in _cols(eng, "watch_rule") and "note" in _cols(eng, "lock")
+    with eng.begin() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM watch_rule WHERE last_scan_started_at IS NULL")).scalar() == 1
+        assert c.execute(sa.text("SELECT count(*) FROM lock WHERE note IS NULL")).scalar() == 1
+        names = {r[1] for r in c.execute(sa.text("PRAGMA index_list('media_file')"))}
+        assert "ix_media_file_size" in names
+    _alembic(eng, "0014", down=True)
+    assert "last_scan_started_at" not in _cols(eng, "watch_rule") and "note" not in _cols(eng, "lock")
+    with eng.begin() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM watch_rule")).scalar() == 1
+        assert c.execute(sa.text("SELECT count(*) FROM lock")).scalar() == 1
+        assert c.execute(sa.text("SELECT count(*) FROM media_file")).scalar() == 1
+        names = {r[1] for r in c.execute(sa.text("PRAGMA index_list('media_file')"))}
+        assert "ix_media_file_size" not in names
+    _alembic(eng, "head")
+    assert "last_scan_started_at" in _cols(eng, "watch_rule")
