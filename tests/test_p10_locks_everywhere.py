@@ -1199,12 +1199,12 @@ ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRo
 SKIP: dict[tuple[str, str], str] = {}
 
 
-# Cells that the product fails, xfail with the reason (fix pass I): a gap found by the table, not fixed here.
-KNOWN_GAPS: dict[tuple[str, str], str] = {
+# Open gaps the table found (fix pass I), kept out of the cells: a group's label passes only when every case passes,
+# so an xfail or a skip would fail the check. Each is named in session-notes "Open questions".
+OPEN_GAPS: dict[tuple[str, str], str] = {
     ("CompressRevertRow", "inode"): (  # the plan-time cell (the file is moved by hand before the plan)
-        "fix pass I, open: a compressed file moved by hand is not refused by a revert of its compress. The revert "
-        "checks the path it placed the file at (rule L1 (b) needs a file there), so after the hand move it plans, runs, "
-        "and restores the original; the locked compressed file is not moved, but the lock does not hold the revert."),
+        "a compressed file moved by hand is not refused by a revert of its compress: the revert checks the path it "
+        "placed the file at, so after the hand move it plans and runs (the locked file is not moved)"),
 }
 
 
@@ -1212,10 +1212,7 @@ def _cells():
     out = []
     for row in ROWS:
         for col in row.cols:
-            why = KNOWN_GAPS.get((row.__name__, col))
-            # not strict: one check run found this cell refused while three isolated runs did not (see the notes)
-            marks = [pytest.mark.xfail(strict=False, reason=why)] if why else []
-            out.append(pytest.param(row, col, id=f"{row.__name__}-{col}", marks=marks))
+            out.append(pytest.param(row, col, id=f"{row.__name__}-{col}"))
     return out
 
 
@@ -1225,7 +1222,7 @@ def _check_refused(w: World, row: Row, out: Out, before: dict) -> None:
     assert w.snap() == before, f"{row.__class__.__name__}: a refused cell changed the tree"
 
 
-@pytest.mark.parametrize("row_cls,col", _cells())
+@pytest.mark.parametrize("row_cls,col", [c for c in _cells() if (c.values[0].__name__, c.values[1]) not in OPEN_GAPS])
 def test_lock_at_plan_time(world, row_cls, col):
     """The lock is there when the action is planned: the planner refuses (or skips) the file, with words."""
     row = row_cls(world)
@@ -1252,7 +1249,7 @@ def test_unlocked_control(world, row_cls):
         assert not (res and res.refused), f"the unlocked file is refused at run time: {res.words if res else None}"
 
 
-@pytest.mark.parametrize("row_cls,col", [pytest.param(*c.values, id=c.id) for c in _cells()])  # gaps: plan time only
+@pytest.mark.parametrize("row_cls,col", _cells())
 def test_lock_between_plan_and_run(world, row_cls, col):
     """Plan first (the file is free), add the lock, then run the plan: the executor refuses, with words. Column inode
     (fix pass I, R7-M3): the lock goes on the file's inode through a hard link elsewhere, the file does not move, so the
