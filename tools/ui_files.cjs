@@ -10,7 +10,7 @@
  *   a  items 1, 2, 4, 8, 10, 13   (navigation, sizes, buttons, folder size, Settings, phone)
  *   b  items 3, 11, 12            (menus, polish rule, drag and selection)
  *   c  items 7, 9, and 2.4 to 2.6 (the activity bar on a real job, live updates, live figures)
- *   d  items 5, 6                 (actions from the menu in Files, the History tab)
+ *   d  items 5, 6, 14             (actions from the menu in Files, the History tab, the Quarantine rows)
  *
  * Prints one "PASS  ui-files N.M title" / "FAIL ..." line per check with the value it saw.
  * On a missing Playwright or Chromium it prints one SKIP line with the reason and exits 3.
@@ -32,7 +32,7 @@ const [BASE, USER, PASS, GROUP = "all"] = process.argv.slice(2);
 const FIXTURES = process.env.MM_FIXTURE_DIR || "";
 // Four groups, each under 170 s on 2 CPUs: a (items 1, 2, 4, 8, 10, 13), b (3, 11, 12), c (7 and 9, and
 // item 2's live changes 2.4 to 2.6, 5.3 which reads 2.6's menu compress), d (5 and 6).
-const GROUPS = { a: [1, 2, 4, 8, 10, 13], b: [3, 11, 12], c: [7, 9], d: [5, 6] };
+const GROUPS = { a: [1, 2, 4, 8, 10, 13], b: [3, 11, 12], c: [7, 9], d: [5, 6, 14] };
 const wanted = (n) => GROUP === "all" ? Object.values(GROUPS).flat().includes(n) : (GROUPS[GROUP] || []).includes(n);
 const NAMES = fs.existsSync(path.join(FIXTURES, "names.json")) ? JSON.parse(fs.readFileSync(path.join(FIXTURES, "names.json"), "utf8")) : {};
 const results = [];
@@ -982,7 +982,7 @@ async function main() {
     if (!offered) return [false, `no "Rename to the naming pattern" on the folder menu (menu: ${(await menuNames()).join(" | ")})`];
     await pat.click();
     await askDialog().waitFor({ timeout: 8000 }).catch(() => {});
-    const preview = (await askDialog().count()) ? (await askDialog().innerText()).replace(/\s+/g, " ").slice(0, 160) : "";
+    const preview = (await askDialog().count()) ? (await askDialog().innerText()).replace(/\s+/g, " ").slice(0, 420) : "";
     const [ar] = await Promise.all([
       page.waitForResponse((r) => /\/api\/v1\/items\/rename_pattern/.test(r.url()), { timeout: 15000 }).catch(() => null),
       askDialog().getByRole("button", { name: /^Apply these/ }).first().click().catch(() => {}),
@@ -1107,6 +1107,89 @@ async function main() {
   });
   await check("6.6", "a backup after a rename and a re-sort previews exactly the two files, changes nothing until Apply, and Apply puts both back as one change", async () => {
     return [false, "the preview phrase 'from where it is now, to where the backup has it' and 'Apply as a job' are not in the app yet (For the merge: ImportPreview.tsx, History.tsx)"];
+  });
+
+  // ---- item 14: the Quarantine view (UI_SPEC v4 §2.8, the audit's rows 2.8; group d) --------------
+  const quarantineView = async () => {
+    await page.goto(`${BASE}/?view=quarantine`);
+    await page.locator(".frow").first().waitFor({ timeout: 15000 }).catch(() => {});
+    await sleep(400);
+  };
+  const rowsText = () => page.locator(".frow").evaluateAll((els) => els.map((el) => el.innerText.replace(/\s+/g, " ")));
+  await check("14.1", "the Quarantine header says where each quarantine folder is", async () => {
+    await quarantineView();
+    const sum = await (await page.request.get(`${BASE}/api/v1/quarantine/summary`)).json();
+    const body = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+    const folders = sum.folders || [];
+    const missing = folders.filter((f) => !body.includes(f));
+    return [folders.length > 0 && missing.length === 0, `${folders.length} folder(s) in the header; missing ${missing.length ? missing.join(", ") : "none"}`];
+  });
+  await check("14.2", "each quarantine row shows when it was removed", async () => {
+    await quarantineView();
+    const rows = await rowsText();
+    if (!rows.length) return [false, "no rows in the Quarantine view"];
+    const timed = rows.filter((t) => /\b(ago|just now|today|yesterday)\b/i.test(t));
+    return [timed.length === rows.length, `${timed.length} of ${rows.length} rows show a time; first "${rows[0].slice(0, 110)}"`];
+  });
+  await check("14.3", "the why filter and the search box work in the Quarantine view", async () => {
+    await quarantineView();
+    const sel = page.locator('select[aria-label="Why"]');
+    await sel.selectOption("duplicate");
+    await sleep(800);
+    const dupRows = await rowsText();
+    const dupOk = dupRows.length > 0 && dupRows.every((t) => /Removed duplicate/.test(t));
+    await sel.selectOption("deleted");
+    await sleep(800);
+    const delRows = await rowsText();
+    const delOk = delRows.every((t) => /Deleted by you/.test(t));
+    await sel.selectOption("");
+    await sleep(500);
+    const stem = (NAMES.dup || "dup").slice(0, 8);
+    const search = page.locator("#files-search");
+    await search.fill(stem);
+    await search.press("Enter");
+    await sleep(800);
+    const sRows = await rowsText();
+    const sOk = sRows.length > 0 && sRows.every((t) => t.includes(stem));
+    await search.fill("zzz-no-such-file");
+    await search.press("Enter");
+    await sleep(800);
+    const zRows = await rowsText();
+    return [dupOk && delOk && sOk && zRows.length === 0, `why duplicate ${dupRows.length} row(s) ${dupOk ? "all Removed duplicate" : "not all"}; why deleted ${delRows.length} ${delOk ? "all Deleted by you" : "not all"}; search "${stem}" ${sRows.length} row(s); no match ${zRows.length}`];
+  });
+  await check("14.4", "a refused restore shows the reason and offers the fix (Restore to…)", async () => {
+    await quarantineView();
+    const q = await (await page.request.get(`${BASE}/api/v1/quarantine?limit=5`)).json();
+    const row = (q.items || []).find((i) => i.original_path);
+    if (!row) return [false, "no quarantine row with an original path"];
+    // something now sits where the file was: the restore is refused
+    fs.mkdirSync(path.dirname(row.original_path), { recursive: true });
+    fs.writeFileSync(row.original_path, "in the way");
+    try {
+      await quarantineView();
+      await rowOf(row.name.slice(0, 12)).click({ button: "right" });
+      const rs = page.getByRole("menuitem", { name: /^Restore(?! to| original)/ }).first();
+      if ((await rs.count()) === 0) return [false, `no Restore item in the row menu (menu: ${(await menuNames().catch(() => [])).map((m) => m.name).join(" | ") || "no menu"})`];
+      // the menu takes the refused restore before the server: a disabled Restore carries its reason
+      if ((await rs.getAttribute("aria-disabled")) === "true") {
+        const why = (await rs.textContent()).replace(/\s+/g, " ").trim();
+        const fixItem = (await page.getByRole("menuitem", { name: /^Restore to/ }).count()) > 0;
+        const reasonShown = (await page.locator('[role="menu"]').innerText().catch(() => "")).replace(/\s+/g, " ");
+        return [fixItem && why.length > 0, `Restore disabled: "${why.slice(0, 120)}"; menu says "${reasonShown.slice(0, 140)}"; Restore to… offered ${fixItem}`];
+      }
+      await rs.click({ timeout: 5000 });
+      await sleep(600);
+      if (await askDialog().count()) await dialogNotCancel().first().click();
+      await sleep(1500);
+      const body = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+      const reason = /already|in the way|taken|exists|not restored|can.t be restored|refused/i.test(body);
+      const fix = (await page.getByRole("menuitem", { name: /^Restore to/ }).count()) > 0 || /Restore to/.test(body);
+      return [reason && fix, `refusal text ${reason}; fix offered ${fix}; page says "${(body.match(/.{0,60}(already|in the way|taken|exists|refused|can.t be restored).{0,60}/i) || ["none"])[0]}"`];
+    } catch (e) {
+      return [false, `the Restore item could not be used: ${String(e.message || e).split("\n")[0].slice(0, 120)}`];
+    } finally {
+      try { fs.unlinkSync(row.original_path); } catch { /* the test file was put back by the test itself */ }
+    }
   });
   await browser.close();
   const passed = results.filter(Boolean).length;

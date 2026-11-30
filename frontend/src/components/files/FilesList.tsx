@@ -316,12 +316,20 @@ export function FilesList(p: ListProps) {
               )}
             </span>
           )}
-          {!quarantine && (
-            <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); p.onSetParam("q", search); }}>
+          <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); p.onSetParam("q", search); }}>
               <label className="sr-only" htmlFor="files-search">Search name or path</label>
               <input id="files-search" type="search" value={search} placeholder="Search name or path"
                 onChange={(e) => { setSearch(e.target.value); p.onSetParam("q", e.target.value); }} />
             </form>
+          {quarantine && (
+            // UI_SPEC v4 §2.8: the Quarantine view filters by why, and its search box searches name or path
+            <label className="why-filter">
+              <span className="sr-only">Why</span>
+              <select aria-label="Why" value={f.why ?? ""} onChange={(e) => p.onSetParam("why", e.target.value)}>
+                <option value="">Any reason</option>
+                {Object.entries(WHY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>
           )}
         </div>
         {(filtered || quarantine && f.why) && (
@@ -483,7 +491,8 @@ export function FilesList(p: ListProps) {
                     <div role="gridcell" className="cell-changed muted">{row.changed ? relativeTime(new Date(row.changed * 1000).toISOString()) : ""}</div>
                   )}
                   {quarantine && (
-                    <div role="gridcell" className="cell-changed muted">{row.sub}</div>
+                    // UI_SPEC v4 §2.8: when it was removed (the reason is in the name cell's line)
+                    <div role="gridcell" className="cell-changed muted">{row.changed ? `Removed ${relativeTime(new Date(row.changed * 1000).toISOString())}` : ""}</div>
                   )}
                 </div>
               );

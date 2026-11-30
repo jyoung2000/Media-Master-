@@ -446,7 +446,7 @@ PY
 }
 # Part 6a: the browser checklist of the Files screen (tools/ui_files.cjs), in three groups so each
 # stays under 170 s: 6a1 = items 1, 2, 4, 8, 10, 13; 6a2 = items 3, 11, 12; 6a3 = items 7, 9 and 2.4 to 2.6;
-# 6a4 = items 5, 6.
+# 6a4 = items 5, 6, 14.
 # Each group gets its own fixture library (tools/ui_files_prep.py, generated files only, under $WORK)
 # and its own server with the metadata stub (tests/fake_metadata_server.py), as check_phase8.sh does.
 # Without Playwright or Chromium the checklist prints one SKIP line with the reason.
