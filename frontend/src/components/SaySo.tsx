@@ -25,6 +25,9 @@ interface Pending {
   resolve: (v: unknown) => void;
 }
 
+/** A change's revert or restore (under /history): its preview says where each file is now and where it was (UI_SPEC v4 §8). */
+const isHistoryPath = (path: string) => path.startsWith("/history/");
+
 function isPreview(r: unknown): r is PreviewResult {
   return !!r && typeof r === "object" && (r as { preview?: unknown }).preview === true;
 }
@@ -100,7 +103,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={run}>
       {children}
-      {pending && <PreviewDialog prev={pending.prev} busy={busy} error={error} onApply={apply} onClose={close} onAgain={again} />}
+      {pending && <PreviewDialog prev={pending.prev} busy={busy} error={error} onApply={apply} onClose={close} onAgain={again} restore={isHistoryPath(pending.path)} />}
     </Ctx.Provider>
   );
 }
@@ -141,9 +144,11 @@ function OpLine({ o }: { o: PreviewOp }) {
   );
 }
 
-export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: {
+export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, restore = false }: {
   prev: PreviewResult; busy: boolean; error: string | null;
   onApply: () => void; onClose: () => void; onAgain: () => void;
+  /** A revert or restore of a change: the words say where each file is now and where it was. */
+  restore?: boolean;
 }) {
   const applyRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -174,6 +179,7 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: 
     <div className="dialog-backdrop">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
         <h2 id="preview-title">Preview: {n} {n === 1 ? "change" : "changes"}</h2>
+        {restore && <p className="muted small preview-words">From where it is now, to where it was.</p>}
         <p className="muted small">
           {prev.title ? `${prev.title}. ` : ""}Nothing has changed yet. These are the exact operations mediaMaster would run.
           Folders are made or removed as needed and are not listed.

@@ -350,7 +350,7 @@ export default function History() {
             setAskChange(null);
             void act(c);
           }}>
-          <p>{askChange.title}: {countWords(askChange.counts)}. Nothing is overwritten.</p>
+          <p>From where it is now, to where it was. {askChange.title}: {countWords(askChange.counts)}. Nothing is overwritten.</p>
         </ConfirmDialog>
       )}
       {askExport && (

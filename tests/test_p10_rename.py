@@ -345,3 +345,128 @@ def test_sidecar_clash_refused_at_plan_time_before_the_video_moves(db, lib):
         with pytest.raises(RN.RenameError):
             RN.plan_one(s, m, "Film Two.mkv")
     assert movie.is_file() and sub.is_file(), "the video moved although its sidecar cannot"
+
+
+def _identified(db, m: MediaFile) -> None:
+    """A match for the file (its identity is a movie): what the pattern rename needs (organize/plan.py)."""
+    import json
+
+    from mediamaster.models import Identity, Match, utcnow
+
+    with db() as s:
+        ident = Identity(category="movie", kind="movie", source="tmdb", ext_id="603", title="Stop Film", year=2024,
+                         external_ids=json.dumps({"tmdb": "603"}), updated_at=utcnow())
+        s.add(ident)
+        s.flush()
+        s.add(Match(media_file_id=m.id, identity_id=ident.id, season=None, episodes="[]", score=90,
+                    method="title", decided_by="auto"))
+        s.commit()
+
+
+def _pattern_target(db, mid: int):
+    from mediamaster.organize.plan import compute_target, naming_config
+
+    with db() as s:
+        m = s.get(MediaFile, mid)
+        t = compute_target(s, m, naming_config(s))
+        return t.error, (Path(t.dst).name if t.dst else None)
+
+
+def test_pattern_offered_after_a_rename_through_the_menu(db, lib):
+    """UI_SPEC §8 / plan §8.2 (checklist 5.6): a file that was identified and sorted, then renamed through
+    the menu, keeps its match (the match belongs to the file's row, so it survives the rename) and is
+    offered its pattern name."""
+    f = lib / "Stop Film (2024).mkv"
+    f.write_bytes(b"x" * 2000)
+    with db() as s:
+        m = _mf(s, f)
+        mid = m.id
+    _identified(db, _row(db, mid))
+    _rename(db, mid, "Stop Film (2024) copy.mkv")
+    error, dst = _pattern_target(db, mid)
+    assert error is None, error
+    assert dst == "Stop Film (2024).mkv", dst
+
+
+def test_pattern_offered_after_a_hand_rename_and_scan(db, lib):
+    """A rename made outside the app: the scan's merge finds the file's row (same size and mtime, its
+    old row is gone) and the row keeps its match, so the pattern is still offered (plan §5.1)."""
+    import time
+
+    from mediamaster.filemgr.merge import merge_moved
+    from mediamaster.models import MediaFile as MF
+
+    f = lib / "Stop Film (2024).mkv"
+    f.write_bytes(b"x" * 2000)
+    with db() as s:
+        mid = _mf(s, f).id
+    _identified(db, _row(db, mid))
+    scan_start = __import__("datetime").datetime.now()
+    time.sleep(0.01)
+    old = f
+    new = lib / "Stop Film (2024) copy.mkv"
+    os.rename(old, new)
+    with db() as s:
+        g = s.get(MF, mid)
+        g.gone_at = scan_start
+        n = MF(path=str(new), unit_path=str(new), unit_kind="file", role="video", dev=new.stat().st_dev,
+               inode=new.stat().st_ino, size=new.stat().st_size, mtime=new.stat().st_mtime, state="planned",
+               first_seen_at=scan_start)
+        s.add(n)
+        s.commit()
+    with db() as s:
+        assert merge_moved(s, scan_start) == 1
+        s.commit()
+    error, dst = _pattern_target(db, mid)
+    assert error is None, error
+    assert dst == "Stop Film (2024).mkv", dst
+
+
+def _row(db, mid: int) -> MediaFile:
+    with db() as s:
+        return s.get(MediaFile, mid)
+
+
+def test_pattern_preview_after_rename_and_scan_over_the_api(client, admin, tmp_path):
+    """Checklist 5.6 as the browser does it: an identified, sorted file is renamed through the menu's route,
+    scanned again, and its folder's pattern preview offers the pattern name (steps, not 0 changes)."""
+    import os as _os
+
+    from p10_fixtures import make_file
+
+    from mediamaster.db import new_session
+    from mediamaster.models import Identity, LibraryRoot, Match, MediaFile, WatchRule, utcnow
+
+    lib = tmp_path / "Lib"
+    with new_session() as s:
+        s.add(LibraryRoot(category="movie", path=str(lib), organize_in_place=True, deletions_allowed=False))
+        s.add(WatchRule(path=str(lib), include_extensions="[]", ignore_patterns="[]"))
+        s.commit()
+        p = make_file(lib / "Stop Film (2024)" / "Stop Film (2024).mkv", 1000, 100)
+        st = _os.lstat(p)
+        m = MediaFile(path=str(p), unit_path=str(p), unit_kind="file", role="video", dev=st.st_dev,
+                      inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="applied",
+                      first_seen_at=utcnow(), last_seen_at=utcnow(), updated_at=utcnow())
+        s.add(m)
+        s.flush()
+        ident = Identity(category="movie", kind="movie", source="tmdb", ext_id="603", title="Stop Film", year=2024,
+                         external_ids='{"tmdb": "603"}', updated_at=utcnow())
+        s.add(ident)
+        s.flush()
+        s.add(Match(media_file_id=m.id, identity_id=ident.id, season=None, episodes="[]", score=90,
+                    method="title", decided_by="auto"))
+        s.commit()
+        mid = m.id
+    assert client.patch("/api/v1/settings", json={"dry_run": False}).status_code == 200
+    r = client.post("/api/v1/items/rename?wait=true", json={"id": mid, "name": "Stop Film (2024) copy.mkv"})
+    assert r.status_code in (200, 202), r.text
+    r = client.post("/api/v1/items/scan?wait=true", json={"selection": {"ids": [mid]}})
+    assert r.status_code in (200, 202), r.text
+    with new_session() as s:
+        rows = s.query(MediaFile).filter(MediaFile.path.like("%Stop Film%")).all()
+        assert [(x.id, x.path, x.gone_at is None) for x in rows if x.id == mid], "the row kept its id"
+    pv = client.post("/api/v1/items/rename_pattern", json={"selection": {"ids": [mid]}, "preview": True})
+    assert pv.status_code == 200, pv.text
+    body = pv.json()
+    assert body.get("count") == 1 and body["ops"][0]["dst"].endswith("/Stop Film (2024)/Stop Film (2024).mkv"), body
+

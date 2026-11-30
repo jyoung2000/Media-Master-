@@ -965,9 +965,18 @@ async function main() {
     const found = await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&q=${encodeURIComponent("Stop Film")}&limit=5`)).json();
     const id = (found.items || []).find((i) => i.name === STOP)?.id;
     if (!id) return [false, `no row named ${STOP}`];
+    // trace of the file's state and match at each step (a diagnostic for the failure detail)
+    const trace = [];
+    const stateNow = async (tag) => {
+      const d = await (await page.request.get(`${BASE}/api/v1/files/${id}`)).json().catch(() => ({}));
+      trace.push(`${tag}: state ${d.state ?? "?"}, match ${d.match ? "yes" : "no"}, path ${String(d.path || "").split("/").pop()}`);
+    };
+    await stateNow("before");
     await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id, name: MESSY } });
+    await stateNow("renamed");
     // a renamed file is identified again by a scan of it (the pattern rename works on identified files)
     await page.request.post(`${BASE}/api/v1/items/scan?wait=true`, { data: { selection: { ids: [id] } } });
+    await stateNow("scanned");
     await sleep(500);
     await page.goto(`${BASE}/?q=${encodeURIComponent("Stop Film (2024) copy")}`);
     const sw = page.getByRole("switch", { name: /Preview mode/ });
@@ -992,7 +1001,10 @@ async function main() {
     // preview mode goes back to off, as it was
     await sw.click().catch(() => {});
     await askDialog().getByRole("button", { name: /^Turn off/ }).first().click().catch(() => {});
-    return [pv && !!preview && !!ar && ar.status() < 300 && back, `preview mode ${pv}; preview "${preview.slice(0, 100)}"; apply answered ${ar ? ar.status() : "none"}; pattern name on disk ${back}`];
+    // the server's own reasons for skipped files (the dialog does not list them): what the planner saw
+    const dg = await (await page.request.post(`${BASE}/api/v1/items/rename_pattern`, { data: { selection: { ids: [id] }, preview: true } })).json().catch(() => ({}));
+    const why = JSON.stringify((dg.skipped || []).slice(0, 2).map((x) => x.reason)).slice(0, 160);
+    return [pv && !!preview && !!ar && ar.status() < 300 && back, `preview mode ${pv}; preview "${preview.slice(0, 100)}"; apply answered ${ar ? ar.status() : "none"}; pattern name on disk ${back}; planner skipped ${why}; trace ${trace.join(" | ")}`];
   });
   await check("5.7", "delete a file from its menu, then restore it from the Quarantine view", async () => {
     const OLD = NAMES.old || "Old Film";
@@ -1106,7 +1118,65 @@ async function main() {
     return [/already/i.test(text), `import preview "${text.replace(/\s+/g, " ").slice(0, 120)}"`];
   });
   await check("6.6", "a backup after a rename and a re-sort previews exactly the two files, changes nothing until Apply, and Apply puts both back as one change", async () => {
-    return [false, "the preview phrase 'from where it is now, to where the backup has it' and 'Apply as a job' are not in the app yet (For the merge: ImportPreview.tsx, History.tsx)"];
+    // the backup is taken now; then one file is renamed and another is sorted (re-sorted) through the API
+    const exp = await page.request.post(`${BASE}/api/v1/backup/export`);
+    if (exp.status() >= 300) return [false, `export answered ${exp.status()}`];
+    const expJob = (await exp.json()).job.id;
+    let done = false;
+    for (let i = 0; i < 80 && !done; i++) {
+      const rec = ((await jobsNow()).finished_recent || []).find((j) => j.id === expJob);
+      if (rec) done = rec.status === "done"; else await sleep(500);
+    }
+    if (!done) return [false, `the backup export job ${expJob} did not finish`];
+    const b6 = path.join(FIXTURES, "..", `backup6-${Date.now()}.mmbackup`);
+    fs.writeFileSync(b6, await (await page.request.get(`${BASE}/api/v1/backup/export/${expJob}/download`)).body());
+    // a file by the start of its name (the checklist renames some of them earlier: 5.5, 5.6)
+    const idOf = async (prefix) => {
+      const r = await (await page.request.get(`${BASE}/api/v1/browse/files?view=all&q=${encodeURIComponent(prefix)}&limit=20`)).json();
+      return (r.items || []).find((i) => (i.name || "").startsWith(prefix))?.id;
+    };
+    const pathOf = async (id) => ((await (await page.request.get(`${BASE}/api/v1/files/${id}`)).json()).path) || "";
+    const STOP = NAMES.stop || "Stop Film (2024).mkv";
+    const PAUSE = NAMES.pause || "Pause Film (2024).mkv";
+    const sid = await idOf("Stop Film"), pid = await idOf("Pause Film");
+    if (!sid || !pid) return [false, `files not found: ${STOP} ${sid ?? "-"}, ${PAUSE} ${pid ?? "-"}`];
+    const renamed = "Stop Film (2024) copy6.mkv";
+    const r1 = await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id: sid, name: renamed } });
+    const r2 = await page.request.post(`${BASE}/api/v1/items/sort?wait=true`, { data: { selection: { ids: [pid] } } });
+    const before = { s: await pathOf(sid), p: await pathOf(pid) };
+    await page.goto(`${BASE}/history`);
+    await page.waitForSelector(".app-header");
+    const imp = page.getByRole("button", { name: /^Import backup/ }).first();
+    await imp.waitFor({ timeout: 10000 }).catch(() => {});
+    const [fc] = await Promise.all([page.waitForEvent("filechooser", { timeout: 8000 }).catch(() => null), imp.click()]);
+    if (!fc) return [false, "Import backup did not open a file chooser"];
+    await fc.setFiles(b6);
+    let text = "";
+    for (let i = 0; i < 80; i++) {
+      text = (await askDialog().count()) ? (await askDialog().innerText()) : "";
+      if (/Will be moved|changes|Apply/.test(text) && !/Reading|Planning/.test(text)) break;
+      await sleep(400);
+    }
+    const flat = text.replace(/\s+/g, " ");
+    const phrase = flat.includes("from where it is now, to where the backup has it");
+    const moves = (flat.match(/Will be moved: /g) || []).length;
+    const applyBtn = askDialog().getByRole("button", { name: /^Apply these 2 changes/ });
+    const untouched = (await pathOf(sid)) === before.s && (await pathOf(pid)) === before.p;
+    const hist0 = (await (await page.request.get(`${BASE}/api/v1/history?limit=1`)).json()).items?.[0]?.id;
+    const ap = applyBtn.count().then((n) => n > 0);
+    if (!(await ap)) return [false, `no "Apply these 2 changes" (dialog "${flat.slice(0, 140)}")`];
+    await applyBtn.click();
+    await askDialog().waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
+    let newer = [];
+    for (let i = 0; i < 60 && newer.length === 0; i++) {
+      const items = (await (await page.request.get(`${BASE}/api/v1/history?limit=3`)).json()).items || [];
+      newer = items.filter((c) => c.id > (hist0 ?? 0));
+      if (newer.length === 0) await sleep(500);
+    }
+    const back = (await pathOf(sid)).includes(STOP.replace(/\.mkv$/, "")) && (await pathOf(sid)) !== before.s;
+    const oneChange = newer.length === 1 && newer[0].revertible;
+    return [phrase && moves === 2 && untouched && r1.status() < 300 && r2.status() < 300 && oneChange && back,
+      `preview phrase ${phrase}; "Will be moved" lines ${moves}; nothing changed before Apply ${untouched}; rename ${r1.status()}, sort ${r2.status()}; changes after apply ${newer.length} (revertible ${newer[0] ? newer[0].revertible : "-"}); first file back ${back}`];
   });
 
   // ---- item 14: the Quarantine view (UI_SPEC v4 §2.8, the audit's rows 2.8; group d) --------------
