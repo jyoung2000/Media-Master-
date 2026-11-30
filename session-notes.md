@@ -591,6 +591,10 @@ The third review (`docs/audits/2026-11-30-phase10-part4-review-3.md`): one line 
 - R2-B1 tests kept their meaning; three were changed to a real scan or the new words (a row made outside a scan has no watch rule and never goes gone; a live row whose file vanished answers "scan first" before any scan).
 - Part 4 of `tools/check_phase10.sh` names `tests/test_p10_review_part4_3.py`.
 
+- Checks, fix pass E (last run, 2026-11-30): `check_phase10.sh 4` 73 passed, 1 failed (the `/data` guard, see below); `3` 64 passed, 1 failed (`test_encoder_killed_before_recover`, passed alone and in the pair on 3 re-runs: a timing flake under load, not reproduced); `2` 49 passed; `check_phase5.sh` 15 passed; `check_phase8.sh` 35 passed, 19 failed, all 19 browser items (`ui 8.x`, History UI checklist). `test_accuracy_sequence_per_kind` passed 20 of 20 runs. Subset as non-root (`nobody`, a copy in /home/claude/nonroot-mm): follow, review, backup, lock and kinds, 167 passed. Full non-root suite: not re-run in fix pass E (agent run at f3903f2: 1054 passed, 1 timing flake).
+- `/data/.mediamaster-tmp` (not created by these tests; left as it is): the `/data` guard failed part 4 group 2 when `import-21`, `import-22`, `import-23`, `import-26` appeared there while the check ran. Two `mediamaster` servers from other runs on this machine (`/home/claude/work/mm-ui`, `/home/claude/work/mm-6a`) run without `MEDIAMASTER_DATA_DIR` and write their backup files to the default data folder. The tests themselves leave it unchanged (backup tests alone: unchanged, three runs).
+- Test data folder: the conftest fixture keeps `MEDIAMASTER_DATA_DIR` set after a test, so a job thread that outlives its test does not fall back to `/data`.
+
 ### Phase 10 fix pass D (Haiku 5.5, cloud copy, 2026-11-30)
 
 The second review (`docs/audits/2026-11-30-phase10-part4-review-2.md`): one line per finding id. Commits start `phase 10 fix D:`.
