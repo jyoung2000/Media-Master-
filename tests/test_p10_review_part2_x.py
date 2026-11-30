@@ -569,3 +569,23 @@ def test_stop_of_an_encode_starts_no_timer():
             if isinstance(t, threading.Timer):
                 t.cancel()
     assert not timers, "a Timer thread outlives the stop"
+
+
+# --- speech after a restart continues by its setting (plan §3.8): an end-to-end check of the state ---------
+
+def test_speech_continues_after_a_restart_by_its_setting(xdb):
+    """A speech pass cut off by a restart is stopped with the words that say detection starts again by its
+    setting, and a new pass (what the speech worker starts when its setting is on) is then started and runs
+    to its end. The detector itself is not needed: the pass's body waits for its own end (SpeechPassJob)."""
+    from mediamaster.speech.worker import SpeechPassJob
+
+    jid = _insert_job("speech", "running")
+    recovery.recover_on_boot()
+    row = runner.job(jid)
+    assert row["status"] == "stopped", row
+    assert "by its setting" in (row["reason"] or ""), row["reason"]
+    pas = SpeechPassJob("you")
+    assert pas.job is not None, "no new pass started after the restart"
+    pas.finish(0)
+    end = runner.wait(pas.job["id"], timeout=10)
+    assert end["status"] == "done", end
