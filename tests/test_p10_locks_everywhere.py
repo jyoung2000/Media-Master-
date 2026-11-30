@@ -791,10 +791,56 @@ class FolderRevertRow(Row):
         return Out(False)
 
 
+class NfoRow(Row):
+    """Writing an NFO beside a sorted video (organize/nfo.py): the plan is the preview (`write_for_files` in preview
+    mode), the run is the write."""
+
+    cols = ("file", "folder", "inode", "maybe")
+
+    def build(self, col: str | None = None) -> None:
+        from mediamaster.settings_store import set_setting
+
+        self.f = self.w.file("Film (2001)/Film (2001).mkv")
+        self.w.scan()
+        with self.sf() as s:
+            m = _row(s, self.f)
+            m.state = "applied"
+            ident = Identity(category="movie", kind="movie", source="tmdb", ext_id="603", title="Film", year=2001,
+                             external_ids=json.dumps({"tmdb": "603"}), updated_at=utcnow())
+            s.add(ident)
+            s.flush()
+            s.add(Match(media_file_id=m.id, identity_id=ident.id, season=None, episodes="[]", score=90,
+                        method="title", decided_by="auto"))
+            set_setting(s, "nfo_write", True)
+            s.commit()
+            self.mid = m.id
+
+    def plan(self, s) -> Out:
+        from mediamaster.organize import nfo
+        from mediamaster.settings_store import set_setting
+
+        set_setting(s, "dry_run", True)
+        s.commit()
+        try:
+            res = nfo.write_for_files(s, [self.mid], batch="b-nfo")
+        finally:
+            set_setting(s, "dry_run", False)
+            s.commit()
+        return Out(res["would_write"] == 0, "; ".join(res["notes"]) or None)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.organize import nfo
+
+        res = nfo.write_for_files(s, [self.mid], batch="b-nfo")
+        if res["written"]:
+            return Out(False)
+        return Out(True, "; ".join(res["notes"]) or None)
+
+
 ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow,
                          CompressPlanRow, OptimizePlanRow, SwapRow, OptimizeSwapRow, DuplicateRow,
                          RevertRow, UndoFileRow, UndoBatchRow, RestoreRow, ItemsRestoreRow, QuarantineRestoreRow,
-                         QuarantineRevertRow, FolderRevertRow]
+                         QuarantineRevertRow, FolderRevertRow, NfoRow]
 
 # Cells that do not apply, with the reason.
 SKIP: dict[tuple[str, str], str] = {}

@@ -191,6 +191,24 @@ def _latest_batch(db: Session, fid: int) -> str | None:
         JournalOp.undoes.is_(None), ~JournalOp.batch.like("dup-%")).order_by(JournalOp.id.desc()))
 
 
+LOCKED_WORDS = "Locked: unlock it first."
+
+
+def _locked(db: Session, path: Path, fid: int | None) -> bool:
+    """Rule L1: an NFO is written beside a video. It is not written where a lock covers the NFO's path, the video's
+    path now, or (a hard link or copy sort) the sorted copy the NFO belongs to."""
+    if is_locked(str(path), db) is not None:
+        return True
+    video = db.get(MediaFile, fid) if fid is not None else None
+    if video is None:
+        return False
+    if is_locked(video.path, db) is not None:
+        return True
+    plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == video.id))
+    return plan is not None and plan.status == "applied" and plan.dst != video.path and \
+        is_locked(plan.dst, db) is not None
+
+
 def write_one(db: Session, path: Path, content: str, fid: int, batch: str,
               allowed: list[Path]) -> str:
     """Write one NFO. Returns "written" or the plain-words reason it was not."""
@@ -198,9 +216,8 @@ def write_one(db: Session, path: Path, content: str, fid: int, batch: str,
         return EXISTS
     if not libraries.is_allowed(path, allowed) or not path.parent.is_dir():
         return "The folder is outside your folders or gone; nothing was written."
-    video = db.get(MediaFile, fid) if fid is not None else None
-    if is_locked(str(path)) is not None or (video is not None and is_locked(video.path, db) is not None):
-        return "Locked: unlock it first."
+    if _locked(db, path, fid):
+        return LOCKED_WORDS
     j = JournalOp(batch=batch, media_file_id=fid, op="nfo", src="", dst=str(path),
                   status="pending", created_at=utcnow())
     db.add(j)
@@ -236,7 +253,7 @@ def planned_paths(db: Session, file_ids: list[int]) -> list[tuple[int, str]]:
         if m is None or m.state != "applied" or m.gone_at is not None:
             continue
         for path, _content in targets(db, m):
-            if str(path) not in seen and not os.path.lexists(path):
+            if str(path) not in seen and not os.path.lexists(path) and not _locked(db, path, fid):
                 seen.add(str(path))
                 out.append((fid, str(path)))
     return out
@@ -267,7 +284,11 @@ def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = Non
                 continue
             seen.add(str(path))
             if dry:
-                if not os.path.lexists(path):
+                if not os.path.lexists(path) and _locked(db, path, fid):
+                    out["left_alone"] += 1  # the preview says what the run would say
+                    if len(out["notes"]) < 20:
+                        out["notes"].append(f"{path}: {LOCKED_WORDS}")
+                elif not os.path.lexists(path):
                     out["would_write"] += 1
                     if len(out["paths"]) < 50:
                         out["paths"].append(str(path))
