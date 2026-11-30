@@ -150,7 +150,7 @@ PY
   # The cards are proven by rendering them (React in Node, render-check/render.tsx) from the
   # real API responses of a fresh, offline app (no browser): rows, notes, key fields.
   mkdir -p "$WORK/api"
-  timeout -k 5 60 env -u TMDB_API_KEY -u MEDIAMASTER_TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$WORK/rcconfig" \
+  timeout -k 5 60 env -u TMDB_API_KEY -u MEDIAMASTER_TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$WORK/rcconfig" MEDIAMASTER_DATA_DIR="$WORK/rcdata" \
     MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_DATASETS_AUTO=false HTTP_PROXY=http://127.0.0.1:9 \
     HTTPS_PROXY=http://127.0.0.1:9 "$PY" - "$WORK/api" >"$WORK/api.log" 2>&1 <<'PY'
 import json, sys

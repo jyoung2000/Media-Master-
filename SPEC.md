@@ -1,6 +1,17 @@
 # mediaMaster — build spec
 
-Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.7, written 2026-11-29. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9). Version 0.5 applies `UI_SPEC.md` (UI spec v1): the UI moves to that file (§11), the app previews media (stills, browser playback) and ships ffmpeg, the image and `/config` targets grow to 400 MB and 800 MB, the staging folder is called "New files", and phases 2, 3, 5 and 6 build the new screens. Version 0.6 (Phase 8) adds the preview mode switch that covers every action that changes files, the History screen with the revert window, and quarantine on by default (§17, `UI_SPEC.md` v2). Version 0.7 (Phase 9) adds Compress: video re-encoded to HEVC at near-transparent quality with audio, subtitles, attachments and chapters copied bit for bit and checked per file, lossless PNG / JPEG optimization, originals in quarantine restorable from History, and an image that ships jellyfin-ffmpeg (§18; design in `docs/plans/phase9-plan.md`).
+Named after the project folder `D:\mediaMaster`; identifiers use lowercase `mediamaster`. Spec version 0.8, written 2026-11-30. Version 0.4 adds user-chosen Movies / TV / Anime folders, the fixed Series → Season layout and tidy in place (§4.9). Version 0.5 applies `UI_SPEC.md` (UI spec v1): the UI moves to that file (§11), the app previews media (stills, browser playback) and ships ffmpeg, the image and `/config` targets grow to 400 MB and 800 MB, the staging folder is called "New files", and phases 2, 3, 5 and 6 build the new screens. Version 0.6 (Phase 8) adds the preview mode switch that covers every action that changes files, the History screen with the revert window, and quarantine on by default (§17, `UI_SPEC.md` v2). Version 0.7 (Phase 9) adds Compress: video re-encoded to HEVC at near-transparent quality with audio, subtitles, attachments and chapters copied bit for bit and checked per file, lossless PNG / JPEG optimization, originals in quarantine restorable from History, and an image that ships jellyfin-ffmpeg (§18; design in `docs/plans/phase9-plan.md`). Version 0.8 (Phase 10) makes the file manager the whole app: Files, History and Settings (§19); one activity model for every job, with live folder sizes (§20 and §3.1); a restore that follows the file when it was renamed or moved (§17.4); the organization backup (§17.5); Compress reached from Files (§18.7). The changes are those `UI_SPEC.md` v4 §7 lists, decided in `docs/plans/phase10-plan.md`. The revert window and superseded steps (C2, C3; §17.3) are built by default and wait for Jalon (plan §2).
+
+Built differences from the plan, version 0.8 (the code is what was built):
+
+- Requests answer with their job at once only with `?async=true` or `?wait=false`, or on the routes §10 names; the plan (§3.9) had `async` as the default from Part 5.
+- Undo, revert and restore restart as `stopped`, not `paused` (plan §3.8): their bodies cannot be rebuilt after a restart.
+- A restore of a copy, hard link or symlink that a sort made removes that copy and moves nothing (plan §5, case 13).
+- Restore jobs have no `job_item` rows, so the bar shows no file counts for them (plan §3.1).
+- Not built: the "Revert the newer changes first" link (plan §5.5); the Scan offer beside "can't find this file yet" (plan §5.8); the "Scan first" line and last-checked dates on the export confirmation (plan §6.3).
+- Not in the tree: the Phase 10 browser checklist `tools/ui_files.cjs` (plan part 6a); its line in `tools/check_phase10.sh` is a stub.
+- §9 no longer lists a `routing_rule` table: routing rules are the `routing_rules` setting (plan §6.2, I9).
+- UI_SPEC v4 §7 cites a §3.2 of this file, which does not exist; its text is in §3.1.
 
 A self-hosted media organizer that combines the behavior of MediaMarshal and CineSync in one new program, and adds three things neither has: selectable metadata sources per category, real anime database support, and duplicate detection with reviewed deletion.
 
@@ -105,6 +116,7 @@ Rules that keep it there:
 - **Retention.** Provider cache: TTL plus a 200 MB cap, oldest evicted first. Journal and audit: 180 days. Finished jobs: 14 days. Logs: 10 MB × 5 files. One nightly maintenance task prunes and runs an incremental vacuum.
 - **Dependency budget.** No Redis, Celery, Postgres or server-side Node. Every added runtime dependency gets one line of justification in `docs/dependencies.md`.
 - **No telemetry.** The app calls only the sources the user enabled.
+- **One activity runner.** Work that can take more than about two seconds runs as a job (§20), on the thread that already does that work or on one thread that ends with the job. The runner adds no timer or poll while idle: a waiting job sleeps on a condition. Progress is published at most once a second per job.
 
 ---
 
@@ -226,6 +238,7 @@ Names that carry no usable information cannot be identified by any tool; those l
 - Each is chosen with a **folder browser** (folders only, limited to the browse roots: `/data` in Docker, `MEDIAMASTER_BROWSE_ROOTS` otherwise). Typing a path also works.
 - Validation on save: exists, writable, not nested inside another chosen folder. Warn when two folders are on different filesystems (moves become copies and hard links are unavailable).
 - Per folder: **Organize in place** (default on for Movies, TV and Anime) and **Deletions allowed** (default off, §8.5).
+- **Several folders.** Each category may have any number of folders. At most one folder per category is marked **New titles go here**: a new title goes to the folder that already holds its series, else to the marked folder, else to the category's first folder. Settings refuses two marked folders in one category. The mark is `library_root.new_titles` (§9).
 
 **Layout.** Templates (§6) control names; the nesting is fixed:
 
@@ -474,6 +487,7 @@ Then delete and write a `deletion_audit` row: time, path, size, hash, group, kee
 - Global **dry-run (preview mode) is ON at first install.** While it is on, the executor only lists what it would do (the exact operations, §17.1) and changes nothing, not even a group's status; it runs only with `preview=false` and the preview's token.
 - **Quarantine, default on** (called trash mode before 0.6): a removed copy is moved to `<data>/.mediamaster-trash/<date>/<path>` instead of deleted, so History can restore it (§17.4). Every removal is journaled first as `quarantine` (or `delete` with quarantine off), with size, mtime and fingerprint. Switching quarantine off asks first; changes made that way are labelled "Deleted permanently, can't be restored".
 - Retention is per file and driven by the journal: a quarantined file is purged only when its change is outside the revert window (§17.3) **and** older than `duplicate_trash_days` (30). The purge goes through the single deleter, is journaled as `delete` and recorded as a `cleanup` change; empty quarantine folders are removed afterwards. It runs nightly while preview mode is off, or from History ("Clear old files from quarantine").
+- **Delete from Files** (§19.5) does not depend on the switch above: it always moves the file into quarantine, is journaled first as `remove` with the file's identity, and is one change that can be reverted (§17.3). Retention is unchanged: the rule above is the only way a file leaves quarantine for good.
 
 ---
 
@@ -481,10 +495,10 @@ Then delete and write a `deletion_audit` row: time, path, size, hash, group, kee
 
 SQLite tables:
 
-- **Config:** `setting`, `provider_config`, `watch_rule`, `library_root` (category, path, organize_in_place, deletions_allowed), `routing_rule`, `template`, `user`, `session`
-- **Files:** `media_file` (path, dev, inode, size, mtime, fingerprint, full_hash, state), `media_stream` (type, codec, language, channels), `parsed_name`
+- **Config:** `setting` (routing rules are the `routing_rules` setting, not a table), `provider_config`, `watch_rule`, `library_root` (category, path, organize_in_place, deletions_allowed, origin, new_titles; `origin` is `folders` for a folder the user picked and `routing` for one a routing rule created), `template`, `user`, `session`
+- **Files:** `media_file` (path, dev, inode, size, mtime, fingerprint, full_hash, state, `uid` (32 hex, unique), `parent_uid`), `media_stream` (type, codec, language, channels), `parsed_name`, `lock` (path, kind `file` or `folder`, dev, inode, uid, created_at; a folder lock covers every path below it)
 - **Identity:** `identity` (category, primary source + id, title, year, external_ids JSON), `episode_ref`, `match` (file → identity, score, method, decided_by), `review_item`, `series_group`, `match_rule`
-- **Operations:** `plan`, `journal_op` (op `move|copy|hardlink|symlink|mkdir|rmdir|nfo|quarantine|delete|restore|uncopy|unhardlink|unsymlink|unnfo|rollback|swap_in|swap_out`, with `hash`, `undoes` and `unit`, the compress job a row belongs to), `change_set` (§17.2), `job`
+- **Operations:** `plan`, `journal_op` (op `move|copy|hardlink|symlink|mkdir|rmdir|nfo|quarantine|delete|restore|uncopy|unhardlink|unsymlink|unnfo|rollback|swap_in|swap_out|aside`, and `movedir`, `setting`, `match`, `lock` (0.8); with `hash`, `undoes` and `unit`, the compress job a row belongs to, and the identity `uid`, `dev`, `inode`, `size`, `mtime`, `fingerprint` (§17.2) and `superseded_by` (0.8)), `change_set` (§17.2), `job` and `job_item` (§20), `size_total` (§20)
 - **Compress (§18):** `compress_jobs` (kind video | image, path, out_path, part_path, status, encoder, preset, codec, src_codec, src / out bytes, progress, fps, eta, times, purged_at, error, batch, change_id, op_id), `compress_candidates` (one row per file the Compress scan saw: facts, verdict, state, reason_code and reason, the remembered outcome `last_*`, the Test result, gone)
 - **Duplicates:** `duplicate_group`, `duplicate_member`, `duplicate_exception`, `deletion_audit`
 - **Sources:** `provider_cache`, `provider_budget`, `anime_mapping`, `anime_episode_offset`, `anime_title_index`
@@ -513,6 +527,12 @@ REST under `/api/v1`, JSON, session cookie or `X-Api-Key`. Every list endpoint i
 Every endpoint that changes files takes `preview` (true / false; left out = follow the preview mode setting) and `preview_token`. A preview answers `{preview: true, ops: [{op, src, dst, size, will: "ok" | "refused", reason}], count, preview_token, …}` (§17.1). A real run while preview mode is on needs the token; a token that no longer matches the operations built now gets 409 "Something changed since the preview; preview again".
 | Mapping | `GET /mapping/status`, `POST /mapping/refresh` |
 | Compress (§18) | `GET /compress/capabilities`, `POST /compress/capabilities/redetect`, `POST /compress/scan` (202; `?wait=true` runs it), `GET /compress/candidates?kind=&state=&q=&sort=&dir=&limit=&offset=`, `POST /compress/test` (≤ 20 videos; `?wait=true`), `POST /compress/jobs?preview=&preview_token=` (`?wait=true` for tests and checks), `GET /compress/jobs?kind=&status=&limit=&offset=`, `POST /compress/pause`, `POST /compress/resume`, `POST /compress/cancel`, `GET /compress/status`, `POST /compress/purge?preview=&preview_token=`; restore through the History endpoints; SSE event `compress` (types capabilities, scan, job, queue, test, totals) |
+| Activity (§20) | `GET /activity` (`epoch`, `seq`, `current`, `queued`, `running`, `finished_recent`, `sizes`), `GET /sizes`, `GET /jobs?status=&kind=&limit=&offset=`, `GET /jobs/{id}`, `GET /jobs/{id}/items?state=&outcome=&offset=&limit=`, `POST /jobs/{id}/pause`, `POST /jobs/{id}/resume`, `POST /jobs/{id}/stop` (body `confirm`; 409 `needs_confirm` with the question when the stop throws work away); SSE events `job`, `sizes`, `resync` (every event carries `seq` and `epoch`) |
+| Files (§19) | `GET /browse/files`, `GET /browse/folder?path=`, `GET /browse/groups`, `POST /selection/summary`, `POST /items/lock`, `POST /items/rename`, `POST /items/rename_pattern`, `POST /items/delete`, `POST /items/sort`, `POST /items/scan`, `POST /items/duplicates`, `POST /items/check_compress`, `POST /items/test`, `POST /items/compress`, `POST /items/optimize`, `POST /items/restore`, `GET /quarantine`, `GET /prefs/files`, `PUT /prefs/files`, `GET /files/{id}/download` |
+| Backup (§17.5) | `POST /backup/export` (202, `{job}`), `GET /backup/export/{job_id}/download`, `POST /backup/import` (the file as the raw body, `application/octet-stream`; 202 with the plan job), `POST /backup/import/{plan_job_id}/plan` (`{rules, folder_map, choices}`), `POST /backup/import/apply` (`{plan_job_id, preview_token, rules, folder_map, choices}`; 409 when the inputs changed since the preview) |
+| Changed in 0.8 | `GET /libraries` and `PUT /libraries`: `movie`, `tv`, `anime` and `new` are lists of folders at the top level, and the old string fields are under `folders`; `GET /history` takes `file=<uid>` and `folder=<path>`; the revert routes (`POST /history/{id}/revert`, `POST /history/ops/{op_id}/revert`, the undo routes) no longer refuse an overlap, and `with_newer` is accepted and ignored (§17.3); restore routes `POST /history/{change_id}/restore`, `POST /history/ops/{op_id}/restore`, `POST /quarantine/restore` (§17.4) |
+
+**Which requests are jobs (0.8).** A request that changes files, or reads them for longer than about two seconds, starts a job of a kind in §20 and answers with `{job}`. `?async=true` (or `?wait=false`) answers at once (202); `?wait=true` waits for the job's end and returns the route's old fields with `job` added. As built, the default differs by route: `POST /compress/scan`, `POST /compress/test`, `POST /compress/jobs`, `POST /libraries/{id}/scan`, `POST /watch-rules/{id}/scan`, `POST /organize/run`, `POST /items/scan`, `POST /items/sort`, `POST /items/compress` and `POST /items/optimize` answer at once; `POST /items/rename`, `POST /items/rename_pattern`, `POST /items/delete`, `POST /items/duplicates` and `POST /items/test` wait for the job's end unless sent `?wait=false`; `POST /items/check_compress` waits for its scan; the history, undo, duplicates, quarantine, NFO and dataset routes wait unless sent `?async=true`. Automatic and nightly work shows in the bar with `who` set to `automatic` or `nightly`.
 
 ---
 
@@ -565,6 +585,8 @@ Also ship `unraid/mediamaster.xml` (Community Applications template) and a conta
 5. Every write is journaled before it runs.
 6. Development and tests run only on generated fixtures, never on a real library.
 7. No source is called without its limiter, cache and User-Agent.
+8. **Locks.** A file or folder with a lock (§19.3) is not moved, renamed, deleted, sorted, compressed, optimized or written by any planner or executor. The check runs when the plan is made and again when the step runs; a folder lock covers everything below it. A lock changes no file and is no History change.
+9. **Pause and Stop never leave a partial file.** A rename is done or not. A copy is written under `.<name>.mm-partial` and renamed in only when complete and checked; Stop discards a copy in progress, and asks first. A compress encode writes its .part and swaps only after the check; Stop sends SIGCONT and then SIGTERM to the encoder and removes the .part through the one deleter. An optimized image exists only under its temporary name until it is swapped in. Pause takes effect between items, and within a few seconds inside a long read or copy; a suspended encode keeps its .part until Resume or Stop.
 
 ---
 
@@ -574,12 +596,13 @@ Also ship `unraid/mediamaster.xml` (Community Applications template) and a conta
 - **Golden tests** (`tests/golden/*.yaml`): filename → expected parse → expected destination, per preset. Table-driven so cases are easy to add.
 - **Provider tests:** recorded JSON responses replayed with `respx`. No live network in the default run. One opt-in live smoke test per source behind `MEDIAMASTER_LIVE=1`.
 - **Executor tests:** one test per precondition in §8.5 proving that a violation deletes nothing. Write these before the executor.
-- **History tests (0.6):** each file-changing action in preview mode changes nothing on disk and writes no journal or change row; applying with the token runs exactly the previewed operations; a stale token gets 409; each run is one change with correct counts; the revert window (11 changes: the oldest is refused); reverting a sort restores paths, bytes, folders and DB state; restore from quarantine with its refusals; overlap and "Revert both"; purge only outside the window and past the day limit; migration backfill and downgrade (`tests/test_history.py`, `tests/test_preview_mode.py`, `tests/test_migration_0009.py`).
+- **History tests (0.6):** each file-changing action in preview mode changes nothing on disk and writes no journal or change row; applying with the token runs exactly the previewed operations; a stale token gets 409; each run is one change with correct counts; the revert window (11 changes: the oldest is refused); reverting a sort restores paths, bytes, folders and DB state; restore from quarantine with its refusals; superseded steps (0.8, in place of overlap and "Revert both"); purge only outside the window and past the day limit; migration backfill and downgrade (`tests/test_history.py`, `tests/test_preview_mode.py`, `tests/test_migration_0009.py`).
 - Run tests inside the dev container so hard-link, symlink and inode behavior matches Linux.
 - **Accuracy corpus** (`tests/corpus/*.yaml`): at least 500 naming patterns with expected identities. The run prints precision and auto-match rate and fails below the gates in §4.8.
 - **Scale fixture:** one series with 1,000 episodes in 20 seasons, and a 500-series library, all as empty files.
 - **Budget tests:** run the scale fixture against a fake source that counts and timestamps requests. Assert every rule in §5.7: rate never above the ceiling, one search per series, zero calls on a second scan, `429` pauses and halves.
 - **Footprint check** (`tools/measure.sh`): image size, idle RAM, and peak RAM during the scale scan, compared with §3.1.
+- **Phase 10 tests** (`tests/test_p10_*.py`, run by `tools/check_phase10.sh` as parts 1 to 5 and 6b): the migrations 0012 to 0014 with their downgrades; the job kinds and the runner's Pause, Stop and restart rules; locks and path claims; live sizes; file identity; locks, rename, delete to quarantine and the quarantine list; the list API and selection; the restore that follows the file; the organization backup; source links; events; the footprint; and static checks of the UI.
 - **UI acceptance:** one browser-driven check per item in sections 2 to 5 of `UI_SPEC.md`, run on the scale fixture.
 - **Messy-library fixture:** Movies, TV and Anime folders seeded with misplaced items: a movie in TV, anime in TV, an episode in another series' folder, episodes in the wrong season folder and loose in the series folder, wrong names, two copies of one episode, and an unidentifiable file. The expected end tree and the expected Needs-you and duplicate lists are stored beside it.
 
@@ -601,6 +624,7 @@ One Claude Code session per phase. Each ends with a single proving check.
 | 7 (optional) | Speech-based language detection, NFO writing, OMDb | 7 | detection test on generated speech samples |
 | 8 | Preview mode switch covering every file-changing action, History screen, revert window, restore from quarantine, quarantine on by default | 4.6, 8.5, 10, 13, 17; `UI_SPEC.md` v2 §1, §2, §4, §8 | `tools/check_phase8.sh`: preview changes nothing and the token applies exactly the previewed ops; revert and restore tests; migration backfill; History UI checklist |
 | 9 | Compress: video re-encoded to HEVC (AV1 opt-in) with audio, subtitles, attachments and chapters copied bit for bit and verified per file; lossless PNG / JPEG optimization; originals in quarantine, restore from History, retention and Purge now; jellyfin-ffmpeg in the image | 3.1, 13, 17, 18; `COMPRESS_PROMPT.md`; `docs/plans/phase9-plan.md` | `tools/check_phase9.sh`: every verify item holds after a job, restore is byte-identical, skips with reasons, kill / restart / crash mid-swap lose nothing, CPU-mode probe, preview changes nothing, legacy containers become .mkv, images keep pixels and metadata, revert window and retention, live flow over HTTP, footprint; Compress UI checklist |
+| 10 | File manager on Files, History and Settings (every action in the Files menu, locks, Delete to quarantine, the Quarantine view, folder sizes); the activity model (jobs, Pause, Resume, Stop, live sizes); restore that follows the file; the organization backup; Compress reached from Files | 3.1, 4.9, 8.5, 9, 10, 13, 14, 17, 18, 19, 20; `UI_SPEC.md` v4 | `tools/check_phase10.sh`: parts 1 to 5 and 6b; the Phase 10 browser checklist of the Files screen (part 6a) is not in the tree |
 
 ---
 
@@ -635,18 +659,19 @@ Added in 0.6 (Phase 8). The UI is `UI_SPEC.md` v2 §8.
 
 ### 17.2 Every change is recorded
 
-- `change_set`: id, batch (unique, = `journal_op.batch`), kind (`sort | sort_auto | duplicates | undo | revert | restore | cleanup | compress`), trigger (`user | watcher | maintenance`), title in plain words, counts (JSON: moved, copied, linked, quarantined, deleted, restored, put_back, folders_made, folders_removed, failed, refused; `compressed` for compress changes), status (`done | partial | failed`), created_at, finished_at, reverted_at, reverted_by (→ change_set.id), backfilled.
+- `change_set`: id, batch (unique, = `journal_op.batch`), kind (`sort | sort_auto | duplicates | undo | revert | restore | cleanup | compress | rename | remove | import`; `rename` is one or several names or a folder, `remove` a Files Delete to quarantine, `import` a backup's import, §17.5), trigger (`user | watcher | maintenance`), title in plain words, counts (JSON: moved, copied, linked, quarantined, deleted, restored, put_back, folders_made, folders_removed, failed, refused; `compressed` for compress changes), status (`done | partial | failed`), created_at, finished_at, reverted_at, reverted_by (→ change_set.id), backfilled.
 - Every batch the app runs creates exactly one row, before its first journal row, and finishes it after its last. While a change is running, its counts in the API are read from its rows (what is done so far).
 - Every time the API sends is UTC with `Z` (`2026-11-29T15:27:37.159Z`); before 0.7's second review, times read from the database were sent without a zone and a browser read them as local time.
 - The duplicate executor journals every removal (`quarantine` / `delete`, with size, mtime and fingerprint) before it runs, and every folder it prunes. Restores, reversals (`move` back, `uncopy`, `unhardlink`, `unsymlink`, `unnfo`), folders made again and purges are journaled too; a reversal row points at the row it reverses (`undoes`).
 - Migration 0009 backfills one change per existing batch (`dup-…` = duplicates, else sort) and per deletion-audit group without journal rows, and adds journal rows for past deletions (`quarantine` when the trashed file is still at its computed path, else `delete`). Backfilled changes are never revertible ("Recorded before history existed").
+- Phase 10 (migrations 0012 to 0014) records the identity of each file step: a journal row that moves, copies, removes or quarantines a file records `uid`, `dev`, `inode`, `size`, `mtime` and `fingerprint` before it runs (a copy records the new file's identity). A folder move is a `movedir` row whose `uid` is `dir:<dev>-<inode>`; a compress original's `uid` is `orig-<uid>`. A row without a `uid` is a legacy row, followed by its path and proved by size and mtime. `superseded_by` marks the steps of a file that a later restore moved past (§17.3).
 
 ### 17.3 Revert window
 
 - Setting `history_keep` (default 10, 1 to 50): "How many recent changes you can undo".
-- Only changes of kind sort, sort_auto, duplicates and undo take a position in the window (`WINDOW_KINDS`). A compress change (0.7) takes none, so no number of compress runs can make a sort or a duplicate removal "Too old to revert"; it can be restored while at least one of its originals is still in quarantine, else "The originals were cleared from quarantine, so this can't be restored". Compress changes block an older change of the same file (overlap) like the four window kinds.
-- A change can be reverted when it is among the latest `history_keep` changes of kind sort, sort_auto, duplicates or undo, is done or partial, is not reverted, is not backfilled and did not delete permanently. Older changes stay listed, read-only, "Too old to revert". Revert, restore and cleanup changes cannot be reverted.
-- A change cannot be reverted while a newer, un-reverted change touched any of the same files: 409 with the newer change's title; `with_newer=true` reverts them all, newest first, as one preview ("Revert both").
+- Only changes of kind sort, sort_auto, duplicates, undo, rename, remove and import take a position in the window (`WINDOW_KINDS`), and so does a restore made of moves (0.8). A compress change (0.7) takes none, so no number of compress runs can make a sort or a duplicate removal "Too old to revert"; it can be restored while at least one of its originals is still in quarantine, else "The originals were cleared from quarantine, so this can't be restored". A restore that has a `restore` row (a file brought back from quarantine) takes none and cannot be reverted (§17.4).
+- A change can be reverted when it is among the latest `history_keep` changes of those kinds, is done or partial, is not reverted, is not backfilled and did not delete permanently. Older changes stay listed, read-only, "Too old to revert". Revert and cleanup changes cannot be reverted; a restore can, when it is made of moves. A later move, rename or re-sort of a file does not block a change inside the window (0.8).
+- The overlap refusal ("a newer change touched these files", with "Revert both") is replaced in 0.8 by the window and superseded steps (plan §5.5; built by default, C2 and C3, waiting for Jalon). A restore of a file to an earlier place goes straight from where the file is now to that place, as one change. The file's newer steps become `superseded`, and the other files of those changes are not touched. Reverting that restore makes the steps live again. `with_newer` is accepted and ignored.
 
 ### 17.4 Reverting
 
@@ -657,6 +682,42 @@ Added in 0.6 (Phase 8). The UI is `UI_SPEC.md` v2 §8.
 - Quarantine retention (0.7): Phase 8's cleanup never takes compress originals; they follow `compress_keep_originals_days` (§18).
 - Folders the original change made are removed once empty (also for Undo of one file at a time).
 - DB state follows: a reverted sort puts the file back in its pre-sort state (held, as Undo does); a reverted Undo makes it sorted again and its sort revertible again; a restored duplicate is live again and its group goes back to `open` for review (members still gone leave the group).
+- **Restore follows the file (0.8).** A restore (`POST /history/{change_id}/restore`, `POST /history/ops/{op_id}/restore`, `POST /quarantine/restore`, `POST /items/restore`) runs as one `restore` change, as a job. It finds each file in four steps, and the first step that proves the file stops the search: (1) the journal's chain: the file's `uid` rows and the `movedir` rows of its folders, in id order, give the place the app last left the file; (2) proof there: the file exists, its size is the recorded size, and its mtime or its fingerprint is the recorded value; (3) identity among the live rows scanned after that place, by size and fingerprint, when exactly one matches; (4) otherwise not found. A refused file changes nothing. The refusals and their words:
+
+| Case | Words |
+| --- | --- |
+| Not where it was left, and no scanned file matches it | mediaMaster can't find this file. It is not where it was left and no scanned file matches it. |
+| Moved outside the app, and its folder was not scanned since | mediaMaster can't find this file yet. Scan {folder}, then try again. |
+| Two or more files match | More than one file matches this one: {list}. Choose which to restore. |
+| Size or mtime changed, and no fingerprint proves the file | This file was changed after that change. Confirm that this is the file to restore its name and place. (Confirm restores it.) |
+| The copy in quarantine is missing or changed | The copy in quarantine is missing or changed, so it can't be restored. |
+| Deleted permanently | This was deleted permanently and can't be restored. |
+| Something sits at the original place | Something else is at the original place, so this file is not restored. |
+| The original folder is not one of the folders | The original folder is not one of your folders. Restore to… |
+| Locked (the file or its original place) | Locked: unlock it first. |
+| In use by a running job | In use by a running job: {title}. Wait or stop it. |
+| Now on another drive than its earlier place | The file is now on another drive than its earlier place, so it can't be moved back safely. |
+| Already at the place the restore would put it | It is already at this name and place. Nothing to do. |
+| Original gone, so the sorted file is the only copy | The original is gone, so the sorted file is the only copy; it was left in place. |
+| Legacy row that cannot be proved | This change was made before mediaMaster recorded file identities. It can be restored only while the file is still where the change left it. |
+| A compressed file's original, through the quarantine restore | Restore original is the way back for this compressed file. |
+| Compressed file changed since mediaMaster made it | The compressed file was changed after mediaMaster made it, so it was left alone. The original stays in quarantine. |
+| A change with a `restore` row, asked to be reverted | Files brought back from quarantine can't be taken back as one change. To send them to quarantine again, delete them. To put a file back where it was before, use 'Restore this name and place' on an earlier change of that file. |
+
+- A restore of a copy, hard link or symlink that a sort made removes that copy and moves nothing. A file in quarantine is never reversed by a revert; it needs a restore. Restore jobs carry no per-file items.
+
+---
+
+### 17.5 The organization backup
+
+Added in 0.8 (Phase 10). The screen is the History tab (`UI_SPEC.md` v4 §8); the code is `backend/mediamaster/backup/`.
+
+- **File.** One file, `mediamaster-backup-<date>.mmbackup`: gzip-compressed JSON Lines, UTF-8, no media. Its lines are a header (`format` `mediamaster-backup`, `version` 1, `created_at`, `install_id`, the counts and the library folders with their flags), one line per file, one per rule, and a trailer with the SHA-256 of the lines before it. A version this build does not know is refused: "This backup was made by a newer mediaMaster. Update mediaMaster to import it." Limits, refused whole: 512 MiB uncompressed, 64 KiB per line, 4 KiB per string, 4,096 bytes per path.
+- **What it holds.** For each file (videos and the sidecars that travel with them; not files in quarantine): `uid`, `parent_uid`, name, category, root and the path below it, status, the match (source, IDs, title, year, season, episode), size, mtime and fingerprint. Rules: the naming pattern and preset (`naming`), the routing rules (`routing_rules`), the Files filters and column order (`files_prefs`), the folder locks (`folder_locks`), and each library folder's flags (`root:<id>:<flag>` for `new_titles`, `organize_in_place` and `deletions_allowed`). Never: media, thumbnails, stills, passwords, API keys, source credentials, sessions, the History list, the journal, or the install's private settings. An import never changes a folder path.
+- **Export** (`backup_export`, a reader) writes the file under a temporary name and offers it for download (`GET /backup/export/{job_id}/download`). It changes no file and no setting and is not a History change. The upload is the raw request body, not multipart.
+- **Plan** (`backup_plan`, a reader) checks the upload and decides each record's outcome, with its words: already as in the backup; will be moved; match will be put back; not found; in Quarantine now (an import does not take files out of quarantine); several files match (the user picks); something at the target (never overwritten); locked; in use by a running job; another filesystem; not in the backup (left as it is); folder not checked since the backup (scan first). The thirteen outcome keys (`already`, `move`, `match`, `not_found`, `in_quarantine`, `ambiguous`, `refused_target`, `refused_locked`, `refused_busy`, `refused_fs`, `not_in_backup`, `unchecked`, `stale`) are each `job_item`'s `outcome`, paged by `GET /jobs/{id}/items?outcome=`. The preview token covers the file, the rules, the folder map and the choices; an apply that no longer matches is refused: "Something changed since the preview. Preview again."
+- **Apply** (`backup_import`, a writer) writes the rules ticked in the preview first, each as its own step (a setting, a library flag, a lock), then puts each file back through the restore step (§17.4), journaled. A routing rule can never add a library folder. It is one change of kind `import`, listing every step. A file that changed since the preview is refused alone as `stale`. Stop between files leaves the files already placed (in History) and the rest untouched; the change is `partial`. The upload is kept for a day or until its apply.
+- **Revert of an import** (§17.3) puts every file, match and rule back. A setting changed since the import is left as it is: "This setting was changed after the import, so it is left as it is."
 
 ---
 
@@ -691,3 +752,80 @@ One video worker thread (Tests run on it between jobs), an image pool of two thr
 ### 18.6 Deployment
 
 The image ships jellyfin-ffmpeg (`hevc_qsv` with Intel's media driver, libx265, libsvtav1); pass the GPU with `--device /dev/dri:/dev/dri` (the entrypoint adds the render device's group to the app's user) and mount the media read-write. `--build-arg FFMPEG=static` keeps the static ffmpeg without Quick Sync. Written, not built: the image size against the 400 MB target is unverified.
+
+### 18.7 Reached from Files (0.8)
+
+- The Compress actions are in the Files menu: Check what can be made smaller, Test compression, Compress video (audio and subtitles untouched), Optimize images (lossless), and Restore original. The candidates are the compress views of Files (`/?view=compress&kind=video`, `kind=image`); `/compress` redirects there. The queue and each run are jobs in the activity bar (§20). Purge now is on Settings › Compress and runs as a `quarantine_clear` job (`POST /compress/purge`).
+- Restore original follows the file (§17.4): the compressed file and its original are found by the journal's chain, so a rename or a folder move made after the swap does not stop it. A compressed original is restored only by Restore original, not by the quarantine restore.
+
+---
+
+## 19. Files
+
+Added in 0.8 (Phase 10). The screen is `UI_SPEC.md` v4 §2. Every action is in the Files menu.
+
+### 19.1 Layout and the menu
+
+- The header links are Files, History and Settings, and nothing else. The sub-header on every tab shows TV, Movies, Anime, New files (only when a New files folder is set) and Quarantine, each with its live size (`GET /sizes`); each figure opens its view. The activity bar sits under it on every tab (§20).
+- The sidebar lists the folders with their counts and sizes. The list has one row per file with its status, and the pane shows one file.
+- Every action is in the right-click menu. It also opens with Shift+F10, from "More actions" on a row, and from "Actions" in the list header and the pane. Items that do not apply are shown disabled with the reason.
+- The list order (name, size, changed, status, saving) and the filters (status, locked, library, folder) are applied by the server (`GET /browse/files`, `GET /browse/folder`, `GET /browse/groups`).
+
+### 19.2 Rename
+
+- **Rename** (F2, one file) and **Rename to the naming pattern** (several files, or a folder, with a preview) are jobs of kind `rename` and `rename_pattern`.
+- A name is never overwritten (`rename_noreplace`). Each rename is journaled before it runs, with the file's identity, in one change of kind `rename` (§17.2) that can be reverted (§17.3).
+- A case-only rename runs in two steps through a hidden name in the same folder. A folder rename moves its rows and locks in one transaction and needs `renameat2`; without it the rename is refused.
+- A locked file is skipped with "Locked: unlock it first."
+
+### 19.3 Lock
+
+- **Lock** and **Unlock** (`POST /items/lock`) apply to files and to folders. A folder lock covers everything below it, including files added later.
+- A lock changes no file and is no History change, so it needs no preview. Every planner and executor checks it (§13, rule 8).
+
+### 19.4 Download
+
+- **Download** (one file) is `GET /files/{file_id}/download`: the original file as an attachment, with HTTP Range. Only files the database knows, whose real path is inside a configured folder. No archives. Folders cannot be downloaded.
+
+### 19.5 Delete and the Quarantine view
+
+- **Delete** (Del; a job of kind `delete`) moves each file into the quarantine folder of its own library or New files folder, through `rename_noreplace`, journaled first (§8.5). A menu Delete never removes a file for good; only the retention rule in §8.5 does. It is one change of kind `remove`, revertible (§17.3).
+- The Quarantine view is `/?view=quarantine` (`/quarantine` redirects there). It lists what quarantine holds (`GET /quarantine`): recorded files from the journal, and files in `.mediamaster-trash` folders with no journal row, which are read-only with the words "No record of where this came from". Its menu offers Restore and Restore to… (a folder), both through the restore that follows the file (§17.4). Clearing old files is in Settings.
+
+### 19.6 Show history
+
+- **Show history** opens History filtered to the file (`GET /history?file=<uid>`).
+
+---
+
+## 20. Activity
+
+Added in 0.8 (Phase 10). The code is `backend/mediamaster/activity/` (the registry `kinds.py`, the runner, the recovery) and `sizes.py`. The bar is `UI_SPEC.md` v4 §2.2.
+
+### 20.1 The model
+
+- Every piece of work that can take more than about two seconds is a **job**, whoever started it (`you`, `automatic` or `nightly`). A `job` row is one job; a `job_item` row is one unit of its plan (a file to move, a file to encode, a folder to remove, a rule to put back). A job's `status` is `queued`, `counting`, `running`, `pausing`, `paused`, `stopping`, `done`, `stopped` or `failed`. `100 %` appears only with `done`.
+- The registry holds 26 kinds. Each is a **writer** (it changes files: it takes the folder locks of its keys, `lr:<library root id>` and `wr:<watch rule id>`, in sorted order, and claims its paths until it ends) or a **reader** (it reads files or writes rows only; at most one per kind per key). The compress queue changes files without a folder lock and claims its own paths.
+- Pause and Stop act at the next boundary: a reader between files and during long reads, a writer between items, a copy between 4 MiB chunks. A compress encode is paused by suspending its recorded encoder (SIGSTOP on POSIX) and continued by Resume (SIGCONT). Pause is not offered while a compress file is checked. Stop asks first when it throws work away (a copy in progress, an encode with progress, an image in progress). Pause and Resume never ask.
+- The bar shows the current job, the queued jobs and the recently finished ones (`GET /activity`); each waiting or running job has Pause, Resume and Stop. Stop on a queued job removes it from the queue. Nothing in the bar starts work. A page reload shows the same job and numbers.
+- Restart: at start-up the orphan encoders are ended first, then compress recovery, history recovery and job recovery. A writer that was running comes back `paused` with "The app restarted. Resume continues." A reader comes back `stopped`. Undo, revert and restore come back `stopped` ("start it again"). Speech detection continues by itself when its setting is on.
+- Events: the `job` event carries the whole job, at most once a second per job. Every event carries `seq` and `epoch`. A subscriber whose queue overflows receives `resync` and reloads `GET /activity`.
+
+### 20.2 Kinds in brief
+
+| Kinds | Writer or reader | Pause | Stop | After a restart |
+| --- | --- | --- | --- | --- |
+| `scan`, `identify`, `duplicates_scan`, `compress_scan`, `speech`, `backup_plan`, `backup_export` | reader | yes, between files or records, or during a hash | yes; what was done is kept (an export's temporary file is removed) | `stopped` (`speech` continues when its setting is on) |
+| `sort`, `sort_auto` | writer | yes, after the file being moved | yes, after the file being moved; a copy in progress asks first | `paused` |
+| `undo`, `revert`, `restore` | writer | yes, between steps | yes, after the step in progress | `stopped` |
+| `rename`, `rename_pattern`, `delete`, `duplicates_remove`, `quarantine_clear`, `nfo`, `optimize_images`, `backup_import` | writer | yes, between files | yes, after the file in progress | `paused` |
+| `compress_video` | reader while encoding; writer for the swap | yes: suspends the encoder; not during a check | yes; the unfinished file is discarded and the original is not touched; asks first | `paused` |
+| `compress_test` | reader | yes, the sample encode; not during the check | yes; the samples are removed | `stopped` |
+| `speech_model`, `dataset_refresh` | reader (downloads) | no | no | `stopped` |
+| `maintenance`, `probe` | writer (rows only), reader | no | no | `stopped` |
+
+### 20.3 Sizes
+
+- `size_total` holds the figures by `scope` (`folder`, `library`, `quarantine`, `all`) and `key`: `files`, `bytes`, `other_files`, `other_bytes` and `checked_at`.
+- A folder's figures are running sums. A journal row that becomes `done` adds or removes its bytes in the same transaction; a row written but not yet done changes nothing. A scan sets a folder's figures from what its walk saw (tracked files, and untracked files as "other") and sets `checked_at`. `library` and `all` are sums of the folder rows. A `quarantine` row that is `done` counts in quarantine; a `restore` or `delete` row that is `done` takes it out.
+- Reading sizes lists no directory. `GET /sizes` and the `sizes` part of `GET /activity` read the table only. The sub-header and the sidebar show these figures, and a `sizes` event updates them without a reload.

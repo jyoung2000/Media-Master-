@@ -59,6 +59,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* --- app shell (UI_SPEC §2; reference design/Main.dc.html) --- */
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 .app-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.app-header .nav-link { min-height: 44px; display: inline-flex; align-items: center; } /* the tabs are 44 px high (UI_SPEC v4 §5) */
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
 .spacer { flex: 1; }
 .progress-block { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -311,6 +312,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .hdr-switch { width: 60px; min-height: 44px; padding: 0; border: 1px solid var(--input); border-radius: 999px; background: var(--surface); color: var(--muted); font-weight: 600; }
 .hdr-switch.on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .switch-confirm { flex-basis: 100%; }
+.switch-confirm .btn, .switch-confirm .btn-danger { min-height: 44px; } /* one row: the same height (UI_SPEC v4 §5) */
 .header-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .header-links [aria-current="page"] { background: var(--selected); border-color: var(--ring); }
 
@@ -688,7 +690,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .col-btn { border: 0; background: none; padding: 6px 0; color: var(--muted); font-weight: 600; min-height: 32px; text-align: left; }
 .col-btn:hover { color: var(--text); text-decoration: underline; }
 .list-head [aria-sort="ascending"] .col-btn, .list-head [aria-sort="descending"] .col-btn { color: var(--text); }
-.list-scroll { position: relative; flex: 1; min-height: 240px; height: calc(100vh - 300px); overflow-y: auto; overflow-x: hidden; }
+.list-scroll { position: relative; flex: 0 0 auto; min-height: 240px; height: calc(100vh - 300px); overflow-y: auto; overflow-x: hidden; } /* flex-basis auto: the height applies, so rows outside the window are not laid out (UI_SPEC v4 §2.4: virtualized) */
 .list-rows { position: relative; outline: none; }
 .frow {
   position: absolute; left: 0; right: 0; box-sizing: border-box;
@@ -738,7 +740,8 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .pane-title { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
 .pane-empty { margin: 24px 0; }
 .pane-player { display: block; }
-.poster { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; overflow: hidden; background: #14181f; padding: 0; }
+.poster { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; overflow: hidden; background: #14181f; padding: 4px; } /* the frame keeps the picture 4 px in from the button's edge (UI_SPEC v4 §5) */
+.poster img { border-radius: 6px; }
 .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 52px; height: 52px; border-radius: 999px; background: rgba(255,255,255,0.9); color: #161a20; display: grid; place-items: center; font-size: 20px; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 13px; }
@@ -797,13 +800,14 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 
 /* --- responsive: one column at phone width, no sideways scroll --- */
 @media (max-width: 1100px) {
-  .files-screen { grid-template-columns: 200px minmax(0, 1fr); }
+  .files-screen { grid-template-columns: 240px minmax(0, 1fr); } /* the sidebar keeps its width: "Videos to make smaller" and its count fit on one line (5.7) */
   .pane { grid-column: 1 / -1; max-height: 50vh; }
 }
 .views-toggle { display: none; }
 @media (max-width: 760px) {
   .files-screen { grid-template-columns: minmax(0, 1fr); }
   .views-toggle { display: inline-flex; width: 100%; }
+  .pane:not(.pane-sheet) { border-top: 1px solid var(--border); } /* the line under the list it stacks below */
   .side { display: none; max-height: none; border-bottom: 1px solid var(--border); }
   .side.side-open { display: flex; }
   .files-main { padding: 12px 16px; }
@@ -842,3 +846,10 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .link-btn, .hs-link, .link, a:not(.btn):not(.nav-link):not(.side-item) { min-height: 44px; display: inline-flex; align-items: center; }
   label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 44px; display: flex; align-items: center; gap: 8px; }
 }
+
+/* A focused control paints its ring above its neighbours (UI_SPEC v4 §5, focus rings on all four sides). */
+.side-item:focus-visible, .search input:focus-visible, .list-search input:focus-visible, .frow:focus-visible { position: relative; z-index: 1; }
+/* The rows of a list are absolute and full width: they paint over the list's own outline, so the ring is drawn
+ * again on top of them (the outline stays for the ring's geometry). */
+.list-rows:focus-visible { outline-offset: -3px; }
+.list-rows:focus-visible::after { content: ""; position: absolute; inset: 1px; border: 2px solid var(--ring); pointer-events: none; z-index: 2; }

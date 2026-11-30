@@ -155,12 +155,20 @@ timeout 90 "$PY" tools/make_fixtures.py "$DATA/fx" --scale >"$WORK/fix.log" 2>&1
 mv "$DATA/fx/scale/Huge Show (2001)" "$DATA/fx/staging/tv/"
 rm -rf "$DATA/fx/scale"
 mkdir -p "$DATA/fx/staging/extra" "$DATA/lib/Movies" "$DATA/lib/TV" "$DATA/lib/Anime"
-head -c 2048 /dev/urandom >"$DATA/fx/staging/extra/Godzilla.1954.720p.WEB.mkv"  # a second copy → Duplicate
+# A second copy → Duplicate: the same bytes as the first copy (a different name), so the server groups them.
+FIRST_GODZILLA="$(find "$DATA/fx/staging" -name 'Godzilla.1954.1080p.mkv' -not -path '*/extra/*' | head -n1)"
+if [ -n "$FIRST_GODZILLA" ]; then cp "$FIRST_GODZILLA" "$DATA/fx/staging/extra/Godzilla.1954.720p.WEB.mkv"
+else head -c 2048 /dev/urandom >"$DATA/fx/staging/extra/Godzilla.1954.720p.WEB.mkv"; fi
+# A file the browser cannot play (MPEG-4 in an AVI container): the pane shows the stills (UI_SPEC v4 §2.5), Watch makes them (§3)
+if command -v ffmpeg >/dev/null 2>&1; then
+  ffmpeg -nostdin -hide_banner -loglevel error -y -f lavfi -i testsrc=size=160x90:rate=10:duration=1 \
+    -c:v mpeg4 -q:v 10 "$DATA/fx/staging/extra/Unplayable.Clip.2019.avi" || true
+fi
 timeout -k 5 300 "$PY" tests/fake_metadata_server.py "$WORK/stub.port" --scale >"$WORK/stub.log" 2>&1 &
 STUB_PID=$!
 for _ in $(seq 1 40); do [ -s "$WORK/stub.port" ] && break; sleep 0.25; done
 STUB="http://127.0.0.1:$(cat "$WORK/stub.port" 2>/dev/null)"
-"${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
+"${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_DATA_DIR="$WORK/appdata" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
   MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$STUB/tmdb/3" \
   MEDIAMASTER_TVMAZE_BASE_URL="$STUB/tvmaze" MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
   MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
@@ -191,13 +199,36 @@ ids="$("$PY" -c 'import json,sys; print(json.dumps([p["file_id"] for p in json.l
 # Preview mode is on: preview, then apply with the preview's token (Phase 8).
 tok="$(c -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("preview_token",""))' 2>/dev/null)"
 c -o /dev/null -X POST -d "{\"file_ids\": ${ids:-[]}}" "$BASE/api/v1/plans/apply?preview=false&preview_token=$tok"
-(cd "$WORK" && timeout -k 5 240 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >"$WORK/ui.log" 2>&1
-rc=$?
+# The duplicate pair for 2.21: two identical real files inside a library root. The default scan reads
+# library roots only (SPEC §8.2), and the staging copy above is outside that scope; a hard link (the
+# sort's default for the new files folder) shares its copy's inode, so it is not a second copy either.
+if [ -n "$FIRST_GODZILLA" ]; then
+  mkdir -p "$DATA/lib/Movies/Duplicate Pair (2000)" "$DATA/lib/Movies/Duplicate Pair (2000) copy"
+  cp "$FIRST_GODZILLA" "$DATA/lib/Movies/Duplicate Pair (2000)/Duplicate Pair (2000).mkv"
+  cp "$FIRST_GODZILLA" "$DATA/lib/Movies/Duplicate Pair (2000) copy/Duplicate Pair (2000).mkv"
+  # A library root waits 60 s after a file's last change (its ctime: cp sets it) before it takes the
+  # file (the stability window, libraries.py stability_seconds = 60). Wait it out, so the UI does not
+  # see the pair as still copying.
+  sleep 62
+  c -o /dev/null -X POST "$BASE/api/v1/libraries/1/scan?wait=true"
+fi
+# Two parts, one after the other, on the same server: §2 to §5.6 (main), then the layout sweep
+# §5.7 to §5.10 (polish). Each part has its own time limit (Part 6b: one part alone is over 180 s).
+: >"$WORK/ui.log"
+rc=0
+for part in ${CHECK6_UI_PART:-main polish}; do  # CHECK6_UI_PART=main or polish runs one part (part 6b)
+  (cd "$WORK" && UI_ACCEPT_PART=$part timeout -k 5 240 node "$ROOT/tools/ui_acceptance.cjs" "$BASE" admin "correct horse") >>"$WORK/ui.log" 2>&1
+  prc=$?
+  if [ "$prc" = "124" ] || [ "$prc" = "137" ]; then rc=$prc; fi
+  if [ "$prc" = "3" ]; then rc=3; break; fi
+  if [ "$rc" = "0" ]; then rc=$prc; fi
+done
 while IFS= read -r line; do
   case "$line" in
     PASS*) pass "${line#PASS  }" ;;
     FAIL*) fail "${line#FAIL  }" ;;
     NOPW*) skip "UI acceptance checklist (${line#NOPW })" ;;
+    INFO*) echo "$line" ;;
   esac
 done <"$WORK/ui.log"
 if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "UI acceptance checklist (TIMED OUT)"; fi

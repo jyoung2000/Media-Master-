@@ -164,21 +164,32 @@ def _group_key_sql():
 
 
 def _group_title_sql():
+    """The title a group is sorted and shown by. A file with no identity or parsed title is titled by
+    its file name: the full path would sort every such file before the letters (a "/" comes first)."""
     from sqlalchemy import String, cast
+
+    from mediamaster.filemgr.listing import basename_expr
 
     ident_title = Identity.title + case((Identity.year.is_not(None),
                                          literal(" (") + cast(Identity.year, String) + literal(")")),
                                         else_=literal(""))
-    return func.coalesce(ident_title, SeriesGroup.title, ParsedNameRow.title, MediaFile.path)
+    return func.coalesce(ident_title, SeriesGroup.title, ParsedNameRow.title, basename_expr())
 
 
-def list_groups(db: Session, view: str, q: str | None, limit: int, offset: int) -> dict:
+def list_groups(db: Session, view: str, q: str | None, limit: int, offset: int,
+                filters: dict | None = None) -> dict:
+    """One row per series group (UI_SPEC v4 §2.4, status views): `total` is the number of groups and
+    `files` the number of files in them, both under the view, q and filters."""
+    from mediamaster.filemgr import listing as L
+
     gk, gt = _group_key_sql().label("gk"), _group_title_sql().label("gt")
+    conds = _base(view, q) + L.filter_conds(db, filters or {}, MediaFile.path)
     stmt = _joined(select(gk, func.min(gt), func.count(),
                           func.sum(case((MediaFile.state == "applied", 1), else_=0)),
                           func.min(MediaFile.id))
-                   .where(*_base(view, q)).group_by(gk))
+                   .where(*conds).group_by(gk))
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    files = db.scalar(_joined(select(func.count(MediaFile.id))).where(*conds)) or 0
     rows = db.execute(stmt.order_by(func.lower(func.min(gt))).limit(limit).offset(offset)).all()
     items = [{"key": k, "title": _title(t), "count": c, "sorted": s or 0, "first_id": fid, "file": None}
              for k, t, c, s, fid in rows]
@@ -190,7 +201,7 @@ def list_groups(db: Session, view: str, q: str | None, limit: int, offset: int) 
                 select(MediaFile, STATUS, PlanRow, Match, Identity)
                 .where(MediaFile.id.in_(list(singles))))).all():
             singles[m.id]["file"] = row_out(m, st, plan, mt, ident, roots)
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    return {"items": items, "total": total, "files": files, "limit": limit, "offset": offset}
 
 
 def _title(t: str | None) -> str:

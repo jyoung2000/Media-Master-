@@ -23,7 +23,11 @@ import { MemoryRouter } from "react-router-dom";
 import Browse from "../src/pages/Browse";
 import Settings from "../src/pages/Settings";
 import SourcesCards from "../src/components/SourcesCards";
-import PreviewPane from "../src/components/PreviewPane";
+import { Pane } from "../src/components/files/Pane";
+import { EMPTY, type Sel } from "../src/components/files/selection";
+import { readQuery, type Row } from "../src/components/files/model";
+import { entriesFor, type Handlers, type Target } from "../src/components/files/menu";
+import { HeaderLinks, PreviewSwitch } from "../src/components/PreviewSwitch";
 
 const [source, ...pages] = process.argv.slice(2);
 const realFetch = globalThis.fetch;
@@ -45,6 +49,33 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
   headers.set("X-Api-Key", key);
   return realFetch(base + url, { ...init, headers, credentials: undefined });
 }) as typeof fetch;
+
+/** The Files pane for one file, as it is when that file is the only selection (UI_SPEC v4 §2.5). The
+ * view and the target are the ones the Files page builds for a plain click. The row's status and lock
+ * come from the file's detail (the same call the pane makes), because the menu depends on them. */
+interface FileSel { row: Row; sel: Sel; target: Target }
+async function fileTarget(id: number): Promise<FileSel> {
+  const d = await (await globalThis.fetch(`/api/v1/files/${id}`)).json().catch(() => ({}));
+  const row: Row = { key: `f:${id}`, kind: "file", id, candidateId: null, opId: null, path: d.path ?? "", name: d.ui?.name ?? "",
+    sub: "", status: d.status ?? null, size: null, changed: null, locked: !!d.ui?.locked, lockedBy: null, compress: null };
+  const f = readQuery(new URLSearchParams("view=all"));
+  const sel: Sel = { ...EMPTY, rows: { [row.key]: row }, anchor: row.key, cursor: row.key };
+  // The library list is not needed for the pane's facts or the menu's labels (empty, one cast).
+  const libs = { ids: {}, roots: new Set<string>() };
+  const target = { f, sel, rows: [row], total: 1, libs } as unknown as Target;
+  return { row, sel, target };
+}
+
+function filePane({ row, sel, target }: FileSel): ReactNode {
+  return <Pane f={target.f} sel={sel} total={1} rows={[row]} onActions={() => {}} onWatch={() => {}} target={target} />;
+}
+
+/** The labels of the row's menu (the real menu builder, UI_SPEC v4 §2.6), with no-op handlers. */
+function menuLabels({ target }: FileSel): string {
+  const noop = () => {};
+  const h = new Proxy({}, { get: () => noop }) as unknown as Handlers;
+  return entriesFor(target, h).map((e) => e.label).filter(Boolean).join(" | ");
+}
 
 async function html(node: ReactNode): Promise<string> {
   const { prelude } = await prerenderToNodeStream(node);
@@ -80,7 +111,11 @@ for (const page of pages) {
   if (kind === "browse") out[page] = await render(<Browse />, arg || "/");
   else if (kind === "settings") out[page] = await render(<Settings />, "/settings");
   else if (kind === "sources") out[page] = await render(<SourcesCards />, "/settings");
-  else if (kind === "preview") out[page] = await render(<PreviewPane id={Number(arg)} onClose={() => {}} dryRun />, "/");
+  else if (kind === "preview") {
+    const t = await fileTarget(Number(arg));
+    out[page] = await render(filePane(t), "/");
+    out[`${page}#menu`] = menuLabels(t);
+  } else if (kind === "shell") out[page] = await render(<><HeaderLinks /><PreviewSwitch /></>, "/");
   else throw new Error(`unknown page ${page}`);
 }
 process.stdout.write(JSON.stringify(out));

@@ -153,7 +153,7 @@ else
   STUB_PID=$!
   for _ in $(seq 1 40); do [ -s "$WORK/stub.port" ] && break; sleep 0.25; done
   STUB="http://127.0.0.1:$(cat "$WORK/stub.port" 2>/dev/null)"
-  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
+  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/config" MEDIAMASTER_DATA_DIR="$WORK/appdata" MEDIAMASTER_BROWSE_ROOTS="$DATA" \
     MEDIAMASTER_WATCH_ENABLED=true MEDIAMASTER_DATASETS_AUTO=false \
     MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$STUB/tmdb/3" \
     MEDIAMASTER_TVMAZE_BASE_URL="$STUB/tvmaze" MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 \
@@ -240,7 +240,7 @@ PY
     pick() { c "$BASE/api/v1/browse/files?view=$1&limit=1" | "$PY" -c 'import json,sys; i=json.load(sys.stdin)["items"]; print(i[0]["id"] if i else 0)'; }
     sid="$(pick sorted)"; yid="$(pick left)"; nid="$(pick needs_you)"
     if [ -f "$WORK/rc/render.mjs" ]; then
-      timeout -k 5 60 node "$WORK/rc/render.mjs" "$BASE#$key" "browse:/?view=sorted" "browse:/?view=left" settings \
+      timeout -k 5 60 node "$WORK/rc/render.mjs" "$BASE#$key" "browse:/?view=sorted" "browse:/?view=left" settings shell \
         "preview:$sid" "preview:$yid" "preview:$nid" >"$WORK/render.json" 2>"$WORK/render.log"
       "$PY" - "$WORK" "$sid" "$yid" "$nid" <<'PY'
 import html, json, re, sys
@@ -255,19 +255,25 @@ def need(page, *words):
         assert word in text[page], (page, word, text[page][:400])
 srt, left, st = text["browse:/?view=sorted"], "browse:/?view=left", "settings"
 # Header sentence and sidebar counts come from /summary; folder counts include hard links (I1).
-need("browse:/?view=sorted", f"{s['sorted']} of {s['total']} sorted", f"{s['left']} left to sort",
-     f"{s['needs_you']} need you", "Preview mode: nothing moves until you say so",
-     f"Sorted {s['sorted']}", f"Movies {s['sorted']}", "Movies/", "Data from")
-need(left, f"Sort all {s['ready']} ready files", "Goes to TV/")
-need(st, "Back to files", "Save changes", "New files folder (optional)", "Used first", "API keys",
+# UI_SPEC v4 §2.2: the three counts are in the sidebar (no header sentence); the header switch is on every page.
+need("browse:/?view=sorted", f"Sorted {s['sorted']}", f"Left to sort {s['left']}", f"Needs you {s['needs_you']}",
+     "Movies/", "lib/Movies")
+need(left, f"Left to sort {s['left']}", "Goes to TV/", "Ready")
+need(st, "Save changes", "New files folder", "Used first", "API keys",
      "calls in the last", "Offline anime lists", "Download the lists now",
-     "Activity", "All changes are on the History page", "About")  # Phase 8: the journal is on /history
-need(f"preview:{sid}", "Undo, put it back", "Change match", "In your library as")
-need(f"preview:{yid}", "Sort this file", "Change match", "Where it will go")
-need(f"preview:{nid}", "Leave it here", "Search for a title")
+     "Every change mediaMaster makes is listed on the History page", "About",
+     "TV data from TVmaze")  # the footer credits are the About card now (Phase 8 journal on /history)
+need("shell", "Preview mode: nothing moves until you say so", "Files", "History", "Settings")
+# The pane (UI_SPEC v4 §2.5) and the row's menu (§2.6: the labels of menu.ts, shown disabled when not allowed).
+need(f"preview:{sid}", "Where it is now", "Matched to")
+need(f"preview:{sid}#menu", "Undo", "Change match")
+need(f"preview:{yid}", "Where it will go", "Matched to")
+need(f"preview:{yid}#menu", "Sort this file", "Change match")
+need(f"preview:{nid}", "Not identified yet")
+need(f"preview:{nid}#menu", "Leave it here", "Change match")
 PY
       rc=$?
-      check "Browse, Settings and preview pane render the live data (React in Node, no browser): progress sentence, Sort all, sidebar counts, footer credits, source pace line, anime lists, actions per status" $rc
+      check "Browse, Settings, header switch and preview pane render the live data (React in Node, no browser): sidebar counts, Movies/ rows, pane facts and menu labels per file, About credits, source pace line, anime lists" $rc
       [ $rc -ne 0 ] && tail -n 20 "$WORK/render.log"
     else
       fail "render check: bundle missing (see step 5)"
@@ -314,16 +320,17 @@ const { chromium } = require('playwright');
   await p.fill('input >> nth=0', 'admin');
   await p.fill('input[type="password"]', 'correct horse');
   await p.click('button[type="submit"]');
-  await p.waitForSelector('.progress-text strong', { timeout: 15000 });
-  const t = await p.textContent('.progress-text');
+  // UI_SPEC v4 §2.2: the counts are in the sidebar (no header sentence), so wait for those
+  await p.waitForSelector('text=Left to sort', { timeout: 15000 });
+  const t = await p.textContent('body');
   await p.screenshot({ path: process.argv[3] });
   await b.close();
-  if (!/sorted/.test(t) || !/left to sort/.test(t)) process.exit(1);
+  if (!/Sorted/.test(t) || !/Left to sort/.test(t)) process.exit(1);
 })().catch(() => process.exit(2));
 JS
       (cd frontend && timeout -k 5 45 node "$WORK/shot.cjs" "$BASE" "$WORK/browse.png") >/dev/null 2>&1
       rc=$?
-      if [ $rc -eq 0 ]; then pass "optional: browser shows the Browse progress sentence (Playwright screenshot)";
+      if [ $rc -eq 0 ]; then pass "optional: browser shows the Browse sidebar counts (Playwright screenshot)";
       elif [ $rc -eq 2 ] && ! (cd frontend && timeout 20 node -e "require('playwright').chromium.launch().then(b=>b.close())" >/dev/null 2>&1); then
         skip "optional browser screenshot (Chromium for Playwright not available)"
       else fail "optional: browser screenshot of Browse (exit $rc)"; fi

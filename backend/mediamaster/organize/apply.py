@@ -1357,6 +1357,17 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
     return _counts_of_steps(g.inv)
 
 
+def _mark_item(ctx, g, state: str, reason: str | None = None) -> None:
+    """The revert job's item for this file (listed by the route as `g.inv[0].src`) follows its outcome,
+    so the job's items are all settled when its body returns (runner._finish: `stopped` is not a
+    normal end)."""
+    if ctx is None:
+        return
+    from mediamaster.activity.runner import runner
+
+    runner.mark_item(ctx.job_id, g.inv[0].src, state, reason)
+
+
 def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = False,
                token: str | None = None, trigger: str = "user", title: str | None = None,
                job_id: int | None = None, ctx=None) -> dict:
@@ -1397,10 +1408,12 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
                 got = _run_group(ch, g, allowed)
                 ran.add((g.batch, g.fid))  # only a file whose revert ran brings its rows back (P4-M1)
                 _supersede_after_move_revert(db, g, ch.batch, batches)
+                _mark_item(ctx, g, "done")
             except ApplyError as exc:
                 db.rollback()
                 refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
                 got = getattr(exc, "got", None) or {}
+                _mark_item(ctx, g, "failed", str(exc))
                 if g.kind == "compress":  # Phase 9: a Restore that stopped partway is not "done"
                     from mediamaster.compress import swap
 

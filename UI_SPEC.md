@@ -1,3 +1,5 @@
+Corrected after Phase 10 build: series group rows in status views (FILE_MANAGER_PROMPT selection section)
+
 # mediaMaster UI spec v4
 
 Replaces UI_SPEC.md v3 where they differ. Written 2026-11-29 (Phase 10, Part 1). v4 makes the file manager the whole app: three tabs (Files, History, Settings), every action in a right-click menu in Files, a sub-header with live sizes, an activity bar that shows progress and nothing else, the History tab with export and import of a backup of the organization, and the Quarantine view. It follows Jalon's messages of 2026-11-29 at 17:56Z, 18:13Z and 18:24Z (`FILE_MANAGER_PROMPT.md` §1). Where v3 and v4 differ, v4 wins. Sections of v3 that v4 keeps are copied in unchanged and marked "(v3, kept)".
@@ -61,12 +63,13 @@ Files is the one working screen. Three columns at 1280 px: sidebar (240 px), lis
 - **Selected row** `#DCE7FA` (text 14:1, muted text 4.95:1); hover `#F0F4FA`; keyboard focus a 2 px accent outline. The list is `role="grid"` (or `listbox`) with `aria-multiselectable="true"` and `aria-selected` on rows.
 - **Each row** has **More actions** (⋯) at its end: visible on hover and focus, always on touch. It opens the same menu.
 - Selection survives scrolling, live updates and page loads; it clears when the view or folder changes; rows that disappear leave it. Live updates never move the scroll position, drop the selection, or close the menu or a dialog.
+- **Series group rows** (status views: Left to sort, Needs you, Sorted, Duplicates, Problems; not All files, folders or Compress). The files of one series are one title row, "Series name · N files · M sorted", with a chevron (a button with `aria-expanded`) that opens and closes it. The row is ROW_H (56 px), as a file row is; the title is one line at desktop width and wraps to at most two lines at phone width (then an ellipsis, with the whole text on hover). A group of one file is that file's row. Open, its files follow the title row, indented. Selection: the group row is selected like a file row and stands for all its files in the menu, the pane and the selection summary; a file inside a selected group is not counted twice. Keyboard: arrows move through it like a file row; Enter, Right and Left open and close it; F2 does not apply. Double-click opens and closes it. The server answers `GET /browse/groups` (with the list's filters) and the files of an open group with `GET /browse/files?group=`.
 - Virtualized (rows 56 px) and paginated on the server.
 
 ### 2.5 Pane
 
 - **One file:** the player area (16:9, poster and play button; plays only when the browser reports it can play the format, otherwise the four stills and "This format cannot play in the browser"); the status chip; the **Matched to** block (§2.7); "Where it is now" and, when it differs, "Where it was" (for an item in History only); facts (quality, length, size, audio and subtitle languages, matched by source and confidence); for a compressed file "Checked and measured" with the facts Phase 9's result stored (SSIM, PSNR, frames kept, the reason for a refusal); and the compare view for a duplicate.
-- **Several items:** "N items selected", total size, counts by status, how many are locked, and the **Actions** button.
+- **Several items:** "N items selected", total size, counts by status, how many are locked, and the **Actions** button. A selected series group counts its files (§2.4).
 - **No other action buttons in the pane** (the one **Actions** button opens the menu for the selection; a file's Watch is a row action and a menu item).
 - For a folder: its files count and sizes, "Checked …", the Scan button is in the menu, not the pane.
 

@@ -78,7 +78,13 @@ idle_mb=$(( $(rss_kb) / 1024 ))
 [ $? -eq 0 ] && pass "RAM idle ${idle_mb} MB ≤ 150 MB (VmRSS after startup, setup done)" || fail "RAM idle ${idle_mb} MB > 150 MB"
 "$PY" -c "import sys; sys.exit(0 if $cpu < 1.0 else 1)"
 [ $? -eq 0 ] && pass "CPU idle ${cpu}% of one core over 6 s (target: near zero, < 1%)" || fail "CPU idle ${cpu}% over 6 s (≥ 1%)"
-kids=$(ps -o pid= --ppid "$SERVER_PID" | wc -l)
+# A helper started during startup (a probe or a job) may still be running for a moment: wait up to 10 s
+# for the server to have no children, then count them.
+for _ in $(seq 1 20); do
+  kids=$(ps -o pid= --ppid "$SERVER_PID" | wc -l)
+  [ "$kids" -eq 0 ] && break
+  sleep 0.5
+done
 threads=$(awk '/^Threads/ {print $2}' "/proc/$SERVER_PID/status")
 [ "$kids" -eq 0 ]
 [ $? -eq 0 ] && pass "processes: one Python process, one uvicorn worker, no child processes at idle ($threads threads)" \

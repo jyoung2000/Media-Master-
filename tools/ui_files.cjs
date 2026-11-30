@@ -83,6 +83,8 @@ async function main() {
       report(id, title, ok, detail);
     } catch (e) {
       report(id, title, false, String(e.message || e).split("\n")[0].slice(0, 200));
+      // A screenshot of the page at the failure, when MM_FAIL_SHOTS names a folder (debugging aid).
+      if (process.env.MM_FAIL_SHOTS) await page.screenshot({ path: `${process.env.MM_FAIL_SHOTS}/fail-${id}.png` }).catch(() => {});
     }
   };
   const SHOTS = process.env.MM_SHOTS;
@@ -174,8 +176,8 @@ async function main() {
   const ACTION_WORDS = /^(Delete|Rename|Sort|Scan|Compress|Filter|Restore|Remove|Lock|Unlock|Download|Look for duplicates|Make smaller|Optimize|Test)\b/i;
   await check("4.2", "list header holds Actions (with a selection), search and sort controls, and no other action", async () => {
     await page.goto(`${BASE}/`);
-    await page.locator(".frow").first().waitFor();
-    await page.locator(".frow").first().click();
+    await page.locator('.frow[data-key^="f:"]').first().waitFor();
+    await page.locator('.frow[data-key^="f:"]').first().click();
     const header = page.locator(".list-head-block");
     const names = (await controls(header)).map((c) => c.name);
     const ok = names.includes("Actions") && names.filter((n) => ACTION_WORDS.test(n) && n !== "Actions").length === 0
@@ -184,8 +186,8 @@ async function main() {
   });
   await check("4.3", "the pane has an Actions button and no other action outside the menu", async () => {
     await page.goto(`${BASE}/`);
-    await page.locator(".frow").first().waitFor();
-    await page.locator(".frow").first().click();
+    await page.locator('.frow[data-key^="f:"]').first().waitFor();
+    await page.locator('.frow[data-key^="f:"]').first().click();
     const pane = page.locator('aside.pane[aria-label="Details"]');
     await pane.waitFor();
     const names = (await controls(pane)).map((c) => c.name);
@@ -245,9 +247,9 @@ async function main() {
   await check("13.3", "at 390 px each file row shows its status word (a word and a colour on every row)", async () => {
     await at(390, 844);
     await page.goto(`${BASE}/?view=all`);
-    await page.locator(".frow").first().waitFor();
+    await page.locator('.frow[data-key^="f:"]').first().waitFor();
     await sleep(300);
-    const rows = await page.locator(".frow").evaluateAll((els) => els.slice(0, 12).filter((el) => el.querySelector(".cell-state, .cell-status") && !el.querySelector(".thumb-folder"))
+    const rows = await page.locator('.frow[data-key^="f:"]').evaluateAll((els) => els.slice(0, 12).filter((el) => el.querySelector(".cell-state, .cell-status") && !el.querySelector(".thumb-folder"))
       .map((el) => ({ name: (el.querySelector(".name")?.textContent || "").slice(0, 24), status: (el.querySelector(".cell-status")?.textContent || "").trim(), shown: getComputedStyle(el.querySelector(".cell-status") || el).display })));
     await at(1280, 900);
     const blank = rows.filter((r) => !r.status || r.shown === "none");
@@ -264,9 +266,27 @@ async function main() {
   const closeMenu = async () => { await page.keyboard.press("Escape"); await sleep(150); };
   const REQUIRED = [/^Scan$/, /^Sort/, /^Rename/, /^Look for duplicates$/, /^Filter$/, /^(Compress|Check what can be made smaller)/];
   const missing = (items) => REQUIRED.filter((re) => !items.some((i) => re.test(i.name))).map(String);
-  const rowOf = (text) => page.locator(".frow", { hasText: text }).first();
+  const rowOf = (text) => page.locator('.frow[data-key^="f:"]', { hasText: text }).first();
   // A click on the row's left part: its centre can land on the row's More button.
   const rowClick = (text, opts = {}) => rowOf(text).click(opts.button === "right" ? opts : { ...opts, position: { x: 60, y: 12 } });
+  // A series is a group row in the status views, closed until it is opened (UI_SPEC v4 §2.4). After each
+  // page load the closed groups are opened, so the episodes are on the page as file rows.
+  const expandGroups = async () => {
+    for (let i = 0; i < 30; i++) {
+      const chev = page.locator('.frow.group-row .group-chev[aria-expanded="false"]');
+      if (!(await chev.count())) break;
+      await chev.first().click();
+      await page.waitForTimeout(200);
+    }
+  };
+  const origGoto = page.goto.bind(page);
+  page.goto = async (u, o) => {
+    const r = await origGoto(u, o);
+    await page.waitForSelector(".frow", { timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    await expandGroups().catch(() => {});
+    return r;
+  };
 
   // the folder rows are the subfolders of an open folder (?folder=, GET /browse/folder)
   const TV_FOLDER = `${BASE}/?folder=${encodeURIComponent(path.join(FIXTURES, "lib", "TV"))}`;
@@ -426,7 +446,7 @@ async function main() {
 
   await check("11.1", "polish rule holds on the Files screen, its sub-header, bar and an open menu", async () => {
     await page.goto(`${BASE}/?q=${encodeURIComponent(NAMES.compress || "Twö")}`);
-    await page.locator(".frow").first().waitFor();
+    await page.locator('.frow[data-key^="f:"]').first().waitFor();
     const r1 = await polish("files");
     await rowOf(NAMES.compress || "Twö Subs").click({ button: "right" });
     await menuNames();
@@ -451,7 +471,7 @@ async function main() {
   await check("12.1", "a drag from row 0 to row 30 with auto-scroll selects exactly those 31 rows", async () => {
     await page.goto(`${BASE}/`);
     await rowOf("Breaking Bad - S01E01").waitFor();
-    const first = page.locator(".frow").first();
+    const first = page.locator('.frow[data-key^="f:"]').first();
     await first.waitFor();
     const b0 = await first.boundingBox();
     await page.mouse.move(b0.x + 200, b0.y + b0.height / 2);
@@ -924,8 +944,8 @@ async function main() {
   });
   await check("5.2", "filter to 'can be made smaller' from the menu: the list narrows and stays in Files", async () => {
     await page.goto(`${BASE}/?folder=${encodeURIComponent(path.join(FIXTURES, "lib", "Movies"))}`);
-    await page.locator(".frow").first().waitFor({ timeout: 15000 });
-    await page.locator(".frow").first().click({ button: "right" });
+    await page.locator('.frow[data-key^="f:"]').first().waitFor({ timeout: 15000 });
+    await page.locator('.frow[data-key^="f:"]').first().click({ button: "right" });
     await page.getByRole("menuitem", { name: /^Filter$/ }).first().hover();
     const subs = await page.getByRole("menuitem").allInnerTexts();
     await page.getByRole("menuitem", { name: /smaller/i }).first().click({ timeout: 5000 }).catch(() => {});
@@ -1234,10 +1254,10 @@ async function main() {
   // ---- item 14: the Quarantine view (UI_SPEC v4 §2.8, the audit's rows 2.8; group d) --------------
   const quarantineView = async () => {
     await page.goto(`${BASE}/?view=quarantine`);
-    await page.locator(".frow").first().waitFor({ timeout: 15000 }).catch(() => {});
+    await page.locator('.frow[data-key^="f:"]').first().waitFor({ timeout: 15000 }).catch(() => {});
     await sleep(400);
   };
-  const rowsText = () => page.locator(".frow").evaluateAll((els) => els.map((el) => el.innerText.replace(/\s+/g, " ")));
+  const rowsText = () => page.locator('.frow[data-key^="f:"]').evaluateAll((els) => els.map((el) => el.innerText.replace(/\s+/g, " ")));
   await check("14.1", "the Quarantine header says where each quarantine folder is", async () => {
     await quarantineView();
     const sum = await (await page.request.get(`${BASE}/api/v1/quarantine/summary`)).json();

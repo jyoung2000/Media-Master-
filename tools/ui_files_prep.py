@@ -42,6 +42,8 @@ def call(method: str, path: str, body=None):
 import compress_util as cu  # noqa: E402
 
 
+
+
 def distinct(p: Path, tag: str) -> Path:
     """Gives a copy its own bytes (a trailer after the media data, which players ignore), so that
     the scan does not take it for a duplicate of its siblings."""
@@ -110,6 +112,9 @@ try:
             if st == 202:
                 break
             time.sleep(0.5)
+    # Identify what the scans found while preview mode is still on (the scans answer before their
+    # background work ends); only then turn preview off, so nothing is sorted behind the list's back.
+    call("POST", "/organize/run?wait=true")
     call("PATCH", "/settings", {"dry_run": False})
     for l in f["libraries"]:
         call("PATCH", f"/libraries/{l['id']}", {"deletions_allowed": True})

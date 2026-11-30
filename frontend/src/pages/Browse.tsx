@@ -96,7 +96,7 @@ export default function Browse() {
   const go = (to: string) => navigate(to);
   const clearFilters = () => {
     const next = new URLSearchParams(sp);
-    for (const k of ["status", "kind", "library", "locked", "compress"]) next.delete(k);
+    for (const k of ["status", "kind", "library", "locked", "compress", "q"]) next.delete(k);
     if (f.view === "compress") next.set("kind", "video");
     setSp(next);
   };
@@ -281,6 +281,7 @@ export default function Browse() {
           onDelete={(rows) => setDialog({ kind: "delete", rows, what: rows.length === 1 ? (rows[0].kind === "folder" ? "folder" : "file") : "items", count: rows.length })}
           onLoaded={(rows, total) => setList({ rows, total })}
           onClearFilters={clearFilters}
+          onScan={() => { const d = libsQ.data; for (const f of [...(d?.movie ?? []), ...(d?.tv ?? []), ...(d?.anime ?? [])]) handlers.scan(f.path); }}
           onSetParam={setParam}
         />
       </div>

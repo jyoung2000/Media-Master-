@@ -191,7 +191,7 @@ J="$WORK/jar"
 c() { curl -s --max-time 60 -b "$J" -c "$J" -H 'Content-Type: application/json' "$@"; }
 start_server() {  # start_server BIN CONFIG
   rm -f "$J"
-  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$2" MEDIAMASTER_BROWSE_ROOTS="$WORK/data" MEDIAMASTER_DATASETS_AUTO=false \
+  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$2" MEDIAMASTER_DATA_DIR="${2}-data" MEDIAMASTER_BROWSE_ROOTS="$WORK/data" MEDIAMASTER_DATASETS_AUTO=false \
     MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
     MEDIAMASTER_SPEECH_MODEL_DIR="$CACHE/models" MEDIAMASTER_SPEECH_START_DELAY_SECONDS=0 \
     "$1" >"$2.log" 2>&1 &
@@ -273,7 +273,7 @@ PY
   fi
   stop_server
   # the one-time size statement before download, on a fresh config without the model
-  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/cfg-c" MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_DATASETS_AUTO=false \
+  "${OFFLINE_ENV[@]}" MEDIAMASTER_CONFIG_DIR="$WORK/cfg-c" MEDIAMASTER_DATA_DIR="$WORK/data-c" MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_DATASETS_AUTO=false \
     "$PY" - >"$WORK/size.log" 2>&1 <<'PY'
 from fastapi.testclient import TestClient
 from mediamaster.app import create_app

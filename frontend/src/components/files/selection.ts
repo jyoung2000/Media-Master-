@@ -66,6 +66,17 @@ export function selectedRows(sel: Sel): Row[] {
   return Object.values(sel.rows);
 }
 
+/** The files a selection holds (UI_SPEC v4 §2.4). In "all" mode, `total` less what is left out: a
+ * group left out counts all its files (its row keeps the count while loaded). A group row counts its
+ * files; a file inside a selected group is not counted twice. */
 export function count(sel: Sel, total: number): number {
-  return sel.all ? Math.max(0, total - sel.except.length) : Object.keys(sel.rows).length;
+  if (sel.all) {
+    const left = sel.except.reduce((n, k) => n + (sel.rows[k]?.kind === "group" ? (sel.rows[k].files ?? 0) : 1), 0);
+    return Math.max(0, total - left);
+  }
+  return Object.values(sel.rows).reduce((n, r) => {
+    if (r.kind === "group") return n + (r.files ?? 0);
+    if (r.groupKey && sel.rows[`G:${r.groupKey}`]) return n;
+    return n + 1;
+  }, 0);
 }

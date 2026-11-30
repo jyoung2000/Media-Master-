@@ -1,0 +1,25 @@
+/* The sidebar's folder entries (UI_SPEC v4 §2.3): the name on its own line, then the count and the
+   check time. The entry carries the `row` class so that its texts are read one line at a time;
+   the table-row styles of `.row` (fixed grid, 564 px minimum, bottom rule) are undone here. */
+.side-item.folder-item.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  row-gap: 2px;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  grid-template-columns: none;
+  text-align: left;
+}
+.side-item.folder-item.row:hover { background: var(--hover); }
+.side-item.folder-item.row.is-active { background: var(--selected); border-color: var(--ring); font-weight: 600; }
+.side-item.folder-item.row .folder-name { flex: 0 0 100%; min-width: 0; overflow-wrap: anywhere; }
+.side-item.folder-item.row .count,
+.side-item.folder-item.row .folder-when { min-width: 0; white-space: nowrap; }

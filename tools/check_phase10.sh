@@ -501,7 +501,7 @@ part6a_group() {
   stub="http://127.0.0.1:$(cat "$stub_port" 2>/dev/null)"
   PORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   BASE="http://127.0.0.1:$PORT"
-  env -u MEDIAMASTER_LIVE -u TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$dir/config" MEDIAMASTER_BROWSE_ROOTS="$data" \
+  env -u MEDIAMASTER_LIVE -u TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$dir/config" MEDIAMASTER_DATA_DIR="$dir/appdata" MEDIAMASTER_BROWSE_ROOTS="$data" \
     MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_COMPRESS_PROBE_AT_START=true \
     MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$stub/tmdb/3" MEDIAMASTER_TVMAZE_BASE_URL="$stub/tvmaze" \
     MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
@@ -518,7 +518,7 @@ part6a_group() {
     local why; why="$(tail -n 1 "$dir/prep.log")"
     skip "$p: the fixture library could not be made (needs ffmpeg with the fixture encoders): $why"
   else
-    (cd "$ROOT" && MM_FIXTURE_DIR="$data" timeout -k 5 170 node tools/ui_files.cjs "$BASE" admin "correct horse" "$g" >"$dir/ui.log" 2>&1)
+    (cd "$ROOT" && MM_FIXTURE_DIR="$data" MM_FAIL_SHOTS="${MM_FAIL_SHOTS_DIR:-$dir}" timeout -k 5 170 node tools/ui_files.cjs "$BASE" admin "correct horse" "$g" >"$dir/ui.log" 2>&1)
     rc=$?
     grep -E '^(PASS|FAIL|SKIP)' "$dir/ui.log" | sed 's/^/  /' || true
     if [ $rc -eq 3 ]; then
@@ -537,7 +537,53 @@ part6a2() { part6a_group b; }
 part6a3() { part6a_group c; }
 part6a4() { part6a_group d; }
 part6a() { part6a1; part6a2; part6a3; part6a4; }
-part6b() { not_built 6b; }
+# part 6b: the three browser checklists on the new navigation, each run alone under its own
+# time limit (under 180 s). A checklist item may FAIL only when it is a recorded loss: the
+# FAIL id must be listed in docs/audits/2026-11-30-phase10-ui-losses.md as `ID`, so the fix
+# pass finds it. The item counts are the counts before and after the rewrite (20, 42, 30).
+part6b() {
+  local p="6b" AUDIT="docs/audits/2026-11-30-phase10-ui-losses.md"
+  local RUN_ITEMS RUN_IDS
+  # ui_run LABEL LOGNAME TIMEOUT COMMAND... : sets RUN_ITEMS (item lines) and RUN_IDS (FAIL ids)
+  ui_run() {
+    local label="$1" name="$2" tmo="$3" rc log="$WORK/p6b_$2.log"; shift 3
+    timeout -k 5 "$tmo" "$@" >"$log" 2>&1; rc=$?
+    RUN_ITEMS="$(grep -cE '^(PASS|FAIL) +([0-9]+\. )?ui [0-9]+\.[0-9]+' "$log")"
+    RUN_IDS="$(sed -n -E 's/^FAIL +([0-9]+\. )?ui ([0-9]+\.[0-9]+[a-z]?).*/\2/p' "$log")"
+    if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then fail "part $p: $label timed out after $tmo s"; tail -n 3 "$log" | sed 's/^/        /'; return 1; fi
+    if [ "$RUN_ITEMS" = "0" ] && grep -q '^SKIP' "$log"; then skip "part $p: $label: $(grep -m1 '^SKIP' "$log" | cut -c7-140)"; return 2; fi
+    return 0
+  }
+  # finish LABEL WANT GOT IDS [allow]: the count must be WANT. With allow (Phase 9 only, until the compress
+  # run removes it), every FAIL id must be a recorded loss; without it (Phase 6 and Phase 8) no item may fail.
+  finish() {
+    local label="$1" want="$2" got="$3" ids="$4" allow="${5:-no}" missing="" id
+    for id in $ids; do grep -qF "\`$id\`" "$AUDIT" 2>/dev/null || missing="$missing $id"; done
+    if [ "$got" != "$want" ]; then fail "part $p: $label ran $got items, expected $want"
+    elif [ "$allow" != "yes" ] && [ -n "$ids" ]; then fail "part $p: $label: failing items:$ids"
+    elif [ -n "$missing" ]; then fail "part $p: $label: failing items not recorded in $AUDIT:$missing"
+    else pass "part $p: $label: $got items run, $(echo $ids | wc -w) failing, each one a recorded loss ($AUDIT)"; fi
+  }
+  # Phase 6: two parts, each its own run (CHECK6_UI_PART), 42 items in all
+  local n6=0 ids6="" r
+  ui_run "Phase 6 checklist, main part" p6main 600 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=main bash tools/check_phase6.sh; r=$?
+  if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
+  ui_run "Phase 6 checklist, layout part" p6polish 600 env CHECK6_UI_ONLY=1 CHECK6_UI_PART=polish bash tools/check_phase6.sh; r=$?
+  if [ $r -eq 0 ]; then n6=$((n6 + RUN_ITEMS)); ids6="$ids6 $RUN_IDS"; fi
+  [ $n6 -gt 0 ] && finish "Phase 6 checklist (ui_acceptance.cjs)" 42 "$n6" "$ids6" no
+  # Phase 8: History checklist, 20 items
+  ui_run "Phase 8 checklist" p8 600 env CHECK8_UI_ONLY=1 bash tools/check_phase8.sh; r=$?
+  [ $r -eq 0 ] && finish "Phase 8 checklist (ui_history.cjs)" 20 "$RUN_ITEMS" "$RUN_IDS" no
+  # Phase 9: Compress checklist, 30 items, three halves (CHECK9_UI_PART a, b, c), each its own run
+  local n9=0 ids9="" h
+  for h in a b c; do
+    ui_run "Phase 9 checklist, part $h" "p9$h" 178 env CHECK9_PART=3 CHECK9_UI_PART=$h bash tools/check_phase9.sh; r=$?
+    if [ $r -eq 0 ]; then n9=$((n9 + RUN_ITEMS)); ids9="$ids9 $RUN_IDS"; fi
+  done
+  # Phase 9 keeps its recorded-loss allowance until the compress run (which owns these checks) removes it:
+  # the orchestrator tightens this to "no" after the merge, as for Phase 6 and 8.
+  [ $n9 -gt 0 ] && finish "Phase 9 checklist (ui_compress.cjs)" 30 "$n9" "$ids9" yes
+}
 
 run() {
   case "$1" in

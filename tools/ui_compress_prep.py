@@ -68,4 +68,9 @@ st, out = call("POST", "/setup", {"username": "admin", "password": "correct hors
 assert st in (200, 201), (st, out)
 st, out = call("PUT", "/libraries", {"movie": str(movies), "tv": str(tv), "anime": str(anime), "new": ""})
 assert st == 200, (st, out)
+# The fixture files are made a moment ago: a file younger than the rule's stability window is held as
+# "still copying" (pipeline/scan.py). The fixture rules settle at once, as in ui_files_prep.py.
+for rid in [l["scan_rule_id"] for l in out["libraries"] if l.get("scan_rule_id")]:
+    st, _b = call("PATCH", f"/watch-rules/{rid}", {"stability_seconds": 0})
+    assert st == 200, (st, _b)
 print("READY", flush=True)

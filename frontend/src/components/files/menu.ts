@@ -80,13 +80,20 @@ export function selectionOf(t: Target): Record<string, unknown> | null {
   if (t.side?.row?.kind === "folder" && !t.side.row.id) return { folder: t.side.row.path, view: "all" };
   if (t.sel.all) {
     const except = t.sel.except.map(mediaIdOf).filter((x): x is number => x !== null);
-    return { view: t.f.view === "compress" ? "compress" : t.f.view, q: t.f.q || undefined, folder: t.f.folder ?? undefined, filters: filtersOf(t.f), except };
+    // a series group left out (UI_SPEC v4 §2.4): its key, without the "G:" of the row key
+    const exceptGroups = t.sel.except.filter((k) => k.startsWith("G:")).map((k) => k.slice(2));
+    return { view: t.f.view === "compress" ? "compress" : t.f.view, q: t.f.q || undefined, folder: t.f.folder ?? undefined, filters: filtersOf(t.f), except, ...(exceptGroups.length ? { except_groups: exceptGroups } : {}) };
   }
   const rows = t.rows;
   if (rows.length === 1 && rows[0].kind === "folder") return { folder: rows[0].path, view: "all" };
-  const ids = rows.filter((r) => r.kind === "file").map((r) => mediaIdOf(r.key)).filter((x): x is number => x !== null);
+  // A series group row stands for all its files (FILE_MANAGER_PROMPT, selection); the files of a selected
+  // group are left out of `ids`, which the server would only dedupe.
+  const groups = rows.filter((r) => r.kind === "group" && r.groupKey).map((r) => r.groupKey as string);
+  const groupSet = new Set(groups);
+  const ids = rows.filter((r) => r.kind === "file" && !(r.groupKey && groupSet.has(r.groupKey))).map((r) => mediaIdOf(r.key)).filter((x): x is number => x !== null);
   const pics = rows.filter((r) => r.kind === "image" && r.candidateId != null).map((r) => r.candidateId as number);
   if (pics.length) return { candidate_ids: pics };
+  if (groups.length) return { view: t.f.view, q: t.f.q || undefined, filters: filtersOf(t.f), groups, ids };
   return ids.length ? { ids } : null;
 }
 
@@ -149,8 +156,10 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
     h.ask({ ...a, go: () => { void runEach(path, label, shape); } });
 
   // 1. What mediaMaster does
+  // A series group row has no folder of its own: Scan goes by the selection (its files, as the server resolves them)
+  const hasGroup = rows.some((r) => r.kind === "group");
   items.push({ id: "scan", label: "Scan", ...off(noSel ? "Choose files or a folder first." : undefined),
-    onSelect: () => scanTargets.forEach((p) => h.scan(p)) });
+    onSelect: () => (hasGroup ? void runEach("/items/scan?wait=false", "Scanning") : scanTargets.forEach((p) => h.scan(p))) });
   const sortWhy = noSel ? "Choose files or a folder first." : lockedWhy;
   if (file) {
     items.push(act("sort", "Sort this file", "/items/sort?wait=false", sortWhy));
@@ -214,7 +223,7 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   });
   items.push({
     id: "history", label: "Show history",
-    ...off(rows.length > 1 ? "Show history for one file or folder at a time" : undefined),
+    ...off(rows.length > 1 || row?.kind === "group" ? "Show history for one file or folder at a time" : undefined),
     onSelect: () => {
       if (!row) return;
       if (row.kind === "folder") h.go(`/history?folder=${encodeURIComponent(row.path)}`);
@@ -267,7 +276,7 @@ function filterEntries(t: Target, h: Handlers): MenuEntry[] {
 }
 
 function hasFilter(f: FilesQuery) {
-  return !!(f.status || f.kind || f.library || f.locked || f.compress);
+  return !!(f.status || f.kind || f.library || f.locked || f.compress || f.q);
 }
 
 type AskRun = (a: Omit<Ask, "go">, path: string, label: string, shape?: (b: Record<string, unknown>) => Record<string, unknown>) => void;
