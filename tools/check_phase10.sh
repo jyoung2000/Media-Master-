@@ -445,14 +445,65 @@ PY
   timeout 170 uv run pytest -p no:cacheprovider -o addopts= -q -W ignore tests/test_p10_scan_async.py >"$WORK/part5_scan.log" 2>&1
   if [ $? -eq 0 ]; then pass "part $p: POST /items/scan answers at once with the job, 202 (tests/test_p10_scan_async.py)"; else fail "part $p: POST /items/scan answers at once"; tail -n 8 "$WORK/part5_scan.log" | sed 's/^/        /'; fi
 }
-part6a() { not_built 6a; }
+# Part 6a: the browser checklist of the Files screen (tools/ui_files.cjs), in three groups so each
+# stays under 170 s: 6a1 = items 1, 2, 4, 8, 10, 13; 6a2 = items 3, 11, 12; 6a3 = items 7, 9 and 2.4 to 2.6;
+# 6a4 = items 5, 6, 14.
+# Each group gets its own fixture library (tools/ui_files_prep.py, generated files only, under $WORK)
+# and its own server with the metadata stub (tests/fake_metadata_server.py), as check_phase8.sh does.
+# Without Playwright or Chromium the checklist prints one SKIP line with the reason.
+part6a_group() {
+  local g="$1" p="6a$1" dir="$WORK/ui6a_$1" PY="$ROOT/.venv/bin/python" stub_port BASE PORT data stub stub_pid server_pid rc
+  mkdir -p "$dir"; data="$dir/data"; mkdir -p "$data"
+  stub_port="$dir/stub.port"
+  timeout -k 5 400 "$PY" tests/fake_metadata_server.py "$stub_port" >"$dir/stub.log" 2>&1 &
+  stub_pid=$!
+  for _ in $(seq 1 40); do [ -s "$stub_port" ] && break; sleep 0.25; done
+  stub="http://127.0.0.1:$(cat "$stub_port" 2>/dev/null)"
+  PORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+  BASE="http://127.0.0.1:$PORT"
+  env -u MEDIAMASTER_LIVE -u TMDB_API_KEY MEDIAMASTER_CONFIG_DIR="$dir/config" MEDIAMASTER_BROWSE_ROOTS="$data" \
+    MEDIAMASTER_DATASETS_AUTO=false MEDIAMASTER_WATCH_ENABLED=false MEDIAMASTER_COMPRESS_PROBE_AT_START=true \
+    MEDIAMASTER_TMDB_API_KEY=check-key MEDIAMASTER_TMDB_BASE_URL="$stub/tmdb/3" MEDIAMASTER_TVMAZE_BASE_URL="$stub/tvmaze" \
+    MEDIAMASTER_PORT="$PORT" MEDIAMASTER_HOST=127.0.0.1 MEDIAMASTER_FRONTEND_DIR="$ROOT/frontend/dist" \
+    timeout -k 5 420 "$ROOT/.venv/bin/mediamaster" >"$dir/server.log" 2>&1 &
+  server_pid=$!
+  local up=1
+  for _ in $(seq 1 80); do
+    if curl -fsS -o /dev/null "$BASE/api/v1/health" 2>/dev/null; then up=0; break; fi
+    sleep 0.25
+  done
+  if [ $up -ne 0 ]; then
+    fail "$p: the live server did not start (see $dir/server.log)"; tail -n 6 "$dir/server.log" | sed 's/^/        /'
+  elif ! timeout -k 5 170 "$PY" tools/ui_files_prep.py "$BASE" "$data" >"$dir/prep.log" 2>&1; then
+    local why; why="$(tail -n 1 "$dir/prep.log")"
+    skip "$p: the fixture library could not be made (needs ffmpeg with the fixture encoders): $why"
+  else
+    (cd "$ROOT" && MM_FIXTURE_DIR="$data" timeout -k 5 170 node tools/ui_files.cjs "$BASE" admin "correct horse" "$g" >"$dir/ui.log" 2>&1)
+    rc=$?
+    grep -E '^(PASS|FAIL|SKIP)' "$dir/ui.log" | sed 's/^/  /' || true
+    if [ $rc -eq 3 ]; then
+      skip "$p: the browser checklist cannot run here: $(grep -m1 '^SKIP' "$dir/ui.log" | sed 's/^SKIP  ui-files: //')"
+    else
+      PASSES=$((PASSES + $(grep -c '^PASS' "$dir/ui.log")))
+      FAILS=$((FAILS + $(grep -c '^FAIL' "$dir/ui.log")))
+      if [ $rc -ne 0 ] && [ "$(grep -c '^FAIL' "$dir/ui.log")" -eq 0 ]; then fail "$p: the checklist exited $rc: $(tail -n 2 "$dir/ui.log" | tr '\n' ' ')"; fi
+      if [ $rc -eq 124 ]; then fail "$p: the group ran over its 170 s limit"; fi
+    fi
+  fi
+  kill "$server_pid" "$stub_pid" 2>/dev/null; wait "$server_pid" "$stub_pid" 2>/dev/null
+}
+part6a1() { part6a_group a; }
+part6a2() { part6a_group b; }
+part6a3() { part6a_group c; }
+part6a4() { part6a_group d; }
+part6a() { part6a1; part6a2; part6a3; part6a4; }
 part6b() { not_built 6b; }
 
 run() {
   case "$1" in
-    1) part1 ;; 2) part2 ;; 3) part3 ;; 4) part4 ;; 5) part5 ;; 6a) part6a ;; 6b) part6b ;;
+    1) part1 ;; 2) part2 ;; 3) part3 ;; 4) part4 ;; 5) part5 ;; 6a) part6a ;; 6a1) part6a1 ;; 6a2) part6a2 ;; 6a3) part6a3 ;; 6a4) part6a4 ;; 6b) part6b ;;
     all) part1; part2; part3; part4; part5; part6a; part6b ;;
-    *) echo "usage: $0 [1 2 3 4 5 6a 6b]" >&2; exit 2 ;;
+    *) echo "usage: $0 [1 2 3 4 5 6a 6a1 6a2 6a3 6a4 6b]" >&2; exit 2 ;;
   esac
 }
 

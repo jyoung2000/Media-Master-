@@ -2,15 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ApiError, api, keys, post, type Activity, type Job } from "../lib/api";
-import { putJob } from "../lib/activity";
+import { ApiError, keys, post, type Job } from "../lib/api";
+import { putJob, readActivity } from "../lib/activity";
 import { formatEta, formatSize, midTrim } from "../lib/format";
 
 const RESULT_WORD: Record<string, string> = { done: "Done", stopped: "Stopped", failed: "Failed" };
 
+/** Counting: the total is not known, or nothing is done or moving yet (no percentage: UI_SPEC §2.2). */
+function isCounting(j: Job): boolean {
+  return j.status === "counting" || (j.status === "running" && j.percent == null);
+}
+
 /** The words for a job's numbers (UI_SPEC v4 §2.2). Only what the server gives is said. */
 export function progressWords(j: Job): string {
   if (!j.total_known) return `Counting… ${j.seen_items.toLocaleString()} files seen`;
+  if (isCounting(j)) return "Counting…";
   const parts = [`${j.done_items.toLocaleString()} of ${j.total_items.toLocaleString()} files`];
   if (j.total_bytes > 0) parts.push(`${formatSize(j.done_bytes)} of ${formatSize(j.total_bytes)}`);
   if (j.files_left != null && j.files_left > 0 && j.bytes_left != null) {
@@ -27,7 +33,7 @@ function stateWords(j: Job): string {
     case "pausing": return "Pausing after this file…";
     case "stopping": return "Stopping after this file…";
     case "queued": return "Waiting in the queue.";
-    default: return j.total_known ? "Running." : "Counting.";
+    default: return isCounting(j) ? "Counting." : "Running.";
   }
 }
 
@@ -36,7 +42,7 @@ function stateWords(j: Job): string {
  * write into it (lib/events.ts). */
 export function ActivityBar() {
   const qc = useQueryClient();
-  const snap = useQuery({ queryKey: keys.activity, queryFn: () => api<Activity>("/activity"), staleTime: Infinity });
+  const snap = useQuery({ queryKey: keys.activity, queryFn: () => readActivity(qc), staleTime: Infinity });
   const [jobsOpen, setJobsOpen] = useState(false);
   const [ask, setAsk] = useState<{ id: number; question: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);

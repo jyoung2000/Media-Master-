@@ -78,6 +78,13 @@ export function FilesList(p: ListProps) {
   useEffect(() => p.onLoaded(rows, total), [rows, total]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+  // the Quarantine header says how much is there and where (UI_SPEC v4 §2.8): the folders are the
+  // quarantine folders of the libraries
+  const qsum = useQuery({
+    queryKey: ["quarantine-summary"],
+    queryFn: () => api<{ files: number; bytes: number; folders: string[] }>("/quarantine/summary"),
+    enabled: quarantine,
+  });
 
   // --- virtual window ---------------------------------------------------------------
   const scroller = useRef<HTMLDivElement>(null);
@@ -132,6 +139,9 @@ export function FilesList(p: ListProps) {
   const dragBase = useRef<Sel | null>(null);
   const onBlankDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || e.pointerType === "touch") return;
+    // a press on a row can still start a drag (box); its release without a move is a click on the row
+    // (clickRow), so it must not clear the selection: a Shift-click's release cleared it before
+    const onRow = !!(e.target as HTMLElement).closest?.(".frow");
     const el = scroller.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -178,18 +188,24 @@ export function FilesList(p: ListProps) {
       window.removeEventListener("pointerup", onUp);
       cancelAnimationFrame(raf);
       setBox(null);
-      if (!moved && !(e.ctrlKey || e.metaKey)) setSel(EMPTY); // a click on empty space clears the selection
+      if (!moved && !onRow && !(e.ctrlKey || e.metaKey)) setSel(EMPTY); // a click on empty space clears the selection
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   };
 
-  const startTouch = (row: Row) => {
+  // A long press selects the row (touch mode) and opens the menu for the selection (UI_SPEC v4 §2.6).
+  const startTouch = (row: Row, x: number, y: number) => {
     window.clearTimeout(pressTimer.current);
     pressTimer.current = window.setTimeout(() => {
       setTouchMode(true);
-      setSel(click(sel, rows, row, "ctrl"));
+      const next = isSelected(sel, row.key) ? sel : click(sel, rows, row, "ctrl");
+      setSel(next);
       if (navigator.vibrate) navigator.vibrate(10);
+      // the finger lifts on the menu that opened under it: that touch must not click a menu item
+      const swallow = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); window.removeEventListener("touchend", swallow, true); };
+      window.addEventListener("touchend", swallow, { capture: true, passive: false });
+      p.onMenu({ x, y, from: null }, next);
     }, 500);
   };
   const endTouch = () => window.clearTimeout(pressTimer.current);
@@ -300,12 +316,20 @@ export function FilesList(p: ListProps) {
               )}
             </span>
           )}
-          {!quarantine && (
-            <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); p.onSetParam("q", search); }}>
+          <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); p.onSetParam("q", search); }}>
               <label className="sr-only" htmlFor="files-search">Search name or path</label>
               <input id="files-search" type="search" value={search} placeholder="Search name or path"
                 onChange={(e) => { setSearch(e.target.value); p.onSetParam("q", e.target.value); }} />
             </form>
+          {quarantine && (
+            // UI_SPEC v4 §2.8: the Quarantine view filters by why, and its search box searches name or path
+            <label className="why-filter">
+              <span className="sr-only">Why</span>
+              <select aria-label="Why" value={f.why ?? ""} onChange={(e) => p.onSetParam("why", e.target.value)}>
+                <option value="">Any reason</option>
+                {Object.entries(WHY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>
           )}
         </div>
         {(filtered || quarantine && f.why) && (
@@ -330,6 +354,7 @@ export function FilesList(p: ListProps) {
         )}
         {quarantine && (
           <p className="quarantine-head muted">
+            {qsum.data && `${plural(qsum.data.files, "file", "files")}, ${formatSize(qsum.data.bytes)}${qsum.data.folders.length ? `, in ${qsum.data.folders.join(", ")}` : ""}. `}
             Removed duplicates and deleted files wait here before they're gone for good. Files leave when their time is up or when you clear them; <Link to="/settings#quarantine">Settings › Quarantine</Link> sets the days.
           </p>
         )}
@@ -405,7 +430,7 @@ export function FilesList(p: ListProps) {
                     if (row.kind === "folder") p.onOpenFolder(row.path);
                     else if (row.kind === "file") p.onWatch(row);
                   }}
-                  onPointerDown={(e) => { if (e.pointerType === "touch") startTouch(row); }}
+                  onPointerDown={(e) => { if (e.pointerType === "touch") startTouch(row, e.clientX, e.clientY); }}
                   onPointerUp={endTouch}
                   onPointerLeave={endTouch}
                   onContextMenu={(e) => {
@@ -466,7 +491,8 @@ export function FilesList(p: ListProps) {
                     <div role="gridcell" className="cell-changed muted">{row.changed ? relativeTime(new Date(row.changed * 1000).toISOString()) : ""}</div>
                   )}
                   {quarantine && (
-                    <div role="gridcell" className="cell-changed muted">{row.sub}</div>
+                    // UI_SPEC v4 §2.8: when it was removed (the reason is in the name cell's line)
+                    <div role="gridcell" className="cell-changed muted">{row.changed ? `Removed ${relativeTime(new Date(row.changed * 1000).toISOString())}` : ""}</div>
                   )}
                 </div>
               );

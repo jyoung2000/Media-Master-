@@ -7,6 +7,22 @@ import { mediaIdOf, type FilesQuery, type Row } from "./model";
 import { count, type Sel } from "./selection";
 import { selectionOf, type Target } from "./menu";
 import DuplicateCompare from "../DuplicateCompare";
+import "../../styles_pane.css";
+
+/** The match fields the server adds for UI_SPEC v4 §2.7 (`_match_extras` in organize_routes.py). */
+type MatchExtra = {
+  air_date?: string | null;
+  absolute_episode?: number | null;
+  absolute_converted?: boolean;
+  conversion_note?: string | null;
+  series_episode_count?: number;
+};
+type FileMatch = NonNullable<FileDetail["match"]> & MatchExtra;
+
+/** GET /folders/series: the series a series or season folder belongs to, and how many of its episodes are here. */
+export interface FolderSeries {
+  series: { title: string; year: number | null; season: number | null; here: number; episodes: number } | null;
+}
 
 export interface SelectionSummary {
   files: number;
@@ -27,12 +43,18 @@ export function Pane(props: {
   onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void;
   onWatch: (row: Row) => void;
   target: Target;
+  /** Phone width: the sheet's close control (clears the selection). Optional; Escape clears it too. */
+  onClose?: () => void;
 }) {
   const { sel, total, rows, onActions, onWatch, target } = props;
   const n = count(sel, total);
   const picked = Object.values(sel.rows);
   const single = !sel.all && picked.length === 1 ? picked[0] : null;
   const fileId = single && single.kind === "file" ? mediaIdOf(single.key) : null;
+
+  // UI_SPEC v4 §2 intro: at phone width the pane is a sheet from the bottom while something is selected
+  const cls = n > 0 ? "pane pane-sheet" : "pane";
+  const close = props.onClose;
 
   if (n === 0) {
     return (
@@ -43,17 +65,17 @@ export function Pane(props: {
   }
   if (single && fileId != null) {
     return (
-      <aside className="pane" aria-label="Details">
+      <PaneFrame cls={cls} onClose={close}>
         <FilePane id={fileId} row={single} onWatch={onWatch} onActions={onActions} />
-      </aside>
+      </PaneFrame>
     );
   }
   if (single && single.kind === "folder") {
-    return <aside className="pane" aria-label="Details"><FolderPane row={single} onActions={onActions} /></aside>;
+    return <PaneFrame cls={cls} onClose={close}><FolderPane row={single} onActions={onActions} /></PaneFrame>;
   }
   if (single && single.kind === "quarantine") {
     return (
-      <aside className="pane" aria-label="Details">
+      <PaneFrame cls={cls} onClose={close}>
         <h2 className="pane-title">{single.name}</h2>
         <dl className="facts">
           <dt>Where it was</dt><dd title={single.path}>{midTrim(single.path, 70)}</dd>
@@ -62,12 +84,26 @@ export function Pane(props: {
           {single.kept && (<><dt>Kept</dt><dd>{single.kept}</dd></>)}
         </dl>
         <div className="pane-actions"><button type="button" className="btn btn-primary" onClick={(e) => onActions(e, sel)}>Actions</button></div>
-      </aside>
+      </PaneFrame>
     );
   }
   return (
-    <aside className="pane" aria-label="Details">
+    <PaneFrame cls={cls} onClose={close}>
       <SelectionPane sel={sel} n={n} rows={rows} target={target} onActions={onActions} />
+    </PaneFrame>
+  );
+}
+
+/** The pane's frame: an aside, and in the sheet (phone width) a Close control at its top. */
+function PaneFrame({ cls, onClose, children }: { cls: string; onClose?: () => void; children: React.ReactNode }) {
+  return (
+    <aside className={cls} aria-label="Details">
+      {cls.includes("pane-sheet") && onClose && (
+        <div className="pane-sheet-top">
+          <button type="button" className="btn pane-close" onClick={onClose}>Close details</button>
+        </div>
+      )}
+      {children}
     </aside>
   );
 }
@@ -106,11 +142,21 @@ function SelectionPane({ sel, n, rows, target, onActions }: { sel: Sel; n: numbe
 function FolderPane({ row, onActions }: { row: Row; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void }) {
   const sizes = useQuery({ queryKey: keys.sizes, queryFn: () => api<SizesView>("/sizes") });
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+  const series = useQuery({ queryKey: ["folder-series", row.path], queryFn: () => api<FolderSeries>(`/folders/series?path=${encodeURIComponent(row.path)}`) });
   const key = findFolderKey(libs.data, row.path);
   const r: SizeRow | undefined = sizes.data?.rows.find((x) => x.scope === "folder" && x.key === key);
+  const sr = series.data?.series ?? null;
   return (
     <>
       <h2 className="pane-title" title={row.path}>{midTrim(row.path, 60)}</h2>
+      {sr && (
+        <section className="matched" aria-label="Matched to">
+          <h3>Matched to</h3>
+          <p>{sr.title}{sr.year ? ` (${sr.year})` : ""}</p>
+          {sr.season != null && <p>Season {sr.season}</p>}
+          <p>{sr.here} of {sr.episodes} episodes here</p>
+        </section>
+      )}
       <dl className="facts">
         <dt>Files</dt><dd>{(r?.files ?? 0).toLocaleString()}</dd>
         <dt>Size</dt><dd>{formatSize(r?.bytes ?? 0)}</dd>
@@ -138,6 +184,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
   const d = detail.data;
   const langs = d ? langNames(d.facts.audio ?? []) : "";
   const subs = d ? langNames(d.facts.subtitles ?? []) : "";
+  const m = d?.match ? (d.match as FileMatch) : null;
   return (
     <>
       <div className="pane-player">
@@ -154,6 +201,9 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           <p>{d.match.title}{d.match.year ? ` (${d.match.year})` : ""}</p>
           {d.match.episode && <p>{d.match.episode}</p>}
           {d.match.episode_title && <p>{d.match.episode_title}</p>}
+          {m?.air_date && <p>Aired {m.air_date}</p>}
+          {m?.absolute_episode != null && <p>Absolute episode {m.absolute_episode}</p>}
+          {m?.absolute_converted && m.conversion_note && <p className="muted">How it was converted: {m.conversion_note}</p>}
           {d.links?.map((l) => (
             <p key={l.url}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></p>
           ))}
@@ -179,6 +229,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           <dt>Size</dt><dd>{formatSize(d.facts.size)}</dd>
           {langs && (<><dt>Audio</dt><dd>{langs}</dd></>)}
           {subs && (<><dt>Subtitles</dt><dd>{subs}</dd></>)}
+          {d.match && (<><dt>Matched by</dt><dd>{d.match.source}, confidence {d.match.score} %</dd></>)}
         </dl>
       )}
       {row.compress && (

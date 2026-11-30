@@ -579,6 +579,9 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 @media (pointer: coarse), (max-width: 600px) { .fig { min-height: 44px; } }
 
 .activity {
+  /* One box on every tab and in every state (ui_files.cjs item 7.4): quiet and busy are both 70 px tall. */
+  box-sizing: border-box;
+  min-height: 70px;
   padding: 8px 20px;
   background: #f0f4fa;
   border-bottom: 1px solid #dde1e6;
@@ -762,7 +765,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .ctx-item.is-active, .ctx-item:hover { background: var(--hover); border-color: var(--control); }
 .ctx-item.is-disabled { color: var(--muted); }
 .ctx-item.is-danger { color: var(--problem-fg); }
-.ctx-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ctx-label { min-width: 0; overflow-wrap: anywhere; } /* a long action wraps: its words stay whole (checked at 1280 px) */
 .ctx-short { color: var(--muted); font-size: 12px; flex: none; }
 .ctx-arrow { color: var(--muted); flex: none; }
 .ctx-reason { font-size: 12px; color: var(--muted); padding: 0 12px 4px; }
@@ -809,7 +812,9 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .list-scroll { height: calc(100vh - 340px); min-height: 280px; }
   .list-head { display: none; }
   .frow { grid-template-columns: minmax(0, 1fr) auto !important; }
-  .frow .cell-status, .frow .cell-size, .frow .cell-changed, .frow .cell-saving, .frow .cell-state { display: none; }
+  /* the status word stays on every row (UI_SPEC v4 §2.3: a word and a colour), on a line of its own */
+  .frow .cell-size, .frow .cell-changed, .frow .cell-saving, .frow .cell-state { display: none; }
+  .frow .cell-status { display: block; grid-column: 1 / -1; }
   .frow .cell-name { grid-column: 1 / -1; }
   .list-search { margin-left: 0; flex: 1 1 100%; }
   .fig { white-space: normal; }

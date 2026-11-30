@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { keys, type Activity, type Job, type SizeRow } from "./api";
+import { api, keys, type Activity, type Job, type SizeRow } from "./api";
 
 /** The states the server calls unfinished (activity/runner.py UNFINISHED / ACTIVE / TERMINAL). */
 export const ACTIVE_STATES = ["counting", "running", "pausing", "stopping"];
@@ -35,4 +35,48 @@ export function mergeSizes(rows: SizeRow[] | undefined, changed: SizeRow[]): Siz
 
 export function putJob(qc: QueryClient, job: Job) {
   qc.setQueryData<Activity | undefined>(keys.activity, (snap) => applyJob(snap, job));
+}
+
+/** The highest `rev` seen per job id in the current event epoch. The server adds `rev` to every job object
+ * (events, GET /activity, GET /jobs) and counts it up for each change of that job, so an older object that
+ * arrives later (out of order, or in a snapshot read before an event) has a lower rev and is ignored.
+ * A job without `rev` (an older server) is never stale: it behaves as before. */
+const seenRev: { epoch: string | null; revs: Map<number, number> } = { epoch: null, revs: new Map() };
+
+/** True when this job object is older than one already applied (ignore it); otherwise it records its rev. */
+export function isStale(job: { id: number; rev?: unknown }, epoch: string | null): boolean {
+  if (typeof job.rev !== "number") return false;
+  if (seenRev.epoch !== epoch) {
+    seenRev.epoch = epoch;
+    seenRev.revs = new Map();
+  }
+  const prev = seenRev.revs.get(job.id);
+  if (prev !== undefined && job.rev <= prev) return true;
+  seenRev.revs.set(job.id, job.rev);
+  return false;
+}
+
+/** A snapshot read (GET /activity): a job in it whose rev is below the one the page already holds is replaced
+ * by that newer object, so a read that started before an event cannot put the bar back. */
+export function keepNewerJobs(prev: Activity | undefined, next: Activity): Activity {
+  if (!prev) return next;
+  const held = new Map<number, Job>();
+  for (const j of [...prev.running, ...prev.queued, ...prev.finished_recent, ...(prev.current ? [prev.current] : [])]) held.set(j.id, j);
+  const newer = (j: Job): Job => {
+    const h = held.get(j.id);
+    return h && typeof h.rev === "number" && typeof j.rev === "number" && h.rev > j.rev ? h : j;
+  };
+  return {
+    ...next,
+    running: next.running.map(newer),
+    queued: next.queued.map(newer),
+    finished_recent: next.finished_recent.map(newer),
+    current: next.current ? newer(next.current) : next.current,
+  };
+}
+
+/** Reads the activity snapshot into the cache without going back on a job the page already has newer. */
+export async function readActivity(qc: QueryClient): Promise<Activity> {
+  const next = await api<Activity>("/activity");
+  return keepNewerJobs(qc.getQueryData<Activity>(keys.activity), next);
 }

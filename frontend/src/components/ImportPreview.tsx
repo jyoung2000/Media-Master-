@@ -216,11 +216,23 @@ export function ImportPreview({ uploadJobId, onClose, onStarted }: {
               return (
                 <section key={o} aria-label={OUTCOME_WORDS[o]}>
                   <h3>{OUTCOME_WORDS[o]} ({total})</h3>
+                  {o === "move" && <p className="hs-muted hs-legend">from where it is now, to where the backup has it</p>}
                   <ul className="hs-plain">
                     {shown.map((it) => (
                       <li key={`${o}-${it.seq}`} className="hs-item">
-                        <span title={it.path}>{midTrim(it.path, 80)}</span>
-                        {it.reason && <span className="hs-muted"> {it.reason}</span>}
+                        {o === "move" && (it as unknown as Partial<ImportItem>).move_to ? (
+                          <span className="hs-move">
+                            <span className="hs-muted">{OUTCOME_WORDS.move}: </span>
+                            <span title={it.path}>{midTrim(it.path, 80)}</span>
+                            <span aria-hidden="true"> → </span><span className="sr-only"> to </span>
+                            <span title={(it as unknown as ImportItem).move_to ?? ""}>{midTrim((it as unknown as ImportItem).move_to ?? "", 80)}</span>
+                          </span>
+                        ) : o === "move" ? (
+                          <span className="hs-move"><span className="hs-muted">{OUTCOME_WORDS.move}: </span><span title={it.path}>{midTrim(it.path, 80)}</span></span>
+                        ) : (
+                          <span title={it.path}>{midTrim(it.path, 80)}</span>
+                        )}
+                        {it.reason && o !== "move" && <span className="hs-muted"> {it.reason}</span>}
                         {o === "ambiguous" && first.find((f) => f.seq === it.seq)?.candidates && (
                           <AmbiguousChoice item={first.find((f) => f.seq === it.seq) as ImportItem}
                             value={answerValue(choices, first.find((f) => f.seq === it.seq)?.uid ?? "")}

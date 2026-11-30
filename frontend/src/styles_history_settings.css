@@ -112,3 +112,20 @@
 
 /* Sign out at the foot of Settings (UI_SPEC v4 §1), below the save bar. */
 .settings-foot { display: flex; justify-content: flex-end; padding: 16px 0 24px; }
+
+/* UI_SPEC v4 §8 / §8.1: the refused list of a run, and the "Not finished" box of a compressed file */
+.hs-refused { margin: 6px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+.hs-refused li { margin: 2px 0; }
+.hs-needs {
+  border: 1px solid var(--needs-fg);
+  border-radius: 10px;
+  background: var(--needs-bg);
+  color: var(--text, inherit);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.hs-needs h3 { margin: 0; font-size: 14px; }
+.hs-needs p { margin: 0; }

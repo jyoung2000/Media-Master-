@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { keys, type CompressJob, type CompressStatus, type Job, type PublicSettings, type SizeRow } from "./api";
-import { mergeSizes, putJob } from "./activity";
+import { isStale, mergeSizes, putJob } from "./activity";
 import { jobKey } from "./api_history_settings";
 
 /** Query families that show lists or counts (refetched when a change to files or history lands). */
@@ -62,6 +62,8 @@ export function useLiveUpdates(enabled: boolean) {
       const d = parse(e) as Job & { seq?: number; epoch?: string };
       track(d);
       if (!d || typeof d.id !== "number") return;
+      // an older revision of this job than one already applied (out of order): ignored
+      if (isStale(d, typeof d.epoch === "string" ? d.epoch : epoch)) return;
       putJob(qc, d);
       // The History and Settings cards read one job by its key (useJob); the same event fills it.
       qc.setQueryData(jobKey(d.id), d);

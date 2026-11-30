@@ -27,7 +27,7 @@ router = APIRouter(prefix="/api/v1")
 def list_history(_: AuthDep, db: DbDep, kind: str | None = Query(None, max_length=80),
                  revertible: bool | None = None, q: str | None = Query(None, max_length=200),
                  limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                 file: str | None = Query(None, max_length=32, description="a file's uid: every change of it, oldest first"),
+                 file: str | None = Query(None, max_length=6500, description="a file's uid, or several separated by commas: every change of them, oldest first"),
                  folder: str | None = Query(None, max_length=4096, description="changes that touched a file under this folder")) -> dict:
     """The changes, newest first. `with_newer` is accepted and ignored on every route (plan §5.5).
     Each change says `superseded` (a later restore passed some of its files); each file step with
@@ -179,6 +179,9 @@ class RestoreBody(BaseModel):
     mode: str = Field("original", pattern="^(original|renamed|to_folder)$")
     folder: str | None = Field(None, max_length=4096)
     confirm_changed: bool = False
+    # a file that cannot be told apart (plan §5.8): the operation's id (as a string) and the path the user
+    # picked from its candidates; the pick is proven again before anything moves
+    pick: dict[str, str] | None = Field(None, max_length=50)
     preview: bool | None = None
     preview_token: str | None = None
 
@@ -198,7 +201,12 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
     with its own claims and checks the token, so a file moved, locked or claimed since is refused."""
     from mediamaster.restore import follow
 
-    kw = dict(mode=body.mode, folder=body.folder, confirm_changed=body.confirm_changed)
+    picks = {}
+    for k, v in (body.pick or {}).items():
+        if not (k.isdigit() and isinstance(v, str) and 0 < len(v) <= 4096):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A pick is an operation id and a path.")
+        picks[int(k)] = v
+    kw = dict(mode=body.mode, folder=body.folder, confirm_changed=body.confirm_changed, pick=picks)
     plans = follow.plan(db, starts, **kw)
     steps = [fr.step() for fr in plans]
     refused = list(refused_before or []) + [

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, api, keys, post, type FileDetail, type Libraries } from "../lib/api";
+import { ApiError, api, keys, post, type Capabilities, type FileDetail, type Libraries } from "../lib/api";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
@@ -16,6 +16,7 @@ import { ChangeMatch } from "../components/files/ChangeMatch";
 import { EMPTY, count, selectedRows, type Sel } from "../components/files/selection";
 import { readQuery, type Row } from "../components/files/model";
 import { formatSize } from "../lib/format";
+import { encoderView } from "../lib/encoder";
 
 interface Menu { at: MenuPos; sel: Sel; side?: SideTarget }
 type Dialog =
@@ -44,11 +45,20 @@ export default function Browse() {
   const [renaming, setRenaming] = useState<{ key: string; value: string; lock: boolean; row: Row } | null>(null);
   const [watch, setWatch] = useState<Row | null>(null);
   const [list, setList] = useState<{ rows: Row[]; total: number }>({ rows: [], total: 0 });
-  const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const [note, setNote] = useState<{ text: string; error?: boolean; fix?: { label: string; go: () => void } } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
 
   const libsQ = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+  const capsQ = useQuery({ queryKey: keys.compressCaps, queryFn: () => api<Capabilities>("/compress/capabilities") });
+  const encoder = useMemo(() => encoderView(capsQ.data), [capsQ.data]);
+  // A server that has never looked for an encoder is asked once, as the Compress card does (UI_SPEC v4 §10).
+  const askedLook = useRef(false);
+  useEffect(() => {
+    if (askedLook.current || capsQ.data?.state !== "unknown") return;
+    askedLook.current = true;
+    post<Capabilities>("/compress/capabilities/redetect").then((c) => qc.setQueryData(keys.compressCaps, c)).catch(() => undefined);
+  }, [capsQ.data, qc]);
   const libs: LibInfo = useMemo(() => {
     const ids: Record<string, string> = {};
     const roots = new Set<string>();
@@ -97,7 +107,7 @@ export default function Browse() {
   };
 
   const say = (text: string) => setNote({ text });
-  const fail = (e: unknown) => setNote({ text: e instanceof Error ? e.message : String(e), error: true });
+  const fail = (e: unknown, fix?: { label: string; go: () => void }) => setNote({ text: e instanceof Error ? e.message : String(e), error: true, fix });
   const refresh = () => {
     for (const k of [keys.browse, keys.summary, keys.sizes, keys.activity]) qc.invalidateQueries({ queryKey: k });
   };
@@ -106,7 +116,12 @@ export default function Browse() {
     run: run as Handlers["run"],
     go,
     rename: (row) => startRename(row),
-    remove: (rows, what) => setDialog({ kind: "delete", rows, what, count: rows.length }),
+    // Preview mode on: the preview dialog is the one question (UI_SPEC v4 §5), so no confirm first.
+    remove: (rows, what) => {
+      void api<{ dry_run?: boolean }>("/settings").then(
+        (st) => (st.dry_run !== false ? doDeleteRows(rows) : setDialog({ kind: "delete", rows, what, count: rows.length })),
+        () => setDialog({ kind: "delete", rows, what, count: rows.length }));
+    },
     watch: (row) => setWatch(row),
     restoreTo: (rows) => setDialog({ kind: "restore-to", rows }),
     setFilter: (k, v) => setParam(k, v),
@@ -197,15 +212,17 @@ export default function Browse() {
       .catch(fail);
   };
 
-  const doDelete = () => {
-    if (dialog?.kind !== "delete") return;
-    const rows = dialog.rows;
+  const doDeleteRows = (rows: Row[]) => {
     const onlyRows: Sel = sel.all ? sel : { ...EMPTY, rows: Object.fromEntries(rows.map((r) => [r.key, r])) };
     const bodies = bodiesOf({ f, sel: onlyRows, rows, total: list.total, libs }) ?? [];
     setDialog(null);
     Promise.all(bodies.map((selection) => run(`/items/delete?wait=false`, { selection })))
       .then(() => say("Moving to quarantine: started. You can restore them from Quarantine."))
       .catch(fail);
+  };
+  const doDelete = () => {
+    if (dialog?.kind !== "delete") return;
+    doDeleteRows(dialog.rows);
   };
 
   const quarantineRestoreTo = (folder: string) => {
@@ -243,6 +260,13 @@ export default function Browse() {
           onClick={() => setSideOpen((v) => !v)}>
           {sideOpen ? "Hide views and folders" : "Views and folders"}
         </button>
+        {note && (
+          <p className={note.error ? "files-note error" : "files-note"} role={note.error ? "alert" : "status"}>
+            {note.text}
+            {note.fix && <> <button type="button" className="link-btn" onClick={() => { note.fix?.go(); setNote(null); }}>{note.fix.label}</button></>}
+            <button type="button" className="link-btn" onClick={() => setNote(null)}>Dismiss</button>
+          </p>
+        )}
         <FilesList
           f={f}
           sel={sel}
@@ -259,21 +283,16 @@ export default function Browse() {
           onClearFilters={clearFilters}
           onSetParam={setParam}
         />
-        {note && (
-          <p className={note.error ? "files-note error" : "files-note"} role={note.error ? "alert" : "status"}>
-            {note.text}
-            <button type="button" className="link-btn" onClick={() => setNote(null)}>Dismiss</button>
-          </p>
-        )}
       </div>
       <Pane
         f={f}
+        onClose={() => setSel(EMPTY)}
         sel={sel}
         total={list.total}
         rows={paneRows}
         onActions={(e, next) => openMenu({ x: 0, y: 0, from: e.currentTarget }, next)}
         onWatch={(row) => setWatch(row)}
-        target={{ f, sel, rows: selectedRows(sel), total: list.total, libs }}
+        target={{ f, sel, rows: selectedRows(sel), total: list.total, libs, encoder }}
       />
 
       {menu && (

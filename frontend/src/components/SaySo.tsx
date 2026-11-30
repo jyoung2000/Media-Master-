@@ -25,6 +25,9 @@ interface Pending {
   resolve: (v: unknown) => void;
 }
 
+/** A change's revert or restore (under /history): its preview says where each file is now and where it was (UI_SPEC v4 §8). */
+const isHistoryPath = (path: string) => path.startsWith("/history/");
+
 function isPreview(r: unknown): r is PreviewResult {
   return !!r && typeof r === "object" && (r as { preview?: unknown }).preview === true;
 }
@@ -82,6 +85,23 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // A candidate picked in the preview (plan §5.8): the same request again with the pick; the preview shows the new plan.
+  const pick = async (opId: number, candidate: string) => {
+    if (!pending) return;
+    const body = { ...((pending.body as Record<string, unknown> | undefined) ?? {}), pick: { [String(opId)]: candidate } };
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await post<unknown>(pending.path, body);
+      if (isPreview(r)) setPending({ ...pending, body, prev: r });
+      else close();
+    } catch (e) {
+      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const again = async () => {
     if (!pending) return;
     setBusy(true);
@@ -100,7 +120,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={run}>
       {children}
-      {pending && <PreviewDialog prev={pending.prev} busy={busy} error={error} onApply={apply} onClose={close} onAgain={again} />}
+      {pending && <PreviewDialog prev={pending.prev} busy={busy} error={error} onApply={apply} onClose={close} onAgain={again} onPick={pick} restore={isHistoryPath(pending.path)} />}
     </Ctx.Provider>
   );
 }
@@ -141,9 +161,13 @@ function OpLine({ o }: { o: PreviewOp }) {
   );
 }
 
-export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: {
+export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, onPick, restore = false }: {
   prev: PreviewResult; busy: boolean; error: string | null;
   onApply: () => void; onClose: () => void; onAgain: () => void;
+  /** Picks the candidate of a file that cannot be told apart (plan §5.8); the user chooses, nothing is picked for them. */
+  onPick?: (opId: number, candidate: string) => void;
+  /** A revert or restore of a change: the words say where each file is now and where it was. */
+  restore?: boolean;
 }) {
   const applyRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -174,6 +198,7 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: 
     <div className="dialog-backdrop">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
         <h2 id="preview-title">Preview: {n} {n === 1 ? "change" : "changes"}</h2>
+        {restore && <p className="muted small preview-words">From where it is now, to where it was.</p>}
         <p className="muted small">
           {prev.title ? `${prev.title}. ` : ""}Nothing has changed yet. These are the exact operations mediaMaster would run.
           Folders are made or removed as needed and are not listed.
@@ -194,6 +219,20 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain }: 
             <section aria-label={refusedLabel} className="op-refused">
               <h3>{refusedLabel} ({prev.refused_count})</h3>
               <ul className="op-list">{refused.slice(0, SHOW).map((o, i) => <OpLine key={i} o={o} />)}</ul>
+              {onPick && (prev.refused ?? []).filter((r) => (r.candidates ?? []).length > 0).map((r) => (
+                <div key={r.op_id} className="op-pick">
+                  <p className="muted small">Choose which one to restore for {name(r.path)}:</p>
+                  <ul className="op-list">
+                    {(r.candidates ?? []).map((c) => (
+                      <li key={c} className="op-line">
+                        <button type="button" className="btn" disabled={busy} onClick={() => onPick(r.op_id, c)}>
+                          Restore this one: <span title={c}>{midTrim(c, 70)}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
             </section>
           )}
           {n === 0 && refused.length === 0 && <p className="muted">There is nothing to change.</p>}

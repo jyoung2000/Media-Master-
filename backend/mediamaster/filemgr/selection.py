@@ -25,9 +25,11 @@ def summary(db: Session, selection: dict) -> dict:
     if ids:
         rows = db.execute(select(MediaFile.id, MediaFile.path, MediaFile.size, MediaFile.state)
                           .where(MediaFile.id.in_(ids))).all()
-        from mediamaster.organize.views import STATUS  # the list's own status words
+        from mediamaster.organize.views import STATUS, _joined  # the list's own status words and joins
 
-        status_of = dict(db.execute(select(MediaFile.id, STATUS).where(MediaFile.id.in_(ids))).all())
+        # joined like the list: STATUS reads the plan and match rows, and without the joins the
+        # query had no rows to read (an empty dict), so every file counted as Problem
+        status_of = dict(db.execute(_joined(select(MediaFile.id, STATUS)).where(MediaFile.id.in_(ids))).all())
         for _id, path, size, _state in rows:
             files += 1
             bytes_ += size or 0

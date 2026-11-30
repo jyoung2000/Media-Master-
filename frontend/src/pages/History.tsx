@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, keys } from "../lib/api";
+import { api, keys, type CompressStatus, type Libraries, type SizesView } from "../lib/api";
 import {
   errorWords, exportBackup, historyPath, jobEnded, quarantineSummaryKey, seedJob, uploadBackup, useJob,
-  backupDownloadPath, type HChange, type HistoryList, type Job, type QuarantineSummary,
+  backupDownloadPath, type HChange, type HChangeDetail, type HistoryList, type Job, type QuarantineSummary,
 } from "../lib/api_history_settings";
 import { formatSize, midTrim, relativeTime, exactTime } from "../lib/format";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
 import HistoryPane, { countWords, triggerWords } from "../components/HistoryPane";
 import { ImportPreview } from "../components/ImportPreview";
 import "../styles_history_settings.css";
@@ -46,6 +47,16 @@ export default function History() {
     placeholderData: (prev) => prev,
   });
   const summary = useQuery({ queryKey: quarantineSummaryKey, queryFn: () => api<QuarantineSummary>("/quarantine/summary") });
+  // the originals of compressed files and optimized images (UI_SPEC v4 §8.1): counted on the Files compress view
+  const compressed = useQuery({ queryKey: keys.compressStatus, queryFn: () => api<CompressStatus>("/compress/status") });
+  const originals = compressed.data?.totals
+    ? {
+        files: (compressed.data.totals.video.reclaimable_files + compressed.data.totals.video.held_files)
+          + (compressed.data.totals.image.reclaimable_files + compressed.data.totals.image.held_files),
+        bytes: (compressed.data.totals.video.reclaimable_bytes + compressed.data.totals.video.held_bytes)
+          + (compressed.data.totals.image.reclaimable_bytes + compressed.data.totals.image.held_bytes),
+      }
+    : null;
 
   const setFilter = (name: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -64,12 +75,15 @@ export default function History() {
   const [jobId, setJobId] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // the files a run refused, with the reason and, when the file cannot be told apart, its candidates
+  const [refusedNow, setRefusedNow] = useState<Refused[]>([]);
   const jobNow = useJob(jobId);
   const watched = useRef<number | null>(null);
   useEffect(() => {
     if (jobNow && jobEnded(jobNow) && watched.current !== jobNow.id) {
       watched.current = jobNow.id;
-      setMessage(jobNow.status === "done" ? `${jobNow.title ?? "The change"} is done.` : jobNow.reason ?? `${jobNow.title ?? "The change"} did not finish.`);
+      setMessage(summaryWords(jobNow));
+      setRefusedNow(refusedOf(jobNow));
     }
   }, [jobNow]);
 
@@ -77,11 +91,38 @@ export default function History() {
     seedJob(qc, job);
     setJobId(job.id);
     setError(null);
+    setRefusedNow([]);
     setMessage(`${job.title ?? "Working"}… Progress is in the activity bar.`);
+  };
+
+  // Show history (UI_SPEC v4 §8): the tab filters to the change's file or files (`?file=` takes a comma list).
+  const showFilesOf = async (c: HChange) => {
+    setError(null);
+    try {
+      const d = await api<HChangeDetail>(`/history/${c.id}?limit=200&offset=0`);
+      const uids = [...new Set(d.ops.map((o) => o.uid).filter((u): u is string => !!u))];
+      if (uids.length === 0) { setError("This change has no file to show its history for."); return; }
+      setFilter("file", uids.join(","));
+    } catch (e) {
+      setError(errorWords(e));
+    }
+  };
+
+  // The user picks the candidate of a file that cannot be told apart (plan §5.8): its restore, with the pick.
+  const pickCandidate = async (opId: number, candidate: string) => {
+    setError(null);
+    try {
+      const r = await saySo<{ job?: Job }>(`/history/ops/${opId}/restore?async=true`, { mode: "original", pick: { [String(opId)]: candidate } });
+      if (r?.job) trackJob(r.job);
+    } catch (e) {
+      setError(errorWords(e));
+    }
   };
 
   // Revert or Restore a change (through the preview when preview mode is on).
   const [askChange, setAskChange] = useState<HChange | null>(null);
+  // the menu of a change: a right click, Shift+F10 or the menu key on its row (UI_SPEC v4 §8)
+  const [rowMenu, setRowMenu] = useState<{ c: HChange; at: MenuPos } | null>(null);
   const [busy, setBusy] = useState(false);
   const act = async (c: HChange) => {
     setBusy(true);
@@ -109,6 +150,19 @@ export default function History() {
       setError(errorWords(e));
     } finally {
       setBusy(false);
+    }
+  };
+  // "Scan first" (UI_SPEC v4 §8): each library folder is scanned; the export is not started
+  const scanFirst = async (paths: string[]) => {
+    setAskExport(false);
+    setError(null);
+    try {
+      await Promise.all(paths.map((path) => api("/items/scan?wait=false", {
+        method: "POST", body: JSON.stringify({ selection: { folder: path } }),
+      })));
+      setMessage(paths.length ? `Scanning ${paths.length} ${paths.length === 1 ? "folder" : "folders"} first. Export the backup when the scan is done.` : "There are no library folders to scan.");
+    } catch (e) {
+      setError(errorWords(e));
     }
   };
 
@@ -168,12 +222,39 @@ export default function History() {
         ) : (
           <p className="hs-muted">Nothing is in quarantine.</p>
         )}
+        {originals && originals.files > 0 && (
+          <p className="hs-muted">
+            Originals of compressed videos and optimized images are not in this count: they are counted in the{" "}
+            <Link to="/?view=compress&kind=video">Files compress view</Link> ({originals.files} {originals.files === 1 ? "original" : "originals"}, {formatSize(originals.bytes)} now).
+          </p>
+        )}
       </div>
 
       {(message || error || jobNow) && (
         <div className="hs-status" role="status" aria-live="polite">
           {error && <p className="hs-error" role="alert">{error}</p>}
           {message && <p>{message}</p>}
+          {refusedNow.length > 0 && (
+            <ul className="hs-refused" aria-label="Refused files">
+              {refusedNow.slice(0, 10).map((r, i) => (
+                <li key={`${r.path}-${i}`}>
+                  <span title={r.path}>{midTrim(r.path, 80)}</span>: {r.reason}
+                  {r.candidates && r.candidates.length > 0 && r.op_id != null && (
+                    <ul className="hs-plain">
+                      {r.candidates.map((c) => (
+                        <li key={c}>
+                          <button type="button" className="hs-link" disabled={busy}
+                            onClick={() => void pickCandidate(r.op_id as number, c)}>
+                            Restore this one: <span title={c}>{midTrim(c, 70)}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           {jobNow?.status === "done" && jobNow.kind === "backup_export" && (
             <p><a className="hs-link" href={backupDownloadPath(jobNow.id)} download>Download the backup</a></p>
           )}
@@ -214,7 +295,9 @@ export default function History() {
             <p className="hs-error" role="alert">{errorWords(list.error)}</p>
           ) : shown.length === 0 ? (
             <div className="hs-empty">
-              {filtered ? <p>No change matches these filters.</p> : (
+              {filtered && kind === "compress" && !q && !file && !folder ? (
+                <p>Nothing has been compressed yet. Compressed videos and optimized images will show up here.</p>
+              ) : filtered ? <p>No change matches these filters.</p> : (
                 <p>Nothing has changed yet. Sorted files, renames and removed duplicates will show up here.</p>
               )}
               {filtered && <button type="button" className="btn" onClick={() => { setSearch(""); setRevertibleOnly(false); setParams(new URLSearchParams(), { replace: true }); }}>Clear filters</button>}
@@ -222,8 +305,22 @@ export default function History() {
           ) : (
             <ol className="hs-rows" aria-label={`Changes, ${total} in all`}>
               {shown.map((c) => (
-                <li key={c.id} className={c.id === selected ? "hs-row selected" : "hs-row"}>
-                  <button type="button" className="hs-row-main" aria-pressed={c.id === selected} onClick={() => setSelected(c.id)}>
+                <li key={c.id} className={c.id === selected ? "hs-row selected" : "hs-row"}
+                  onContextMenu={(e) => { e.preventDefault(); setRowMenu({ c, at: { x: e.clientX, y: e.clientY, from: null } }); }}>
+                  <button type="button" id={`hs-row-${c.id}`} className="hs-row-main" aria-pressed={c.id === selected}
+                    onClick={() => setSelected(c.id)}
+                    onKeyDown={(e) => {
+                      const i = shown.findIndex((x) => x.id === c.id);
+                      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        const next = shown[Math.min(shown.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+                        setSelected(next.id);
+                        document.getElementById(`hs-row-${next.id}`)?.focus();
+                      } else if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+                        e.preventDefault();
+                        setRowMenu({ c, at: { x: 0, y: 0, from: e.currentTarget } });
+                      }
+                    }}>
                     <span className="hs-row-title">{c.title}</span>
                     <span className="hs-muted" title={exactTime(c.created_at)}>
                       {relativeTime(c.created_at)} · {triggerWords(c.trigger)} · {countWords(c.counts)}
@@ -246,11 +343,23 @@ export default function History() {
           )}
         </div>
         {selectedChange && (
-          <HistoryPane change={selectedChange} onJob={(id) => setJobId(id)}
+          <HistoryPane change={selectedChange} onJob={(id) => setJobId(id)} fileView={!!file}
             onShowFile={(uid) => setFilter("file", uid)} />
         )}
       </div>
 
+      {rowMenu && (
+        <ContextMenu
+          label="Change"
+          at={rowMenu.at}
+          onClose={() => setRowMenu(null)}
+          entries={[
+            ...(rowMenu.c.revertible && rowMenu.c.revert_label !== "Restore" ? [{ id: "revert", label: "Revert", onSelect: () => setAskChange(rowMenu.c) }] : []),
+            ...(rowMenu.c.revertible && rowMenu.c.revert_label === "Restore" ? [{ id: "restore", label: "Restore", onSelect: () => setAskChange(rowMenu.c) }] : []),
+            { id: "history", label: "Show history", onSelect: () => showFilesOf(rowMenu.c) },
+          ] as MenuEntry[]}
+        />
+      )}
       {askChange && (
         <ConfirmDialog
           title={askChange.revert_label === "Restore" ? "Restore this change?" : "Revert this change?"}
@@ -261,19 +370,80 @@ export default function History() {
             setAskChange(null);
             void act(c);
           }}>
-          <p>{askChange.title}: {countWords(askChange.counts)}. Nothing is overwritten.</p>
+          <p>From where it is now, to where it was. {askChange.title}: {countWords(askChange.counts)}. Nothing is overwritten.</p>
         </ConfirmDialog>
       )}
       {askExport && (
-        <ConfirmDialog title="Export a backup?" confirm="Export backup" cancel="Cancel" busy={busy}
-          onCancel={() => setAskExport(false)} onConfirm={() => void exportNow()}>
-          <p>Export a backup of how your content is organized? It holds names, folders, matches and rules. No media.</p>
-        </ConfirmDialog>
+        <ExportDialog busy={busy} onExport={() => void exportNow()} onScan={scanFirst}
+          onCancel={() => setAskExport(false)} />
       )}
       {importOpen && (
         <ImportPreview uploadJobId={importOpen.uploadJobId} onClose={() => setImportOpen(null)}
           onStarted={(job) => { setImportOpen(null); trackJob(job); }} />
       )}
+    </div>
+  );
+}
+
+type Refused = { path: string; reason: string; op_id?: number; candidates?: string[] };
+const LIBRARIES: [keyof Pick<Libraries, "movie" | "tv" | "anime" | "new">, string][] = [
+  ["movie", "Movies"], ["tv", "TV"], ["anime", "Anime"], ["new", "New files"],
+];
+
+/** UI_SPEC v4 §8: "put back N, restored N, refused N", or the job's own words when it did not finish. */
+export function summaryWords(j: Job): string {
+  const title = j.title ?? "The change";
+  if (j.status !== "done") return j.reason ?? `${title} did not finish.`;
+  const r = (j.result ?? {}) as Record<string, unknown>;
+  const num = (k: string) => (typeof r[k] === "number" ? (r[k] as number) : 0);
+  const refused = Array.isArray(r.refused) ? r.refused.length : num("refused_count");
+  return `${title}: put back ${num("put_back")}, restored ${num("restored") || num("done")}, refused ${refused}.`;
+}
+
+function refusedOf(j: Job): Refused[] {
+  const r = (j.result ?? {}) as Record<string, unknown>;
+  return Array.isArray(r.refused) ? (r.refused as Refused[]) : [];
+}
+
+/** When each library was last checked: the oldest check of its folders, or "not checked yet". */
+function checkedWords(libs: Libraries | undefined, sizes: SizesView | undefined, cat: keyof Pick<Libraries, "movie" | "tv" | "anime" | "new">): string {
+  const folders = libs?.[cat] ?? [];
+  if (!folders.length) return "no folder";
+  const checked = folders.map((f) => sizes?.rows.find((x) => x.scope === "folder" && x.key === f.key)?.checked_at ?? null);
+  if (checked.some((c) => !c)) return "not checked yet for every folder";
+  const oldest = checked.reduce((a, b) => (new Date(a as string) < new Date(b as string) ? a : b));
+  return relativeTime(oldest);
+}
+
+function ExportDialog({ busy, onExport, onScan, onCancel }: {
+  busy: boolean;
+  onExport: () => void;
+  onScan: (paths: string[]) => void;
+  onCancel: () => void;
+}) {
+  const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
+  const sizes = useQuery({ queryKey: keys.sizes, queryFn: () => api<SizesView>("/sizes") });
+  const paths = LIBRARIES.flatMap(([cat]) => (libs.data?.[cat] ?? []).map((f) => f.path));
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (e.key === "Escape") { e.stopPropagation(); onCancel(); }
+  };
+  return (
+    <div className="dialog-backdrop">
+      <div className="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="exp-t" aria-describedby="exp-d" onKeyDown={onKey}>
+        <h2 id="exp-t">Export a backup?</h2>
+        <div id="exp-d" className="confirm-text">
+          <p>Export a backup of how your content is organized? It holds names, folders, matches and rules. No media.</p>
+          <p className="hs-muted">
+            Last checked: {LIBRARIES.map(([cat, label]) => `${label}, ${checkedWords(libs.data, sizes.data, cat)}`).join(". ")}.
+            {" "}A backup made from folders not checked since they changed may miss files.
+          </p>
+        </div>
+        <div className="dialog-actions">
+          <button type="button" className="btn-primary" disabled={busy} autoFocus onClick={onExport}>Export backup</button>
+          <button type="button" className="btn" disabled={busy || libs.isPending} onClick={() => onScan(paths)}>Scan first</button>
+          <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button>
+        </div>
+      </div>
     </div>
   );
 }

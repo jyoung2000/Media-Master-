@@ -231,7 +231,8 @@ class JobRunner:
         percent = None
         if job.status == "done":
             percent = 100
-        elif job.total_known and job.status != "counting":
+        elif job.total_known and job.status != "counting" and (done_items or (job.pos_bytes or 0) > 0):
+            # No percentage until something is done or moving: the first item's 0 % is "Counting" (7.1)
             if total_bytes > 0:
                 # The phase shares apply inside the item in progress, so a run of several files never goes
                 # back when the next file starts (A-I2): done bytes, plus the current item's share of its size.
@@ -245,6 +246,14 @@ class JobRunner:
             else:
                 frac = done_items / total_items if total_items else 1.0
             percent = min(99.0, round(frac * 100, 1))
+        # The percentage never goes back: a phase change (the check of a compressed video starts again
+        # from its own zero) would show 99 then 98 (ui_files.cjs item 7.2). The floor is per job, in memory.
+        floor = self.__dict__.setdefault("_pct_floor", {})
+        if job.status == "done":
+            floor.pop(job.id, None)
+        elif percent is not None:
+            percent = max(percent, floor.get(job.id, 0.0))
+            floor[job.id] = percent
         checking = bool(ctl is not None and ctl.checking)
         can_pause = bool(spec and spec.pausable and job.status in ("counting", "running") and ctl is not None
                          and not checking)
@@ -499,9 +508,7 @@ class JobRunner:
         try:
             if ctl.run is None:
                 raise RuntimeError("this job has no body")
-            if self._known(ctl.job_id):
-                self._persist(ctl.job_id, status="running")
-                self._publish(ctl.job_id)
+            # The job stays "counting" until its first item starts (_mark_running): plan §3.3, UI_SPEC §2.2.
             result = ctl.run(ctx)
         except Stopped:
             status, result = "stopped", ctl.result  # what the body reported before it stopped (P2-M8)
@@ -601,6 +608,7 @@ class JobRunner:
     def _mark_running(self, ctl: Ctl, item: dict[str, Any]) -> None:
         with new_session() as db:
             db.execute(update(JobItem).where(JobItem.id == item["id"]).values(state="running"))
+            db.execute(update(Job).where(Job.id == ctl.job_id, Job.status == "counting").values(status="running"))
             db.commit()
         self.progress(ctl, current_path=item.get("path"), pos_bytes=0, force=True)
 
@@ -1064,8 +1072,12 @@ class JobRunner:
             ctl.pause_req = False
             spec = K.kind(ctl.kind)
             fields: dict[str, Any] = {"started_at": _now()} if first else {}
-            self._persist(job_id, status="running", reason=None, queue_pos=None, can_pause=spec.pausable,
-                          can_stop=spec.stoppable, **fields)
+            # A new job waits in "counting" until its first item starts (mark_item), so the bar says Counting first.
+            with new_session() as db:
+                cur = db.get(Job, job_id)
+                new_job = first and cur is not None and cur.status in ("queued", "counting")
+            self._persist(job_id, status="counting" if new_job else "running", reason=None, queue_pos=None,
+                          can_pause=spec.pausable, can_stop=spec.stoppable, **fields)
             self._positions()
             self._notify()
         self._publish(job_id)
@@ -1179,6 +1191,8 @@ class JobRunner:
             size = int(item.size or 0)
             if state in ("pending", "running"):
                 item.state = state
+                if state == "running":  # the first item starts: the job leaves "counting" (plan §3.3)
+                    db.execute(update(Job).where(Job.id == job_id, Job.status == "counting").values(status="running"))
             else:
                 item.state, item.reason, item.bytes_done = state, reason, size
                 if state in PROCESSED:

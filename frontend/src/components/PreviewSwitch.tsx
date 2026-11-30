@@ -13,7 +13,10 @@ export function PreviewSwitch() {
     mutationFn: (v: boolean) => api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify({ dry_run: v }) }),
     onSuccess: (s) => qc.setQueryData(keys.settings, s),
   });
-  const on = settings.data ? settings.data.dry_run !== false : true;
+  // Until the settings are read the switch says nothing: it is not "on" by default (a click would then be
+  // misread), and it is disabled (below).
+  const loaded = !!settings.data;
+  const on = loaded && settings.data?.dry_run !== false;
   return (
     <div className="preview-switch">
       {on && (
@@ -25,7 +28,7 @@ export function PreviewSwitch() {
       <button type="button" role="switch" aria-checked={on} aria-labelledby="preview-switch-label"
         className={on ? "hdr-switch on" : "hdr-switch"} disabled={save.isPending || !settings.data}
         onClick={() => (on ? setAsking(true) : save.mutate(true))}>
-        {on ? "On" : "Off"}
+        {loaded ? (on ? "On" : "Off") : "…"}
       </button>
       {asking && (
         <div className="confirm switch-confirm" role="alertdialog" aria-label="Turn off preview mode">

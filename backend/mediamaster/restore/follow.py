@@ -44,6 +44,8 @@ SUPERSEDABLE = ("move", "quarantine", "restore")
 
 NOT_FOUND = "mediaMaster can't find this file. It is not where it was left and no scanned file matches it."
 AMBIGUOUS = "More than one file matches this one: {list}. Choose which to restore."
+PICK_NOT_A_MATCH = "That file is not one of the files that match this one."
+PICK_NOT_PROVEN = "The file you chose has changed since that change, so it can't be restored."
 CHANGED = "This file was changed after that change. Confirm that this is the file to restore its name and place."
 QUARANTINE_BAD = "The copy in quarantine is missing or changed, so it can't be restored."
 DELETED = "This was deleted permanently and can't be restored."
@@ -444,7 +446,8 @@ def _free_name(target: Path, taken: set[str]) -> Path:
 
 
 def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder: str | None = None,
-         confirm_changed: bool = False, job_id: int | None = None) -> list[FileRestore]:
+         confirm_changed: bool = False, job_id: int | None = None,
+         pick: dict[int, str] | None = None) -> list[FileRestore]:
     """One FileRestore per file. Changes nothing; checks locks, jobs, targets and the proof."""
     from mediamaster.activity.runner import runner
     from mediamaster.organize import libraries
@@ -491,6 +494,17 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
                 continue
             if state != "ok":
                 found, fstate, cands = find(db, s.uid, place)
+                chosen = (pick or {}).get(s.id)
+                if chosen is not None and chosen != found:
+                    # the user picked one of the matches (plan §5.8). A pick is never a way around the proof:
+                    # it must be one of the proven matches, and still proven by its size and fingerprint or mtime
+                    if chosen not in cands:
+                        fr.candidates, fr.reason = cands or ([found] if found else []), PICK_NOT_A_MATCH
+                        continue
+                    if proves(place, chosen) != "ok":
+                        fr.candidates, fr.reason = cands, PICK_NOT_PROVEN
+                        continue
+                    found, fstate = chosen, "ok"
                 if found is None:
                     if fstate == "ambiguous":
                         fr.candidates = cands
