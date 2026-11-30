@@ -36,6 +36,9 @@ from mediamaster.filemgr import rename as RN
 from mediamaster.filemgr.locks import is_locked, set_file_lock, set_folder_lock
 from mediamaster.history import Change
 from mediamaster.models import (
+    CompressCandidate,
+    CompressJob,
+    DuplicateMember,
     Identity,
     JournalOp,
     LibraryRoot,
@@ -47,6 +50,7 @@ from mediamaster.models import (
 )
 from mediamaster.organize import apply as A
 from mediamaster.pipeline.scan import scan_rule
+from dup_util import fake_probe, make_group
 from p10_fixtures import make_file
 from sqlalchemy import select
 from test_p10_review_part4_5 import _live, _lock, _row, _watch
@@ -137,7 +141,7 @@ class Row:
 
     name = ""
     cols = ("file", "folder", "inode", "maybe")
-    why_not: dict[str, str] = {}
+    planner = True  # False: the action has no planner of its own; the executor is the only check
 
     def __init__(self, w: World):
         self.w, self.sf = w, w.sf
@@ -372,7 +376,130 @@ class DeleteRow(Row):
         return Out(True, refused[0]["reason"] if refused else None)
 
 
-ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow]
+# --- rows: compress and optimize images (the plan, and the swap) ----------------------------------------------------
+
+
+class CompressPlanRow(Row):
+    kind = "video"
+    rel = "Film/Film.mkv"
+
+    def build(self) -> None:
+        self.f = self.w.file(self.rel)
+        st = os.lstat(self.f)
+        with self.sf() as s:
+            c = CompressCandidate(kind=self.kind, path=str(self.f), size=st.st_size, mtime=st.st_mtime,
+                                  verdict="ready", state="ready", out_ext=self.f.suffix.lstrip("."), scanned_at=utcnow())
+            s.add(c)
+            s.commit()
+            self.cid = c.id
+
+    def moved(self, old: Path, new: Path) -> None:
+        with self.sf() as s:
+            s.get(CompressCandidate, self.cid).path = str(new)
+            s.commit()
+
+    def plan(self, s) -> Out:
+        from mediamaster.compress import swap as SW
+
+        steps, cands, refused = SW.plan_jobs(s, kind=self.kind, candidate_ids=[self.cid])
+        return Out(bool(refused), refused[0]["reason"] if refused else None, (steps, cands))
+
+    def run(self, s, out: Out) -> Out:
+        # queueing is the plan's only step; the queue asks again when it creates the jobs (the encode and the swap
+        # check again, see the rows below)
+        return self.plan(s)
+
+
+class OptimizePlanRow(CompressPlanRow):
+    kind = "image"
+    rel = "Pics/p.jpg"
+
+
+class SwapRow(Row):
+    """The compress swap (Phase 9): the original goes to quarantine, the new file takes the name."""
+
+    planner = False
+    cols = ("file", "folder", "inode", "maybe")
+    rel = "Film/Film.mkv"
+    kind = "video"
+
+    def build(self) -> None:
+        self.f = self.w.file(self.rel)
+        self.part = self.f.with_name(self.f.stem + ".mm-compress.part")
+        self.part.write_bytes(b"\0" * 1500)
+        st = os.lstat(self.f)
+        with self.sf() as s:
+            job = CompressJob(kind=self.kind, candidate_id=0, path=str(self.f), out_path=str(self.f),
+                              part_path=str(self.part), status="swapping", created_at=utcnow(),
+                              src_bytes=st.st_size, src_mtime=st.st_mtime)
+            s.add(job)
+            s.commit()
+            self.jid = job.id
+
+    def moved(self, old: Path, new: Path) -> None:
+        with self.sf() as s:
+            j = s.get(CompressJob, self.jid)
+            j.path = j.out_path = str(new)
+            s.commit()
+
+    def plan(self, s) -> Out:
+        return Out(False)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.compress import swap as SW
+
+        job = s.get(CompressJob, self.jid)
+        ch = Change(s, uuid.uuid4().hex, "compress", "user", "t")
+        ch.ensure()
+        try:
+            SW.swap(s, ch, job)
+        except SW.SwapFailed as exc:
+            return Out(True, str(exc))
+        return Out(False)
+
+
+class OptimizeSwapRow(SwapRow):
+    kind = "image"
+    rel = "Pics/p.jpg"
+
+
+# --- row: duplicate removal ------------------------------------------------------------------------------------------
+
+
+class DuplicateRow(Row):
+    cols = ("file", "folder", "inode", "maybe")
+
+    def build(self) -> None:
+        w = self.w
+        keeper = w.file("Film/Film.mkv", 3000)
+        self.f = w.file("Copy/Film copy.mkv", 3000)
+        with self.sf() as s:
+            self.gid = make_group(s, [keeper, self.f], keeper)
+        self.keeper = keeper
+
+    def moved(self, old: Path, new: Path) -> None:
+        with self.sf() as s:
+            for mem in s.scalars(select(DuplicateMember).where(DuplicateMember.path == str(old))):
+                mem.path = str(new)
+            s.commit()
+
+    def plan(self, s) -> Out:
+        from mediamaster.duplicates import executor as X
+
+        gp = X.plan_group(s, self.gid, fake_probe)
+        return Out(gp.refused is not None, gp.refused, gp)
+
+    def run(self, s, out: Out) -> Out:
+        from mediamaster.duplicates import executor as X
+
+        res = X.execute_group(s, self.gid, dry_run=False, probe=fake_probe, plan=out.obj)
+        if res.deleted:
+            return Out(False)
+        return Out(True, res.reason)
+
+
+ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow,
+                         CompressPlanRow, OptimizePlanRow, SwapRow, OptimizeSwapRow, DuplicateRow]
 
 # Cells that do not apply, with the reason.
 SKIP: dict[tuple[str, str], str] = {}
@@ -401,6 +528,8 @@ def test_lock_at_plan_time(world, row_cls, col):
     before = world.snap()
     with world.sf() as s:
         out = row.plan(s)
+        if not row_cls.planner:
+            out = row.run(s, out)  # no planner of its own: the executor is the only check
         _check_refused(world, row, out, before)
 
 
