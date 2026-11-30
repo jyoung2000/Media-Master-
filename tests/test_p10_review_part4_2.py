@@ -94,66 +94,20 @@ def _restore(s, row: JournalOp, **kw):
 # --- P4-M2, the half fix pass C left: a revert leaves the newer rows of the file in effect ----------
 
 
-@pytest.mark.xfail(strict=True, reason="R2-I2")
-def test_r2_i2_reverting_the_newer_rename_after_reverting_the_sort_does_not_re_sort(db, lib):
-    """Sort s0 -> p1 (change A), rename p1 -> p2 (change B). Revert A: the revert follows the file
-    from p2 back to s0, but leaves B's row `done` (a restore would set it `superseded`, plan §5.5).
-    B is still offered, and its revert follows the file from s0 to B's src p1: a re-sort into A's
-    folder that nobody asked for. B's effect is already gone; its revert must move nothing."""
-    from mediamaster.organize.apply import RevertRefused, revert_ops
-
-    rid = _watch(db, lib)
-    s0 = lib / "incoming" / "x.mkv"
-    make_file(s0, 500, 21)
-    scan_rule(db, rid)
-    with db() as s:
-        _live(s)
-        m = _row(s, s0)
-        a = _move(s, "sort", m, lib / "X (2001)" / "x.mkv")
-        b = _move(s, "rename", s.get(MediaFile, m.id), lib / "X (2001)" / "X (2001).mkv")
-        revert_ops(s, [s.get(JournalOp, a.id)], kind="revert", preview=False)
-        assert s0.exists()
-        b_row = s.get(JournalOp, b.id)
-        try:
-            revert_ops(s, [b_row], kind="revert", preview=False)
-        except RevertRefused:
-            pass
-        assert s0.exists(), "reverting the rename moved the file from s0 into the sorted folder"
+# R2-I2 (reproduction) moved to tests/test_p10_follow.py, where it passes.
 
 
 # --- /items/restore skips the window and why_not ------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R2-I3")
-def test_r2_i3_items_restore_honours_the_window_like_the_history_routes(db, lib):
-    """POST /items/restore is "the same plan for a selection of Files items (their latest change)"
-    (Part 4 §B); only /quarantine/restore is exempt from the window (§8.4, both its forms). For a
-    backfilled latest change, /history/ops/{op}/restore answers 409 (P4-I2), and /items/restore must
-    too. It plans the restore instead (a run would move the file)."""
-    from mediamaster.api import history_routes as HR
-
-    with db() as s:
-        _live(s)
-        x = lib / "incoming" / "x.mkv"
-        make_file(x, 400, 22)
-        st = x.stat()
-        m = MediaFile(path=str(x), unit_path=str(x), unit_kind="file", role="video", size=400,
-                      mtime=st.st_mtime, dev=st.st_dev, inode=st.st_ino, state="planned", category="movie")
-        s.add(m)
-        s.commit()
-        row = _move(s, "sort", m, lib / "X (2001)" / "x.mkv")
-        cs = s.scalar(select(ChangeSet).where(ChangeSet.batch == row.batch))
-        cs.backfilled = True
-        s.commit()
-        assert HR.restore_op(row.id, HR.RestoreBody(), None, s, False).status_code == 409
-        resp = HR.restore_items(HR.ItemsRestoreBody(selection={"ids": [m.id]}, preview=True), None, s, False)
-        assert getattr(resp, "status_code", 200) == 409, f"planned: {resp}"
+# R2-I3 (reproduction) moved to tests/test_p10_follow.py, where it passes.
 
 
 # --- a sidecar whose video is not placed vanishes from the import plan ---------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R2-M1")
+# R2-M1: a sidecar left out with its video keeps its line and its words (fixed; passes)
+
 def test_r2_m1_a_sidecar_left_out_with_its_video_still_has_a_line_with_words(db, lib):
     """Plan §6.7: every record of the backup has an outcome and words in the preview. When the video
     is not placed (here: it is not found), P4-I4's fix drops the sidecar's item and only adds 1 to
@@ -191,3 +145,5 @@ def test_r2_m1_a_sidecar_left_out_with_its_video_still_has_a_line_with_words(db,
         plan = P.build(s, BF.Backup(header=header, files=files, rules=[]), file_sha="0" * 64)
         uids = {it.uid for it in plan.items if it.kind == "record"}
         assert ms.uid in uids, f"the sidecar has no line in the plan (left_out={plan.left_out})"
+
+

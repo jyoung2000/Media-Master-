@@ -526,6 +526,18 @@ def _supersede(db: Session, start: JournalOp, batch: str) -> None:
         start.status, start.undone_at = "undone", utcnow()
 
 
+def supersede_by_revert(db: Session, uid: str, after_id: int, batch: str, keep: set[str]) -> int:
+    """R2-I2 (§5.5): a move or quarantine revert brings the file's later move, quarantine and restore rows
+    into superseded state, as a restore does. Rows of the reverted change (`keep`, the revert's own batch
+    included) are never touched. Returns the number of rows superseded."""
+    later = db.scalars(select(JournalOp).where(
+        JournalOp.uid == uid, JournalOp.id > after_id, JournalOp.op.in_(SUPERSEDABLE),
+        JournalOp.status.in_(("done", "undone")), JournalOp.batch.not_in(keep))).all()
+    for r in later:
+        r.status, r.superseded_by = "superseded", batch
+    return len(later)
+
+
 def make_parents(db: Session, ch, fid: int | None, target: Path, allowed: list[Path]) -> None:
     """The folders above `target` that do not exist are made, inside the folders only, each with a
     journaled `mkdir` row (plan §5.4). Shared by restore and import."""
@@ -606,10 +618,20 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
     try:
         done, failed = _run_plans(db, ch, plans, batch, allowed, ctx)
     except Stopped:  # a stop leaves the steps done so far in History; any other fault is left as it was
-        ch.finish(title)
+        ch.finish(title, status=stopped_status(db, batch, [p for p in plans if p.state == "ok"]))
         raise
     row = ch.finish(title)
     return {"done": done, "failed": failed, "change_id": row.id if row else None, "batch": batch}
+
+
+def stopped_status(db: Session, batch: str, planned: list) -> str | None:
+    """R2-M3 (plan §3.4): a stop before every planned file ran leaves the change `partial`, with the
+    steps done so far in History. None (the status is worked out from the rows) when all of them ran."""
+    from sqlalchemy import distinct, func
+
+    ran = db.scalar(select(func.count(distinct(JournalOp.uid))).where(
+        JournalOp.batch == batch, JournalOp.uid.is_not(None), JournalOp.status.in_(DONE_LIKE)))
+    return "partial" if (ran or 0) < len(planned) else None
 
 
 def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: list[Path], ctx) -> tuple[int, int]:

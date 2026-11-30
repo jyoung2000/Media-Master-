@@ -633,6 +633,24 @@ CHANGED_MEANWHILE = ("This file was restored or cleared by something else while 
                      "done.")
 
 
+NOTHING_TO_REVERT = ("Nothing to revert: each file of this change was changed again by a later change, "
+                     "so its later change is the one to revert.")
+
+
+def _supersede_after_move_revert(db: Session, g: "_Group", batch: str, batches: set[str]) -> None:
+    """R2-I2 (plan §5.5): reverting a file's move (or its quarantine) supersedes the file's later
+    move, quarantine and restore rows, so their reverts are no longer offered and a later revert cannot
+    move the file back into the place the revert left. A restore's revert has its own rule (revive)."""
+    from mediamaster.restore import follow
+
+    if g.kind == "restore" or not g.first_id or not g.inv:
+        return
+    first = db.get(JournalOp, g.first_id)
+    if first is None or first.uid is None or first.op not in ("move", "quarantine"):
+        return
+    follow.supersede_by_revert(db, first.uid, max(i.j.id for i in g.inv), batch, batches | {batch})
+
+
 class RevertRefused(ApplyError):
     """Every file was refused: nothing ran. `refused` lists each file and why."""
 
@@ -1331,14 +1349,17 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     from mediamaster.history import change_of, check_token, preview_payload
 
     allowed = libraries.allowed_roots(db)
+    ops = [j for j in ops if j.status != "superseded"]  # a later change owns the file now (R2-I2)
     groups = plan_revert(db, ops, allowed, job_id=job_id)
+    if not groups:  # every file of the change has a later change (superseded rows are not offered)
+        raise RevertRefused([{"path": "", "reason": NOTHING_TO_REVERT, "op_id": None}])
     steps = [s for g in groups for s in g.steps()]
     if preview:
         return preview_payload(steps, title=title)
     check_token(db, steps, token)
     refused = [{"path": g.path, "reason": g.refused, "op_id": g.first_id} for g in groups if g.refused]
     ran: set[tuple[str, int | None]] = set()  # (batch, file) of the groups whose revert ran
-    if not groups or len(refused) == len(groups):
+    if len(refused) == len(groups):
         raise RevertRefused(refused)
     ch = Change(db, uuid.uuid4().hex, kind, trigger, title)
     _REVIVED.pop(id(db), None)
@@ -1358,6 +1379,7 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
             try:
                 got = _run_group(ch, g, allowed)
                 ran.add((g.batch, g.fid))  # only a file whose revert ran brings its rows back (P4-M1)
+                _supersede_after_move_revert(db, g, ch.batch, batches)
             except ApplyError as exc:
                 db.rollback()
                 refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
@@ -1369,7 +1391,9 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
             for k, v in got.items():
                 out[k] += v
     except Stopped:  # a stop leaves the steps done so far in History; any other fault is left as it was
-        ch.finish(title)
+        # R2-M3: a stop before every planned file ran leaves the change partial (plan §3.4)
+        planned = sum(1 for g in groups if not g.refused)
+        ch.finish(title, status="partial" if len(ran) < planned else None)
         raise
     row = ch.finish(title)
     # A change none of whose files is still in effect is reverted (by this change).

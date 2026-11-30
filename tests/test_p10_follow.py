@@ -1516,3 +1516,109 @@ def test_r2_b1_scan_one_gone_row_proving_two_new_paths_merges_neither(db, lib):
         assert x_row is not None and x_row.gone_at is not None
         assert s.scalar(select(MediaFile).where(MediaFile.path == str(lib / "c1" / "x.mkv"))).uid != x_uid
         assert s.scalar(select(MediaFile).where(MediaFile.path == str(lib / "c2" / "x.mkv"))).uid != x_uid
+
+
+# --- R2-I2: a move revert supersedes the file's later rows (plan §5.5) ----------------------------
+
+
+def test_r2_i2_reverting_the_sort_then_the_newer_rename_does_not_re_sort(db, lib):
+    """Sort X from s0 into X (2001), then rename it. Revert the sort: the file is back at s0, and the
+    rename (a later move of the file) is superseded, as a restore would do. Reverting the rename now is
+    refused with the words for "nothing to revert"; the file stays at s0 and nothing moves."""
+    from mediamaster.organize.apply import NOTHING_TO_REVERT, RevertRefused, revert_ops
+
+    s0 = lib / "incoming" / "x.mkv"
+    make_file(s0, 500, 21)
+    with db() as s:
+        _live(s)
+        m = _media(s, s0)
+        a = _move(s, uuid.uuid4().hex, "sort", m, lib / "X (2001)" / "x.mkv")
+        b = _move(s, uuid.uuid4().hex, "rename", s.get(MediaFile, m.id), lib / "X (2001)" / "X (2001).mkv")
+        revert_ops(s, [s.get(JournalOp, a.id)], kind="revert", preview=False)
+        assert s0.exists()
+        assert s.get(JournalOp, b.id).status == "superseded"
+        before = tree_hashes(lib)
+        with pytest.raises(RevertRefused) as exc:
+            revert_ops(s, [s.get(JournalOp, b.id)], kind="revert", preview=False)
+        assert exc.value.refused[0]["reason"] == NOTHING_TO_REVERT
+        assert tree_hashes(lib) == before
+
+
+# --- R2-I3: POST /items/restore honours the window and why_not per file (plan §8.4) -------------
+
+
+def _backfilled_sort(s, lib: Path, name: str, seed: int, backfilled: bool) -> tuple[MediaFile, JournalOp]:
+    x = lib / "incoming" / name
+    make_file(x, 400, seed)
+    st = x.stat()
+    m = MediaFile(path=str(x), unit_path=str(x), unit_kind="file", role="video", size=400,
+                  mtime=st.st_mtime, dev=st.st_dev, inode=st.st_ino, state="planned", category="movie")
+    s.add(m)
+    s.commit()
+    row = _move(s, uuid.uuid4().hex, "sort", m, lib / "X (2001)" / name)
+    cs = s.scalar(select(ChangeSet).where(ChangeSet.batch == row.batch))
+    cs.backfilled = backfilled
+    s.commit()
+    return m, row
+
+
+def test_r2_i3_items_restore_refuses_the_backfilled_file_and_runs_the_rest(db, lib):
+    """/items/restore on a backfilled latest change answers 409 as the History route does (when every file
+    is refused). With one refused file and one that may run, the refused file is left out and listed in
+    `refused` with its words, and the other file is planned."""
+    from mediamaster.api import history_routes as HR
+
+    with db() as s:
+        _live(s)
+        m1, _ = _backfilled_sort(s, lib, "a.mkv", 22, backfilled=True)
+        m2, _ = _backfilled_sort(s, lib, "b.mkv", 23, backfilled=False)
+        resp = HR.restore_items(HR.ItemsRestoreBody(selection={"ids": [m1.id]}, preview=True), None, s, False)
+        assert getattr(resp, "status_code", 200) == 409
+        before = tree_hashes(lib)
+        out = HR.restore_items(HR.ItemsRestoreBody(selection={"ids": [m1.id, m2.id]}, preview=True), None, s, False)
+        assert isinstance(out, dict), out
+        assert out["count"] == 1  # the other file is planned
+        assert len(out["refused"]) == 1 and out["refused"][0]["path"].endswith("a.mkv")
+        assert out["refused"][0]["reason"]
+        assert tree_hashes(lib) == before
+
+
+# --- R2-M3: a stop before every planned file ran leaves the change partial (plan §3.4) ----------
+
+
+def test_r2_m3_a_stopped_restore_is_partial_and_its_done_steps_stay(db, lib):
+    """Two files are restored as one change. The job is stopped at the checkpoint after the first file.
+    The change finishes `partial` (the second file did not run), and the first file's move is journaled
+    and in History; the second file is where it was."""
+    from mediamaster.activity.runner import Stopped
+    from mediamaster.models import ChangeSet as CS
+
+    class StopAfterOne:
+        job_id = None  # the job's id (the plan is made without a job)
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def checkpoint(self) -> None:
+            self.calls += 1
+            if self.calls > 1:
+                raise Stopped()
+
+    with db() as s:
+        _live(s)
+        a = lib / "a" / "x.mkv"
+        b = lib / "b" / "y.mkv"
+        make_file(a, 300, 31)
+        make_file(b, 300, 32)
+        ma, mb = _media(s, a), _media(s, b)
+        ra = _move(s, uuid.uuid4().hex, "sort", ma, lib / "A (2001)" / "x.mkv")
+        rb = _move(s, uuid.uuid4().hex, "sort", mb, lib / "B (2001)" / "y.mkv")
+        plans = F.plan(s, [s.get(JournalOp, ra.id), s.get(JournalOp, rb.id)], mode="original")
+        assert [p.state for p in plans] == ["ok", "ok"]
+        batch = uuid.uuid4().hex
+        with pytest.raises(Stopped):
+            F.run(s, plans, title="Restore stopped", batch=batch, ctx=StopAfterOne())
+        cs = s.scalar(select(CS).where(CS.batch == batch))
+        assert cs.status == "partial"
+        assert (lib / "a" / "x.mkv").exists() and not (lib / "A (2001)" / "x.mkv").exists()
+        assert (lib / "B (2001)" / "y.mkv").exists()

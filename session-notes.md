@@ -577,6 +577,9 @@ The second review (`docs/audits/2026-11-30-phase10-part4-review-2.md`): one line
 
 - R2-B1: fixed. `first_seen_at` is the insert time: the merge no longer overwrites it (merge.py). `find` step 3 takes every row of another uid with the record's size and fingerprint (live or gone; more than 50 same-size rows: ambiguous, nothing read); none: missing or unchecked; exactly one and it is live, in the roots, inserted after the last place, without history and proven: restored; one that fails: missing; two or more: "More than one file matches this one" with the live paths. Two-row P4-B1 variant now expects that answer. Tests: the two reproductions moved to test_p10_follow.py, plus a copy made after the sort (restored), a hard link (same inode, restored), a twin with a folder renamed outside the app, 51 same-size rows, and one gone row with two new paths (no merge).
 
+- R2-I2: fixed. A move or quarantine revert supersedes the file's later move, quarantine and restore rows (`follow.supersede_by_revert`, called from `revert_ops`); superseded rows are not reverted, and a change with nothing left says NOTHING_TO_REVERT. Test: sort, rename, revert the sort, then revert the rename (refused, nothing moves). Done through `revert_ops` and the same supersede code, not through `follow.plan`/`run` (the smaller change).
+- R2-I3: fixed. `/items/restore` checks the window and `why_not` per file: a refused file is left out and listed in `refused` with its words; all refused: 409. `/quarantine/restore` unchanged. Tests: the review's test (moved), and a mixed selection.
+- R2-M3: fixed. A stop before every planned file ran finishes the restore (and the revert) `partial` (`follow.stopped_status`). Test: stop after one of two files.
 ### Phase 10 fix pass C (Haiku 5.5, cloud copy, 2026-11-30)
 
 The Part 4 review (`docs/audits/2026-11-30-phase10-part4-review.md`): one line per finding id. Commits start `phase 10 fix C:`.

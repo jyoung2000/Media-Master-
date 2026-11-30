@@ -183,7 +183,8 @@ class ItemsRestoreBody(RestoreBody):
     selection: dict | None = None
 
 
-def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, async_: bool = False):
+def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, async_: bool = False,
+             refused_before: list[dict] | None = None):
     """Plan here (the answer, the preview, the refusals); the run is a job `restore` that plans again
     with its own claims and checks the token, so a file moved, locked or claimed since is refused."""
     from mediamaster.restore import follow
@@ -191,8 +192,9 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
     kw = dict(mode=body.mode, folder=body.folder, confirm_changed=body.confirm_changed)
     plans = follow.plan(db, starts, **kw)
     steps = [fr.step() for fr in plans]
-    refused = [{"path": fr.place, "reason": fr.reason, "op_id": fr.start.id,
-                "candidates": fr.candidates} for fr in plans if fr.state == "refused"]
+    refused = list(refused_before or []) + [
+        {"path": fr.place, "reason": fr.reason, "op_id": fr.start.id,
+         "candidates": fr.candidates} for fr in plans if fr.state == "refused"]
     if history.wants_preview(db, body.preview):
         return history.preview_payload(steps, title=title, refused=refused)
     try:
@@ -289,7 +291,25 @@ def restore_items(body: ItemsRestoreBody, _: AuthDep, db: DbDep, async_: bool = 
         starts.append(own_rows(db, last.batch).get(m.uid, last))
     if not starts:
         return refused_response(history.HistoryRefused("There is nothing to restore in this selection."))
-    return _restore(db, starts, body, f"Restored {len(starts)} files", async_=async_)
+    # R2-I3: the window and why_not apply per file, as the History routes apply them (plan §8.4). A
+    # refused file is left out and listed with its words; the others run.
+    window = history.window_ids(db)
+    kept: list[JournalOp] = []
+    refused: list[dict] = []
+    for st in starts:
+        cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == st.batch))
+        try:
+            if cs is not None:
+                _check(db, cs, window)
+        except history.HistoryRefused as exc:
+            refused.append({"path": st.src or st.dst, "reason": str(exc), "op_id": st.id, "candidates": []})
+            continue
+        kept.append(st)
+    if not kept:  # every file is refused: 409, as a History route answers, with each file and its words
+        exc = history.HistoryRefused("No file in this selection can be restored. Each one is listed with its words.",
+                                     refused=refused)
+        return refused_response(exc)
+    return _restore(db, kept, body, f"Restored {len(kept)} files", async_=async_, refused_before=refused)
 
 
 @router.post("/quarantine/restore")

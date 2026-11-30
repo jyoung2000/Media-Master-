@@ -78,6 +78,7 @@ BUSY = "In use by a running job: {title}."
 CROSS = "The target is on another filesystem, so this file can't be moved safely."
 ANY_PAIR = "Any pairing gives the same result; the plan takes the one with the fewest moves."
 AMBIGUOUS = "Several files match this one. Choose which one: {list}."
+VIDEO_NOT_PLACED = "Its video is not placed, so this file stays where it is."
 STALE = "This file changed since the preview. Preview again to include it."
 OUTSIDE = "The target is not inside one of your folders, so this file is not moved. It is not overwritten."
 SAME_TARGET = "Another file in the backup goes to {target}, so this file is not moved. It is not overwritten."
@@ -639,7 +640,11 @@ def build(db: Session, backup: F.Backup, *, file_sha: str, rules: list[str] | No
         if rec.get("parent_uid") is not None:
             parent = by_uid.get(rec["parent_uid"])
             if parent not in ("move", "already"):  # the video is refused, not found, or left out
-                left_out += 1
+                # R2-M1: the sidecar keeps its line and its words; a planned move becomes a refusal
+                if it.outcome == "move":
+                    it.outcome = "refused_target"
+                    it.words = VIDEO_NOT_PLACED
+                rec_items.append(it)
                 continue
             if parent == "move" and it.outcome == "move":
                 it.follows = rec["parent_uid"]
