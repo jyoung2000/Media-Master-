@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 
 from mediamaster import history
+from mediamaster.activity.runner import JobConflict, runner
 from mediamaster.api.organize_routes import refused_response
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.compress import ACTIVE, codec_of, images, keep_days, preset_of, probe, swap
@@ -63,6 +64,11 @@ class QueueBody(BaseModel):
 class PurgeBody(BaseModel):
     kind: Kind | None = None
     job_ids: list[int] | None = Field(default=None, max_length=50000)
+
+
+def _job_header(job: dict | None) -> dict:
+    """A 202 answer keeps its body (existing callers compare it); its job id comes in a header."""
+    return {"X-Job-Id": str(job["id"])} if job else {}
 
 
 def _conflict(detail: str, **extra) -> JSONResponse:
@@ -125,10 +131,10 @@ def scan(_: AuthDep, db: DbDep, body: ScanBody | None = None, wait: bool = False
     try:
         if wait:
             return svc.scan_now(kinds, kind)
-        svc.start_scan(kinds, kind)
+        job = svc.start_scan(kinds, kind)
     except Busy as exc:
         return _conflict(str(exc))
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"scanning": True})
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"scanning": True}, headers=_job_header(job))
 
 
 STATE_FILTER = {"ready": ("ready",), "queued": ("queued", "running"), "done": ("done",),
@@ -197,9 +203,11 @@ def test(body: TestBody, _: AuthDep, db: DbDep, wait: bool = False):
             ok.append(cid)
     svc = get_service()
     if wait:
-        return {"queued": 0, "results": svc.run_tests_now(ok, preset, codec), "refused": refused}
-    svc.queue_tests(ok, preset, codec)
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"queued": len(ok), "refused": refused})
+        res = svc.run_tests_now(ok, preset, codec)
+        return {"queued": 0, "results": res["results"], "refused": refused, "job": res["job"]}
+    job = svc.queue_tests(ok, preset, codec)
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"queued": len(ok), "refused": refused},
+                        headers=_job_header(job))
 
 
 # --- jobs ----------------------------------------------------------------------------------------
@@ -240,13 +248,16 @@ def queue_jobs(body: JobsBody, _: AuthDep, db: DbDep, preview: bool | None = Non
     if approved:
         svc.approve(kind, job_ids)
     out = {"preview": False, "queued": len(job_ids), "job_ids": job_ids, "refused": refused}
+    activity = svc.open_video_job(job_ids) if kind == "video" else None  # the run's job (plan §3.9)
     if wait:
         svc.run_now(kind, job_ids)
         db.expire_all()
         jobs = list(db.scalars(select(CompressJob).where(CompressJob.id.in_(job_ids)).order_by(CompressJob.id)))
         out["jobs"] = jobs_json(db, jobs)
+        out["job"] = runner.job(activity["id"]) if activity else None
     else:
         svc.kick(kind)
+        out["job"] = activity
     svc.publish_queue(kind)
     return out
 
@@ -278,9 +289,12 @@ def list_jobs(_: AuthDep, db: DbDep, kind: Kind | None = None, status_: str | No
 
 
 @router.post("/pause")
-def pause(_: AuthDep, db: DbDep, body: QueueBody | None = None) -> dict:
+def pause(_: AuthDep, db: DbDep, body: QueueBody | None = None):
     svc = get_service()
-    svc.pause((body or QueueBody()).kind)
+    try:
+        svc.pause((body or QueueBody()).kind)
+    except JobConflict as exc:  # a check in progress: Pause is not offered (plan §3.4)
+        return _conflict(exc.detail)
     return svc.queues_json(db)
 
 

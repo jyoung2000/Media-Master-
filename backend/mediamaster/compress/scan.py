@@ -37,6 +37,7 @@ from mediamaster.compress import (
     picture,
     probe as probemod,
 )
+from mediamaster.activity.runner import Stopped
 from mediamaster.models import CompressCandidate, CompressJob, utcnow
 from mediamaster.organize import libraries
 from mediamaster.pipeline.media_types import VIDEO_EXTENSIONS
@@ -296,8 +297,10 @@ def _kind_of(ext: str, kinds: set[str]) -> str | None:
 
 
 def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | None = None,
-         probe: Callable[[str, int], dict] = probe_facts, clock: Callable[[], float] = time.time) -> dict:
-    """Scan every library root for these kinds. Returns {seen, leftover_parts}."""
+         probe: Callable[[str, int], dict] = probe_facts, clock: Callable[[], float] = time.time,
+         checkpoint: Callable[[], None] | None = None) -> dict:
+    """Scan every library root for these kinds. Returns {seen, leftover_parts}. `checkpoint` runs before
+    each file (the activity job's pause and stop point); a Stop keeps the rows found so far."""
     roots = libraries.roots(db)
     if not roots:
         raise ScanRefused("Add your folders in Settings first.")
@@ -330,7 +333,7 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
                     if kind is not None:
                         entries.append((os.path.join(dirpath, name), ext, kind))
                 if entries:
-                    seen += _scan_dir(db, root.id, entries, now, pool, probe, started, depth)
+                    seen += _scan_dir(db, root.id, entries, now, pool, probe, started, depth, checkpoint)
                     if on_progress and time.monotonic() - last_tick >= 1.0:
                         last_tick = time.monotonic()
                         on_progress(seen)
@@ -340,6 +343,9 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
                 (CompressCandidate.scanned_at < started) | CompressCandidate.scanned_at.is_(None))
                 .values(gone=True))
             db.commit()
+    except Stopped:  # the walk did not finish: the rows found so far are kept, nothing is marked gone
+        db.commit()
+        raise
     finally:
         if pool is not None:
             pool.shutdown(wait=True)
@@ -365,11 +371,14 @@ def _picture_problem(path: str, ext: str) -> str | None:
 
 
 def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], now: float,
-              pool, probe, started: datetime, depth: int | None = None) -> int:
+              pool, probe, started: datetime, depth: int | None = None,
+              checkpoint: Callable[[], None] | None = None) -> int:
     paths = [e[0] for e in entries]
     rows = {c.path: c for c in db.scalars(select(CompressCandidate).where(CompressCandidate.path.in_(paths)))}
     work = []
     for path, ext, kind in entries:
+        if checkpoint is not None:
+            checkpoint()  # between files: may pause (blocks) or raise Stopped
         try:
             st = os.lstat(path)
         except OSError:

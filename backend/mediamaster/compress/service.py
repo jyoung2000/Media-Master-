@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -29,6 +31,9 @@ from pathlib import Path
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from mediamaster.activity import keys as akeys
+from mediamaster.activity import kinds as AK
+from mediamaster.activity.runner import UNFINISHED, JobConflict, runner
 from mediamaster.compress import (
     ACTIVE,
     IMAGE_EXTS,
@@ -51,7 +56,7 @@ from mediamaster.compress import (
 from mediamaster.duplicates import executor
 from mediamaster.events import bus
 from mediamaster.history import Change
-from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, iso_utc, utcnow
+from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, Job, iso_utc, utcnow
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting
 
@@ -115,6 +120,10 @@ class _Queue:
         self.run: _Run | None = None
         self.run_done = 0
         self.run_failed = 0
+        # The activity job of this queue's run (plan §3.8, compress_video): open while the run lasts,
+        # paused by the queue's own pauses; stop_asked is set by a Stop of that job.
+        self.job_id: int | None = None
+        self.stop_asked = False
 
 
 # --- JSON shapes (plan §5) -----------------------------------------------------------------
@@ -190,8 +199,14 @@ class CompressService:
         self.video_lock = threading.Lock()  # one video job or test at a time
         self._procs: dict[str, subprocess.Popen | None] = {}
         self._cancel: set[int] = set()
-        self._tests: deque = deque()
+        self._tests: deque = deque()  # (candidate id, preset, codec, activity job id)
         self._tests_lock = threading.Lock()
+        self._tests_begun: set[int] = set()  # test jobs already begun
+        self._test_paused: set[int] = set()
+        self._test_stop: set[int] = set()
+        self._test_now: int | None = None  # the test job whose sample is encoding now
+        self._act_of: dict[int, int] = {}  # compress job id -> its activity job (compress_video)
+        self._jobs_lock = threading.RLock()  # the activity jobs of the queues (lock order: here, then runner)
         self.scan_lock = threading.Lock()
         self.scan_state: dict = {"scanning": False, "kind": None, "started_at": None, "finished_at": None,
                                  "seen": 0, "leftover_parts": 0}
@@ -204,12 +219,13 @@ class CompressService:
             last = get_setting(db, "compress_last_scan")
             if isinstance(last, dict):
                 self.scan_state.update({k: last.get(k) for k in self.scan_state if k != "scanning"})
-            preview = bool(get_setting(db, "dry_run"))
-            for kind in KINDS:
+            for kind in KINDS:  # every mode: a queue with waiting files comes back paused (plan §3.8)
                 queued = db.scalar(select(func.count()).select_from(CompressJob).where(
                     CompressJob.kind == kind, CompressJob.status == "queued")) or 0
-                if queued and preview:
+                if queued:
                     self.queues[kind].paused, self.queues[kind].words = "restart", RESTART_WORDS
+            self._load_act_of(db)
+        runner.external_resumers["compress_video"] = self._reopen_video
         self._threads = [threading.Thread(target=self._worker, args=("video",), name="compress-video", daemon=True)]
         self._threads += [threading.Thread(target=self._worker, args=("image",), name=f"compress-image-{i}",
                                            daemon=True) for i in range(2)]
@@ -230,10 +246,32 @@ class CompressService:
         for q in self.queues.values():
             q.event.set()
         for p in list(self._procs.values()):
-            if p is not None and p.poll() is None:
-                p.terminate()
+            self._terminate(p)  # a suspended encoder gets SIGCONT first
         for t in self._threads:
             t.join(timeout=15)
+
+    @staticmethod
+    def _terminate(proc: subprocess.Popen | None) -> None:
+        """End an encoder or a sample: SIGCONT (a suspended process does not act on SIGTERM), SIGTERM, and
+        SIGKILL after a few seconds if it has not ended (plan §3.4)."""
+        if proc is None or proc.poll() is not None:
+            return
+        if hasattr(signal, "SIGCONT"):
+            try:
+                os.kill(proc.pid, signal.SIGCONT)
+            except OSError:
+                pass
+        proc.terminate()
+        timer = threading.Timer(5.0, lambda p=proc: p.poll() is None and p.kill())
+        timer.daemon = True
+        timer.start()
+
+    def _load_act_of(self, db: Session) -> None:
+        """After a restart: the queued compress jobs of each unfinished activity job (its params)."""
+        with self._jobs_lock:
+            for j in db.scalars(select(Job).where(Job.kind == "compress_video", Job.status.in_(UNFINISHED))):
+                for cid in json.loads(j.params or "{}").get("compress_job_ids", []):
+                    self._act_of[cid] = j.id
 
     def kick(self, kind: str | None = None) -> None:
         for k in ([kind] if kind else KINDS):
@@ -364,7 +402,9 @@ class CompressService:
             if cand is not None:
                 cand.state = "running"
                 db.commit()
-            jid = job.id
+            jid, jpath = job.id, job.path
+        if kind == "video":
+            self._begin_video_item(jid, jpath)  # its activity job is the queue's run (plan §3.8)
         with q.lock:
             if q.run is None:
                 q.run = _Run(kind)
@@ -393,7 +433,193 @@ class CompressService:
                 j = db.get(CompressJob, jid)
                 if j is None or j.status != "queued":
                     q.approved.discard(jid)
+            if kind == "video":
+                self._item_settled(jid)
         return True
+
+    # --- activity jobs (plan §3.8): one job per queue run; the runner keeps its items, claims and
+    # pause/stop state; this service runs the work and reports each item -----------------------
+
+    def _hooks(self, kind: str) -> dict:
+        """What the runner calls when the job is paused, resumed or stopped (outside its lock)."""
+        return {"pause": lambda jid: self._queue_paused(kind),
+                "resume": lambda jid: self._resume_queue(kind),
+                "stop": lambda jid: self._stop_video_job(jid)}
+
+    @staticmethod
+    def _check_words(duration: float | None) -> str:
+        """The pause words during the check: the gate's limit, in whole minutes (plan §3.4)."""
+        limit = 600 + 4 * max(duration or 0.0, 1.0)  # the same limit as quality.measure's timeout
+        return AK.CHECKING_PAUSE_WORDS.format(minutes=max(1, math.ceil(limit / 60)))
+
+    def _open_video_job(self, job_ids: list[int]) -> dict:
+        """The activity job for compress jobs queued together (their paths are claimed until each swap ends)."""
+        with self._sf() as db:
+            rows = list(db.scalars(select(CompressJob).where(CompressJob.id.in_(job_ids)).order_by(CompressJob.id)))
+            items = [(None, j.path, j.src_bytes or 0) for j in rows]
+            claims = [p for j in rows for p in (j.path, j.out_path) if p]
+            ids = [j.id for j in rows]
+        n = len(ids)
+        title = f"Compressing {n} video" + ("" if n == 1 else "s")
+        with self._jobs_lock:
+            job = runner.open_external("compress_video", title, items, params={"compress_job_ids": ids},
+                                       claims=claims, hooks=self._hooks("video"))
+            for cid in ids:
+                self._act_of[cid] = job["id"]
+        return job
+
+    def open_video_job(self, job_ids: list[int]) -> dict | None:
+        return self._open_video_job(job_ids) if job_ids else None
+
+    def _make_current(self, kind: str, owner: int) -> None:
+        """Make `owner` the queue's current job. The previous one is closed when its items are all
+        processed, else it waits in the queue behind (plan §3.3 rule 3)."""
+        q = self.queues[kind]
+        if q.job_id == owner:
+            return
+        if q.job_id is not None:
+            if runner.pending_count(q.job_id) == 0:
+                self._close_run_job(kind)
+            else:
+                runner.requeue_external(q.job_id)
+                q.job_id = None
+        runner.start_external(owner, self._hooks(kind))
+        q.job_id = owner
+
+    def _begin_video_item(self, jid: int, path: str) -> None:
+        with self._jobs_lock:
+            owner = self._act_of.get(jid)
+            if owner is None:  # queued before this run without an activity job (rows from an older run)
+                owner = self._open_video_job([jid])["id"]
+            self._make_current("video", owner)
+            runner.mark_item(owner, path, "running")
+
+    def _item_settled(self, jid: int) -> None:
+        """A queue item ended (or went back to the queue): its item state, its claims."""
+        with self._jobs_lock:
+            owner = self._act_of.get(jid)
+            if owner is None:
+                return
+            with self._sf() as db:
+                job = db.get(CompressJob, jid)
+                if job is None:
+                    return
+                st, path, out, part, err = job.status, job.path, job.out_path, job.part_path, job.error
+            if st == "queued":
+                runner.mark_item(owner, path, "pending")
+                return
+            state = {"done": "done", "cancelled": "stopped", "skipped": "skipped",
+                     "not_worth_it": "skipped"}.get(st, "failed")
+            runner.mark_item(owner, path, state, err)
+            runner.release(owner, [p for p in (path, out, part) if p])
+            self._act_of.pop(jid, None)
+
+    def _close_run_job(self, kind: str) -> None:
+        q = self.queues[kind]
+        jid = q.job_id
+        if jid is None:
+            return
+        stopped = q.stop_asked or runner.stopped_count(jid) > 0
+        runner.close_external(jid, "stopped" if stopped else "done")
+        q.job_id, q.stop_asked = None, False
+
+    def _settle_job(self, kind: str) -> None:
+        """The queue is idle: the run's job is closed when nothing of it waits, else paused with the reason."""
+        q = self.queues[kind]
+        if q.job_id is None or q.busy > 0:
+            return
+        with self._jobs_lock:
+            jid = q.job_id
+            if jid is None or q.busy > 0:
+                return
+            if q.stop_asked or runner.pending_count(jid) == 0:
+                self._close_run_job(kind)
+                return
+            with self._sf() as db:
+                if q.words:
+                    reason = q.words
+                elif q.paused:
+                    reason = "Paused by you." if q.paused == "user" else "Waiting for you."
+                else:
+                    reason = f"Waits until {self._window(db).get('start', '01:00')}"
+            runner.external_paused(jid, reason)
+
+    def _queue_paused(self, kind: str) -> None:
+        """The job's Pause: the queue starts no further file (the one in progress is suspended)."""
+        q = self.queues[kind]
+        q.paused, q.words = "user", None
+        with self._sf() as db:
+            self._publish_queue(db, kind)
+
+    def _resume_queue(self, kind: str) -> None:
+        """Resume of the queue: with preview mode on, the files already queued are the say-so (plan §3.4)."""
+        with self._sf() as db:
+            if get_setting(db, "dry_run"):
+                self.queues[kind].approved.update(db.scalars(select(CompressJob.id).where(
+                    CompressJob.kind == kind, CompressJob.status == "queued")))
+        q = self.queues[kind]
+        q.paused, q.words = None, None
+        self.kick(kind)
+        with self._sf() as db:
+            self._publish_queue(db, kind)
+
+    def _reopen_video(self, jid: int) -> None:
+        """Resume of a run paused by a restart: its owner re-attaches, then the queue goes on."""
+        with self._jobs_lock:
+            self._make_current("video", jid)
+        self._resume_queue("video")
+
+    def _stop_video_job(self, jid: int) -> None:
+        """Stop of a queue run's job: its queued files leave the queue (Ready again), the encode in progress
+        is ended (SIGCONT, SIGTERM, SIGKILL later), and the job closes once the queue is idle."""
+        q = self.queues["video"]
+        with self._jobs_lock:
+            if q.job_id == jid:
+                q.stop_asked = True
+            ids = [cid for cid, owner in self._act_of.items() if owner == jid]
+            self._cancel_rows("video", ids)
+            if q.job_id == jid and q.busy == 0:
+                self._settle_job("video")
+
+    def _test_hooks(self) -> dict:
+        return {"pause": lambda jid: self._test_paused.add(jid),
+                "resume": self._resume_test_job,
+                "stop": self._stop_test_job}
+
+    def _resume_test_job(self, jid: int) -> None:
+        self._test_paused.discard(jid)
+        self.kick("video")
+
+    def _stop_test_job(self, jid: int) -> None:
+        with self._tests_lock:
+            self._tests = deque(e for e in self._tests if e[3] != jid)
+            self._test_stop.add(jid)
+            running = self._test_now == jid
+        if running:
+            self._terminate(self._procs.get("video"))  # its sample ends; _run_one_test closes the job
+        else:
+            self._close_test_job(jid)
+
+    def _close_test_job(self, jid: int) -> None:
+        with self._tests_lock:
+            if any(e[3] == jid for e in self._tests):
+                return
+        runner.close_external(jid, "stopped" if jid in self._test_stop else "done")
+        self._test_stop.discard(jid)
+        self._test_paused.discard(jid)
+        self._tests_begun.discard(jid)
+
+    def _open_test_job(self, ids: list[int]) -> dict | None:
+        with self._sf() as db:
+            rows = [c for c in (db.get(CompressCandidate, cid) for cid in ids) if c is not None]
+            items = [(None, c.path, c.size) for c in rows]
+            cids = [c.id for c in rows]
+        if not items:
+            return None
+        n = len(items)
+        title = f"Testing compression of {n} video" + ("" if n == 1 else "s")
+        return runner.open_external("compress_test", title, items, params={"candidate_ids": cids},
+                                    hooks=self._test_hooks())
 
     def approve(self, kind: str, job_ids: list[int]) -> None:
         """The preview's Apply queued these jobs: they may run while preview mode is on."""
@@ -414,25 +640,29 @@ class CompressService:
     def _end_run(self, kind: str) -> None:
         q = self.queues[kind]
         with q.lock:
-            if q.busy > 0 or q.run is None:
+            if q.busy > 0:
                 return
             run, q.run = q.run, None
-        with self._sf() as db:
-            if run.change_id is not None:
-                ch = Change(db, run.batch, "compress")
-                ch.id = run.change_id
-                ch.finish(swap.run_title(db, run.batch))
-            if run.cleanup_id is not None:
-                from mediamaster.history import _remove_empty_quarantine, trash_bases
+        if run is not None:
+            with self._sf() as db:
+                if run.change_id is not None:
+                    ch = Change(db, run.batch, "compress")
+                    ch.id = run.change_id
+                    ch.finish(swap.run_title(db, run.batch))
+                if run.cleanup_id is not None:
+                    from mediamaster.history import _remove_empty_quarantine, trash_bases
 
-                cl = Change(db, run.cleanup_batch, "cleanup")
-                cl.id = run.cleanup_id
-                for base in trash_bases(db):
-                    _remove_empty_quarantine(cl, base)
-                n = db.scalar(select(func.count()).select_from(JournalOp).where(
-                    JournalOp.batch == run.cleanup_batch, JournalOp.op == "delete", JournalOp.status == "done")) or 0
-                cl.finish(swap.purge_title(n))
-            self._publish_queue(db, kind)
+                    cl = Change(db, run.cleanup_batch, "cleanup")
+                    cl.id = run.cleanup_id
+                    for base in trash_bases(db):
+                        _remove_empty_quarantine(cl, base)
+                    n = db.scalar(select(func.count()).select_from(JournalOp).where(
+                        JournalOp.batch == run.cleanup_batch, JournalOp.op == "delete",
+                        JournalOp.status == "done")) or 0
+                    cl.finish(swap.purge_title(n))
+                self._publish_queue(db, kind)
+        if kind == "video":
+            self._settle_job("video")  # the run's activity job: closed when drained, else paused with the reason
 
     def _change(self, db: Session, kind: str) -> Change:
         """The run's change, made at its first swap."""
@@ -515,6 +745,9 @@ class CompressService:
             return taken
         job.part_path = str(part)
         db.commit()
+        owner = self._act_of.get(job.id)
+        if owner is not None:  # the part is claimed until the item ends (plan §3.4)
+            runner.claim(owner, [str(part)])
         try:
             fd = os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError:
@@ -778,24 +1011,39 @@ class CompressService:
                          sig: tuple | None = None) -> None:
         if job.id in self._cancel:
             return self._finish(db, job, cand, "cancelled", CANCELLED)
-        # Right before the swap (plan §2.2): size and mtime as scanned, and the source exactly
-        # as the job started on it (a same-size rewrite with the mtime put back included).
-        if not self._unchanged(job) or (sig is not None and self._signature(job.path) != sig):
-            return self._finish(db, job, cand, "skipped", CHANGED)
+        owner = self._act_of.get(job.id)
+        if owner is not None:
+            runner.set_phase(owner, "swapping")
         q = self.queues[job.kind]
-        if get_setting(db, "dry_run") and job.id not in q.approved:
-            # Preview mode was switched on after this file was queued: no swap without the
-            # user's say-so. Back to the queue (its .part removed); the queue says why it waits.
-            self._finish(db, job, cand, "queued", None)
-            return
-        ch = self._change(db, job.kind)
-        try:
-            swap.swap(db, ch, job)
-        except swap.SwapFailed as exc:
+        db.commit()  # no write transaction is held while waiting for the folder's lock (as swap.swap does)
+        keys = akeys.keys_for(db, [job.path])
+        # One locked section (plan §3.4): the writer lock of the file's folder is held from the signature check
+        # through the last rename. The signature is compared again inside it, against the one the encode started on.
+        verdict, err = "swap", None
+        with runner.writer_lock(keys):
+            if not self._unchanged(job) or (sig is not None and self._signature(job.path) != sig):
+                verdict = "changed"
+            elif get_setting(db, "dry_run") and job.id not in q.approved:
+                # Preview mode was switched on after this file was queued: no swap without the
+                # user's say-so. Back to the queue (its .part removed); the queue says why it waits.
+                verdict = "preview"
+            else:
+                ch = self._change(db, job.kind)
+                try:
+                    swap.swap(db, ch, job)
+                except swap.SwapFailed as exc:
+                    verdict, err = "failed", str(exc)
+                except Exception as exc:  # noqa: BLE001 - never a deletion: settled from the disk
+                    verdict, err = "error", exc
+        if verdict == "changed":
+            return self._finish(db, job, cand, "skipped", CHANGED)
+        if verdict == "preview":
+            return self._finish(db, job, cand, "queued", None)
+        if verdict == "failed":
             job = db.get(CompressJob, job.id)
-            return self._finish(db, job, cand, "failed", str(exc))
-        except Exception as exc:  # noqa: BLE001 - never a deletion: settled from the disk
-            log.exception("compress: swap of job %s", job.id)
+            return self._finish(db, job, cand, "failed", err)
+        if verdict == "error":
+            log.exception("compress: swap of job %s", job.id, exc_info=err)
             jid = job.id
             outcome = self._settle_now(db, jid)
             if outcome is None:
@@ -804,10 +1052,10 @@ class CompressService:
             job = db.get(CompressJob, jid)
             cand = db.get(CompressCandidate, job.candidate_id)
             if outcome == "nothing":
-                return self._finish(db, job, cand, "failed", f"The swap could not start ({exc}); nothing was moved.")
+                return self._finish(db, job, cand, "failed", f"The swap could not start ({err}); nothing was moved.")
             if outcome == "back":
                 return self._finish(db, job, cand, "failed",
-                                    f"The swap could not finish ({exc}); the original was put back and nothing "
+                                    f"The swap could not finish ({err}); the original was put back and nothing "
                                     "was replaced.")
             if outcome == "unclear":
                 job.status, job.error, job.finished_at, job.eta_seconds = "failed", UNCLEAR_NOW, utcnow(), None
@@ -840,6 +1088,10 @@ class CompressService:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 preexec_fn=_low_priority)
         self._procs[job.kind] = proc
+        owner = self._act_of.get(job.id) if job.kind == "video" else None
+        if owner is not None:  # the encoder is recorded in the job's params, so a restart can end it (plan §3.4)
+            runner.set_encoder(owner, proc.pid, job.part_path)
+            runner.set_discarding(owner, False)
         tail = bytearray()
 
         def drain() -> None:
@@ -851,6 +1103,8 @@ class CompressService:
         reader.start()
         t0 = time.monotonic()
         block: list[str] = []
+        ended_by_us = False
+        rc = -1
         try:
             for raw in proc.stdout:
                 line = raw.decode("utf-8", "replace").strip()
@@ -859,7 +1113,9 @@ class CompressService:
                     continue
                 p = commands.parse_progress("\n".join(block))
                 block = []
-                elapsed = max(1e-3, time.monotonic() - t0)
+                # Time the job spent suspended is not part of the encode's clock (plan §3.4)
+                paused = runner.paused_seconds(owner) if owner is not None else 0.0
+                elapsed = max(1e-3, time.monotonic() - t0 - paused)
                 if duration > 0 and "out_time" in p:
                     job.progress = round(min(0.999, p["out_time"] / duration), 4)
                 fps = p.get("fps") or 0.0
@@ -869,12 +1125,18 @@ class CompressService:
                 if job.progress:
                     job.eta_seconds = elapsed * (1 - job.progress) / job.progress
                 self._publish_job(db, job)
-                if job.id in self._cancel or self._stop.is_set():
-                    proc.terminate()
+                if owner is not None:
+                    runner.external_progress(owner, pos_bytes=int((job.progress or 0) * (job.src_bytes or 0)))
+                    runner.set_discarding(owner, bool(job.progress and job.progress > 0))
+                if not ended_by_us and (job.id in self._cancel or self._stop.is_set()):
+                    self._terminate(proc)  # SIGCONT first when suspended
+                    ended_by_us = True
         finally:
             rc = proc.wait()
             reader.join(timeout=5)
             self._procs[job.kind] = None
+            if owner is not None:  # one locked step: the encoder is forgotten and, if it ended cleanly, the check starts
+                runner.end_encoder(owner, self._check_words(duration) if rc == 0 else None)
         if rc != 0:
             log.warning("compress: ffmpeg exit %s for job %s: %s", rc, job.id, tail.decode("utf-8", "replace")[-800:])
         return rc
@@ -900,10 +1162,14 @@ class CompressService:
 
     # --- tests (samples) ------------------------------------------------------------------------
 
-    def queue_tests(self, ids: list[int], preset: str, codec: str) -> None:
+    def queue_tests(self, ids: list[int], preset: str, codec: str) -> dict | None:
+        """Queue the Tests; their activity job (kind compress_test) is returned at once (plan §3.9)."""
+        job = self._open_test_job(ids)
+        if job is None:
+            return None
         with self._tests_lock:
             for cid in ids:
-                self._tests.append((cid, preset, codec))
+                self._tests.append((cid, preset, codec, job["id"]))
         with self._sf() as db:
             for cid in ids:
                 c = db.get(CompressCandidate, cid)
@@ -911,23 +1177,44 @@ class CompressService:
                     c.test = json.dumps({"status": "queued", "preset": preset, "codec": codec})
             db.commit()
         self.kick("video")
+        return job
 
     def _run_one_test(self) -> bool:
         with self._tests_lock:
-            if not self._tests:
+            entry = next((e for e in self._tests if e[3] not in self._test_paused), None)
+            if entry is None:
                 return False
-            cid, preset, codec = self._tests.popleft()
-        self._test(cid, preset, codec)
+            self._tests.remove(entry)
+        cid, preset, codec, owner = entry
+        with self._sf() as db:
+            c = db.get(CompressCandidate, cid)
+            path = c.path if c is not None else None
+        if owner not in self._tests_begun:
+            self._tests_begun.add(owner)
+            runner.start_external(owner, self._test_hooks())
+        self._test_now = owner
+        try:
+            res = self._test(cid, preset, codec, owner)
+        finally:
+            self._test_now = None
+        if path:
+            state = "stopped" if owner in self._test_stop else ("done" if res.get("status") == "done" else "failed")
+            runner.mark_item(owner, path, state, res.get("error"))
+        self._close_test_job(owner)
         return True
 
-    def run_tests_now(self, ids: list[int], preset: str, codec: str) -> list[dict]:
-        out = []
-        for cid in ids:
-            with self.video_lock:
-                out.append({"id": cid, "test": self._test(cid, preset, codec)})
-        return out
+    def run_tests_now(self, ids: list[int], preset: str, codec: str) -> dict:
+        """?wait=true: queue the Tests and wait for their job (the worker runs them, as it does for any Test)."""
+        job = self.queue_tests(ids, preset, codec)
+        if job is None:
+            return {"results": [], "job": None}
+        row = runner.wait(job["id"])
+        with self._sf() as db:
+            results = [{"id": cid, "test": swap.test_json(c)} for cid in ids
+                       if (c := db.get(CompressCandidate, cid)) is not None]
+        return {"results": results, "job": row}
 
-    def _test(self, cid: int, preset: str, codec: str) -> dict:
+    def _test(self, cid: int, preset: str, codec: str, owner: int | None = None) -> dict:
         """Encode up to three samples into the config folder and compare each with the same
         stretch of the original (plan §6.7): fps, size estimate and the picture scores the
         job's check would measure (`quality`, same shape as a job's). Each sample is removed
@@ -972,22 +1259,34 @@ class CompressService:
             scores = quality.Measure()
             folder = self._check_dir()
             for n, start in enumerate(starts):
+                if owner is not None and owner in self._test_stop:
+                    return save(base | {"status": "failed", "error": "Stopped."})
                 sample = folder / f"test-{c.id}-{n}.mkv"
                 argv = commands.sample_argv(ffmpeg, c.path, start, length, va, str(sample),
                                             timing=probe.timing_of(caps), colour=colour, full=full)
                 t0 = time.monotonic()
+                paused0 = runner.paused_seconds(owner) if owner is not None else 0.0
                 try:
+                    if owner is not None:
+                        runner.set_phase(owner, "encoding")
                     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                             stderr=subprocess.PIPE, preexec_fn=_low_priority)
                     self._procs["video"] = proc
+                    if owner is not None:  # the recorded encoder: Pause suspends this sample (plan §3.4)
+                        runner.set_encoder(owner, proc.pid)
                     err = proc.stderr.read()
                     rc = proc.wait()
                     self._procs["video"] = None
-                    wall += time.monotonic() - t0
-                    if rc != 0 or self._stop.is_set():
+                    if owner is not None:
+                        runner.set_encoder(owner, None)
+                    paused = (runner.paused_seconds(owner) - paused0) if owner is not None else 0.0
+                    wall += time.monotonic() - t0 - paused
+                    if rc != 0 or self._stop.is_set() or (owner is not None and owner in self._test_stop):
                         return save(base | {"status": "failed", "error": "ffmpeg stopped with an error."})
                     frames += commands.parse_progress(_last_block(err.decode("utf-8", "replace"))).get("frame", 0)
                     out_bytes += sample.stat().st_size
+                    if owner is not None:  # the check of a sample: Pause is not offered (plan §3.4)
+                        runner.set_phase(owner, "checking", self._check_words(length))
                     m = self._compare(ffmpeg, c.path, str(sample), fmt=fmt, rng="pc" if full else "tv", caps=caps,
                                       name=f"test-{c.id}-{n}", src_input=commands.sample_input(start, length),
                                       duration=length)
@@ -1020,53 +1319,55 @@ class CompressService:
 
     # --- scan ------------------------------------------------------------------------------
 
-    def _scan(self, kinds: set[str], label: str) -> dict:
+    def _start_scan_job(self, kinds: set[str], label: str) -> dict:
+        """Start the scan as a reader job (kind compress_scan): open-ended, checkpointed between files."""
+        if not self.scan_lock.acquire(blocking=False):
+            raise Busy(SCAN_BUSY)
         st = self.scan_state
         st.update(scanning=True, kind=label, started_at=iso_utc(utcnow()), finished_at=None, seen=0,
                   leftover_parts=0)
         bus.publish("compress", {"type": "scan", "state": "started", "seen": 0, "kind": label})
 
-        def tick(seen: int) -> None:
-            st["seen"] = seen
-            bus.publish("compress", {"type": "scan", "state": "progress", "seen": seen, "kind": label})
+        def body(ctx) -> dict:
+            def tick(seen: int) -> None:
+                st["seen"] = seen
+                ctx.seen(seen)
+                bus.publish("compress", {"type": "scan", "state": "progress", "seen": seen, "kind": label})
 
-        try:
-            with self._sf() as db:
-                res = scanmod.scan(db, kinds, on_progress=tick)
-                st.update(seen=res["seen"], leftover_parts=res["leftover_parts"])
-                st.update(scanning=False, finished_at=iso_utc(utcnow()))
-                from mediamaster.settings_store import set_setting
-
-                set_setting(db, "compress_last_scan", {k: v for k, v in st.items() if k != "scanning"})
-                db.commit()
-                out = self.scan_json(db)
-        finally:
-            st["scanning"] = False
-            bus.publish("compress", {"type": "scan", "state": "finished", "seen": st["seen"], "kind": label})
-        return out
-
-    def scan_now(self, kinds: set[str], label: str) -> dict:
-        if not self.scan_lock.acquire(blocking=False):
-            raise Busy(SCAN_BUSY)
-        try:
-            return self._scan(kinds, label)
-        finally:
-            self.scan_lock.release()
-
-    def start_scan(self, kinds: set[str], label: str) -> None:
-        if not self.scan_lock.acquire(blocking=False):
-            raise Busy(SCAN_BUSY)
-        self.scan_state["scanning"] = True
-
-        def run() -> None:
             try:
-                self._scan(kinds, label)
-            except Exception:  # noqa: BLE001
-                log.exception("compress scan failed")
+                with self._sf() as db:
+                    res = scanmod.scan(db, kinds, on_progress=tick, checkpoint=ctx.checkpoint)
+                    st.update(seen=res["seen"], leftover_parts=res["leftover_parts"])
+                    from mediamaster.settings_store import set_setting
+
+                    set_setting(db, "compress_last_scan", {k: v for k, v in st.items() if k != "scanning"})
+                    db.commit()
+                return {"seen": st["seen"], "leftover_parts": st["leftover_parts"]}
             finally:
+                st.update(scanning=False, finished_at=iso_utc(utcnow()))
+                bus.publish("compress", {"type": "scan", "state": "finished", "seen": st["seen"], "kind": label})
                 self.scan_lock.release()
 
-        threading.Thread(target=run, name="compress-scan", daemon=True).start()
+        try:
+            return runner.start("compress_scan", AK.KINDS["compress_scan"].title, items=None, run=body,
+                                reader_key="compress_scan")
+        except Exception:
+            st["scanning"] = False
+            self.scan_lock.release()
+            raise
+
+    def scan_now(self, kinds: set[str], label: str) -> dict:
+        """?wait=true: the scan's answer after its job ends (or pauses); the job is added to the answer."""
+        job = self._start_scan_job(kinds, label)
+        row = runner.wait(job["id"])
+        with self._sf() as db:
+            out = self.scan_json(db)
+        out["job"] = row
+        return out
+
+    def start_scan(self, kinds: set[str], label: str) -> dict:
+        """Answer at once with the job (plan §3.9); the scan runs on the job's thread."""
+        return self._start_scan_job(kinds, label)
 
     def scan_json(self, db: Session) -> dict:
         out = dict(self.scan_state)
@@ -1077,33 +1378,49 @@ class CompressService:
     # --- queue control ------------------------------------------------------------------------
 
     def pause(self, kind: str | None) -> None:
-        for k in ([kind] if kind else KINDS):
-            self.queues[k].paused, self.queues[k].words = "user", None
+        """Pause the queue: through its run's job (plan §3.8). A check in progress refuses with its words."""
+        kinds = [kind] if kind else list(KINDS)
+        for k in kinds:
+            q = self.queues[k]
+            if k == "video" and q.job_id is not None:
+                runner.pause(q.job_id)  # its pause hook sets the queue's pause
+            else:
+                q.paused, q.words = "user", None
         with self._sf() as db:
-            for k in ([kind] if kind else KINDS):
+            for k in kinds:
                 self._publish_queue(db, k)
         self.kick(kind)  # an idle worker ends its run
 
     def resume(self, kind: str | None) -> None:
-        """With preview mode on, Resume is also the user's say-so for the files already queued
-        (they may run while preview mode is on). With preview mode off it approves nothing:
-        nothing needs a say-so then, and it must not count for a later spell of preview mode
-        (second review, defect 2)."""
-        with self._sf() as db:
-            if get_setting(db, "dry_run"):
-                for k in ([kind] if kind else KINDS):
-                    self.queues[k].approved.update(db.scalars(select(CompressJob.id).where(
-                        CompressJob.kind == k, CompressJob.status == "queued")))
-        for k in ([kind] if kind else KINDS):
-            self.queues[k].paused, self.queues[k].words = None, None
-        self.kick(kind)
-        with self._sf() as db:
-            for k in ([kind] if kind else KINDS):
-                self._publish_queue(db, k)
+        """Resume through the run's job when it is paused; otherwise the queue's own resume. With preview mode
+        on, Resume is also the say-so for the files already queued (plan §3.4)."""
+        kinds = [kind] if kind else list(KINDS)
+        for k in kinds:
+            q = self.queues[k]
+            if k == "video" and q.job_id is not None:
+                try:
+                    runner.resume(q.job_id)  # its resume hook runs the queue's resume
+                    continue
+                except JobConflict:
+                    pass  # not paused: the queue's own resume below
+            self._resume_queue(k)
 
     def cancel(self, kind: str | None, job_ids: list[int] | None = None) -> int:
+        """Cancel (plan §3.9): the queued files leave the queue and the encode in progress is ended; the
+        run's job closes with them. Cancel never asks (as before)."""
+        n = self._cancel_rows(kind, job_ids)
+        jid = self.queues["video"].job_id
+        if (kind in (None, "video")) and job_ids is None and jid is not None:
+            try:  # the run's job ends with what is left of it (its queued files are already gone)
+                runner.stop(jid, confirm=True)
+            except JobConflict:
+                pass
+        return n
+
+    def _cancel_rows(self, kind: str | None, job_ids: list[int] | None = None) -> int:
         kinds = [kind] if kind else list(KINDS)
         n = 0
+        cancelled: list[int] = []
         with self._sf() as db:
             sel = select(CompressJob).where(CompressJob.kind.in_(kinds), CompressJob.status.in_(ACTIVE))
             if job_ids is not None:
@@ -1116,6 +1433,7 @@ class CompressService:
                     db.commit()
                     if done:
                         n += 1
+                        cancelled.append(job.id)
                         db.refresh(job)
                         cand = db.get(CompressCandidate, job.candidate_id)
                         if cand is not None:
@@ -1127,10 +1445,11 @@ class CompressService:
                     n += 1
                     proc = self._procs.get(job.kind)
                     if proc is not None and proc.poll() is None and job.id in self.queues[job.kind].current:
-                        proc.terminate()
-                        threading.Timer(5.0, lambda p=proc: p.poll() is None and p.kill()).start()
+                        self._terminate(proc)
             for k in kinds:
                 self._publish_queue(db, k)
+        for jid in cancelled:  # the activity items of these files are stopped, their claims released
+            self._item_settled(jid)
         for k in kinds:
             if self.queues[k].paused == "preview":
                 self.kick(k)  # its words follow what is still queued
