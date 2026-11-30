@@ -28,3 +28,36 @@ async def run_probe(title: str, coro: Coroutine[Any, Any, Any], threshold: float
         return await task
     finally:
         await asyncio.to_thread(runner.wait, job["id"], 5)
+
+
+def run_sync_probe(title: str, fn, threshold: float = THRESHOLD) -> Any:
+    """The same rule for a blocking probe (the encoder probe runs in a worker thread): `fn` runs in its
+    own thread, and when it is still running after the threshold a `probe` job shows it until it ends.
+    Returns fn's value, or raises what fn raised (plan §3.8, probe; P2 probes conversion)."""
+    import threading
+
+    from mediamaster.activity.runner import runner
+
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def work() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=work, name="probe", daemon=True).start()
+    if not done.wait(threshold):
+        job = runner.start("probe", title, "you", items=None, run=lambda _ctx: done.wait() and None)
+        try:
+            done.wait()
+        finally:
+            runner.wait(job["id"], timeout=5)
+    else:
+        done.wait()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")

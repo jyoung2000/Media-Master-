@@ -244,7 +244,10 @@ def capabilities(db=None, *, force: bool = False) -> dict:
             from mediamaster.events import bus
 
             bus.publish("compress", {"type": "capabilities", "state": "probing"})
-            res = run_probe(ffmpeg=ffmpeg)
+            from mediamaster.activity.probe import run_sync_probe
+
+            # shown as a probe job when the encoder check runs past two seconds (plan §3.8, probe)
+            res = run_sync_probe("Checking the encoders", lambda: run_probe(ffmpeg=ffmpeg))
             res["_key"] = list(key)
         finally:
             _probing = False

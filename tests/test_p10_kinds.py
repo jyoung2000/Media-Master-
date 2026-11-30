@@ -725,3 +725,33 @@ def test_a_detection_pass_is_a_speech_job_with_a_checkpoint_per_file(org, tmp_pa
     assert _wait(lambda: worker.processed >= 3 and worker.state == "idle")
     jobs = [j for j in runner.snapshot()["finished_recent"] if j["kind"] == "speech"]
     assert jobs and jobs[0]["who"] == "automatic" and jobs[0]["status"] == "done", jobs
+
+
+def test_a_blocking_probe_is_a_job_only_when_it_runs_longer_than_the_threshold(org):
+    """The encoder check runs in a worker thread (compress/probe.py). run_sync_probe returns its value
+    and shows a `probe` job only while it runs past the threshold (plan §3.8, probe)."""
+    import threading
+    import time
+
+    from mediamaster.activity import probe
+    from mediamaster.activity.runner import runner
+
+    assert probe.run_sync_probe("quick", lambda: "quick", threshold=0.2) == "quick"
+    gate = threading.Event()
+
+    def slow():
+        gate.wait(3)
+        return "slow"
+
+    t = threading.Thread(target=lambda: probe.run_sync_probe("Checking the encoders", slow, threshold=0.2))
+    t.start()
+    end = time.monotonic() + 3
+    seen = []
+    while time.monotonic() < end and not seen:
+        seen = [j for j in runner.snapshot()["running"] if j["kind"] == "probe"]
+        time.sleep(0.05)
+    gate.set()
+    t.join(5)
+    assert seen and seen[0]["can_pause"] is False, "a slow blocking probe shows no probe job"
+    with pytest.raises(ValueError):  # what fn raised is raised in the caller
+        probe.run_sync_probe("err", lambda: (_ for _ in ()).throw(ValueError("x")), threshold=0.2)

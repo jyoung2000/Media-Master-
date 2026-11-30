@@ -162,7 +162,9 @@ def put_credentials(source_id: str, body: CredentialsBody, _: AuthDep, db: DbDep
 @router.post("/{source_id}/test")
 async def test_source(source_id: str, _: AuthDep) -> dict:
     _known(source_id)
-    return await run_test(source_id, get_scheduler())
+    from mediamaster.activity.probe import run_probe  # a probe job only when it runs past two seconds
+
+    return await run_probe(f"Testing the {source_id} source", run_test(source_id, get_scheduler()))
 
 
 # --- offline anime datasets (SPEC §5.5) ------------------------------------------------
