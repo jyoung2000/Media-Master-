@@ -371,7 +371,8 @@ def _apply_items(ch: Change, planned: list[PlannedSort], allowed: list[Path], fa
             stats.skipped += 1
             _report(ctx, item, "skipped", "The file is no longer waiting to be sorted.")
             continue
-        claim = _claimed_by_other(ctx, plan.src)
+        # the source and the target: a writer refuses a claimed path on either side (P3-M3)
+        claim = _claimed_by_other(ctx, plan.src) or _claimed_by_other(ctx, plan.dst)
         if claim is not None:
             stats.failed += 1
             stats.errors.append(f"{m.path}: {claim}")

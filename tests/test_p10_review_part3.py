@@ -303,7 +303,6 @@ def test_rename_rows_record_the_files_mtime(db, lib):
 # --- P3-M3 (P2-I1 variation): a sort may move a file onto a path a compress item claims --------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3-M3")
 def test_sort_into_a_path_claimed_by_a_compress_item_is_refused(config_dir, tmp_path):
     """Plan §3.4: a compress item claims its path, out_path and part_path, and every writer refuses a
     claimed path. The P2-I1 fix checks the sort's sources only; a sort whose target is a compress item's
