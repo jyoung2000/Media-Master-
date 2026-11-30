@@ -747,3 +747,74 @@ Both rewrites only change where the old field is read from. Nothing else in Phas
 - `movedir` and `move` rows from a case-only rename are journaled with the same uid; `history._finish_case_rename` and `_follow` handle `movedir`.
 - The restore route is `api/history_routes.py` (`POST /history/{id}/revert`, `POST /history/ops/{op_id}/revert`); the quarantine list is `filemgr/quarantine.py`.
 - `is_locked` call sites: `filemgr/rename.py` (plan_one), `filemgr/delete.py` (plan_items), `api/filemgr_actions.py` (rename body, pattern rename, delete), `duplicates/executor.py`, `compress/swap.py`, `organize/nfo.py`, `organize/apply.py` (`_check_one`).
+
+## Phase 10 part 4 (Haiku 5.5, cloud copy, 2026-11-30)
+
+Commits (local, not pushed; each starts `phase 10 part 4:`): `fa5e908` migration 0014; `7d15a69` backup format and export; `138e7dd` restore follows the file (chain, proof, find, routes, window, supersession, overlap refusal replaced); `612a415` follow tests; `04185ba` compress restore and purge follow the chain; `53c67f5` quarantine restore and kill tests; `8841729`, `cbaebce`, `58a9a52`, `d2aab08`, `765256f` backup import plan, apply, routes, fixes, tests (written by a sub-run of this session); `94b1d61` walk-through case tests; `5cf59cf` check lines; `cebe7a8` check 8 fix.
+
+Results: `tools/check_phase10.sh 4`: 64 PASS, 10 FAIL (named below as not built), 0 SKIP. `tools/check_phase10.sh 3`: 63 passed, 0 failed. `tools/check_phase10.sh 2`: 28 passed, 0 failed. `tools/check_phase8.sh`: 53 passed after the fix below. `tools/check_phase9.sh`: 95 passed, 0 failed, 1 skipped. Whole `pytest tests` on the final tree (run before the check-8 fix commit, which touches no Python): exit 0.
+
+### Decisions (part 4)
+
+- The restore engine is `restore/follow.py`: `chain` (plan §5.3 step 1), `proves` (step 2), `find` (step 3, by identity among rows the scan created after the file's last place; never walks), `original_place` (the change's `src` rewritten through later `movedir` rows), `plan` (one `FileRestore` per file with the §5.8 words), `run` (the restore change; each move journaled first, `rename_noreplace`, supersession of later file-place rows, `undoes` = the restored change's own row so that reverting the restore puts it back), `revive` (a reverted restore sets its superseded rows back to `done`).
+- Revert (`organize/apply.py`) does not use a second executor. Its `move`, `swap_in` and `quarantine` inverses take the place from the chain (`follow.here_for`), and `_run_steps` moves from that place. A file that is in quarantine is never reversed by a revert (`here_for` returns None): it needs a restore row.
+- Legacy rows (no uid; every image compress row, since images have no media row) are followed by path equality and by later folder renames (prefix); the proof is size and mtime (§5.7).
+- `chain` treats an unapplicable row as the end of the chain, except `movedir` rows, which are shared by other files and are only followed by prefix.
+- A restore change with `move` rows only is revertible (window); a restore with a `restore` row is NOT_REVERTIBLE_RESTORE; with `aside` or `swap_out`, NOT_KIND. `window_ids` leaves the latter two out of the window.
+- Compress: `swap._current_path` is `follow.chain(...)`; `replacement_problem` and `_in_place` use it. Restore original (`_inverse`, `_run_steps`) sets the compressed file aside from its chain place (`here`), and the original goes back to the `orig-` row's `src` rewritten through later folder renames.
+- `/quarantine/restore` takes `op_ids` only. The selection form (`POST /items/restore`) is not built.
+- A plan refuses a compressed original (uid `orig-…` or a row of a compress job) with "Restore original is the way back for this compressed file." That is Phase 9's rule (§5.6); the quarantine restore does not restore it.
+- `with_newer` is accepted and ignored on the revert routes.
+
+### Deviations from SPEC §17 and the plan (the old refusal and its replacement)
+
+- The overlap refusal ("A newer change also touched these files … revert both") is gone from the revert path. A revert whose file is now somewhere else follows the file by its chain; a file that is in quarantine or set aside is refused with its own words ("Something else is at the original place…", "Restore original …"). `guard` keeps only the kind, backfilled, reverted and window rules.
+
+### Rewritten earlier tests (old and new wording; the group 5 list)
+
+1. `tests/test_history.py::test_overlap_blocks_the_older_change_and_revert_both_works`. Old: revert of the sort answers 409 with `blocked_by` the duplicate change, and `revert?with_newer=true` previews `restore, putback` and runs. New: the sort's revert answers 409 with no `blocked_by` (its file is in quarantine); the duplicate change is reverted first (preview then run), then the sort's revert previews `putback` and runs; both reverted.
+2. `tests/test_phase8_review.py::test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping`. Old: the three undo URLs answer 409 "newer change" when a newer change touched the file. New: the same three URLs with `preview=true` answer 200 with `preview: true`, and the file is untouched. The "too old" and "backfilled" assertions are unchanged.
+3. `tests/test_compress_history.py::test_overlap_sort_then_compress`. Old: the sort's revert answers 409 with the compress change's title and `blocked_by`; `with_newer=true` runs. New: the sort's revert answers 409 with no `blocked_by`; the compress change's revert (Restore original) runs; then the sort's revert runs and the file is back at its source.
+4. `tests/test_compress_history.py::test_compress_change_is_blocked_by_a_newer_sort_of_the_new_file`. Old: the image op's revert answers 409 "newer change". New: it answers 200; the original is back where it was, and the compressed copy that the sort had moved is gone (Restore original follows it by its chain).
+
+Also in place, not rewrites of old assertions: `tests/test_p10_migration.py::test_0014_upgrade_and_downgrade` (new), `tests/test_p10_follow.py::test_kind_sets_after_part4` (new).
+
+Phase 9 review tests (`tests/test_phase9_review.py`, 72 tests), `tests/test_compress_api.py` and `tests/test_compress_safety.py` pass unchanged.
+
+### Built vs named (check group 1 and 2)
+
+Built and passing: 64 required ids (all of group 2, all of group 3 to 6, and 40 of group 1 and the migration).
+
+Named and NOT built (`check_phase10.sh 4` prints FAIL "not run" for each; none is skipped or faked):
+- `test_walk_case_only_rename` (case 7): needs the hidden-name two-step on a case-insensitive system; Linux runs the one-step rename.
+- `test_walk_hardlink_undo_revert_then_restore` (case 13).
+- `test_walk_compress_swap_then_folder_rename` (case 4): the same scenario is covered by `test_compress_folder_renamed_then_restore_original_goes_to_new_folder`, not by this name.
+- `test_walk_compressed_after_original_purged` (case 10).
+- `test_restore_original_after_extension_change_chain_restarts` (case 5): needs a video compress (`.avi` to `.mkv`).
+- `test_compress_renamed_then_restore_original_never_neither`.
+- `test_chain_through_compress_swap_and_skipped_ops`.
+- `test_restored_duplicate_reopens_group`: restore does not call `executor.after_restore` yet.
+- `test_moved_outside_app_needs_scan_then_restores`: the "Scan <folder>, then try again" words and the Scan offer are not built (`find` answers "missing" instead).
+- `test_scan_keeps_match_and_lock_after_outside_move`: a Part 3 scan case, not re-checked here.
+
+### Open questions (part 4)
+
+- C2 (window): built by default, waiting for Jalon. A restore of move rows takes a window place; a restore with a `restore` row takes none.
+- C3 (supersession): built by default, waiting for Jalon. Only `move`, `quarantine` and `restore` rows of the file are superseded; compress, match, lock, setting and movedir rows never are.
+- C4 to C9: built as in the plan; no other choice was made differently here, waiting for Jalon.
+- `find` does not check whether a candidate's folder was scanned since the file went missing (no scan timestamp is read); "Scan first" is not offered.
+- Image compress rows carry no uid (no `media_file` row for an image), so they are followed as legacy rows.
+- `tools/check_phase8.sh` read `GET /libraries` `movie` at the top level, which Part 3 had moved under `folders`; the check now reads `folders`. This was an earlier check that Part 3 had broken; it is fixed here, not in Part 3's commits.
+
+### Not verified (part 4)
+
+- A real process kill (the kill tests raise `KeyboardInterrupt` at the step); no kill of the server.
+- A real move across filesystems (refused with the CROSS words, not tested); 50,000 files; a second install; Windows.
+- The import is a separate sub-run's work (see the commits above): its upload is the raw request body, not multipart, because python-multipart is not installed (no new dependency). Its remaining deviations are as its report lists: `folder_locks` is a rule section applied as lock rows; file-lock changes are separate lock items with outcome `None`; the replan's apply uses the upload job's id.
+
+### For Part 5 and Part 6
+
+- Restore endpoints: `POST /history/ops/{op_id}/restore`, `POST /history/{change_id}/restore`, `POST /quarantine/restore` (body: `mode` original | renamed | to_folder, `folder`, `confirm_changed`, `op_ids`, `preview`, `preview_token`). Each answers the preview `ops` with `preview: true` and `refused` (each with `path`, `reason`, `op_id`, `candidates`).
+- History: `with_newer` is ignored; `window_ids` and `why_not` give NOT_REVERTIBLE_RESTORE and NOT_KIND for restore changes.
+- Job kinds: `backup_export` (`POST /backup/export`, `GET /backup/export/{job_id}/download`), `backup_plan` (`POST /backup/import`, `POST /backup/import/{plan_job_id}/plan`), `backup_import` (`POST /backup/import/apply`). Outcome keys: the thirteen of plan §3.1 (see `backup/plan.py`).
+- `GET /history?file=<uid>&folder=<path>` and `now_at` / `superseded` on the change list are NOT built.
