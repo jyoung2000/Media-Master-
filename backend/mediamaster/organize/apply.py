@@ -525,6 +525,10 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
     reason = _check_one(plan, m, allowed, running=True)
     if reason is not None:
         raise ApplyError(reason)
+    # A locked sidecar holds its video back, before anything is journaled (P3-I8): the pair moves together.
+    for sp, _dp in (sidecars if sidecars is not None else _sidecar_moves(plan, allowed)):
+        if is_locked(str(sp)) is not None:
+            raise ApplyError(f"Locked: {sp.name} is locked, so the file was left in place.")
     st = os.stat(src)
     _makedirs(ch, m.id, dst.parent, allowed)
     j = _journal(ch, m.id, plan.action, str(src), str(dst), st.st_size, st.st_mtime)
