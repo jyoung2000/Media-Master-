@@ -797,9 +797,12 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .files-screen { grid-template-columns: 200px minmax(0, 1fr); }
   .pane { grid-column: 1 / -1; max-height: 50vh; }
 }
+.views-toggle { display: none; }
 @media (max-width: 760px) {
   .files-screen { grid-template-columns: minmax(0, 1fr); }
-  .side { max-height: 40vh; }
+  .views-toggle { display: inline-flex; width: 100%; }
+  .side { display: none; max-height: none; border-bottom: 1px solid var(--border); }
+  .side.side-open { display: flex; }
   .files-main { padding: 12px 16px; }
   .subheader { padding: 8px 16px; }
   .activity { padding: 8px 16px; }

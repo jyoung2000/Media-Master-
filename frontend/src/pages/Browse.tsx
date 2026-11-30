@@ -42,6 +42,7 @@ export default function Browse() {
   const [list, setList] = useState<{ rows: Row[]; total: number }>({ rows: [], total: 0 });
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sideOpen, setSideOpen] = useState(false);
 
   const libsQ = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
   const libs: LibInfo = useMemo(() => {
@@ -194,8 +195,13 @@ export default function Browse() {
         locked={f.locked}
         onMenu={onSide}
         onScan={(path) => handlers.scan(path)}
+        open={sideOpen}
       />
       <div className="files-main">
+        <button type="button" className="btn views-toggle" aria-expanded={sideOpen} aria-controls="views-and-folders"
+          onClick={() => setSideOpen((v) => !v)}>
+          {sideOpen ? "Hide views and folders" : "Views and folders"}
+        </button>
         <FilesList
           f={f}
           sel={sel}

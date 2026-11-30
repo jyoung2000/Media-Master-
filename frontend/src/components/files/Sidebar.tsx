@@ -31,8 +31,10 @@ export function Sidebar(props: {
   locked: string;
   onMenu: (t: SideTarget, e: ReactMouseEvent) => void;
   onScan: (path: string) => void;
+  /** Phone width: the sidebar is a sheet that opens from the list's "Views and folders" button. */
+  open: boolean;
 }) {
-  const { view, folder, library, kind, locked, onMenu, onScan } = props;
+  const { view, folder, library, kind, locked, onMenu, onScan, open } = props;
   const navigate = useNavigate();
   const summary = useQuery({ queryKey: keys.summary, queryFn: () => api<Summary>("/summary") });
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
@@ -75,7 +77,7 @@ export function Sidebar(props: {
   const firstUnchecked = cats.flatMap((c) => libs.data?.[c] ?? []).find((f) => !find("folder", f.key)?.checked_at);
 
   return (
-    <nav className="side" aria-label="Views and folders">
+    <nav className={`side${open ? " side-open" : ""}`} aria-label="Views and folders" id="views-and-folders">
       <h2 className="side-h">Views</h2>
       <ul className="side-list">
         {views.map((v) => (
