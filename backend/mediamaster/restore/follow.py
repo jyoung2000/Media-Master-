@@ -335,7 +335,7 @@ def _free_name(target: Path, taken: set[str]) -> Path:
 
 
 def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder: str | None = None,
-         confirm_changed: bool = False) -> list[FileRestore]:
+         confirm_changed: bool = False, job_id: int | None = None) -> list[FileRestore]:
     """One FileRestore per file. Changes nothing; checks locks, jobs, targets and the proof."""
     from mediamaster.activity.runner import runner
     from mediamaster.organize import libraries
@@ -407,7 +407,7 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
             if is_locked(place_path, db) is not None:
                 fr.reason = LOCKED
                 continue
-            busy = runner.claimed_by(place_path)
+            busy = runner.claimed_by(place_path, job_id)
             if busy:
                 fr.reason = BUSY.format(title=busy)
                 continue
@@ -432,7 +432,7 @@ def plan(db: Session, starts: list[JournalOp], *, mode: str = "original", folder
         if is_locked(place_path, db) is not None or (os.path.lexists(str(target)) and is_locked(str(target), db)):
             fr.reason = LOCKED
             continue
-        busy = runner.claimed_by(place_path)
+        busy = runner.claimed_by(place_path, job_id) or runner.claimed_by(str(target), job_id)
         if busy:
             fr.reason = BUSY.format(title=busy)
             continue
@@ -526,21 +526,31 @@ def _reopen_duplicates(db: Session, fid: int | None) -> None:
 
 
 def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "user",
-        batch: str | None = None) -> dict:
+        batch: str | None = None, ctx=None) -> dict:
     """The restore as one change of kind `restore`. Each move goes through `move_row`, journaled first."""
     import uuid
 
     from mediamaster.organize import libraries
-    from mediamaster.organize.apply import REMOVE_OF, _remove_empty_dirs
-
     batch = batch or uuid.uuid4().hex
     ch = Change(db, batch, "restore", trigger, title)
     ch.ensure()
     allowed = libraries.allowed_roots(db)
+    try:
+        done, failed = _run_plans(db, ch, plans, batch, allowed, ctx)
+    finally:
+        row = ch.finish(title)  # a stop leaves the steps done so far in History (the change is partial)
+    return {"done": done, "failed": failed, "change_id": row.id if row else None, "batch": batch}
+
+
+def _run_plans(db: Session, ch, plans: list[FileRestore], batch: str, allowed: list[Path], ctx) -> tuple[int, int]:
+    from mediamaster.organize.apply import REMOVE_OF, _remove_empty_dirs
+
     done = failed = 0
     for fr in plans:
         if fr.state != "ok":
             continue
+        if ctx is not None:
+            ctx.checkpoint()  # a pause or a stop is taken between files
         s = fr.start
         place = fr.place
         if fr.op in REMOVE_OF.values():  # case 13: the copy the sort made is removed (its original stays)
@@ -580,8 +590,7 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
         _remove_empty_dirs(ch, s.media_file_id, Path(place).parent, allowed)  # folders left empty (§5.4)
         _reopen_duplicates(db, s.media_file_id)
         done += 1
-    row = ch.finish(title)
-    return {"done": done, "failed": failed, "change_id": row.id if row else None, "batch": batch}
+    return done, failed
 
 
 def revive(db: Session, batch: str) -> int:

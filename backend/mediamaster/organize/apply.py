@@ -871,7 +871,26 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
     return _Inverse(j, "", j.dst, j.src, "putback"), NOT_BACK
 
 
-def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = None) -> list[_Group]:
+def _busy_for_revert(db: Session, paths: list[str], job_id: int | None) -> str | None:
+    """A lock or a claim by another running job on one of the paths refuses the step (plan §8.1: the
+    planner checks them, and the job checks them again when it runs). `job_id` is the asking job: its
+    own claims do not count."""
+    from mediamaster.activity.runner import runner
+    from mediamaster.filemgr.locks import is_locked
+
+    for p in paths:
+        if not p:
+            continue
+        if is_locked(p, db) is not None:
+            return LOCKED
+        busy = runner.claimed_by(p, job_id)
+        if busy:
+            return f"In use by a running job: {busy}. Wait or stop it."
+    return None
+
+
+def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = None,
+                job_id: int | None = None) -> list[_Group]:
     """Group rows per file (per batch and media file; rows without a file stand alone),
     newest group first, and check each one. Changes nothing."""
     from mediamaster.history import kind_of_batch
@@ -906,6 +925,8 @@ def plan_revert(db: Session, ops: list[JournalOp], allowed: list[Path] | None = 
             if j.op in ("mkdir", "rmdir", "unnfo"):
                 continue  # folders follow the files
             inv, reason = _inverse(j, allowed, local)
+            if reason is None:
+                reason = _busy_for_revert(db, [j.src, j.dst], job_id)
             local.apply(inv)
             g.inv.append(inv)
             if reason and g.refused is None:
@@ -1290,12 +1311,15 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
 
 
 def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = False,
-               token: str | None = None, trigger: str = "user", title: str | None = None) -> dict:
-    """Plan, then preview or run, the reversal of these journal rows as one change."""
+               token: str | None = None, trigger: str = "user", title: str | None = None,
+               job_id: int | None = None, ctx=None) -> dict:
+    """Plan, then preview or run, the reversal of these journal rows as one change. As a job (`job_id`,
+    `ctx`), the plan is made by the job and a pause or stop is taken between files; the change is
+    finished either way, so the steps done stay in History."""
     from mediamaster.history import change_of, check_token, preview_payload
 
     allowed = libraries.allowed_roots(db)
-    groups = plan_revert(db, ops, allowed)
+    groups = plan_revert(db, ops, allowed, job_id=job_id)
     steps = [s for g in groups for s in g.steps()]
     if preview:
         return preview_payload(steps, title=title)
@@ -1307,25 +1331,29 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     _REVIVED.pop(id(db), None)
     out = {"put_back": 0, "restored": 0, "redone": 0}
     batches = {j.batch for j in ops}
-    for g in groups:
-        if g.refused:
-            for inv in g.inv:
-                ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, inv.j.size, status="refused",
-                           error=g.refused, unit=inv.j.unit)
-            continue
-        try:
-            got = _run_group(ch, g, allowed)
-        except ApplyError as exc:
-            db.rollback()
-            refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
-            got = getattr(exc, "got", None) or {}
-            if g.kind == "compress":  # Phase 9: a Restore that stopped partway is not "done"
-                from mediamaster.compress import swap
+    try:
+        for g in groups:
+            if g.refused:
+                for inv in g.inv:
+                    ch.journal(g.fid, inv.op or "restore", inv.src, inv.dst, inv.j.size, status="refused",
+                               error=g.refused, unit=inv.j.unit)
+                continue
+            if ctx is not None:
+                ctx.checkpoint()  # a pause or a stop is taken between files
+            try:
+                got = _run_group(ch, g, allowed)
+            except ApplyError as exc:
+                db.rollback()
+                refused.append({"path": g.path, "reason": str(exc), "op_id": g.first_id})
+                got = getattr(exc, "got", None) or {}
+                if g.kind == "compress":  # Phase 9: a Restore that stopped partway is not "done"
+                    from mediamaster.compress import swap
 
-                swap.reconcile(db, g.unit)
-        for k, v in got.items():
-            out[k] += v
-    row = ch.finish(title)
+                    swap.reconcile(db, g.unit)
+            for k, v in got.items():
+                out[k] += v
+    finally:
+        row = ch.finish(title)
     # A change none of whose files is still in effect is reverted (by this change).
     from mediamaster.history import mark_reverted
 
@@ -1358,7 +1386,7 @@ def _latest_sort_op(db: Session, file_id: int) -> JournalOp | None:
 
 
 def undo_file(db: Session, file_id: int, *, preview: bool = False, token: str | None = None,
-              trigger: str = "user") -> dict:
+              trigger: str = "user", job_id: int | None = None, ctx=None) -> dict:
     """Undo the latest applied batch of operations for one file (SPEC §4.6). Recorded as an
     `undo` change; folders the sort made are removed once empty."""
     from mediamaster import history
@@ -1371,7 +1399,7 @@ def undo_file(db: Session, file_id: int, *, preview: bool = False, token: str | 
                                                   JournalOp.status == "done")))
     # History's rules (window, kind, backfilled, overlap): raises HistoryRefused.
     history.guard(db, history.change_of(db, last.batch), ops)
-    res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
+    res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger, job_id=job_id, ctx=ctx)
     if not res["preview"]:
         moved = res["put_back"] + res["restored"] + res["redone"]
         if res["refused"] and not moved:
@@ -1420,7 +1448,7 @@ def _owning_rule(db: Session, path: str) -> WatchRule | None:
 
 
 def undo_batch(db: Session, batch: str, *, preview: bool = False, token: str | None = None,
-               trigger: str = "user") -> dict:
+               trigger: str = "user", job_id: int | None = None, ctx=None) -> dict:
     """Undo every file of one batch, as one `undo` change, under History's rules (window,
     kind, backfilled, overlap: raises HistoryRefused)."""
     from mediamaster import history
@@ -1428,7 +1456,7 @@ def undo_batch(db: Session, batch: str, *, preview: bool = False, token: str | N
     ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == batch, JournalOp.status == "done")))
     history.guard(db, history.change_of(db, batch))
     try:
-        res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger)
+        res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger, job_id=job_id, ctx=ctx)
     except RevertRefused as exc:
         return {"preview": False, "undone_files": 0, "errors": [r["reason"] for r in exc.refused][:20],
                 "refused": exc.refused[:200]}
