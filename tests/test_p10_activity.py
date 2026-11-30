@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
-from p10_fixtures import make_file, tree_hashes
+from p10_fixtures import make_file, settle_job_runner, tree_hashes
 
 from mediamaster.activity import kinds as K
 from mediamaster.activity.runner import JobConflict, NeedsConfirm, runner
@@ -25,9 +25,10 @@ from mediamaster.models import Job
 
 @pytest.fixture
 def activity_db(tmp_path):
+    settle_job_runner()  # no job thread of an earlier test may write into this test's database
     init_db(tmp_path / "activity.db")
     yield tmp_path
-    runner.shutdown(timeout=10)
+    settle_job_runner()
     dispose_db()
 
 
@@ -342,23 +343,32 @@ def test_encoder_killed_before_recover(activity_db):
 
     part = activity_db / "video.mkv.part"
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", "ffmpeg", str(part)])
+    job_id = 987_654  # an id no other test uses: a job thread of another test cannot touch this row
     try:
         os.kill(proc.pid, signal.SIGSTOP)
         with new_session() as db:
-            db.add(Job(kind="compress_video", status="paused", detail="x", title="x", created_at=_now(),
-                       params=json.dumps({"encoder_pid": proc.pid, "part_path": str(part)})))
+            db.add(Job(id=job_id, kind="compress_video", status="paused", detail="x", title="x",
+                       created_at=_now(), params=json.dumps({"encoder_pid": proc.pid, "part_path": str(part)})))
             db.commit()
+        with new_session() as db:
+            assert db.get(Job, job_id).status == "paused"  # the row as the test left it, before start-up
         seen = {}
 
         def recover_stub():
             seen["alive"] = recovery._alive(proc.pid)
 
-        recovery.startup({
-            "end_orphan_encoders": recovery.end_orphan_encoders,
+        def end_encoders():
+            seen["ended"] = recovery.end_orphan_encoders()
+
+        ran = recovery.startup({
+            "end_orphan_encoders": end_encoders,
             "history.recover_interrupted": lambda: None,
             "compress.service.recover": recover_stub,
             "activity.recover_on_boot": lambda: None,
         })
+        assert ran == ["end_orphan_encoders", "compress.service.recover", "history.recover_interrupted",
+                       "activity.recover_on_boot"], ran
+        assert seen["ended"] == [proc.pid], seen
         assert seen["alive"] is False
         assert proc.poll() is not None
     finally:
