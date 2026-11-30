@@ -106,6 +106,8 @@ def roots(db: Session) -> list[LibraryRoot]:
 
 def root_for(db: Session, category: str, near: str | None = None,
              target_id: int | None = None) -> LibraryRoot | None:
+    """The folder a title goes to (plan §7): the folder that holds `near` (a series already in one of
+    the category's folders), else the folder marked new_titles, else the first folder."""
     rs = roots(db)
     if target_id is not None:
         for r in rs:
@@ -115,7 +117,9 @@ def root_for(db: Session, category: str, near: str | None = None,
         for r in rs:
             if r.category == category and Path(near).is_relative_to(r.path):
                 return r
-    return next((r for r in rs if r.category == category), None)
+    cat = [r for r in rs if r.category == category]
+    return next((r for r in cat if r.new_titles), None) or next(
+        (r for r in cat if r.origin == "folders"), None) or next(iter(cat), None)
 
 
 def containing_root(db: Session, path: str) -> LibraryRoot | None:

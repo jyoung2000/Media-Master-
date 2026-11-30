@@ -89,3 +89,61 @@ def test_0012_upgrade_and_downgrade(tmp_path):
         assert c.execute(sa.text("SELECT title FROM change_set")).scalar() == "Sorted 1 file"
     _alembic(eng, "head")
     assert {"job_item", "size_total"} <= _tables(eng)
+
+
+def test_0013_upgrade_and_downgrade(tmp_path):
+    """Part 3 (0013): uids on every existing media row, folder roles from the routing rules, the
+    lock table, and a downgrade that keeps history and the rows of the old shape."""
+    import json as _json
+
+    from mediamaster.db import make_engine
+
+    eng = make_engine(tmp_path / "mm13.db")
+    _alembic(eng, "0012")
+    ts = "2026-11-20 10:00:00"
+    with eng.begin() as c:
+        c.execute(sa.text("INSERT INTO library_root (category, path, organize_in_place, deletions_allowed, created_at) "
+                          "VALUES ('movie', '/m/Movies', 1, 0, :t), ('movie', '/m/Movies2', 1, 0, :t), "
+                          "('tv', '/m/TV', 1, 0, :t), ('movie', '/m/Routed', 0, 0, :t)"), {"t": ts})
+        c.execute(sa.text("INSERT INTO setting (key, value, updated_at) VALUES ('routing_rules', :v, :t)"),
+                  {"v": _json.dumps([{"path": "/m/Routed", "category": "movie"}]), "t": ts})
+        for i in range(3):
+            c.execute(sa.text(
+                "INSERT INTO media_file (path, unit_path, unit_kind, role, dev, inode, size, mtime, state, "
+                "first_seen_at, last_seen_at, updated_at) VALUES (:p, :p, 'file', 'video', 1, :i, 5, 1.0, "
+                "'ready', :t, :t, :t)"), {"p": f"/m/Movies/f{i}.mkv", "i": i, "t": ts})
+        c.execute(sa.text("INSERT INTO journal_op (batch, op, src, dst, status, created_at) "
+                          "VALUES ('b1', 'move', '/a', '/b', 'done', :t)"), {"t": ts})
+        c.execute(sa.text("INSERT INTO change_set (batch, kind, trigger, title, counts, status, created_at, backfilled) "
+                          "VALUES ('b1', 'sort', 'user', 'Sorted 1 file', '{}', 'done', :t, 0)"), {"t": ts})
+    _alembic(eng, "head")
+    assert {"lock"} <= _tables(eng)
+    assert {"uid", "parent_uid"} <= _cols(eng, "media_file")
+    assert {"uid", "dev", "inode", "fingerprint"} <= _cols(eng, "journal_op")
+    assert {"origin", "new_titles"} <= _cols(eng, "library_root")
+    assert _type_len(eng, "journal_op", "uid") == 40
+    with eng.begin() as c:
+        uids = [r[0] for r in c.execute(sa.text("SELECT uid FROM media_file"))]
+        assert len(uids) == 3 and all(u and len(u) == 32 for u in uids) and len(set(uids)) == 3
+        roles = {r[0]: (r[1], r[2]) for r in c.execute(sa.text(
+            "SELECT path, origin, new_titles FROM library_root"))}
+        assert roles["/m/Movies"] == ("folders", 1)
+        assert roles["/m/Movies2"] == ("folders", 0)
+        assert roles["/m/TV"] == ("folders", 1)
+        assert roles["/m/Routed"] == ("routing", 0)
+        c.execute(sa.text("INSERT INTO lock (path, kind, created_at) VALUES ('/m/Movies/f0.mkv', 'file', :t)"),
+                  {"t": ts})
+        c.execute(sa.text("INSERT INTO journal_op (batch, op, src, dst, status, created_at, uid, fingerprint) "
+                          "VALUES ('b2', 'move', '/c', '/d', 'done', :t, 'abc', 'ff')"), {"t": ts})
+    _alembic(eng, "0012", down=True)
+    assert "lock" not in _tables(eng)
+    assert not ({"uid", "parent_uid"} & _cols(eng, "media_file"))
+    assert not ({"uid", "dev", "inode", "fingerprint"} & _cols(eng, "journal_op"))
+    assert not ({"origin", "new_titles"} & _cols(eng, "library_root"))
+    with eng.begin() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM media_file")).scalar() == 3
+        assert c.execute(sa.text("SELECT count(*) FROM journal_op")).scalar() == 2
+        assert c.execute(sa.text("SELECT title FROM change_set")).scalar() == "Sorted 1 file"
+        assert c.execute(sa.text("SELECT count(*) FROM library_root")).scalar() == 4
+    _alembic(eng, "head")
+    assert "lock" in _tables(eng) and "uid" in _cols(eng, "media_file")

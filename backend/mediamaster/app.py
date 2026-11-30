@@ -17,6 +17,8 @@ from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
 from mediamaster.api.activity_routes import router as activity_router
+from mediamaster.api.filemgr_actions import router as filemgr_actions_router
+from mediamaster.api.filemgr_routes import router as filemgr_router
 from mediamaster.api.history_routes import router as history_router
 from mediamaster.api.compress_routes import router as compress_router
 from mediamaster.api.post_routes import router as post_router
@@ -203,6 +205,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(extras_router)
     app.include_router(organize_router)
     app.include_router(activity_router)
+    app.include_router(filemgr_router)
+    app.include_router(filemgr_actions_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)
     _mount_frontend(app, settings.frontend_dir)

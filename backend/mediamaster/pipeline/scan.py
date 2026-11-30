@@ -24,7 +24,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.models import MediaFile, ParsedNameRow, WatchRule
+from mediamaster.filemgr.merge import adoptable_uid, copy_uids_for, gone_for_good, merge_moved
+from mediamaster.models import MediaFile, ParsedNameRow, WatchRule, new_uid
 from mediamaster.pipeline.classify import DEFAULT_ANIME_THRESHOLD, classify
 from mediamaster.pipeline.discover import FileEntry, ReleaseUnit, RuleSpec, walk_rule
 from mediamaster.pipeline.media_types import EXTRA_REASON
@@ -93,10 +94,14 @@ def _same_key(row: MediaFile, e: FileEntry) -> bool:
 
 
 class _Batch:
-    def __init__(self, db: Session, rule_id: int, hint: str, stats: ScanStats, classify_kw: dict) -> None:
+    def __init__(self, db: Session, rule_id: int, hint: str, stats: ScanStats, classify_kw: dict,
+                 scan_start: datetime | None = None) -> None:
         self.db, self.rule_id, self.hint, self.stats, self.kw = db, rule_id, hint, stats, classify_kw
         self.units: list[ReleaseUnit] = []
         self.nfiles = 0
+        # Phase 10 part 3 (plan §5.1): the rows this scan creates carry this time as first_seen_at.
+        self.scan_start = scan_start or _now_dt()
+        self.copy_uids: dict[str, str] = {}
 
     def add(self, u: ReleaseUnit) -> None:
         self.units.append(u)
@@ -114,6 +119,8 @@ class _Batch:
             chunk = paths[i : i + BATCH_FILES]
             for row in db.scalars(select(MediaFile).where(MediaFile.path.in_(chunk))):
                 existing[row.path] = row
+        # plan §5.2: a copy, hard link or symlink made by a sort gives its new file its uid
+        self.copy_uids = copy_uids_for(db, [p for p in paths if p not in existing])
         for u in self.units:
             self._unit(u, existing, now)
         db.commit()
@@ -126,6 +133,13 @@ class _Batch:
         st = self.stats
         st.files += 1
         row = existing.get(str(e.path))
+        if row is not None and row.gone_at is not None and gone_for_good(self.db, row.uid):
+            # The file this row stood for went to quarantine (or was deleted) and is not coming back
+            # here: its row keeps its uid, lock and history at a placeholder path, and the new file
+            # at this path gets a row of its own (plan §5.1: a removed identity is never taken).
+            row.path = f"{row.path}.gone-{row.uid}"
+            existing.pop(str(e.path), None)
+            row = None
         if row is not None and _same_key(row, e) and row.state != "discovered":
             if row.gone_at is not None or row.unit_path != str(u.path) or row.role != e.role:
                 row.gone_at = None
@@ -134,8 +148,14 @@ class _Batch:
             st.unchanged += 1
             return row, False
         if row is None:
-            row = MediaFile(path=str(e.path), first_seen_at=now, state="discovered")
-            self.db.add(row)
+            uid, revive = adoptable_uid(self.db, str(e.path), self.copy_uids.get(str(e.path)))
+            if revive is not None:
+                row = revive  # the gone row of that copy's uid comes back at this path
+                row.path, row.state = str(e.path), "discovered"
+            else:
+                row = MediaFile(path=str(e.path), first_seen_at=self.scan_start, state="discovered",
+                                uid=uid or new_uid())
+                self.db.add(row)
             st.new += 1
         elif not _same_key(row, e):
             st.changed += 1
@@ -167,6 +187,7 @@ class _Batch:
             row, work = self._upsert(m, u, existing, now)
             if main_row is not None:
                 row.parent_id = main_row.id
+                row.parent_uid = main_row.uid  # plan §5.2: a sidecar carries its video's uid
             if work:
                 if u.skipped_reason:
                     row.state, row.state_reason = "skipped", u.skipped_reason
@@ -212,6 +233,7 @@ def scan_rule(
     if not lock.acquire(blocking=False):
         raise ScanBusy(f"watch rule {rule_id} is already scanning")
     t0 = time.monotonic()
+    scan_start = _now_dt()  # recorded before the walk (plan §5.1)
     if title_index is None:
         # SPEC §4.3: a hit in the local anime title index is an anime signal (Phase 4).
         from mediamaster.anime.resolve import title_index_check
@@ -225,7 +247,8 @@ def scan_rule(
             spec = rule_spec(rule)
             hint = rule.category_hint
             stats = ScanStats()
-            batch = _Batch(db, rule_id, hint, stats, {"threshold": threshold, "title_index": title_index})
+            batch = _Batch(db, rule_id, hint, stats, {"threshold": threshold, "title_index": title_index},
+                           scan_start)
             seen: set[str] = set()
             if spec.path.is_dir():
                 for unit in walk_rule(spec, time.time() if now is None else now):
@@ -236,6 +259,9 @@ def scan_rule(
                     batch.add(unit)
             batch.flush()
             stats.gone = _mark_gone(db, rule_id, seen)
+            db.commit()
+            # plan §5.1: a file that moved (inside the app or outside it) keeps its row, uid and lock
+            merge_moved(db, scan_start)
             rule = db.get(WatchRule, rule_id)
             if rule is not None:
                 rule.last_scan_at = _now_dt()

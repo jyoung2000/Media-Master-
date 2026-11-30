@@ -7,7 +7,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
@@ -36,7 +36,9 @@ from mediamaster.models import (
     WatchRule,
     iso_utc,
 )
+from mediamaster.organize import folders as folders_mod
 from mediamaster.organize import libraries, naming, views
+from mediamaster.organize.libraries import FolderError
 from mediamaster import history
 from mediamaster.organize.apply import (
     ApplyError,
@@ -82,29 +84,23 @@ def fs_browse(_: AuthDep, path: str | None = None) -> dict:
 
 
 class FoldersBody(BaseModel):
-    movie: str = ""
-    tv: str = ""
-    anime: str = ""
-    new: str = ""
+    """The Folders card. Each category takes a list of folders (plan §7); the earlier shape, one path
+    per category, still works. A New files entry is a path or {key, path}."""
+
+    movie: Any = ""
+    tv: Any = ""
+    anime: Any = ""
+    new: Any = ""
 
 
 def _folders_view(db) -> dict:
-    out: dict = {"movie": "", "tv": "", "anime": "", "new": ""}
-    libs = []
-    for r in libraries.roots(db):
-        rule = db.scalar(select(WatchRule).where(WatchRule.library_id == r.id))
-        libs.append({"id": r.id, "category": r.category, "path": r.path,
-                     "organize_in_place": r.organize_in_place,
-                     "deletions_allowed": r.deletions_allowed,
-                     "scan_rule_id": rule.id if rule else None})
-        if not out[r.category]:
-            out[r.category] = r.path
-    new = db.scalar(select(WatchRule).where(WatchRule.library_id.is_(None)).order_by(WatchRule.id))
-    out["new"] = new.path if new else ""
-    out["new_rule_id"] = new.id if new else None
-    out["libraries"] = libs
-    out["warnings"] = libraries.filesystem_warnings({k: out[k] for k in ("movie", "tv", "anime", "new")})
-    return out
+    return folders_mod.view(db)
+
+
+def _runner_busy(key: str) -> str | None:
+    from mediamaster.activity.runner import runner
+
+    return runner.busy_title(key)
 
 
 @router.get("/libraries")
@@ -114,62 +110,20 @@ def get_libraries(_: AuthDep, db: DbDep) -> dict:
 
 @router.put("/libraries")
 def put_folders(body: FoldersBody, request: Request, _: AuthDep, db: DbDep) -> dict:
-    """Save the Folders card: Movies, TV and Anime are required; New files is optional."""
-    paths: dict[str, str] = {}
-    for key in ("movie", "tv", "anime", "new"):
-        raw = getattr(body, key).strip()
-        if not raw:
-            if key != "new":
-                raise _bad(f"Choose a {libraries.LABELS[key]} folder.")
-            paths[key] = ""
-            continue
-        try:
-            paths[key], _w = libraries.validate_folder(raw)
-        except libraries.FolderError as exc:
-            raise _bad(f"{libraries.LABELS[key]}: {exc}") from None
+    """Save the Folders card: several folders for Movies, TV and Anime (at least one each); New files
+    folders are optional. Validation names both folders in each message (plan §7)."""
     try:
-        libraries.check_not_nested(paths)
-    except libraries.FolderError as exc:
+        changed = folders_mod.save(db, body.model_dump(), _runner_busy)
+    except FolderError as exc:
+        db.rollback()
         raise _bad(str(exc)) from None
-    # Other watch rules (more staging folders) must not overlap the libraries either.
-    extra_rules = list(db.scalars(select(WatchRule).where(WatchRule.library_id.is_(None))
-                                  .order_by(WatchRule.id)))
-    first_new = extra_rules[0] if extra_rules else None
-    for r in extra_rules[1:]:
-        for key in ("movie", "tv", "anime"):
-            a, b = Path(r.path), Path(paths[key])
-            if a == b or a.is_relative_to(b) or b.is_relative_to(a):
-                raise _bad(f"The watched folder {r.path} overlaps the {libraries.LABELS[key]} folder.")
-    svc = request.app.state.watch_service
-    changed_rules: list[int] = []
-    for key in ("movie", "tv", "anime"):
-        root = db.scalar(select(LibraryRoot).where(LibraryRoot.category == key).order_by(LibraryRoot.id))
-        if root is None:
-            root = LibraryRoot(category=key, path=paths[key], organize_in_place=True)
-            db.add(root)
-        elif root.path != paths[key]:
-            other = db.scalar(select(LibraryRoot).where(LibraryRoot.path == paths[key]))
-            if other is not None and other.id != root.id:
-                db.delete(other)
-                db.flush()
-            root.path = paths[key]
-        db.flush()
-        rule = libraries.sync_library_rule(db, root)
-        if rule is not None:
-            changed_rules.append(rule.id)
-    if paths["new"]:
-        if first_new is None:
-            first_new = WatchRule(path=paths["new"],
-                                  include_extensions=json.dumps(sorted(VIDEO_EXTENSIONS)),
-                                  ignore_patterns=json.dumps(["sample", "trailer", "extras", "featurettes"]))
-            db.add(first_new)
-        first_new.path = paths["new"]
-        db.flush()
-        changed_rules.append(first_new.id)
-    elif first_new is not None:
-        db.delete(first_new)
+    except folders_mod.Refused409 as exc:
+        db.rollback()
+        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
     db.commit()
-    for rid in changed_rules:
+    svc = request.app.state.watch_service
+    rule_ids = set(changed) | {r.id for r in db.scalars(select(WatchRule).where(WatchRule.library_id.is_not(None)))}
+    for rid in sorted(rule_ids):
         svc.reload(rid)
     bus.publish("files", {"status": "folders"})
     return _folders_view(db)
@@ -202,6 +156,9 @@ def delete_library(lib_id: int, _: AuthDep, db: DbDep) -> Response:
     root = db.get(LibraryRoot, lib_id)
     if root is None:
         raise _bad("Folder not found", status.HTTP_404_NOT_FOUND)
+    busy = _runner_busy(f"lr:{root.id}")
+    if busy is not None:  # plan §7: refused while a job runs or is queued in the folder
+        raise _bad(f"In use by a running job: {busy}.", status.HTTP_409_CONFLICT)
     rule = db.scalar(select(WatchRule).where(WatchRule.library_id == root.id))
     if rule is not None:
         db.delete(rule)
@@ -312,11 +269,44 @@ def browse_groups(_: AuthDep, db: DbDep, view: View = "left", q: str | None = No
     return views.list_groups(db, view, q, limit, offset)
 
 
+def _filters(status: str | None, kind: str | None, library: str | None, locked: str | None,
+             compress: str | None) -> dict:
+    """The list filters of Phase 10 part 3 (plan §8.6), validated."""
+    out = {}
+    if status:
+        out["status"] = status
+    if kind:
+        if kind not in ("video", "image"):
+            raise _bad("kind is video or image.")
+        out["kind"] = kind
+    if library:
+        out["library"] = library
+    if locked:
+        if locked not in ("true", "false"):
+            raise _bad("locked is true or false.")
+        out["locked"] = locked
+    if compress:
+        from mediamaster.filemgr.listing import COMPRESS_STATES
+
+        if compress not in COMPRESS_STATES:
+            raise _bad("compress is can_shrink, queued, compressed or skipped.")
+        out["compress"] = compress
+    return out
+
+
 @router.get("/browse/files")
-def browse_files(_: AuthDep, db: DbDep, view: View = "left", q: str | None = None,
+def browse_files(_: AuthDep, db: DbDep, view: View | Literal["compress"] = "left", q: str | None = None,
                  group: str | None = Query(None, pattern=r"^[igf]\d+$"),
+                 order: str | None = Query(None, pattern=r"^(name|size|changed|status|saving)$"),
+                 dir: str = Query("asc", pattern=r"^(asc|desc)$"),
+                 status: str | None = None, kind: str | None = None, library: str | None = None,
+                 locked: str | None = None, compress: str | None = None,
                  limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
-    return views.list_files(db, view, q, limit, offset, group=group)
+    filters = _filters(status, kind, library, locked, compress)
+    if kind == "image" and view != "compress":
+        return {"items": [], "total": 0, "limit": limit, "offset": offset}  # images: compress views only
+    return views.list_files(db, view, q, limit, offset, group=group, filters=filters, order=order,
+                            direction=dir)
 
 
 @router.get("/browse/folder")
@@ -436,6 +426,10 @@ def _file_detail(file_id: int, info: dict) -> dict:
         out["plan"] = ({"action": plan.action, "dst": plan.dst, "dst_short": views.short_path(plan.dst, roots),
                         "status": plan.status, "reason": plan.reason} if plan else None)
         out["where_now"] = m.path
+        out["uid"] = m.uid
+        from mediamaster.filemgr.links import links_for  # Phase 10 part 3: source links (plan §8.8)
+
+        out["links"] = links_for(db, m)
         out["duplicate_of"] = m.duplicate_of
         from mediamaster.models import DuplicateGroup, DuplicateMember
 

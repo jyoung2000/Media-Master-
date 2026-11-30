@@ -126,10 +126,9 @@ def validate(db: Session, raw: list[dict]) -> list[dict]:
 
 
 def is_main(db: Session, root: LibraryRoot) -> bool:
-    """The first folder per category is the one from the Folders card."""
-    first = db.scalar(select(LibraryRoot.id).where(LibraryRoot.category == root.category)
-                      .order_by(LibraryRoot.id))
-    return first == root.id
+    """The folder that new titles of its category go to (Phase 10 part 3: `new_titles`, which
+    replaces the lowest-id rule)."""
+    return bool(root.new_titles)
 
 
 def save(db: Session, rules: list[dict]) -> None:
@@ -140,7 +139,7 @@ def save(db: Session, rules: list[dict]) -> None:
     for path, cat in wanted.items():
         root = db.scalar(select(LibraryRoot).where(LibraryRoot.path == path))
         if root is None:
-            db.add(LibraryRoot(category=cat, path=path, organize_in_place=False))
+            db.add(LibraryRoot(category=cat, path=path, organize_in_place=False, origin="routing"))
         elif not is_main(db, root):
             root.category = cat
     db.flush()

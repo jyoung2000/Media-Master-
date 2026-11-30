@@ -27,16 +27,18 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
-from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, iso_utc, utcnow
+from mediamaster.filemgr.identity import AUTO, journal_fields
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, WatchRule, iso_utc, utcnow
 from mediamaster.settings_store import get_setting
 
 log = logging.getLogger(__name__)
 
-KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress")
+KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress",
+         "rename", "remove")  # Phase 10 part 3: rename (one item, a pattern, a folder) and remove (to quarantine)
 # Phase 9: only these take one of the `history_keep` positions. A compress change takes none,
 # so no number of compress runs can push a sort or a duplicate removal out of the window.
-WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo")
-REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress")
+WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove")
+REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove")
 # Journal ops that move, link, copy or remove a file (not folders, not NFO files).
 # Phase 9: swap_in (the compressed file takes the original's name); a Restore reverses it by
 # `aside` (the compressed file set aside in quarantine) and removes it last as `swap_out`.
@@ -44,7 +46,7 @@ FILE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "delete", "rest
             "uncopy", "unhardlink", "unsymlink", "swap_in", "swap_out", "aside")
 # File ops a revert can reverse.
 REVERSIBLE_OPS = ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
-                  "unsymlink", "swap_in")
+                  "unsymlink", "swap_in", "movedir")
 TRASH_DIR = ".mediamaster-trash"
 
 STALE = "Something changed since the preview; preview again"
@@ -130,13 +132,14 @@ def _plural(n: int, one: str, many: str) -> str:
 
 WORKING = {"sort": "Sorting files", "sort_auto": "Sorting new files", "duplicates": "Removing duplicates",
            "undo": "Putting files back", "revert": "Reverting a change", "restore": "Restoring files",
-           "cleanup": "Clearing old files from quarantine", "compress": "Compressing files"}
+           "cleanup": "Clearing old files from quarantine", "compress": "Compressing files",
+           "rename": "Renaming files", "remove": "Moving files to quarantine"}
 
 
 def counts_of(rows, kind: str) -> dict:
     """Counts for one batch from its journal rows (op, status)."""
     n = dict(moved=0, copied=0, linked=0, quarantined=0, deleted=0, restored=0, put_back=0,
-             folders_made=0, folders_removed=0, failed=0, refused=0)
+             folders_made=0, folders_removed=0, failed=0, refused=0, folders_renamed=0)
     if kind == "compress":
         n["compressed"] = 0  # Phase 9: done swap_in rows
     back = kind in ("undo", "revert", "restore")
@@ -167,6 +170,8 @@ def counts_of(rows, kind: str) -> dict:
             n["folders_made"] += 1
         elif op == "rmdir":
             n["folders_removed"] += 1
+        elif op == "movedir":
+            n["folders_renamed"] += 1
         elif op == "swap_in" and "compressed" in n:
             n["compressed"] += 1
     return n
@@ -208,13 +213,21 @@ class Change:
 
     def journal(self, fid: int | None, op: str, src: str, dst: str, size: int | None = None,
                 mtime: float | None = None, *, hash: str | None = None, undoes: int | None = None,
-                status: str = "pending", error: str | None = None, unit: int | None = None) -> JournalOp:
+                status: str = "pending", error: str | None = None, unit: int | None = None,
+                uid: object = AUTO) -> JournalOp:
         """Write one journal row (committed: journaled before it runs, SPEC §13 rule 5).
-        `unit` (Phase 9) is the compress job the row belongs to."""
+        `unit` (Phase 9) is the compress job the row belongs to. The identity (Phase 10 part 3,
+        plan §5.2) is recorded here: `uid` is given by the caller only when it is not the file
+        at `src` (the compress original's `orig-` uid); otherwise it is worked out from the row
+        reversed, the copy's new uid, or the media_file row at `src`. Never from `fid`."""
         self.ensure()
+        reversed_row = self.db.get(JournalOp, undoes) if undoes is not None else None
+        ident = journal_fields(self.db, op, src, dst, undoes_row=reversed_row, uid=uid,
+                               size=size, mtime=mtime, fp=None, hash_=hash)
         j = JournalOp(batch=self.batch, media_file_id=fid, op=op, src=src, dst=dst, size=size,
-                      mtime=mtime, status=status, error=error, created_at=utcnow(), hash=hash,
-                      undoes=undoes, unit=unit)
+                      mtime=mtime, status=status, error=error, created_at=utcnow(),
+                      hash=hash if hash is not None else ident["fingerprint"],
+                      undoes=undoes, unit=unit, **ident)
         self.db.add(j)
         self.db.commit()
         return j
@@ -524,7 +537,11 @@ def change_detail(db: Session, cs: ChangeSet, limit: int = 100, offset: int = 0)
 
 
 def trash_bases(db: Session) -> list[Path]:
-    return sorted({Path(r.path).resolve().parent / TRASH_DIR for r in db.scalars(select(LibraryRoot))})
+    """The quarantine folders: one `.mediamaster-trash` next to each library folder and each New files
+    folder (a watch rule with no library, Phase 10 part 3)."""
+    roots = [r.path for r in db.scalars(select(LibraryRoot))]
+    roots += [w.path for w in db.scalars(select(WatchRule).where(WatchRule.library_id.is_(None)))]
+    return sorted({Path(p).resolve().parent / TRASH_DIR for p in roots})
 
 
 def _compress_batches():
@@ -627,7 +644,7 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
             if s.reason == GONE_WORDS:
                 j.status, j.error = "purged", s.reason
             else:  # something else sits at the quarantine path: reported, left alone, not retried
-                ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash,
+                ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, uid=j.uid,
                            status="refused", error=s.reason, unit=j.unit)
                 j.status, j.error = "kept", s.reason
             db.commit()
@@ -638,7 +655,8 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
             if j.status != "done" or (recheck is not None and recheck(j) is not None):
                 db.commit()
                 continue  # restored or no longer provably replaced meanwhile: left as it is
-            d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit)
+            d = ch.journal(j.media_file_id, "delete", j.dst, "", j.size, j.mtime, hash=j.hash, unit=j.unit,
+                           uid=j.uid)
             try:
                 executor.purge_quarantined(j.dst, j.size, j.mtime, j.hash,
                                            full_hash_ok=j.batch in backfilled)
@@ -720,7 +738,7 @@ def _settle_pending(j: JournalOp) -> tuple[str, str | None]:
     op, src, dst = j.op, j.src, j.dst
     if op == "aside" and not dst:
         return "done", None  # Phase 9: the compressed file was already gone; nothing was set aside
-    if op in ("move", "quarantine", "restore", "rollback", "swap_in", "aside"):
+    if op in ("move", "movedir", "quarantine", "restore", "rollback", "swap_in", "aside"):
         at_src, at_dst = _on(src), _on(dst)
         if at_dst and not at_src:
             return "done", None
@@ -778,6 +796,16 @@ def _follow(db: Session, j: JournalOp, kind: str) -> None:
                                                     JournalOp.status == "done")):
             q.status = "purged"
         return
+    if j.op == "quarantine" and kind == "remove":  # Phase 10 part 3: a menu Delete that stopped after the move
+        m = db.scalar(select(MediaFile).where(MediaFile.path == j.src))
+        if m is not None and m.gone_at is None:
+            m.gone_at, m.state_reason = now, "Moved to quarantine."
+        return
+    if j.op == "movedir":  # a folder rename: every row and lock below the old path follows it
+        from mediamaster.filemgr.rename import move_rows
+
+        move_rows(db, j.src, j.dst)
+        return
     if j.op == "restore":
         m = db.scalar(select(MediaFile).where(MediaFile.path == j.dst))
         if m is not None:
@@ -809,6 +837,31 @@ def _follow(db: Session, j: JournalOp, kind: str) -> None:
         m.state, m.state_reason = "planned", why
 
 
+def _finish_case_rename(db: Session, j: JournalOp) -> bool:
+    """A case-only rename stopped between its two steps (plan §8.2): the file is still at the hidden
+    name, so the second step is run now (never overwriting) and the rows follow it. True if handled."""
+    from mediamaster.filemgr.rename import HIDDEN_SUFFIX
+    from mediamaster.models import Lock, MediaFile
+    from mediamaster.organize.apply import rename_noreplace
+
+    if j.op != "move" or j.undoes is not None or not j.src.endswith(HIDDEN_SUFFIX):
+        return False
+    if not _on(j.src) or _on(j.dst):
+        return False
+    orig = str(Path(j.src).with_name(Path(j.src).name[1:-len(HIDDEN_SUFFIX)]))
+    try:
+        rename_noreplace(Path(j.src), Path(j.dst))
+    except OSError as exc:
+        j.status, j.error = "failed", str(exc)
+        return True
+    j.status = "done"
+    for m in db.scalars(select(MediaFile).where(MediaFile.path.in_([orig, j.src]))):
+        m.path = j.dst
+    for lk in db.scalars(select(Lock).where(Lock.path.in_([orig, j.src]))):
+        lk.path = j.dst
+    return True
+
+
 def recover_interrupted(db: Session) -> dict:
     """At startup: reconcile rows left `pending` / `undoing` and changes left `running`."""
     out = {"rows": 0, "undoing": 0, "changes": 0, "failed": 0}
@@ -821,6 +874,10 @@ def recover_interrupted(db: Session) -> dict:
         return kinds[batch]
 
     for j in list(db.scalars(select(JournalOp).where(JournalOp.status == "pending").order_by(JournalOp.id))):
+        if _finish_case_rename(db, j):
+            out["rows"] += 1
+            db.commit()
+            continue
         st, err = _settle_pending(j)
         j.status, j.error = st, err
         if st == "done":

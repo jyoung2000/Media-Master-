@@ -183,7 +183,7 @@ def test_routing_rules_api_validates(app_client, tmp_path):
     assert [x["name"] for x in rules] == ["4K", "German"] and rules[1]["audio_in"] == ["deu"]
     libs = c.get("/api/v1/libraries").json()
     # Routing folders become library roots without tidy-in-place; the main folders stay first.
-    assert libs["movie"] == str(lib / "Movies")
+    assert libs["folders"]["movie"] == str(lib / "Movies")
     extra = {x["path"]: x for x in libs["libraries"]}[str(lib / "Movies 4K")]
     assert extra["category"] == "movie" and extra["organize_in_place"] is False
 
