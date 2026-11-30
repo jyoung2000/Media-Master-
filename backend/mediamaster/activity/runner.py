@@ -243,6 +243,14 @@ class JobRunner:
             else:
                 frac = done_items / total_items if total_items else 1.0
             percent = min(99.0, round(frac * 100, 1))
+        # The percentage never goes back: a phase change (the check of a compressed video starts again
+        # from its own zero) would show 99 then 98 (ui_files.cjs item 7.2). The floor is per job, in memory.
+        floor = self.__dict__.setdefault("_pct_floor", {})
+        if job.status == "done":
+            floor.pop(job.id, None)
+        elif percent is not None:
+            percent = max(percent, floor.get(job.id, 0.0))
+            floor[job.id] = percent
         checking = bool(ctl is not None and ctl.checking)
         can_pause = bool(spec and spec.pausable and job.status in ("counting", "running") and ctl is not None
                          and not checking)
