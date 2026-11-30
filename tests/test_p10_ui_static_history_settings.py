@@ -5,10 +5,15 @@ activity bar, routes, the bundle size) are in tests/test_p10_ui_static.py, the o
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
+
+from mediamaster.db import new_session
+from mediamaster.models import (EpisodeRow, Identity, LibraryRoot, Match, MediaFile, ParsedNameRow,
+                                SeriesGroup, utcnow)
 
 ROOT = Path(__file__).resolve().parents[1]
 FE = ROOT / "frontend" / "src"
@@ -133,3 +138,91 @@ def test_shared_styles_are_not_edited_by_this_part():
     assert ".hs-" in own
     assert "import \"../styles_history_settings.css\"" in read("pages/History.tsx")
     assert "import \"../styles_history_settings.css\"" in read("pages/Settings.tsx")
+
+
+# --- the pane payload (UI_SPEC v4 §2.7; part 5) ------------------------------------------
+
+
+def _mf(path, now):
+    return MediaFile(path=str(path), unit_path=str(path), unit_kind="file", role="video",
+                     dev=path.stat().st_dev, inode=path.stat().st_ino, size=path.stat().st_size,
+                     mtime=path.stat().st_mtime, state="applied", first_seen_at=now, last_seen_at=now,
+                     updated_at=now)
+
+
+@pytest.fixture
+def show(client, admin, tmp_path):
+    root = tmp_path / "TV"
+    show_dir = root / "Show (2001)" / "Season 01"
+    show_dir.mkdir(parents=True)
+    ep1 = show_dir / "Show (2001) - S01E01.mkv"
+    ep2 = show_dir / "Show (2001) - S01E02.mkv"
+    ep1.write_bytes(b"a" * 100)
+    ep2.write_bytes(b"b" * 100)
+    now = utcnow()
+    with new_session() as s:
+        s.add(LibraryRoot(category="tv", path=str(root), organize_in_place=True, deletions_allowed=False))
+        ident = Identity(category="tv", kind="series", source="tmdb", ext_id="1396", title="Show", year=2001,
+                         external_ids="{}", episodes_loaded=True, updated_at=now)
+        s.add(ident)
+        s.flush()
+        s.add_all([
+            EpisodeRow(identity_id=ident.id, season=1, episode=1, absolute=1, title="Pilot", air_date="2001-03-02"),
+            EpisodeRow(identity_id=ident.id, season=1, episode=2, absolute=2, title="Two", air_date="2001-03-09"),
+            EpisodeRow(identity_id=ident.id, season=2, episode=1, absolute=3, title="Next", air_date="2002-01-01"),
+        ])
+        s.add(SeriesGroup(key="g1", memo_key="tv|Show|2001", category="tv", title="Show", year=2001,
+                          folder=str(root / "Show (2001)"), status="matched", identity_id=ident.id))
+        m1 = _mf(ep1, now)
+        m2 = _mf(ep2, now)
+        s.add_all([m1, m2])
+        s.flush()
+        s.add(Match(media_file_id=m1.id, identity_id=ident.id, season=1, episodes="[1]", episode_title="Pilot",
+                    score=100, method="rule", decided_by="auto", note=None))
+        # an anime-style file: absolute episode 13 counted from the start, converted to season 2 episode 1
+        s.add(ParsedNameRow(media_file_id=m2.id, parser_version=1, title="Show", year=2001, season=None,
+                            data=json.dumps({"title": "Show", "absolute_episode": 3, "episodes": [],
+                                             "season": None})))
+        s.add(Match(media_file_id=m2.id, identity_id=ident.id, season=2, episodes="[1]", episode_title="Next",
+                    score=90, method="rule", decided_by="auto",
+                    note="Episode 3 counted from the start of the show is season 2 episode 1."))
+        s.commit()
+        ids = {"ep1": m1.id, "ep2": m2.id}
+    return {"ids": ids, "root": root, "show": root / "Show (2001)", "season": root / "Show (2001)" / "Season 01"}
+
+
+def test_episode_payload_has_air_date_and_episode_count(client, show):
+    d = client.get(f"/api/v1/files/{show['ids']['ep1']}").json()
+    m = d["match"]
+    assert m["air_date"] == "2001-03-02"
+    assert m["absolute_episode"] == 1
+    assert m["absolute_converted"] is False
+    assert m["conversion_note"] is None
+    assert m["series_episode_count"] == 3
+
+
+def test_converted_anime_episode_says_how(client, show):
+    d = client.get(f"/api/v1/files/{show['ids']['ep2']}").json()
+    m = d["match"]
+    assert m["absolute_episode"] == 3
+    assert m["absolute_converted"] is True
+    assert m["conversion_note"].startswith("Episode 3 counted from the start")
+    assert m["air_date"] == "2002-01-01"
+
+
+def test_series_folder_says_n_of_m(client, show):
+    r = client.get("/api/v1/folders/series", params={"path": str(show["show"])})
+    assert r.status_code == 200
+    s = r.json()["series"]
+    assert s["title"] == "Show" and s["here"] == 2 and s["episodes"] == 3 and s["season"] is None
+
+
+def test_season_folder_counts_its_own_episodes(client, show):
+    s = client.get("/api/v1/folders/series", params={"path": str(show["season"])}).json()["series"]
+    assert s["season"] == 1 and s["here"] == 1 and s["episodes"] == 2
+
+
+def test_unrelated_folder_has_no_series(client, show, tmp_path):
+    other = tmp_path / "Movies"
+    other.mkdir()
+    assert client.get("/api/v1/folders/series", params={"path": str(other)}).json() == {"series": None}

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -395,6 +396,74 @@ async def _ensure_probe(file_id: int) -> tuple[MediaFile | None, dict]:
     return m, info
 
 
+def _match_extras(db, mt: Match, ident: Identity, parsed: dict | None) -> dict:
+    """Matched to (UI_SPEC v4 §2.7): the air date of the episode, the absolute episode number of an
+    anime file and whether it was converted, and how many episodes the series has. Read from rows the
+    app already holds (`episode_ref`, `parsed_name`, `match.note`); no source is asked."""
+    eps = json.loads(mt.episodes or "[]")
+    ep = None
+    if mt.season is not None and eps:
+        ep = db.scalar(select(EpisodeRow).where(EpisodeRow.identity_id == ident.id,
+                                                EpisodeRow.season == mt.season, EpisodeRow.episode == eps[0]))
+    parsed_abs = (parsed or {}).get("absolute_episode")
+    # converted: the file's own number counts from the start of the show, and the match says how it was mapped
+    converted = parsed_abs is not None and not (parsed or {}).get("episodes") and bool(mt.note)
+    absolute = parsed_abs if parsed_abs is not None else (ep.absolute if ep is not None else None)
+    count = db.scalar(select(func.count()).select_from(EpisodeRow).where(
+        EpisodeRow.identity_id == ident.id, EpisodeRow.season > 0)) or 0
+    return {
+        "air_date": ep.air_date if ep is not None else None,
+        "absolute_episode": absolute,
+        "absolute_converted": bool(converted),
+        "conversion_note": mt.note if converted else None,
+        "series_episode_count": int(count),
+    }
+
+
+_SEASON_FOLDER = re.compile(r"^season\s*0*(\d+)$", re.IGNORECASE)
+
+
+@router.get("/folders/series")
+def folder_series(_: AuthDep, db: DbDep, path: str = Query(..., min_length=1, max_length=4096)) -> dict:
+    """UI_SPEC v4 §2.7: a series folder (or a season folder inside it) shows its series and "N of M
+    episodes here". Read from the series groups, the matches and the episode rows the app holds."""
+    groups = db.execute(select(SeriesGroup.folder, SeriesGroup.identity_id).where(
+        SeriesGroup.identity_id.is_not(None))).all()
+    best = None
+    for folder, ident_id in groups:
+        f = folder.rstrip("/\\")
+        if path.rstrip("/\\") == f or path.startswith(f + "/") or path.startswith(f + "\\"):
+            if best is None or len(f) > len(best[0]):
+                best = (f, ident_id)
+    if best is None:
+        return {"series": None}
+    ident = db.get(Identity, best[1])
+    if ident is None:
+        return {"series": None}
+    base = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    sm = _SEASON_FOLDER.match(base)
+    season = int(sm.group(1)) if sm else None
+    prefix = path.rstrip("/\\")
+    rows = db.execute(select(MediaFile.path, Match.season).join(Match, Match.media_file_id == MediaFile.id)
+                      .where(Match.identity_id == ident.id)).all()
+    here = 0
+    for fpath, mseason in rows:
+        norm = fpath.replace("\\", "/")
+        pref = prefix.replace("\\", "/")
+        if not norm.startswith(pref + "/"):
+            continue
+        if season is not None and mseason != season:
+            continue
+        here += 1
+    ep_q = select(func.count()).select_from(EpisodeRow).where(EpisodeRow.identity_id == ident.id,
+                                                              EpisodeRow.season > 0)
+    if season is not None:
+        ep_q = ep_q.where(EpisodeRow.season == season)
+    total = int(db.scalar(ep_q) or 0)
+    return {"series": {"title": ident.title, "year": ident.year, "season": season,
+                       "here": here, "episodes": total}}
+
+
 @router.get("/files/{file_id}")
 async def get_file(file_id: int, _: AuthDep) -> dict:
     m, info = await _ensure_probe(file_id)
@@ -428,6 +497,7 @@ def _file_detail(file_id: int, info: dict) -> dict:
                 "source": src.name if src else ident.source, "score": mt.score,
                 "method": mt.method, "note": mt.note, "identity_id": ident.id,
             }
+            out["match"].update(_match_extras(db, mt, ident, parsed))
         out["plan"] = ({"action": plan.action, "dst": plan.dst, "dst_short": views.short_path(plan.dst, roots),
                         "status": plan.status, "reason": plan.reason} if plan else None)
         out["where_now"] = m.path
