@@ -80,8 +80,10 @@ def test_scan_moved_file_keeps_row_uid_and_lock(db, tmp_path):
         set_file_lock(s, str(f), True)
         s.commit()
     os.rename(f, b / f.name)
-    scan_rule(db, ra)  # the old folder notices the file is gone
-    scan_rule(db, rb)  # the new folder lists the file: the merge runs here
+    # fix pass G (I2): the old folder is empty now, and an empty folder that holds rows is not scanned, so the new
+    # folder is scanned first; its scan finds the file's row (the old row, not there any more) and carries the uid
+    scan_rule(db, rb)
+    scan_rule(db, ra)
     moved = _row(db, b / f.name)
     assert moved is not None and moved.uid == uid and moved.gone_at is None
     assert _row(db, f) is None
@@ -336,9 +338,16 @@ def _history(sf, uid: str, path: str) -> None:
 def _other_filesystem(sf, path: Path) -> None:
     """Test-only: the stored dev and inode of the row at `path` are rewritten, as if the file had moved to another
     filesystem (a copy and a delete there). The file itself is untouched; a move afterwards keeps its mtime."""
+    from mediamaster.models import Lock
+
     with sf() as s:
         m = s.scalar(select(MediaFile).where(MediaFile.path == str(path)))
         m.dev, m.inode = m.dev + 1000, m.inode + 1000
+        if m.fingerprint_key:  # the key names the stat the fingerprint was taken from: it moves with the row
+            parts = m.fingerprint_key.split(":")
+            m.fingerprint_key = f"{m.dev}:{m.inode}:{parts[2]}:{parts[3]}"
+        for lk in s.scalars(select(Lock).where(Lock.path == str(path), Lock.kind == "file")):
+            lk.dev, lk.inode = lk.dev + 1000, lk.inode + 1000
         s.commit()
 
 
@@ -478,25 +487,25 @@ def test_rule1a_hard_links_with_two_partners_are_never_merged(db, tmp_path):
 
 
 def test_rule1b_weak_proof_waits_for_a_scan_that_started_after_the_gone_mark(db, tmp_path):
-    """Another filesystem (the stored dev and inode of the old row are rewritten, test-only): the same content and
-    mtime prove it (rule 1B). Not merged until every enabled folder has started a scan after the row went gone:
-    the scan that marks it gone is too early, the destination's scan is too early, and the next scan of the source
-    completes the proof."""
+    """Fix pass G (I1 replaces rule 1B): a content-only match never merges, at any time. Another filesystem (the
+    stored dev and inode of the old row are rewritten, test-only) with the same content and mtime: the old row
+    stays gone with its uid, the new file is a row of its own, however many scans run. (Fix pass F had merged it
+    once every folder had been scanned; that is the rule withdrawn by R5-B1 and R5-I4.)"""
     w1, w2 = tmp_path / "W1", tmp_path / "W2"
     r1, r2 = _rule(db, w1), _rule(db, w2)
     f = make_file(w1 / "x.mkv", 800, 9)
+    make_file(w1 / "keep.mkv", 300, 8)  # W1 keeps a file: its scan is not refused as empty (fix pass G, I2)
     scan_rule(db, r1)
     uid = _uid_at(db, f)
     _other_filesystem(db, f)
     dst = w2 / "x.mkv"
     _mv(f, dst)
-    scan_rule(db, r1)  # marks the old row gone (its start is before the mark)
-    scan_rule(db, r2)  # the new row; W1 has not started a scan since the mark
-    assert _uid_at(db, dst) != uid
-    scan_rule(db, r1)  # every enabled folder has now started a scan after the mark
-    assert _uid_at(db, dst) == uid
+    for _ in range(2):
+        scan_rule(db, r1)
+        scan_rule(db, r2)
+    assert _uid_at(db, dst) not in (None, uid)
     with db() as s:
-        assert s.scalar(select(MediaFile.id).where(MediaFile.uid == uid, MediaFile.path == str(dst))) is not None
+        assert s.scalar(select(MediaFile.gone_at).where(MediaFile.uid == uid)) is not None
 
 
 def test_rule1b_two_fresh_candidates_are_never_merged(db, tmp_path):
@@ -505,6 +514,7 @@ def test_rule1b_two_fresh_candidates_are_never_merged(db, tmp_path):
     w1, w2 = tmp_path / "W1", tmp_path / "W2"
     r1, r2 = _rule(db, w1), _rule(db, w2)
     f = make_file(w1 / "x.mkv", 800, 10)
+    make_file(w1 / "keep.mkv", 300, 4)
     scan_rule(db, r1)
     uid = _uid_at(db, f)
     _other_filesystem(db, f)
@@ -527,6 +537,7 @@ def test_rule1b_a_candidate_with_history_of_its_own_is_not_merged(db, tmp_path):
     w1, w2 = tmp_path / "W1", tmp_path / "W2"
     r1, r2 = _rule(db, w1), _rule(db, w2)
     f = make_file(w1 / "x.mkv", 800, 11)
+    make_file(w1 / "keep.mkv", 300, 4)
     scan_rule(db, r1)
     uid = _uid_at(db, f)
     _other_filesystem(db, f)
@@ -544,10 +555,12 @@ def test_rule1b_a_candidate_with_history_of_its_own_is_not_merged(db, tmp_path):
 
 def test_rule1b_locked_file_locks_every_fresh_copy_with_a_note(db, tmp_path):
     """A locked file moved to another filesystem, with an identical copy in the library: the two cannot be told
-    apart, so each fresh row gets a lock of its own with the note the UI shows. Unlocking one leaves the other locked."""
+    apart, so each fresh row gets a lock of its own with the note the UI shows (fix pass G, rule L2). Unlocking one
+    leaves the other locked."""
     w1, w2 = tmp_path / "W1", tmp_path / "W2"
     r1, r2 = _rule(db, w1), _rule(db, w2)
     f = make_file(w1 / "x.mkv", 800, 12)
+    make_file(w1 / "keep.mkv", 300, 4)
     scan_rule(db, r1)
     with db() as s:
         set_file_lock(s, str(f), True)
@@ -573,11 +586,12 @@ def test_rule1b_locked_file_locks_every_fresh_copy_with_a_note(db, tmp_path):
 
 
 def test_rule1b_a_switched_off_folder_withholds_the_weak_merge_not_the_inode_merge(db, tmp_path):
-    """Review 4, R4-I3 (decision recorded in session-notes.md): a switched-off watch folder may hold the file, so no
-    weak (content) merge happens while one exists. The inode merge (rule 1A) is not blocked by it."""
+    """A switched-off watch folder: no content-only merge (fix pass G), and the inode move still carries the uid
+    (rule I1 is not blocked by a switched-off folder)."""
     w1, w2, w3 = tmp_path / "W1", tmp_path / "W2", tmp_path / "W3"
     r1, r2, r3 = _rule(db, w1), _rule(db, w2), _rule(db, w3)
     f = make_file(w1 / "x.mkv", 800, 13)
+    make_file(w1 / "keep.mkv", 300, 4)
     scan_rule(db, r1)
     uid = _uid_at(db, f)
     _other_filesystem(db, f)
@@ -589,13 +603,13 @@ def test_rule1b_a_switched_off_folder_withholds_the_weak_merge_not_the_inode_mer
     scan_rule(db, r1)
     scan_rule(db, r2)
     scan_rule(db, r1)
-    assert _uid_at(db, dst) != uid  # the content proof is withheld
+    assert _uid_at(db, dst) != uid  # a content-only match never merges (fix pass G, I1)
     g = tmp_path / "W1" / "y.mkv"
-    _mv(dst, g)  # an inode move (same dev, same inode in the database for the next scan)
+    dst_uid = _uid_at(db, dst)
+    _mv(dst, g)  # an inode move inside one filesystem: the uid of dst's row follows the file (no fingerprint needed)
     scan_rule(db, r1)
     scan_rule(db, r2)
-    with db() as s:
-        assert s.scalar(select(MediaFile.uid).where(MediaFile.path == str(g))) is not None
+    assert _uid_at(db, g) == dst_uid, "the inode move did not carry the uid while W3 was off"
 
 
 def test_rule1b_zero_byte_files_and_identical_small_files_never_merge_by_weak_proof(db, tmp_path):

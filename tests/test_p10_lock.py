@@ -98,8 +98,8 @@ def test_lock_follows_file_through_scan_merge(db, tmp_path):
         set_file_lock(s, str(f), True)
         s.commit()
     os.rename(f, b / f.name)
+    scan_rule(db, rb)  # fix pass G (I2): watch_a is empty now and is not scanned while it holds rows; the new folder first
     scan_rule(db, ra)
-    scan_rule(db, rb)
     with db() as s:
         assert s.scalar(select(Lock).where(Lock.path == str(b / f.name))) is not None
         assert s.scalar(select(Lock).where(Lock.path == str(f))) is None

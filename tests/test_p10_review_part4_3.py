@@ -15,6 +15,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+
+from p10_fixtures import settle_job_runner
 from mediamaster.activity.runner import runner
 from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.events import bus
@@ -173,7 +175,7 @@ def test_r3_i1_a_locked_file_moved_to_another_watched_folder_keeps_its_lock_what
 def activity_db(tmp_path):
     init_db(tmp_path / "activity.db")
     yield tmp_path
-    runner.shutdown(timeout=10)
+    settle_job_runner(timeout=10)
     dispose_db()
 
 

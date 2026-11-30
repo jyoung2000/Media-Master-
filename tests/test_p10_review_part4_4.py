@@ -131,7 +131,10 @@ def test_r4_b1_a_copy_is_not_merged_into_the_record_while_the_record_sits_in_an_
     scan_rule(db, rid)  # W1's timer runs first
     with db() as s:
         assert _row(s, lib / "backup" / "x copy.mkv").uid == copy_uid, "the copy took X's uid"
-        assert is_locked(str(lib / "backup" / "x copy.mkv"), s) is None, "X's lock moved to the copy"
+        # fix pass G (L2): the copy is locked as a "may be" copy of X (its own lock, with the note); X's lock is not moved
+        # to it (the uid stays with X's row). Fix pass F expected no lock here; the rule now asks for one.
+        lk = is_locked(str(lib / "backup" / "x copy.mkv"), s)
+        assert lk is not None and lk.note and lk.note.startswith("This may be the locked file"), "the copy is not locked"
     before = tree_hashes(tmp_path / "lib")
     with db() as s:
         fr = _restore(s, row)

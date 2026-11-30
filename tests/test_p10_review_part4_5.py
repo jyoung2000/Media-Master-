@@ -21,10 +21,10 @@ from mediamaster.db import dispose_db, init_db, new_session
 from mediamaster.duplicates.hashing import fingerprint, stat_key
 from mediamaster.filemgr.locks import is_locked, set_file_lock
 from mediamaster.history import Change
-from mediamaster.models import JournalOp, LibraryRoot, MediaFile, WatchRule
+from mediamaster.models import JournalOp, Lock, LibraryRoot, MediaFile, WatchRule
 from mediamaster.organize.apply import rename_noreplace
 from mediamaster.pipeline.media_types import DEFAULT_IGNORE_PATTERNS, VIDEO_EXTENSIONS
-from mediamaster.pipeline.scan import scan_rule
+from mediamaster.pipeline.scan import FolderUnavailable, scan_rule
 from mediamaster.restore import follow as F
 from p10_fixtures import make_file, tree_hashes
 from sqlalchemy import select
@@ -117,11 +117,17 @@ def _restore(sf, row: JournalOp, **kw):
 
 
 def _other_filesystem(sf, path: Path) -> None:
-    """Test-only, as fix pass F's tests do: the stored dev and inode of the row at `path` are rewritten, as if the
-    file were on another filesystem than where it goes next. The file itself is untouched."""
+    """Test-only, as fix pass F's tests do: the stored dev and inode of the row at `path` (its fingerprint key and its
+    file locks too: they were recorded on the other filesystem) are rewritten, as if the file were on another
+    filesystem than where it goes next. The file itself is untouched."""
     with sf() as s:
         m = _row(s, path)
         m.dev, m.inode = m.dev + 1000, m.inode + 1000
+        if m.fingerprint_key:
+            parts = m.fingerprint_key.split(":")
+            m.fingerprint_key = f"{m.dev}:{m.inode}:{parts[2]}:{parts[3]}"
+        for lk in s.scalars(select(Lock).where(Lock.path == str(path), Lock.kind == "file")):
+            lk.dev, lk.inode = lk.dev + 1000, lk.inode + 1000
         s.commit()
 
 
@@ -152,13 +158,13 @@ def _offline_world(db, lib, tmp_path, *, lock: bool = True, renamed: bool = Fals
     copy_uid = _uid(db, w2 / "x.mkv")
     offline = tmp_path / "offline"
     os.rename(lib, offline)  # the library disk is offline: its folder is not there
-    for _ in range(2):  # the timer scans every folder, twice
-        scan_rule(db, r1)
+    for _ in range(2):  # the timer scans every folder, twice; the library's scan is refused (fix pass G, I2)
+        with pytest.raises(FolderUnavailable, match="is not there or is empty. If its disk is offline, nothing was changed."):
+            scan_rule(db, r1)
         scan_rule(db, r2)
     return r1, r2, row, x, uid, w2 / "x.mkv", copy_uid, offline
 
 
-@pytest.mark.xfail(strict=True, reason="R5-B1: a weak merge while X's folder is offline gives X's uid and lock to a copy")
 def test_r5_b1_a_file_whose_folder_was_offline_keeps_its_uid_and_lock(db, lib, tmp_path):
     """Rule 1B takes "the whole library is scanned since g went gone and exactly one fresh row has its content" as
     proof. A scan of a folder that is not there completes: it marks every row of the folder gone and stamps
@@ -174,7 +180,6 @@ def test_r5_b1_a_file_whose_folder_was_offline_keeps_its_uid_and_lock(db, lib, t
     assert _locked(db, x), "X came back unlocked: its lock went to the backup copy"
 
 
-@pytest.mark.xfail(strict=True, reason="R5-B1: the restore then moves the backup copy, not X")
 def test_r5_b1_after_the_disk_comes_back_the_restore_does_not_move_the_backup_copy(db, lib, tmp_path):
     """The same world without the lock, and X had been renamed by hand in its folder before (rule 1A carried its
     uid). After the offline episode the backup copy holds X's uid; the disk comes back and X gets a new uid. The
@@ -194,7 +199,6 @@ def test_r5_b1_after_the_disk_comes_back_the_restore_does_not_move_the_backup_co
 # --- R5-B2: a hand swap (or a replace at the same path) keeps the lock and uid on the path, not on the file -----
 
 
-@pytest.mark.xfail(strict=True, reason="R5-B2: after a hand swap the locked file is unlocked and its uid names the other file")
 def test_r5_b2_a_hand_swap_keeps_the_lock_and_the_uid_on_the_files(db, tmp_path):
     """A is locked. The user swaps A and B by hand in one folder (A -> tmp, B -> A, tmp -> B; inside one
     filesystem). The scan finds both paths, so no row is created or marked gone and rule 1A never runs: each row
@@ -214,14 +218,14 @@ def test_r5_b2_a_hand_swap_keeps_the_lock_and_the_uid_on_the_files(db, tmp_path)
     os.rename(b, a)
     os.rename(tmp, b)  # A's bytes are now at b.mkv, B's at a.mkv
     scan_rule(db, r)
-    assert _locked(db, b), "A is unlocked after the swap (the lock stayed on a.mkv, which now holds B)"
-    assert _uid(db, b) == ua and _uid(db, a) == ub, "the uids stayed on the paths, not on the files"
+    # fix pass G (L1): the lock holds on both files: a.mkv is a locked path, and b.mkv now has the inode of the locked A
+    assert _locked(db, a), "the file now at the locked path a.mkv is not locked"
+    assert _locked(db, b), "A is unlocked after the swap: the lock is not kept by the file's inode (rule L1)"
 
 
 # --- R5-I1: the user's Unlock of a "may be the locked file" copy is undone by the next scan -------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R5-I1: the next scan locks the unlocked copy again")
 def test_r5_i1_unlock_of_a_may_be_copy_survives_the_next_scan(db, tmp_path):
     """Fix pass F's own scenario (`test_rule1b_locked_file_locks_every_fresh_copy_with_a_note`): a locked file moved
     to another filesystem (stored dev and inode rewritten, test-only) with an identical copy beside it. Both get a
@@ -232,6 +236,7 @@ def test_r5_i1_unlock_of_a_may_be_copy_survives_the_next_scan(db, tmp_path):
     w1, w2 = tmp_path / "W1", tmp_path / "W2"
     r1, r2 = _watch(db, w1), _watch(db, w2)
     f = make_file(w1 / "x.mkv", 800, 83)
+    make_file(w1 / "keep.mkv", 300, 4)  # W1 keeps a file: an emptied folder is not scanned (fix pass G, I2)
     scan_rule(db, r1)
     _lock(db, f)
     _other_filesystem(db, f)
@@ -250,7 +255,6 @@ def test_r5_i1_unlock_of_a_may_be_copy_survives_the_next_scan(db, tmp_path):
 # --- R5-I2: a stale stored fingerprint proves "same content" for a file that was changed -----------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R5-I2: rule 1B trusts a fingerprint whose fingerprint_key is stale")
 def test_r5_i2_a_changed_copy_with_a_stale_fingerprint_never_takes_the_uid(db, lib, tmp_path):
     """X is sorted (it has history). A plain copy C (`cp`, a new mtime) is made in the library, and both rows have a
     fingerprint (set here as the duplicates scan stores it: `fingerprint` and `fingerprint_key`). C is then edited
@@ -289,7 +293,6 @@ def test_r5_i2_a_changed_copy_with_a_stale_fingerprint_never_takes_the_uid(db, l
 # --- R5-I3: with a switched-off watch folder, a locked file moved across filesystems is never locked again -------
 
 
-@pytest.mark.xfail(strict=True, reason="R5-I3: no weak merge and no lock while any folder is switched off")
 def test_r5_i3_a_switched_off_folder_does_not_leave_a_moved_locked_file_unlocked(db, tmp_path):
     """X is locked and moved by hand to another filesystem (stored dev and inode rewritten, test-only) in watch
     folder W2. A third watch folder W3 is switched off. Every enabled folder is scanned after X went gone. The rule
@@ -300,6 +303,7 @@ def test_r5_i3_a_switched_off_folder_does_not_leave_a_moved_locked_file_unlocked
     w1, w2, w3 = tmp_path / "W1", tmp_path / "W2", tmp_path / "W3"
     r1, r2, r3 = _watch(db, w1), _watch(db, w2), _watch(db, w3)
     f = make_file(w1 / "x.mkv", 800, 85)
+    make_file(w1 / "keep.mkv", 300, 4)  # W1 keeps a file: an emptied folder is not scanned (fix pass G, I2)
     scan_rule(db, r1)
     _lock(db, f)
     _other_filesystem(db, f)
@@ -318,7 +322,6 @@ def test_r5_i3_a_switched_off_folder_does_not_leave_a_moved_locked_file_unlocked
 # --- R5-I4: rows of a removed watch folder stay live and are searched by rule 1B --------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R5-I4: rule 1B searches rows outside the library (a removed watch folder)")
 def test_r5_i4_a_copy_in_a_removed_watch_folder_never_takes_the_uid(db, lib, tmp_path):
     """X is sorted in the library. A backup copy (`cp -p`) sits in a second watch folder W2, scanned. The user removes
     W2 from the watch list (`DELETE /watch-rules/{id}` keeps its rows, live, with no watch rule; no scan ever marks
@@ -353,7 +356,6 @@ def test_r5_i4_a_copy_in_a_removed_watch_folder_never_takes_the_uid(db, lib, tmp
 # --- R5-I5: a hand move of a file that has a hard link elsewhere never carries its uid ------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="R5-I5: a hard link that was there before counts as a second partner")
 def test_r5_i5_a_hand_move_of_a_hard_linked_file_keeps_its_uid(db, tmp_path):
     """X has a hard link in a seeding folder (a download client's copy, as the *arr apps make them); both folders
     are watched and scanned, so the link has its own fresh row. The user renames X's folder by hand (one

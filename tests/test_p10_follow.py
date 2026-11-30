@@ -1542,8 +1542,8 @@ def test_r2_b1_a_folder_renamed_outside_the_app_never_moves_the_twin(db, lib):
 
 
 def test_r2_b1_fifty_one_rows_of_that_size_are_not_read(db, lib):
-    """More than 50 rows have the record's size: the answer is "cannot be told apart" without reading any
-    of them, and nothing moves."""
+    """More than 50 rows have the record's size: only the first 50 are checked, and none of them proves the file
+    here, so nothing is listed unproven (fix pass G, R5-M3) and nothing moves."""
     rid = _watch_rule(db, lib)
     make_file(lib / "incoming" / "x.mkv", 500, 10)
     scan_rule(db, rid)
@@ -1562,7 +1562,7 @@ def test_r2_b1_fifty_one_rows_of_that_size_are_not_read(db, lib):
         fr = _restore_first(s, row)
         assert tree_hashes(lib) == before
         assert fr.state == "refused"
-        assert fr.reason.startswith("This may be one of these files:")
+        assert fr.reason == F.TOO_MANY and fr.candidates == [], fr.reason
 
 
 def test_r2_b1_scan_one_gone_row_proving_two_new_paths_merges_neither(db, lib):
@@ -1950,7 +1950,8 @@ def test_r3_b1_moved_to_another_watched_folder_restored_once_both_are_scanned(db
     scan_rule(db, ra)
     with db() as s:
         plans = F.plan(s, [s.get(JournalOp, row_id)])
-        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED.format(folder=f"{lib}, {b}"), plans[0].reason
+        # fix pass G (R5-M1): the scan that set the gone mark already ran on lib, so the words say "again"
+        assert plans[0].state == "refused" and plans[0].reason == F.UNCHECKED_AGAIN.format(folder=f"{lib}, {b}"), plans[0].reason
     assert (b / "Film" / "x.mkv").exists() and not (lib / "incoming" / "x.mkv").exists()
     scan_rule(db, ra)  # fix pass F: the first scan of the source started before the mark; both must start after it
     scan_rule(db, rb)

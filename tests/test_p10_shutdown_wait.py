@@ -16,6 +16,8 @@ import time
 
 import pytest
 
+from p10_fixtures import settle_job_runner
+
 from mediamaster.activity.runner import runner
 from mediamaster.db import dispose_db, init_db
 
@@ -33,7 +35,7 @@ def _hang_dump():
 def activity_db(tmp_path):
     init_db(tmp_path / "shutdown_wait.db")
     yield tmp_path
-    runner.shutdown(timeout=10)
+    settle_job_runner(timeout=10)
     dispose_db()
 
 

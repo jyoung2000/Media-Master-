@@ -23,6 +23,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+
+from p10_fixtures import settle_job_runner
 from p10_fixtures import make_file
 
 from mediamaster import sizes
@@ -45,7 +47,7 @@ def _now() -> datetime:
 def xdb(tmp_path):
     init_db(tmp_path / "cross.db")
     yield tmp_path
-    runner.shutdown(timeout=10)
+    settle_job_runner(timeout=10)
     dispose_db()
 
 
