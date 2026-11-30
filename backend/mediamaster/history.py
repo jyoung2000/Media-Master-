@@ -467,14 +467,27 @@ def change_json(cs: ChangeSet, window: set[int]) -> dict:
             "created_at": _iso(cs.created_at), "finished_at": _iso(cs.finished_at),
             "reverted_at": _iso(cs.reverted_at), "reverted_by": cs.reverted_by,
             "backfilled": cs.backfilled, "revertible": wn is None, "why_not": wn,
-            "permanent": is_permanent(cs),
+            "permanent": is_permanent(cs), "superseded": superseded_of(cs),
             "revert_label": "Restore" if cs.kind in ("duplicates", "compress") else "Revert"}
 
 
 def list_changes(db: Session, *, kind: str | None = None, revertible: bool | None = None,
-                 q: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+                 q: str | None = None, limit: int = 50, offset: int = 0, file: str | None = None,
+                 folder: str | None = None) -> dict:
+    """`file` (a uid) lists every change of that file, oldest first, through its renames and moves (the
+    rows carry the uid); `folder` lists the changes that touched a file under that folder (plan §7.4)."""
     window = window_ids(db)
     conds = []
+    if file:
+        conds.append(ChangeSet.batch.in_(select(JournalOp.batch).where(JournalOp.uid == file)))
+    if folder:
+        f = folder.rstrip("/") or "/"
+
+        def under_f(col):
+            return or_(col == f, col.startswith(f.rstrip("/") + "/", autoescape=True))
+
+        conds.append(ChangeSet.batch.in_(select(JournalOp.batch).where(or_(under_f(JournalOp.src),
+                                                                            under_f(JournalOp.dst)))))
     if kind:
         kinds = [k for k in kind.split(",") if k in KINDS]
         if "sort" in kinds:
@@ -494,20 +507,51 @@ def list_changes(db: Session, *, kind: str | None = None, revertible: bool | Non
                if why_not(c, window) is None]
         conds.append(ChangeSet.id.in_(ids) if revertible else ChangeSet.id.not_in(ids))
     total = db.scalar(select(func.count()).select_from(ChangeSet).where(*conds)) or 0
-    rows = db.scalars(select(ChangeSet).where(*conds).order_by(ChangeSet.id.desc())
+    rows = db.scalars(select(ChangeSet).where(*conds)
+                      .order_by(ChangeSet.id.asc() if file else ChangeSet.id.desc())
                       .limit(limit).offset(offset))
     return {"items": [change_json(c, window) for c in rows], "total": total, "limit": limit,
             "offset": offset, "keep": keep(db)}
 
 
-def op_json(j: JournalOp, can: bool, kind: str) -> dict:
+def superseded_of(cs: ChangeSet) -> bool:
+    """plan §5.5: a change one of whose rows a later restore superseded (its file was restored past it)."""
+    from sqlalchemy.orm import object_session
+
+    db = object_session(cs)
+    if db is None:
+        return False
+    return bool(db.scalar(select(func.count()).select_from(JournalOp).where(
+        JournalOp.batch == cs.batch, JournalOp.status == "superseded")))
+
+
+def now_at_of(db: Session, j: JournalOp) -> str | None:
+    """plan §7.4: where a file step's file is now, when that differs from where the change left it. The
+    chain of the file's rows gives it; None when it is where the change left it, or the chain has ended."""
+    from mediamaster.restore import follow
+
+    if j.uid is None or j.op not in follow.STEP_OPS or j.status not in ("done", "undone", "superseded"):
+        return None
+    place = follow.chain(db, j)
+    if place.ended is not None or place.path == j.dst:
+        return None
+    return place.path
+
+
+def op_json(j: JournalOp, can: bool, kind: str, now_at: str | None = None,
+            superseded: bool | None = None) -> dict:
     action = None
     if can:
         action = "Restore this file" if (j.op == "quarantine" or kind == "compress") else (
             "Sort this file again" if j.undoes else "Put this file back")
-    return {"id": j.id, "op": j.op, "src": j.src, "dst": j.dst, "size": j.size, "status": j.status,
-            "error": j.error, "file_id": j.media_file_id, "at": _iso(j.created_at),
-            "name": Path(j.src or j.dst).name, "can_revert": can, "action": action}
+    out = {"id": j.id, "op": j.op, "src": j.src, "dst": j.dst, "size": j.size, "status": j.status,
+           "error": j.error, "file_id": j.media_file_id, "at": _iso(j.created_at), "uid": j.uid,
+           "name": Path(j.src or j.dst).name, "can_revert": can, "action": action}
+    if now_at is not None:
+        out["now_at"] = now_at
+    if superseded is not None:
+        out["superseded"] = superseded
+    return out
 
 
 def change_detail(db: Session, cs: ChangeSet, limit: int = 100, offset: int = 0) -> dict:
@@ -517,7 +561,8 @@ def change_detail(db: Session, cs: ChangeSet, limit: int = 100, offset: int = 0)
     total = db.scalar(select(func.count()).select_from(JournalOp).where(*conds)) or 0
     ok = out["revertible"]
     ops = db.scalars(select(JournalOp).where(*conds).order_by(JournalOp.id).limit(limit).offset(offset))
-    out["ops"] = [op_json(j, ok and j.status == "done" and j.op in REVERSIBLE_OPS, cs.kind) for j in ops]
+    out["ops"] = [op_json(j, ok and j.status == "done" and j.op in REVERSIBLE_OPS, cs.kind,
+                          now_at=now_at_of(db, j), superseded=j.status == "superseded") for j in ops]
     out["ops_total"] = total
     out["ops_limit"], out["ops_offset"] = limit, offset
     return out

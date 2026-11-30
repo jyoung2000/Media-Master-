@@ -16,6 +16,7 @@ from sqlalchemy import select
 from p10_fixtures import make_file, tree_hashes
 
 from mediamaster.db import dispose_db, init_db, new_session
+from mediamaster import history
 from mediamaster.history import Change, NOT_REVERTIBLE_RESTORE, why_not, window_ids
 from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, WatchRule, utcnow
 from mediamaster.pipeline.media_types import DEFAULT_IGNORE_PATTERNS, VIDEO_EXTENSIONS
@@ -1198,3 +1199,72 @@ def _rename_file_db(s, old: Path, new: Path) -> None:
     m.path, m.unit_path = str(new), str(new)
     s.commit()
     ch.finish()
+
+
+def test_history_file_and_folder_filters_and_now_at(db, lib):
+    """GET /history: `file=<uid>` lists every change of that file, oldest first, through its renames;
+    `folder=` lists the changes that touched a file under it; a file step says where the file is now
+    (`now_at`) when that differs from where the change left it; the changes a restore passed are
+    `superseded`, the restored change is not."""
+    with db() as s:
+        _live(s)
+        ch = _sorted_chain(s, lib, upto=3)
+        uid = ch["m"].uid
+        items = history.list_changes(s, file=uid)["items"]
+        assert [c["kind"] for c in items] == ["sort", "rename", "sort_auto"], items
+        assert [c["kind"] for c in history.list_changes(s, folder=str(lib / "Other"))["items"]] == ["sort_auto"]
+        first = history.change_detail(s, s.scalar(select(ChangeSet).where(ChangeSet.batch == ch["batches"][0])))
+        assert first["ops"][0]["now_at"] == str(lib / "Other" / "Film (2001).mkv"), first["ops"][0]
+        last = history.change_detail(s, s.scalar(select(ChangeSet).where(ChangeSet.batch == ch["batches"][2])))
+        assert "now_at" not in last["ops"][0]
+        _restore_change(s, ch["batches"][0])
+        by_kind = {c["kind"]: c["superseded"] for c in history.list_changes(s, file=uid)["items"]}
+        assert by_kind == {"sort": False, "rename": True, "sort_auto": True, "restore": False}, by_kind
+
+
+def test_restore_route_runs_as_job_and_refuses_a_locked_file(client, clib):
+    """The quarantine restore answers as a job of kind `restore` (its lock keys are its roots); a file
+    locked before the run is refused in plain words and nothing moves (the planner checks locks)."""
+    from mediamaster.filemgr.locks import set_file_lock
+    from mediamaster.db import new_session
+
+    f = clib["movie"] / "Q" / "lk.mkv"
+    make_file(f, 350, 360)
+    trash = clib["movie"].parent / ".mediamaster-trash" / "lk" / "lk.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    _live_settings(client)
+    with new_session() as s:
+        set_file_lock(s, str(trash), True)
+        s.commit()
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 409 and "Locked" in r.json()["detail"], r.text
+    assert trash.exists() and not f.exists()
+    with new_session() as s:
+        set_file_lock(s, str(trash), False)
+        s.commit()
+    r = client.post("/api/v1/quarantine/restore", json={"op_ids": ids, "mode": "original", "preview": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["job"]["kind"] == "restore" and r.json()["done"] == 1 and f.exists()
+
+
+def test_quarantine_restore_by_selection_and_items_restore_preview(client, clib):
+    """The selection form of POST /quarantine/restore takes the Files items' quarantine rows; POST
+    /items/restore previews the same plan for a selection (its latest change)."""
+    from mediamaster.db import new_session
+
+    f = clib["movie"] / "Q" / "sel.mkv"
+    make_file(f, 420, 370)
+    _media_row(client, f)
+    digest = cu.sha(f)
+    trash = clib["movie"].parent / ".mediamaster-trash" / "sel" / "sel.mkv"
+    ids = _to_quarantine(client, [(f, trash)])
+    with new_session() as s:
+        mid = s.scalar(select(JournalOp.media_file_id).where(JournalOp.id == ids[0]))
+    assert mid is not None
+    r = client.post("/api/v1/items/restore", json={"selection": {"ids": [mid]}, "preview": True})
+    assert r.status_code == 200 and r.json()["preview"] is True, r.text
+    _live_settings(client)
+    r = client.post("/api/v1/quarantine/restore", json={"selection": {"ids": [mid]}, "mode": "original",
+                                                         "preview": False})
+    assert r.status_code == 200 and r.json()["done"] == 1, r.text
+    assert cu.sha(f) == digest and not trash.exists()

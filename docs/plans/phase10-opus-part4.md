@@ -130,7 +130,7 @@ Create `restore/follow.py` (keep the names; the plan names them `chain`, `prove`
 - **Rules** (C8): each rule in the backup that differs from the one in force is a section, "Now → In the backup", ticked by default. The naming pattern when unticked shows "The next tidy may rename the files again".
 - **Routing rules** are written only through a function that refuses any destination that is not a configured root (so an import never adds a library folder, I9).
 - **Token** (N-B1): the plan's `preview_token` has two parts (plan §6.8). `inputs_token` is the hash of the backup file's SHA-256 with the `rules`, the `folder_map` and the `choices`; a choice made in the preview (a folder, a candidate, a rule ticked or unticked) builds a new plan and a new `inputs_token`. Each planned file step stores its `step_token` in its `job_item`. The uploaded backup is kept at `<data>/.mediamaster-tmp/import-<job>.mmbackup` until Apply or for one day.
-- `POST /backup/import` (multipart upload) → 202 `{job}` (kind `backup_plan`, `?async=true`, or the compatibility rule of Part 2). Its result holds `preview_token`, the counts and the first page of each outcome.
+- `POST /backup/import` (the raw file as the request body, `application/octet-stream`; not multipart, which would need a dependency the app does not carry) → 202 `{job}` (kind `backup_plan`, `?async=true`, or the compatibility rule of Part 2). Its result holds `preview_token`, the counts and the first page of each outcome.
 
 ### J. Apply (plan §6.8)
 
