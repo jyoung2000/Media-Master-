@@ -535,10 +535,14 @@ def run(db: Session, plans: list[FileRestore], *, title: str, trigger: str = "us
     ch = Change(db, batch, "restore", trigger, title)
     ch.ensure()
     allowed = libraries.allowed_roots(db)
+    from mediamaster.activity.runner import Stopped
+
     try:
         done, failed = _run_plans(db, ch, plans, batch, allowed, ctx)
-    finally:
-        row = ch.finish(title)  # a stop leaves the steps done so far in History (the change is partial)
+    except Stopped:  # a stop leaves the steps done so far in History; any other fault is left as it was
+        ch.finish(title)
+        raise
+    row = ch.finish(title)
     return {"done": done, "failed": failed, "change_id": row.id if row else None, "batch": batch}
 
 

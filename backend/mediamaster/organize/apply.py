@@ -1331,6 +1331,8 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     _REVIVED.pop(id(db), None)
     out = {"put_back": 0, "restored": 0, "redone": 0}
     batches = {j.batch for j in ops}
+    from mediamaster.activity.runner import Stopped
+
     try:
         for g in groups:
             if g.refused:
@@ -1352,8 +1354,10 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
                     swap.reconcile(db, g.unit)
             for k, v in got.items():
                 out[k] += v
-    finally:
-        row = ch.finish(title)
+    except Stopped:  # a stop leaves the steps done so far in History; any other fault is left as it was
+        ch.finish(title)
+        raise
+    row = ch.finish(title)
     # A change none of whose files is still in effect is reverted (by this change).
     from mediamaster.history import mark_reverted
 
