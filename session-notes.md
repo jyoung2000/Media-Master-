@@ -743,6 +743,15 @@ Tests changed (old assertion, then new):
 - New `tests/test_p10_fix_g.py` (16 tests): hand moves in three orders, `cp -p` before and after, a pre-existing hard link (R5-I5), inode reuse with the fingerprint forced equal, a lock moved by hand with no scan, a hand swap (rename and delete refuse both), a copy on another filesystem (L2, Unlock stays through three scans), I2 (a missing folder, an emptied folder), a gone row that comes back, the offline folder with a restore asked meanwhile, the query count, the refusal of a may-be copy.
 - Part 4 of `tools/check_phase10.sh`: group 3 runs `tests/test_p10_fix_g.py` and `tests/test_p10_review_part4_5.py` (the latter was named by no part before).
 
+### Phase 10 fix pass G: check results and not verified (2026-11-30, this clone, at the last `phase 10 fix G:` commit)
+
+- `bash tools/check_phase10.sh 4`: SUMMARY: 74 passed, 0 failed, 0 skipped in 169 s (group 3 now runs 57 tests with `test_p10_fix_g.py` and `test_p10_review_part4_5.py`).
+- `bash tools/check_phase10.sh 3`: SUMMARY: 65 passed, 0 failed, 0 skipped in 105 s.
+- `bash tools/check_phase10.sh 2`: SUMMARY: 49 passed, 0 failed, 0 skipped in 153 s. (One earlier run failed `test_p10_review_part2_x.py`: the new emptiness check listed the folder a second time per scan; fixed in `c5da6e8`, the test passes.)
+- `tools/check_phase5.sh`: SUMMARY: 15 passed, 0 failed, 0 skipped in 74 s.
+- Full suite (`uv run pytest -p no:cacheprovider -q -W ignore`): exit 0, no failure. The repo's `addopts = "-q"` plus this `-q` suppresses pytest's count line; the progress line shows one skip.
+- Not verified: the sort, compress-planning and duplicate-removal refusals of a "may be" or swapped file (they call `is_locked`; only rename and delete have tests); the query count is asserted (< 50), not reported; inode stability on the FUSE shares (Unraid) for rule I1; the run on the orchestrator's PC (uv, Python 3.12, ffmpeg 4.4).
+
 ## Deviations from SPEC
 
 - §3 "async throughout": database calls are sync SQLAlchemy in the threadpool (see Decisions).
