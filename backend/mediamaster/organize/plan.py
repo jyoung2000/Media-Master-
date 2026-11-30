@@ -281,7 +281,7 @@ def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
     plan.sidecars = json.dumps(sidecar_targets(db, m, dst) if str(dst) != m.path else [])
     key = str(dst).casefold()
     m.updated_at = utcnow()
-    if str(dst) != m.path and is_locked(m.path, db) is not None:
+    if str(dst) != m.path and (is_locked(m.path, db) is not None or is_locked(str(dst), db) is not None):
         # A locked file is not planned to move (P3-I8): it waits as held, and the apply refuses it too.
         plan.action, plan.status, plan.reason = t.action, "held", LOCKED_PLAN
         m.state, m.state_reason = "planned", LOCKED_PLAN

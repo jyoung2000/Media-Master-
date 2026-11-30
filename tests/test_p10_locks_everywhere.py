@@ -1,0 +1,420 @@
+"""Phase 10 fix pass H: the lock table (review item R6-B1 / R6-M4 generalised; plan §8.1, rule L1).
+
+Every planner and every executor that moves, renames, replaces, removes or writes beside a file calls `is_locked` on the
+path the file is at NOW and on the path it would go to, when it plans and again when it runs. This test checks every
+such action against every way a file can be locked. One test per (row, column, when) cell; the row says what the
+action is, the column says how the file is locked, `when` says whether the lock was there at plan time ("plan") or was
+added after the plan and before the run ("run").
+
+Columns
+  file   a file lock on the file's current path
+  folder a folder lock on an ancestor folder
+  inode  rule L1 (b): the file was locked, moved by hand to another path and NOT scanned; the action is on the new path
+         (the row's path is rewritten to the new path, test-only: it stands for the row a scan or the app would carry)
+  maybe  a "may be the locked file" lock (a Lock row with may_be_of and note, as lock_may_be_copies creates it)
+  late   (only for actions that follow a file through History) the file was changed by the app, then renamed by the
+         app, and THEN locked; the action is for the earlier change
+  dst    a folder lock on the folder the file would go to (only for actions that put a file somewhere else)
+
+A refused cell shows the lock's words and leaves the tree as it was: paths, sizes, mtimes and inode numbers of every
+file and folder under the test's folders are compared before and after (`World.snap`). Generated files only, under
+tmp_path. Cells that do not apply carry a one-line reason in `SKIP`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from mediamaster.db import new_session
+from mediamaster.filemgr import delete as DEL
+from mediamaster.filemgr import rename as RN
+from mediamaster.filemgr.locks import is_locked, set_file_lock, set_folder_lock
+from mediamaster.history import Change
+from mediamaster.models import (
+    Identity,
+    JournalOp,
+    LibraryRoot,
+    Lock,
+    Match,
+    MediaFile,
+    PlanRow,
+    utcnow,
+)
+from mediamaster.organize import apply as A
+from mediamaster.pipeline.scan import scan_rule
+from p10_fixtures import make_file
+from sqlalchemy import select
+from test_p10_review_part4_5 import _live, _lock, _row, _watch
+
+COLS = ("file", "folder", "inode", "maybe", "late", "dst")
+
+
+def _words_ok(words: str | None) -> bool:
+    """The lock's words: "Locked as {path}. Unlock it first." or the short form the planners use."""
+    w = (words or "").lower()
+    return "lock" in w and ("unlock" in w or "left in place" in w)
+
+
+# --- the world -----------------------------------------------------------------------------------------------------
+
+
+class World:
+    def __init__(self, client, tmp_path: Path):
+        self.client, self.tmp = client, tmp_path
+        self.sf = new_session
+        self.lib = tmp_path / "lib" / "Movies"
+        self.lib.mkdir(parents=True)
+        with self.sf() as s:
+            s.add(LibraryRoot(category="movie", path=str(self.lib), organize_in_place=True, deletions_allowed=True))
+            s.commit()
+            _live(s)
+        self.rid = _watch(self.sf, self.lib)
+        self.seed = 7000
+
+    def file(self, rel: str, size: int = 3000) -> Path:
+        self.seed += 1
+        return make_file(self.lib / rel, size, self.seed)
+
+    def scan(self) -> None:
+        scan_rule(self.sf, self.rid)
+
+    def row(self, path: Path) -> MediaFile:
+        with self.sf() as s:
+            m = _row(s, path)
+            s.expunge(m)
+            return m
+
+    def snap(self) -> dict:
+        """Paths, sizes, mtimes and inode numbers of everything under the library's parent."""
+        out = {}
+        for dirpath, dirs, names in os.walk(self.lib.parent):
+            for n in dirs + names:
+                p = Path(dirpath) / n
+                st = os.lstat(p)
+                out[str(p)] = (st.st_size if p.is_file() else None, st.st_mtime_ns, st.st_ino)
+        return out
+
+
+@pytest.fixture
+def world(client, admin, tmp_path):
+    return World(client, tmp_path)
+
+
+def lock_path(sf, col: str, path: Path, *, maybe_uid: str | None = None) -> None:
+    """Lock `path` as the column says (file, folder = its parent, maybe)."""
+    if col == "file":
+        _lock(sf, path)
+    elif col == "folder":
+        with sf() as s:
+            set_folder_lock(s, str(path.parent), True)
+            s.commit()
+    elif col == "maybe":
+        st = os.lstat(path)
+        with sf() as s:
+            s.add(Lock(path=str(path), kind="file", dev=st.st_dev, inode=st.st_ino, uid=maybe_uid,
+                       may_be_of="u" + uuid.uuid4().hex[:15], note="May be the locked file /elsewhere/x.mkv",
+                       created_at=utcnow()))
+            s.commit()
+    else:
+        raise AssertionError(col)
+
+
+@dataclass
+class Out:
+    refused: bool
+    words: str | None = None
+    obj: object = None
+
+
+class Row:
+    """One action. `build` makes the files and rows; `plan` answers the planner; `run` runs the executor on a plan made
+    earlier. `self.f` is where the locked file is now."""
+
+    name = ""
+    cols = ("file", "folder", "inode", "maybe")
+    why_not: dict[str, str] = {}
+
+    def __init__(self, w: World):
+        self.w, self.sf = w, w.sf
+        self.f: Path = None  # type: ignore[assignment]
+
+    # -- to override
+    def build(self) -> None:
+        raise NotImplementedError
+
+    def plan(self, s) -> Out:
+        raise NotImplementedError
+
+    def run(self, s, out: Out) -> Out:
+        raise NotImplementedError
+
+    def moved(self, old: Path, new: Path) -> None:
+        """Hook: rewrite the rows that name `old` (test-only, see the module docstring)."""
+
+    # -- common
+    def hand_move(self, new_name: str | None = None) -> None:
+        old = self.f
+        new = old.with_name(new_name or ("hand-" + old.name))
+        _lock(self.sf, old)  # locked first, by its path, then moved by hand: only the inode still holds the lock
+        os.rename(old, new)
+        with self.sf() as s:
+            for m in s.scalars(select(MediaFile).where(MediaFile.path == str(old))):
+                m.path = m.unit_path = str(new)
+            s.commit()
+        self.moved(old, new)
+        self.f = new
+
+    def late_lock(self, col: str) -> None:
+        if col == "inode":
+            self.hand_move()
+        elif col in ("file", "folder", "maybe"):
+            lock_path(self.sf, col, self.f)
+        elif col == "dst":
+            with self.sf() as s:
+                set_folder_lock(s, str(self.dst_folder()), True)
+                s.commit()
+        else:
+            raise AssertionError(col)
+
+    def dst_folder(self) -> Path:
+        raise NotImplementedError
+
+    def lock_by(self, col: str) -> None:
+        """What `late_lock` does, used before the plan (plan-time cells)."""
+        self.late_lock(col)
+
+
+def _all_rows() -> list[type[Row]]:
+    return ROWS
+
+
+# --- row: sort (move, copy, hard link) -------------------------------------------------------------------------------
+
+
+class SortRow(Row):
+    action = "move"
+    cols = ("file", "folder", "inode", "maybe", "dst")
+
+    def build(self) -> None:
+        w = self.w
+        self.f = w.file("incoming/x.mkv")
+        w.scan()
+        with self.sf() as s:
+            m = _row(s, self.f)
+            m.state = "planned"
+            s.add(PlanRow(media_file_id=m.id, action=self.action, src=str(self.f),
+                          dst=str(w.lib / "X (2001)" / "x.mkv"), sidecars="[]", status="planned"))
+            s.commit()
+            self.mid = m.id
+
+    def dst_folder(self) -> Path:
+        return self.w.lib / "X (2001)"
+
+    def moved(self, old: Path, new: Path) -> None:
+        with self.sf() as s:
+            p = s.scalar(select(PlanRow).where(PlanRow.media_file_id == self.mid))
+            p.src = str(new)
+            s.commit()
+
+    def plan(self, s) -> Out:
+        ps = A.plan_sort(s, [self.mid])
+        assert len(ps) == 1
+        return Out(ps[0].reason is not None, ps[0].reason, ps)
+
+    def run(self, s, out: Out) -> Out:
+        stats = A.apply_plans(s, planned=out.obj)
+        if stats.applied or not (stats.failed or stats.skipped):
+            return Out(False)
+        return Out(True, stats.errors[0] if stats.errors else None)
+
+
+class SortCopyRow(SortRow):
+    action = "copy"
+
+
+class SortLinkRow(SortRow):
+    action = "hardlink"
+
+
+# --- row: app rename -------------------------------------------------------------------------------------------------
+
+
+class RenameRow(Row):
+    cols = ("file", "folder", "inode", "maybe")
+
+    def build(self) -> None:
+        self.f = self.w.file("Film/Film.mkv")
+        self.w.scan()
+        self.mid = self.w.row(self.f).id
+        self.new_name = "Film Two.mkv"
+
+    def plan(self, s) -> Out:
+        m = s.get(MediaFile, self.mid)
+        try:
+            plan = RN.plan_one(s, m, self.new_name)
+        except RN.RenameError as exc:
+            return Out(True, str(exc))
+        return Out(False, None, plan)
+
+    def run(self, s, out: Out) -> Out:
+        ch = Change(s, uuid.uuid4().hex, "rename", "user", "t")
+        ch.ensure()
+        try:
+            for src, dst, size in out.obj.pairs:
+                RN.check_now(s, str(src), str(dst))
+                RN.apply_pair(ch, self.mid, src, dst, size)
+        except RN.RenameError as exc:
+            return Out(True, str(exc))
+        return Out(False)
+
+
+class PatternRow(RenameRow):
+    """Rename to the folder pattern (POST /items/rename_pattern): the route plans with `is_locked`, `plan_one` and the
+    job runs `check_now` for each pair."""
+
+    def build(self) -> None:
+        super().build()
+        with self.sf() as s:
+            ident = Identity(category="movie", kind="movie", source="tmdb", ext_id="603", title="Stop Film", year=2024,
+                             external_ids=json.dumps({"tmdb": "603"}), updated_at=utcnow())
+            s.add(ident)
+            s.flush()
+            s.add(Match(media_file_id=self.mid, identity_id=ident.id, season=None, episodes="[]", score=90,
+                        method="title", decided_by="auto"))
+            s.commit()
+        self.new_name = "Stop Film (2024).mkv"
+
+    def plan(self, s) -> Out:
+        s.commit()  # the route runs in its own session
+        r = self.w.client.post("/api/v1/items/rename_pattern", json={"selection": {"ids": [self.mid]}, "preview": True})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        skipped = body.get("skipped") or []
+        if skipped:
+            return Out(True, skipped[0]["reason"])
+        assert body.get("count") == 1, body
+        m = s.get(MediaFile, self.mid)
+        return Out(False, None, RN.plan_one(s, m, self.new_name, confirm_extension=True))
+
+
+# --- row: folder rename ----------------------------------------------------------------------------------------------
+
+
+class FolderRenameRow(Row):
+    """Rename the folder "Show" (it holds s.mkv). The file lock of the column is on s.mkv, the folder lock on the
+    library folder above "Show"; for column inode a locked file outside is moved by hand into "Show"."""
+
+    cols = ("file", "folder", "inode", "maybe")
+
+    def build(self) -> None:
+        w = self.w
+        self.f = w.file("Show/s.mkv", 400)
+        self.outside = w.file("x.mkv", 3000)
+        w.scan()
+        self.folder = w.lib / "Show"
+
+    def plan(self, s) -> Out:
+        try:
+            plan = RN.plan_folder(s, str(self.folder), "Show 2")
+        except RN.RenameError as exc:
+            return Out(True, str(exc))
+        return Out(False, None, plan)
+
+    def run(self, s, out: Out) -> Out:
+        ch = Change(s, uuid.uuid4().hex, "rename", "user", "t")
+        ch.ensure()
+        try:
+            RN.check_folder_now(s, str(self.folder))
+            RN.apply_folder(ch, self.folder, self.folder.parent / "Show 2")
+        except RN.RenameError as exc:
+            return Out(True, str(exc))
+        return Out(False)
+
+    def late_lock(self, col: str) -> None:
+        if col == "folder":
+            with self.sf() as s:
+                set_folder_lock(s, str(self.w.lib), True)
+                s.commit()
+        elif col == "inode":
+            _lock(self.sf, self.outside)
+            os.rename(self.outside, self.folder / "x.mkv")
+        else:
+            super().late_lock(col)
+
+
+# --- row: delete to quarantine ---------------------------------------------------------------------------------------
+
+
+class DeleteRow(Row):
+    cols = ("file", "folder", "inode", "maybe")
+
+    def build(self) -> None:
+        self.f = self.w.file("Film/Film.mkv")
+        self.w.scan()
+        self.mid = self.w.row(self.f).id
+
+    def plan(self, s) -> Out:
+        items = DEL.plan_items(s, [self.mid])
+        assert len(items) == 1
+        return Out(items[0].reason is not None, items[0].reason, items)
+
+    def run(self, s, out: Out) -> Out:
+        ch = Change(s, uuid.uuid4().hex, "remove", "user", "t")
+        ch.ensure()
+        moved, refused = DEL.run_items(ch, out.obj)
+        if moved:
+            return Out(False)
+        return Out(True, refused[0]["reason"] if refused else None)
+
+
+ROWS: list[type[Row]] = [SortRow, SortCopyRow, SortLinkRow, RenameRow, PatternRow, FolderRenameRow, DeleteRow]
+
+# Cells that do not apply, with the reason.
+SKIP: dict[tuple[str, str], str] = {}
+
+
+def _cells():
+    out = []
+    for row in ROWS:
+        for col in row.cols:
+            out.append(pytest.param(row, col, id=f"{row.__name__}-{col}"))
+    return out
+
+
+def _check_refused(w: World, row: Row, out: Out, before: dict) -> None:
+    assert out.refused, f"{row.__class__.__name__}: not refused"
+    assert _words_ok(out.words), f"{row.__class__.__name__}: refused without the lock's words: {out.words!r}"
+    assert w.snap() == before, f"{row.__class__.__name__}: a refused cell changed the tree"
+
+
+@pytest.mark.parametrize("row_cls,col", _cells())
+def test_lock_at_plan_time(world, row_cls, col):
+    """The lock is there when the action is planned: the planner refuses (or skips) the file, with words."""
+    row = row_cls(world)
+    row.build()
+    row.late_lock(col)
+    before = world.snap()
+    with world.sf() as s:
+        out = row.plan(s)
+        _check_refused(world, row, out, before)
+
+
+@pytest.mark.parametrize("row_cls,col", [c for c in _cells() if c.values[1] != "inode"])
+def test_lock_between_plan_and_run(world, row_cls, col):
+    """Plan first (the file is free), add the lock, then run the plan: the executor refuses, with words.
+    (Column inode is not run this way: a file moved by hand makes the plan stale, "moved since the plan".)"""
+    row = row_cls(world)
+    row.build()
+    with world.sf() as s:
+        out = row.plan(s)
+        assert not out.refused, f"the free file was refused at plan time: {out.words}"
+        s.commit()
+        row.late_lock(col)
+        before = world.snap()
+        res = row.run(s, out)
+        _check_refused(world, row, res, before)

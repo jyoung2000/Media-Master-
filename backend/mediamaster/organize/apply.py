@@ -239,7 +239,7 @@ def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path], running: bool =
         return "The file moved since the plan was made; it will be planned again."
     if not libraries.is_allowed(src, allowed) or not libraries.is_allowed(dst, allowed):
         return "The file or its destination is outside your folders."
-    if is_locked(plan.src) is not None:
+    if is_locked(plan.src) is not None or is_locked(plan.dst) is not None:  # where it is, and where it would go
         return LOCKED_SINCE if running else LOCKED
     try:
         st = os.stat(src)
