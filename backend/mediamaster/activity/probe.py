@@ -5,6 +5,7 @@ answered as it is today. When it runs longer than the threshold (two seconds), i
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 from collections.abc import Coroutine
 from typing import Any
 
@@ -20,8 +21,19 @@ async def run_probe(title: str, coro: Coroutine[Any, Any, Any], threshold: float
     if task in done:
         return task.result()
 
-    def body(_ctx):  # the job's own thread waits for the probe; the probe itself runs on the loop
-        return asyncio.run_coroutine_threadsafe(asyncio.shield(task), loop).result()
+    def body(ctx):  # the job's own thread waits for the probe; the probe itself runs on the loop
+        # Phase 10 fix: the wait is in slices with a checkpoint, so a shutdown (or Stop) ends the body
+        # instead of leaving its thread blocked on a loop that is closing.
+        fut = asyncio.run_coroutine_threadsafe(asyncio.shield(task), loop)
+        while True:
+            try:
+                return fut.result(timeout=0.1)
+            except concurrent.futures.TimeoutError:
+                try:
+                    ctx.checkpoint()
+                except BaseException:
+                    fut.cancel()
+                    raise
 
     job = runner.start("probe", title, "you", items=None, run=body)
     try:
@@ -51,7 +63,12 @@ def run_sync_probe(title: str, fn, threshold: float = THRESHOLD) -> Any:
 
     threading.Thread(target=work, name="probe", daemon=True).start()
     if not done.wait(threshold):
-        job = runner.start("probe", title, "you", items=None, run=lambda _ctx: done.wait() and None)
+        def hold(ctx):  # Phase 10 fix: checkpoints, so a shutdown or Stop ends the wait
+            while not done.wait(0.1):
+                ctx.checkpoint()
+            return None
+
+        job = runner.start("probe", title, "you", items=None, run=hold)
         try:
             done.wait()
         finally:

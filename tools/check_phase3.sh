@@ -109,7 +109,7 @@ grep -q "SKIPPED.*ffmpeg" "$WORK/org.log" && skip "thumbnail / stills / Range te
 # race where a file appears after the check (I3); hard-linked sorts counted in the library
 # folders (I1); Undo never deletes the only copy (B2) and checks roots before acting (M3); a
 # move to another drive keeps the original (I2); and the minor fixes.
-offline_pytest 240 tests/test_watch_on.py tests/test_audit_5b.py -rs >"$WORK/audit.log" 2>&1
+offline_pytest 170 tests/test_watch_on.py tests/test_audit_5b.py -rs >"$WORK/audit.log" 2>&1
 rc=$?
 check "audit 5b fixes: watching ON, never overwrite at apply time, links in library folders, undo safety ($(count "$WORK/audit.log" $rc))" $rc
 [ $rc -ne 0 ] && show_fail "$WORK/audit.log"

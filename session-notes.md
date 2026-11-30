@@ -571,6 +571,10 @@ One line per finding id: fixed and how (commit), or left and why. Commits start 
 - P3-M10: fixed. Required names may name their file; the rename and delete files each have their preview test (62f5083).
 
 
+### Phase 10 fix: shutdown while a request waits (2026-11-30, Haiku 5.5, cloud copy)
+
+- 2026-11-30: the PC hang (a worker thread in `Runner.wait` while the loop closed). Two causes, both in `activity/runner.py`: (1) a job that a request queued while the runner was closing was never dispatched, and after `shutdown()` reopened the runner nothing notified its waiter, so the waiter waited for ever; (2) `wait()` and the `on_settled` watchers saw nothing change until the join of the job threads had timed out (20 s). Fix: `shutdown()` writes the state each live job is left in (paused for a writer, stopped for a reader, Stop kept as stopped), wakes every waiter and calls every watcher before it joins the threads, then drops the jobs queued meanwhile; `_settled` is true while the runner is closing or once a job's control block is gone; the lock waits (`writer_lock`, the resume wait) end with `Stopped` when the app closes; the probe bodies wait in checkpointed slices. `shutdown(final=True)` (app.py, the last call) keeps the runner closed, so nothing started after it runs or waits. Tests: `tests/test_p10_shutdown_wait.py` (9 tests: 5 fail on the old runner, a blocked body, a removed control block, a request during shutdown, and the app's scan request during close; the other 4 are guards that pass on both). Checks: `check_phase10.sh` part 2 names the file; the pytest limits of `check_phase0.sh` to `check_phase3.sh` are 170 s or less, with `-k`.
+
 ## Phase log
 
 | Phase | Status | Started | Check result | Unverified |

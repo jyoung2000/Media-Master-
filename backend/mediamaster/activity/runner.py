@@ -391,6 +391,11 @@ class JobRunner:
         fn(self._row(job_id) or {})
 
     def _settled(self, job_id: int) -> bool:
+        # Phase 10 fix (shutdown while a request waits): once the runner is closing, every job is
+        # settled: shutdown() writes the state each live job is left in before it wakes the waiters.
+        # A job whose control block is gone has no thread left that could change it.
+        if self._closing or job_id not in self._ctls:
+            return True
         row = self._row(job_id)
         if row is None:
             return True
@@ -461,7 +466,7 @@ class JobRunner:
     def _acquire_for_resume(self, ctl: Ctl) -> None:
         """Wait (with the lock held) until the writer keys are free, then take them."""
         while not all(k not in self._owner or self._owner[k] == ctl.job_id for k in ctl.keys):
-            if ctl.stop_req:
+            if ctl.stop_req or self._closing:  # the app closes: the paused job ends as it is
                 raise Stopped()
             busy = next(k for k in ctl.keys if k in self._owner and self._owner[k] != ctl.job_id)
             self._cond(busy).wait(timeout=1.0)
@@ -876,18 +881,23 @@ class JobRunner:
                 return row.get("title") or row.get("detail") or "a job"
         return None
 
-    def shutdown(self, timeout: float = 20.0) -> None:
+    def shutdown(self, timeout: float = 20.0, final: bool = False) -> None:
         """App shutdown. Running readers are stopped; running writers end `paused` with their items
         pending, so the next start-up resumes them (P2-I4). Queued jobs stay queued in the database
-        (the next start-up pauses or stops them). Nothing is dispatched while the app closes."""
+        (the next start-up pauses or stops them). Nothing is dispatched while the app closes.
+        `final` (the app's last call): the runner stays closed, so nothing started after it runs or waits.
+
+        Phase 10 fix (shutdown while a request waits): the state each live job is left in is written
+        and every waiter is woken before this method waits for the job threads, so a request that
+        waits for a job gets it as it is and returns at once, whatever the body does."""
         with self._mu:
             self._closing = True
             ctls = list(self._ctls.values())
-            for ctl in ctls:
-                if ctl.thread is not None and not ctl.external:
-                    ctl.stop_req = True
-                    ctl.shutting = True
-                    ctl.resume.set()
+            live = [c for c in ctls if c.thread is not None and not c.external]
+            for ctl in live:
+                ctl.stop_req = True
+                ctl.shutting = True
+                ctl.resume.set()  # a paused body wakes, sees the stop and ends
             for jid in list(self._queue):
                 self._queue.remove(jid)
                 self._ctls.pop(jid, None)
@@ -895,7 +905,26 @@ class JobRunner:
                 ctl = next((c for c in ctls if c.job_id == jid), None)
                 if ctl is not None:
                     self._drop_claims(jid, ctl.claims)
-            self._notify()
+            for ctl in live:
+                if not ctl.thread.is_alive():
+                    continue  # its _finish has written its state already
+                # The state it is left in, written now; a thread that ends later writes its own
+                # final state through _finish (a writer's stop becomes paused there as well).
+                row = self._row(ctl.job_id)
+                if row is None or row["status"] in TERMINAL:
+                    continue
+                if ctl.user_stop:  # the user's Stop wins over the restart pause (P3-M2)
+                    self._persist(ctl.job_id, status="stopped", reason="Stopped.",
+                                  can_pause=False, can_stop=False)
+                elif ctl.writer:
+                    self._persist(ctl.job_id, status="paused", reason=K.RESTART_REASON,
+                                  can_pause=False, can_stop=True)
+                else:
+                    self._persist(ctl.job_id, status="stopped", reason=K.RESTART_STOP_REASON,
+                                  can_pause=False, can_stop=False)
+            for c in list(self._conds.values()):  # lock waiters re-check the closing flag now
+                c.notify_all()
+            self._notify()  # wakes every waiter and calls every on_settled watcher
         deadline = time.monotonic() + timeout
         for ctl in ctls:
             if ctl.thread is not None and ctl.thread is not threading.current_thread():
@@ -904,21 +933,21 @@ class JobRunner:
             for ctl in ctls:
                 if ctl.thread is not None and not ctl.thread.is_alive():
                     self._ctls.pop(ctl.job_id, None)
-                elif ctl.thread is not None:
-                    # A body that did not return in time (for example one waiting on the app's loop,
-                    # which is closing): its row is settled now, so no waiter waits for it (restart rules).
-                    row = self._row(ctl.job_id)
-                    if row is not None and row["status"] not in TERMINAL:
-                        if ctl.user_stop:  # the user's Stop wins over the restart pause (P3-M2)
-                            self._persist(ctl.job_id, status="stopped", reason="Stopped.",
-                                          can_pause=False, can_stop=False)
-                        elif ctl.writer:
-                            self._persist(ctl.job_id, status="paused", reason=K.RESTART_REASON,
-                                          can_pause=False, can_stop=True)
-                        else:
-                            self._persist(ctl.job_id, status="stopped", reason=K.RESTART_STOP_REASON,
-                                          can_pause=False, can_stop=False)
+            # A job that a request queued while the app closed: nothing dispatches it now, so it is
+            # dropped from the queue here, or its waiter would wait for a dispatch that never comes.
+            for jid in list(self._queue):
+                self._queue.remove(jid)
+                ctl = self._ctls.pop(jid, None)
+                self._claim_titles.pop(jid, None)
+                if ctl is not None:
+                    self._drop_claims(jid, ctl.claims)
             self._notify()
+            self._closing = final
+
+    def reopen(self) -> None:
+        """A new app's start-up: the runner takes work again (the last shutdown of the app before it
+        was final, so it stayed closed)."""
+        with self._mu:
             self._closing = False
 
     # --- writer locks taken by an owner (the compress swap) ------------------------------------
@@ -932,6 +961,8 @@ class JobRunner:
         with self._mu:
             for k in ks:
                 while k in self._owner:
+                    if self._closing:  # the app closes: this writer does not get the folder
+                        raise Stopped()
                     self._cond(k).wait(timeout=1.0)
                 self._owner[k] = SWAP_OWNER
         try:

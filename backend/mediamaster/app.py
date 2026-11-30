@@ -92,6 +92,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         setup_logging(settings)
         init_db(settings.db_path)
         bus.bind_loop(asyncio.get_running_loop())
+        from mediamaster.activity.runner import runner as _activity_runner
+
+        _activity_runner.reopen()  # a new app takes work again (its own shutdown may have been final)
 
         def _recover() -> None:
             # Phase 10 (plan §3.4): the start-up order, once. Steps 1 to 4 come first; nothing else
@@ -180,7 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Phase 10: every job is stopped and its thread ended before the database goes away.
         from mediamaster.activity.runner import runner as activity_runner
 
-        await asyncio.to_thread(activity_runner.shutdown)
+        await asyncio.to_thread(activity_runner.shutdown, 20.0, True)  # final: nothing starts after this
         await notifier.stop()
         post.set_notifier(None)
         await scheduler.close()

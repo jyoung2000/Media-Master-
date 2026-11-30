@@ -60,3 +60,12 @@ def compress_media(tmp_path_factory):
     from compress_util import Media
 
     return Media(tmp_path_factory.mktemp("compress-media"))
+
+
+@pytest.fixture(autouse=True)
+def _job_runner_open():
+    """Phase 10 fix: an app's final shutdown keeps the job runner closed; every test starts with it open."""
+    from mediamaster.activity.runner import runner
+
+    runner.reopen()
+    yield

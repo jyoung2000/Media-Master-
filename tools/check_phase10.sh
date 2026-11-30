@@ -154,7 +154,7 @@ part1_second_pass() {
 
 # Part 2 (activity model, sizes, events, migration 0012): one pytest call, then one line per
 # required test id read from its junit file (plan §11; prompt "Check lines").
-PART2_TESTS="test_accuracy_sequence_per_kind test_registry_has_every_kind test_pause_stop_per_writer_kind
+PART2_TESTS="test_waiter_returns_when_shutdown_stops_a_gated_reader test_request_that_arrives_during_shutdown_does_not_wait_for_ever test_closing_the_client_ends_a_request_that_waits_for_a_scan test_accuracy_sequence_per_kind test_registry_has_every_kind test_pause_stop_per_writer_kind
 test_pause_timing test_reload_and_restart test_queue_order_and_writer_exclusion test_stop_asks_preview_tokens
 test_path_claims_refuse_writers test_compress_swap_is_one_locked_section test_pause_during_check_not_offered
 test_pause_during_check_verdict_unchanged test_restart_pauses_compress_in_every_mode test_encoder_killed_before_recover
@@ -183,7 +183,8 @@ part2() {
     tests/test_p10_migration.py tests/test_p10_compress.py tests/test_p10_review_part2.py \
     tests/test_single_deleter.py >"$log" 2>&1
   timeout 175 uv run pytest -p no:cacheprovider -o addopts="" -q -W ignore --junitxml="$xb" \
-    tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py >>"$log" 2>&1
+    tests/test_p10_kinds.py tests/test_p10_footprint.py tests/test_p10_review_part2_x.py \
+    tests/test_p10_shutdown_wait.py >>"$log" 2>&1
   for x in "$xa" "$xb"; do
     if [ ! -s "$x" ]; then
       fail "part $p: pytest wrote no junit file ($x; log: $log)"; tail -n 5 "$log" | sed 's/^/        /'
