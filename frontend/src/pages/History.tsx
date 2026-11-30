@@ -9,6 +9,7 @@ import {
 import { formatSize, midTrim, relativeTime, exactTime } from "../lib/format";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
 import HistoryPane, { countWords, triggerWords } from "../components/HistoryPane";
 import { ImportPreview } from "../components/ImportPreview";
 import "../styles_history_settings.css";
@@ -82,6 +83,8 @@ export default function History() {
 
   // Revert or Restore a change (through the preview when preview mode is on).
   const [askChange, setAskChange] = useState<HChange | null>(null);
+  // the menu of a change: a right click, Shift+F10 or the menu key on its row (UI_SPEC v4 §8)
+  const [rowMenu, setRowMenu] = useState<{ c: HChange; at: MenuPos } | null>(null);
   const [busy, setBusy] = useState(false);
   const act = async (c: HChange) => {
     setBusy(true);
@@ -222,8 +225,22 @@ export default function History() {
           ) : (
             <ol className="hs-rows" aria-label={`Changes, ${total} in all`}>
               {shown.map((c) => (
-                <li key={c.id} className={c.id === selected ? "hs-row selected" : "hs-row"}>
-                  <button type="button" className="hs-row-main" aria-pressed={c.id === selected} onClick={() => setSelected(c.id)}>
+                <li key={c.id} className={c.id === selected ? "hs-row selected" : "hs-row"}
+                  onContextMenu={(e) => { e.preventDefault(); setRowMenu({ c, at: { x: e.clientX, y: e.clientY, from: null } }); }}>
+                  <button type="button" id={`hs-row-${c.id}`} className="hs-row-main" aria-pressed={c.id === selected}
+                    onClick={() => setSelected(c.id)}
+                    onKeyDown={(e) => {
+                      const i = shown.findIndex((x) => x.id === c.id);
+                      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        const next = shown[Math.min(shown.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+                        setSelected(next.id);
+                        document.getElementById(`hs-row-${next.id}`)?.focus();
+                      } else if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+                        e.preventDefault();
+                        setRowMenu({ c, at: { x: 0, y: 0, from: e.currentTarget } });
+                      }
+                    }}>
                     <span className="hs-row-title">{c.title}</span>
                     <span className="hs-muted" title={exactTime(c.created_at)}>
                       {relativeTime(c.created_at)} · {triggerWords(c.trigger)} · {countWords(c.counts)}
@@ -251,6 +268,17 @@ export default function History() {
         )}
       </div>
 
+      {rowMenu && (
+        <ContextMenu
+          label="Change"
+          at={rowMenu.at}
+          onClose={() => setRowMenu(null)}
+          entries={[
+            ...(rowMenu.c.revertible ? [{ id: "revert", label: rowMenu.c.revert_label || "Revert", onSelect: () => setAskChange(rowMenu.c) }] : []),
+            { id: "details", label: "Show details", onSelect: () => setSelected(rowMenu.c.id) },
+          ] as MenuEntry[]}
+        />
+      )}
       {askChange && (
         <ConfirmDialog
           title={askChange.revert_label === "Restore" ? "Restore this change?" : "Revert this change?"}
