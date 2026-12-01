@@ -1,5 +1,6 @@
 """File type tables shared by discovery and parsing."""
 
+import os
 import re
 
 VIDEO_EXTENSIONS = frozenset(
@@ -9,12 +10,45 @@ VIDEO_EXTENSIONS = frozenset(
     }
 )  # fmt: skip
 
+# Music and photos (SPEC §8.1): duplicate detection covers these as well as video. Several
+# photo types are also sidecar types (a poster next to a film); only a standalone file with
+# no video of its own is treated as a photo, never a film's artwork.
+AUDIO_EXTENSIONS = frozenset(
+    {
+        ".mp3", ".flac", ".m4a", ".m4b", ".aac", ".ogg", ".oga", ".opus", ".wav", ".wma",
+        ".aiff", ".aif", ".ape", ".alac", ".mka", ".dsf", ".dff", ".wv", ".mpc", ".ra",
+    }
+)  # fmt: skip
+PHOTO_EXTENSIONS = frozenset(
+    {
+        ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".heic", ".heif",
+        ".avif", ".jxl", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".raf",
+    }
+)  # fmt: skip
+
 SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt", ".smi"})
 SIDECAR_EXTENSIONS = SUBTITLE_EXTENSIONS | frozenset(
     {".nfo", ".jpg", ".jpeg", ".png", ".tbn", ".txt", ".xml", ".edl", ".chapters"}
 )
 DISC_IMAGE_EXTENSIONS = frozenset({".iso", ".img", ".bin", ".nrg"})
 DISC_FOLDER_MARKERS = frozenset({"video_ts", "bdmv", "hvdvd_ts"})
+
+
+def media_kind(path: str) -> str | None:
+    """"video", "audio" or "image" from the file's extension; None for anything else.
+
+    Video wins over the other tables (".img" is a disc image, never a photo), so a file is
+    only ever one kind.
+    """
+    ext = os.path.splitext(str(path))[1].lower()
+    if ext in VIDEO_EXTENSIONS or ext in DISC_IMAGE_EXTENSIONS:
+        return "video"
+    if ext in AUDIO_EXTENSIONS:
+        return "audio"
+    if ext in PHOTO_EXTENSIONS:
+        return "image"
+    return None
+
 
 # Default ignore patterns for watch rules (SPEC §4.1): matched against the
 # stem and against folder names, case-insensitive, whole word.

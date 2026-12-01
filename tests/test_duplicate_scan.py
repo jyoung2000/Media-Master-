@@ -287,3 +287,117 @@ def test_move_across_drives_is_refused(tmp_path, monkeypatch):
     with pytest.raises(ap.ApplyError):
         ap._do("move", src, dst, "fail")
     assert src.exists() and not dst.exists()
+
+
+# --- audio and images, not only video ----------------------------------------------------------
+
+
+def loose(db, path: Path, role: str = "other"):
+    """A loose music or photo file as discovery records it: its own unit, no video parent."""
+    m = add_file(db, path)
+    m.role, m.parent_id, m.category = role, None, None
+    db.flush()
+    return m
+
+
+def test_audio_copies_are_one_group(lib, db):
+    root = lib["movies"]
+    a = write(root / "Album" / "Song.flac", b"s" * 3000)
+    b = write(root / "Backup" / "Song (1).flac", b"s" * 3000)  # the same bytes
+    for p in (a, b):
+        loose(db, p)
+    db.commit()
+    scan(db)
+    assert sorted(next(iter(groups(db).values()))) == sorted([str(a), str(b)])
+
+
+def test_photo_copies_are_one_group(lib, db):
+    root = lib["movies"]
+    a = write(root / "Photos" / "IMG_0001.jpg", b"p" * 2500)
+    b = write(root / "Photos copy" / "IMG_0001.jpg", b"p" * 2500)
+    for p in (a, b):
+        loose(db, p, role="sidecar")  # .jpg is a sidecar type, but this one has no video
+    db.commit()
+    scan(db)
+    assert sorted(next(iter(groups(db).values()))) == sorted([str(a), str(b)])
+
+
+def test_different_audio_files_are_not_duplicates(lib, db):
+    root = lib["movies"]
+    for name, data in (("One.mp3", b"1" * 3000), ("Two.mp3", b"2" * 4000)):
+        loose(db, write(root / "Album" / name, data))
+    db.commit()
+    scan(db)
+    assert groups(db) == {}
+
+
+def test_a_poster_beside_a_video_is_never_a_duplicate(lib, db):
+    """Artwork that belongs to a film is its sidecar: two films may share a poster byte for byte."""
+    root = lib["movies"]
+    poster = b"poster" * 500
+    for n, data in ((1, b"a" * 3000), (2, b"b" * 4000)):
+        video = write(root / f"Film {n}" / f"Film {n}.mkv", data)
+        art = write(root / f"Film {n}" / f"Film {n}.jpg", poster)
+        v = add_file(db, video)
+        m = add_file(db, art)
+        m.role, m.parent_id, m.category = "sidecar", v.id, None
+    db.commit()
+    scan(db)
+    assert groups(db) == {}
+
+
+def test_audio_and_photo_facts_leave_out_the_video_only_steps():
+    from mediamaster.duplicates.rank import rank, specs_for
+
+    pics = [specs_for("/m/IMG_1.jpg", 4000, {"width": 4000, "height": 3000}, {}, None, kind="image"),
+            specs_for("/m/IMG_1 small.jpg", 1000, {"width": 800, "height": 600}, {}, None, kind="image")]
+    out = rank(pics, kind="image")
+    assert Path(out[0][0].path).name == "IMG_1.jpg"
+    assert "4000 × 3000" in out[0][1]
+    assert not [f for f in out[0][1] if "HDR" in f or "unknown" in f]
+
+    songs = [specs_for("/m/Song.flac", 3000, {"duration": 200.0, "audio_codecs": ["flac"],
+                                              "channels": 2}, {}, None, kind="audio"),
+             specs_for("/m/Song.mp3", 3000, {"duration": 200.0, "audio_codecs": ["mp3"],
+                                             "channels": 2}, {}, None, kind="audio")]
+    out = rank(songs, kind="audio")
+    assert Path(out[0][0].path).name == "Song.flac" and "lossless" in out[0][2]
+    assert not [f for f in out[0][1] if "resolution" in f or "HDR" in f]
+
+
+def test_loose_music_and_photos_are_found_by_a_real_library_scan(client, lib):
+    """End to end through the app's own routes: a library scan records loose music and photos,
+    and the duplicate scan offers each pair as a group (no identity, matched on content)."""
+    root = lib["movies"]
+    write(root / "Album" / "Song.flac", b"s" * 3000)
+    write(root / "Album copy" / "Song.flac", b"s" * 3000)
+    write(root / "Photos" / "IMG_0001.jpg", b"p" * 2500)
+    write(root / "Photos copy" / "IMG_0001.jpg", b"p" * 2500)
+    for lb in client.get("/api/v1/libraries").json()["libraries"]:
+        assert client.post(f"/api/v1/libraries/{lb['id']}/scan?wait=true").status_code == 200
+    assert client.post("/api/v1/duplicates/scan").status_code == 200
+    items = client.get("/api/v1/duplicates?members=true").json()["items"]
+    found = {tuple(sorted(Path(m["path"]).name for m in g["members"])) for g in items}
+    assert ("Song.flac", "Song.flac") in found
+    assert ("IMG_0001.jpg", "IMG_0001.jpg") in found
+
+
+def test_the_duplicates_view_lists_music_and_photos(client, lib):
+    """The one Files view that shows them: music and photos in a duplicate group, with the
+    sidebar count to match. The other views stay films and episodes."""
+    root = lib["movies"]
+    write(root / "Album" / "Song.flac", b"s" * 3000)
+    write(root / "Album copy" / "Song.flac", b"s" * 3000)
+    write(root / "Photos" / "IMG_0001.jpg", b"p" * 2500)
+    write(root / "Photos copy" / "IMG_0001.jpg", b"p" * 2500)
+    write(root / "Film (2001)" / "Film (2001).mkv", b"v" * 5000)
+    for lb in client.get("/api/v1/libraries").json()["libraries"]:
+        assert client.post(f"/api/v1/libraries/{lb['id']}/scan?wait=true").status_code == 200
+    assert client.post("/api/v1/duplicates/scan").status_code == 200
+    rows = client.get("/api/v1/browse/files?view=duplicates&limit=50").json()["items"]
+    names = sorted(Path(r["path"]).name for r in rows)
+    assert names == ["IMG_0001.jpg", "IMG_0001.jpg", "Song.flac", "Song.flac"], names
+    assert client.get("/api/v1/summary").json()["duplicates"] == 4
+    # the film is not a duplicate, and the other views are unchanged
+    allrows = client.get("/api/v1/browse/files?view=all&limit=50").json()["items"]
+    assert [Path(r["path"]).name for r in allrows] == ["Film (2001).mkv"]

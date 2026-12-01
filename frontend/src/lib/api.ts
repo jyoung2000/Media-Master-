@@ -49,6 +49,7 @@ export interface Summary {
   problems: number;
   skipped: number;
   duplicates: number;
+  suspicious: number;
   left: number;
   folders: FolderCount[];
 }
@@ -218,6 +219,7 @@ export const keys = {
   journal: ["journal"] as const,
   duplicates: ["duplicates"] as const,
   dupGroup: (id: number) => ["duplicates", "group", id] as const,
+  suspicious: ["suspicious"] as const,
   about: ["about"] as const,
   budget: ["sources", "budget"] as const,
   datasets: ["sources", "local", "datasets"] as const,
@@ -521,6 +523,7 @@ export interface TestResult {
 // --- Phase 5: duplicates (SPEC §8, §10) ---
 
 export interface DupSpecs {
+  kind?: "video" | "audio" | "image";
   resolution: string | null;
   source: string | null;
   hdr: string | null;
@@ -814,4 +817,29 @@ export interface Activity {
 
 export interface SizesView {
   rows: SizeRow[];
+}
+
+// --- The Suspicious files tab (heuristics only; see backend/mediamaster/suspicious.py) ---
+
+export interface SuspiciousRow {
+  id: number;
+  path: string;
+  name: string;
+  folder: string;
+  size: number;
+  rule: string;
+  severity: "high" | "medium" | "low";
+  why: string;
+  first_seen_at: string | null;
+  file_created_at: string | null;
+  file_changed_at: string | null;
+  found_at: string | null;
+}
+
+export interface SuspiciousList {
+  items: SuspiciousRow[];
+  total: number;
+  limit: number;
+  offset: number;
+  counts: { high: number; medium: number; low: number; total: number };
 }

@@ -60,6 +60,7 @@ from mediamaster.pipeline.media_types import (
     SIDECAR_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
+    media_kind,
 )
 from mediamaster.settings_store import get_setting
 
@@ -442,6 +443,30 @@ def _protected_near(db: Session, folders: set[Path]) -> set[str]:
     return out
 
 
+def _keeper_checks_out(path: Path, info: dict) -> None:
+    """§8.5.3: the file being kept is really the kind of file it looks like, read right now.
+
+    A film or a song must play (ffprobe gives a length); a photo must have a picture size.
+    Anything that cannot be read is refused and nothing is deleted.
+    """
+    kind = media_kind(path.name) or "video"
+    if kind == "image":
+        if not (info.get("width") and info.get("height")):
+            why = info.get("error") or "ffprobe found no picture size"
+            raise Refused(f"The keeper {path.name} did not check out as a readable image "
+                          f"({why}); nothing was deleted.")
+        return
+    try:
+        duration = float(info.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration <= 0:
+        why = info.get("error") or "ffprobe found no length"
+        what = "a playable audio file" if kind == "audio" else "a playable video"
+        raise Refused(f"The keeper {path.name} did not check out as {what} "
+                      f"({why}); nothing was deleted.")
+
+
 def _keeper_still_ok(keeper: DuplicateMember) -> None:
     """Hardening: right before each removal, the keeper is still there and unchanged."""
     try:
@@ -713,14 +738,7 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict], job
     keeper_path = Path(keeper.path)
     keeper_real = keeper_path.resolve()
     info = probe(str(keeper_path)) or {}
-    try:
-        duration = float(info.get("duration") or 0)
-    except (TypeError, ValueError):
-        duration = 0.0
-    if duration <= 0:
-        why = info.get("error") or "ffprobe found no length"
-        raise Refused(f"The keeper {keeper_path.name} did not check out as a playable video "
-                      f"({why}); nothing was deleted.")
+    _keeper_checks_out(keeper_path, info)
     protected = {keeper.path} | {m.path for m in members}
     protected |= _protected_near(db, {Path(m.path).parent for m in victims_m})
     victims: list[_Victim] = []

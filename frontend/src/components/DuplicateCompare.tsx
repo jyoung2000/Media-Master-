@@ -12,18 +12,37 @@ function where(path: string): string {
   return parts.slice(-3).join("/");
 }
 
-const ROWS: [string, (m: DupMember) => string][] = [
-  ["Where", (m) => where(m.path)],
-  ["Quality", (m) => [m.specs.resolution, m.specs.source, m.specs.hdr].filter(Boolean).join(" · ") || "Not known"],
-  ["Video", (m) => m.specs.video_codec ?? "Not known"],
-  ["Audio", (m) => [m.specs.lossless_audio ? "lossless" : m.specs.audio_codec, m.specs.channels ? `${m.specs.channels} ch` : null]
-    .filter(Boolean).join(" · ") || "Not known"],
-  ["Languages", (m) => langNames(m.specs.audio_langs) || "Not known"],
-  ["Subtitles", (m) => langNames(m.specs.sub_langs) || "None"],
-  ["Length", (m) => formatDuration(m.specs.duration) || "Not known"],
-  ["Bitrate", (m) => (m.specs.bitrate ? `${(m.specs.bitrate / 1e6).toFixed(1)} Mb/s` : "Not known")],
-  ["Size", (m) => formatSize(m.size)],
-];
+type Row = [string, (m: DupMember) => string];
+
+const WHERE: Row = ["Where", (m) => where(m.path)];
+const SIZE: Row = ["Size", (m) => formatSize(m.size)];
+const LENGTH: Row = ["Length", (m) => formatDuration(m.specs.duration) || "Not known"];
+const BITRATE: Row = ["Bitrate", (m) => (m.specs.bitrate ? `${(m.specs.bitrate / 1e6).toFixed(1)} Mb/s` : "Not known")];
+const AUDIO: Row = ["Audio", (m) => [m.specs.lossless_audio ? "lossless" : m.specs.audio_codec, m.specs.channels ? `${m.specs.channels} ch` : null]
+  .filter(Boolean).join(" · ") || "Not known"];
+
+/** Only the rows that mean something for the kind of file: a photo has no length or
+ *  subtitles, a song has no resolution. Music and photos are compared too (SPEC §8.1). */
+const ROWS_BY_KIND: Record<string, Row[]> = {
+  image: [WHERE, ["Picture size", (m) => m.specs.resolution ?? "Not known"], SIZE],
+  audio: [WHERE, AUDIO, ["Languages", (m) => langNames(m.specs.audio_langs) || "Not known"], LENGTH, BITRATE, SIZE],
+  video: [
+    WHERE,
+    ["Quality", (m) => [m.specs.resolution, m.specs.source, m.specs.hdr].filter(Boolean).join(" · ") || "Not known"],
+    ["Video", (m) => m.specs.video_codec ?? "Not known"],
+    AUDIO,
+    ["Languages", (m) => langNames(m.specs.audio_langs) || "Not known"],
+    ["Subtitles", (m) => langNames(m.specs.sub_langs) || "None"],
+    LENGTH,
+    BITRATE,
+    SIZE,
+  ],
+};
+
+function rowsFor(members: DupMember[]): Row[] {
+  const kind = members.find((m) => m.specs.kind)?.specs.kind ?? "video";
+  return ROWS_BY_KIND[kind] ?? ROWS_BY_KIND.video;
+}
 
 export default function DuplicateCompare({ groupId, fileId }: { groupId: number; fileId: number }) {
   const qc = useQueryClient();
@@ -73,7 +92,7 @@ export default function DuplicateCompare({ groupId, fileId }: { groupId: number;
             </tr>
           </thead>
           <tbody>
-            {ROWS.map(([label, fn]) => (
+            {rowsFor(members).map(([label, fn]) => (
               <tr key={label}><th scope="row">{label}</th>{members.map((m) => <td key={m.media_file_id}>{fn(m)}</td>)}</tr>
             ))}
             <tr>

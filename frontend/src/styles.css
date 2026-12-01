@@ -853,3 +853,34 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
  * again on top of them (the outline stays for the ring's geometry). */
 .list-rows:focus-visible { outline-offset: -3px; }
 .list-rows:focus-visible::after { content: ""; position: absolute; inset: 1px; border: 2px solid var(--ring); pointer-events: none; z-index: 2; }
+
+/* --- The Suspicious files tab (user request 2026-11-30) ------------------------------------- */
+.sus { padding: 12px 14px 24px; min-width: 0; }
+.sus-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.sus-h { margin: 0; font-size: 1.1rem; }
+.sus-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: .95rem; }
+.sus-table th, .sus-table td { text-align: left; vertical-align: top; padding: 10px 8px; border-bottom: 1px solid var(--line, #DDD); }
+.sus-table thead th { font-size: .85rem; text-transform: uppercase; letter-spacing: .02em; color: #555; }
+.sus-name { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.sus-file { overflow-wrap: anywhere; }
+.sus-where, .sus-why { overflow-wrap: anywhere; }
+.sus-tag { align-self: flex-start; border-radius: 999px; padding: 1px 8px; font-size: .78rem; font-weight: 700; }
+.sus-tag-high { background: #FBE3E0; color: #93190F; }
+.sus-tag-medium { background: #FDF0D8; color: #7A4B06; }
+.sus-tag-low { background: #ECECEC; color: #444; }
+.sus-dates { display: block; }
+.sus-do { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Every button in the tab keeps the 44 px touch target of UI_SPEC v4 §5, table or not. */
+.sus-do .btn, .sus-do .btn-danger, .sus-top .btn { min-height: 44px; }
+/* Phone width: each finding reads as a block, and the two buttons stay full height (UI_SPEC v4 §5) */
+@media (max-width: 720px) {
+  .sus-table thead { display: none; }
+  .sus-table, .sus-table tbody, .sus-table tr, .sus-table th, .sus-table td { display: block; width: auto; }
+  .sus-table tr { border-bottom: 1px solid var(--line, #DDD); padding: 8px 0; }
+  .sus-table th, .sus-table td { border: 0; padding: 3px 0; }
+  /* `.sus-table th` above is more specific than `.sus-name`, so the name cell needs both
+     classes to keep the badge on its own line above the file name. */
+  .sus-table th.sus-name { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+  .sus-do { margin-top: 8px; display: flex; }
+  .sus-do .btn, .sus-do .btn-danger { flex: 1 1 auto; }
+}

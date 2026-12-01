@@ -23,6 +23,7 @@ export const STATUS_VIEWS: Record<string, string> = {
   needs_you: "Needs you",
   sorted: "Sorted",
   duplicates: "Duplicates",
+  suspicious: "Suspicious",
   problems: "Problems",
   compress: "To make smaller",
   quarantine: "Quarantine",

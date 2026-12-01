@@ -130,6 +130,7 @@ class Summary(BaseModel):
     problems: int
     skipped: int
     duplicates: int = 0
+    suspicious: int = 0
     left: int = 0
     folders: list[dict] = []
 

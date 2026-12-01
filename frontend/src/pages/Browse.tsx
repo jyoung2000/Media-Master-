@@ -10,6 +10,7 @@ import { Sidebar, type SideTarget } from "../components/files/Sidebar";
 import { FilesList, type MenuAt } from "../components/files/FilesList";
 import { Pane } from "../components/files/Pane";
 import { Player } from "../components/files/Player";
+import SuspiciousFiles from "../components/SuspiciousFiles";
 import { bodiesOf, entriesFor, type Ask, type Handlers, type LibInfo, type Target } from "../components/files/menu";
 import { AskDialog } from "../components/files/Ask";
 import { ChangeMatch } from "../components/files/ChangeMatch";
@@ -267,6 +268,7 @@ export default function Browse() {
             <button type="button" className="link-btn" onClick={() => setNote(null)}>Dismiss</button>
           </p>
         )}
+        {f.view === "suspicious" ? <SuspiciousFiles /> : (
         <FilesList
           f={f}
           sel={sel}
@@ -283,9 +285,9 @@ export default function Browse() {
           onClearFilters={clearFilters}
           onScan={() => { const d = libsQ.data; for (const f of [...(d?.movie ?? []), ...(d?.tv ?? []), ...(d?.anime ?? [])]) handlers.scan(f.path); }}
           onSetParam={setParam}
-        />
+        />)}
       </div>
-      <Pane
+      {f.view !== "suspicious" && <Pane
         f={f}
         onClose={() => setSel(EMPTY)}
         sel={sel}
@@ -294,7 +296,7 @@ export default function Browse() {
         onActions={(e, next) => openMenu({ x: 0, y: 0, from: e.currentTarget }, next)}
         onWatch={(row) => setWatch(row)}
         target={{ f, sel, rows: selectedRows(sel), total: list.total, libs, encoder }}
-      />
+      />}
 
       {menu && (
         <ContextMenu entries={menuEntries} at={menu.at} label={menu.side?.library ? `${menu.side.library.label} actions` : menu.side?.quarantine ? "Quarantine" : "Actions"} onClose={() => setMenu(null)} />

@@ -19,7 +19,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster.duplicates.hashing import fingerprint, full_hash, stat_key
@@ -36,6 +36,7 @@ from mediamaster.models import (
     WatchRule,
     utcnow,
 )
+from mediamaster.pipeline.media_types import media_kind
 from mediamaster.settings_store import get_setting
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class Cand:
     key: str | None = None  # identity key
     label: str | None = None
     category: str | None = None
+    kind: str = "video"  # video | audio | image: what the file is, from its extension
     fp: str | None = None
     full: str | None = None
     linked: list[str] = field(default_factory=list)  # other hard links to the same inode
@@ -144,7 +146,12 @@ def scan(db: Session, *, file_ids: list[int] | None = None, probe=None, ctx=None
          .outerjoin(ParsedNameRow, ParsedNameRow.media_file_id == MediaFile.id)
          .outerjoin(Match, Match.media_file_id == MediaFile.id)
          .outerjoin(Identity, Identity.id == Match.identity_id)
-         .where(MediaFile.role == "video", MediaFile.gone_at.is_(None)))
+         .where(MediaFile.gone_at.is_(None),
+                or_(MediaFile.role == "video",
+                    # Music and photos of their own (SPEC §8.1): a standalone file, never a
+                    # film's artwork or subtitle, which belong to the video they sit beside.
+                    and_(MediaFile.role.in_(("other", "sidecar", "extra")),
+                         MediaFile.parent_id.is_(None)))))
     rows = list(db.execute(q))
     wanted: set[int] | None = None
     if incremental:
@@ -165,6 +172,9 @@ def scan(db: Session, *, file_ids: list[int] | None = None, probe=None, ctx=None
         parsed = json.loads(pdata) if pdata else {}
         if parsed.get("is_extra"):
             continue
+        kind = media_kind(f.path) or ("video" if f.role == "video" else None)
+        if kind is None:
+            continue  # a loose file that is neither music, a photo nor a video
         try:
             link = os.readlink(f.path) if os.path.islink(f.path) else None
             st = os.stat(f.path)
@@ -172,8 +182,9 @@ def scan(db: Session, *, file_ids: list[int] | None = None, probe=None, ctx=None
             continue  # gone or a broken link: the next discovery scan marks it
         if st.st_size <= 0:
             continue
-        c = Cand(f, f.path, st, link, parsed)
-        if match is not None and ident is not None:
+        c = Cand(f, f.path, st, link, parsed, kind=kind)
+        # Only films and episodes have an identity; music and photos are matched on content.
+        if match is not None and ident is not None and kind == "video":
             cl = clusters.get(ident.id)
             if ident.kind == "movie":
                 ed = (parsed.get("edition") or "").lower() if not editions else ""
@@ -341,8 +352,8 @@ def _upsert(db: Session, key: str, kind: str, members: list[Cand], sig: str, cfg
     for c in members:
         info = _probe_info(c, probe)
         specs.append(specs_for(c.path, c.st.st_size, info, c.parsed, c.m.first_seen_at,
-                               _sidecar_names(c.path)))
-    ranked = rank(specs, cfg)
+                               _sidecar_names(c.path), kind=members[0].kind))
+    ranked = rank(specs, cfg, kind=members[0].kind)
     by_path = {c.path: c for c in members}
     if created:
         g = DuplicateGroup(key=key, kind=kind, status="open", created_at=utcnow(),

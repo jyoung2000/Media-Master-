@@ -664,3 +664,27 @@ class CompressCandidate(Base):
     test: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON (plan §5.4)
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     gone: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class SuspiciousFile(Base):
+    """One file the security scan flagged (SPEC §8.1 neighbour: programs and disguises in a media
+    library). Heuristics only, no signature database: the row holds the rule that matched, the
+    plain words for it, and the dates the UI shows (when mediaMaster first saw the file, and the
+    file's own dates). `status` is open until the user removes the file.
+    """
+
+    __tablename__ = "suspicious_files"
+    __table_args__ = (Index("ix_suspicious_files_status_severity", "status", "severity"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    path: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    mtime: Mapped[float] = mapped_column(Float, nullable=False)
+    ctime: Mapped[float] = mapped_column(Float, nullable=False)
+    rule: Mapped[str] = mapped_column(String(24), nullable=False)
+    severity: Mapped[str] = mapped_column(String(8), nullable=False)  # high | medium | low
+    why: Mapped[str] = mapped_column(Text, nullable=False)
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="open", nullable=False)

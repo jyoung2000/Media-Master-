@@ -205,3 +205,49 @@ def test_first_load_javascript_is_within_300_kb():
         pytest.fail("frontend/dist is not built (run npm run build first)")
     kb = first_load_kb()
     assert kb <= 300, f"{kb} KB gzipped"
+
+
+# --- the compare table matches the kind of file (music and photos, not only video) ----------
+
+
+def test_compare_rows_are_chosen_by_the_kind_of_file():
+    src = read("components/DuplicateCompare.tsx")
+    for word in ("ROWS_BY_KIND", "rowsFor(members)", "Picture size"):
+        assert word in src, f"DuplicateCompare.tsx no longer has {word!r}"
+    image = src[src.index("image: ["):src.index("audio: [")]
+    for gone in ("Subtitles", "Quality", "BITRATE", "LENGTH"):
+        assert gone not in image, f"a photo must not be compared on {gone!r}"
+    audio = src[src.index("audio: ["):src.index("video: [")]
+    for gone in ("Subtitles", "Quality", '"Video"'):
+        assert gone not in audio, f"a song must not be compared on {gone!r}"
+
+
+# --- the Suspicious files tab (user request 2026-11-30) ---------------------------------------
+
+
+def test_the_suspicious_tab_is_in_the_sidebar_and_the_view_list():
+    """The tab is reachable: a sidebar entry with its count, and a label for the view."""
+    side = read("components/files/Sidebar.tsx")
+    assert '"/?view=suspicious"' in side and "s?.suspicious" in side
+    assert 'suspicious: "Suspicious"' in read("components/files/model.ts")
+    browse = read("pages/Browse.tsx")
+    assert 'f.view === "suspicious" ? <SuspiciousFiles />' in browse, "the view must swap in the tab"
+
+
+def test_the_suspicious_tab_offers_both_removals_and_asks_before_the_final_one():
+    """Remove goes to quarantine; Force delete asks first and says it cannot be undone."""
+    s = read("components/SuspiciousFiles.tsx")
+    assert ">\n                    Remove\n" in s or ">Remove<" in s or "Remove\n" in s
+    assert "Force delete…" in s
+    assert 'title="Delete permanently?"' in s or 'title="Delete permanently?"'.replace('"', '"') in s
+    assert "no copy in quarantine" in s and "cannot be restored" in s
+    # the confirmed delete must carry the preview's token, so nothing is deleted without the dialog
+    assert "preview=true" in s and "preview_token=${encodeURIComponent" in s
+    # and a refusal from the server is shown in its own words
+    assert "prev.ops?.[0]?.reason" in s
+
+
+def test_the_suspicious_rows_keep_the_touch_target_at_phone_width():
+    css = (SRC / "styles.css").read_text(encoding="utf-8")
+    assert ".sus-do .btn, .sus-do .btn-danger, .sus-top .btn { min-height: 44px; }" in css
+    assert "th.sus-name" in css, "the badge keeps its own line above the file name on a phone"

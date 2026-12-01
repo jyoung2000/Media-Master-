@@ -63,6 +63,7 @@ export function Sidebar(props: {
     { id: "needs_you", label: "Needs you", count: s?.needs_you, href: "/?view=needs_you", active: view === "needs_you" },
     { id: "sorted", label: "Sorted", count: s?.sorted, href: "/?view=sorted", active: view === "sorted" },
     { id: "duplicates", label: "Duplicates", count: s?.duplicates, href: "/?view=duplicates", active: view === "duplicates" },
+    { id: "suspicious", label: "Suspicious", count: s?.suspicious, href: "/?view=suspicious", active: view === "suspicious" },
     { id: "problems", label: "Problems", count: s?.problems, href: "/?view=problems", active: view === "problems" },
     { id: "locked", label: "Locked", count: lockedCount.data?.total, href: "/?locked=true", active: view === "all" && library === null && folder === null && lockedOn },
     { id: "compress-video", label: "Videos to make smaller", count: videos.data?.total, href: "/?view=compress&kind=video", active: view === "compress" && kind !== "image" },

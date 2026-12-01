@@ -21,6 +21,7 @@ from mediamaster.models import (
     ParsedNameRow,
     PlanRow,
     SeriesGroup,
+    SuspiciousFile,
     WatchRule,
 )
 
@@ -82,8 +83,17 @@ def path_in(prefix: str):
     return case((_under(MediaFile.path, prefix), MediaFile.path), else_=PlanRow.dst)
 
 
+# Films and episodes are the Files views. Music and photos are deduplicated too (SPEC §8.1), so a
+# standalone one that is in a duplicate group is listed in the Duplicates view (and counted in it),
+# where the user compares the copies; the other views stay films and episodes.
+MAIN_ROW = MediaFile.role == "video"
+DEDUPED_SOLO = and_(MediaFile.role.in_(("other", "sidecar", "extra")),
+                    MediaFile.parent_id.is_(None), IN_DUP_GROUP)
+
+
 def _base(view: str, q: str | None):
-    conds = [MediaFile.role == "video", MediaFile.gone_at.is_(None), NOT_A_MIRROR]
+    main = or_(MAIN_ROW, DEDUPED_SOLO) if view == "duplicates" else MAIN_ROW
+    conds = [main, MediaFile.gone_at.is_(None), NOT_A_MIRROR]
     if VIEWS.get(view) is not None:
         conds.append(VIEWS[view])
     if q:
@@ -105,19 +115,25 @@ def summary_counts(db: Session) -> dict:
     stmt = _joined(select(STATUS.label("s"), func.count()).where(*_base("all", None))
                    .group_by("s"))
     counts = dict(db.execute(stmt).all())
+    # The music and photos in a duplicate group: counted with the duplicates, which is the one
+    # view that lists them (the total stays the number of films and episodes).
+    solo_dups = db.scalar(_joined(select(func.count(MediaFile.id)))
+                          .where(DEDUPED_SOLO, MediaFile.gone_at.is_(None), NOT_A_MIRROR)) or 0
     out = {
         "total": sum(counts.values()),
         "sorted": counts.get("sorted", 0),
         "waiting": counts.get("waiting", 0),
         "ready": counts.get("ready", 0),
         "needs_you": counts.get("needs_you", 0),
-        "duplicates": counts.get("duplicate", 0),
+        "duplicates": counts.get("duplicate", 0) + solo_dups,
         "problems": counts.get("problem", 0),
         "skipped": db.scalar(select(func.count()).select_from(MediaFile).where(
             MediaFile.role == "video", MediaFile.gone_at.is_(None),
             MediaFile.state == "skipped")) or 0,
     }
     out["left"] = out["ready"] + out["waiting"]
+    out["suspicious"] = db.scalar(select(func.count()).select_from(SuspiciousFile)
+                                  .where(SuspiciousFile.status == "open")) or 0
     out["folders"] = folder_counts(db)
     return out
 

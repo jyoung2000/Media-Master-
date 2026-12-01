@@ -56,7 +56,9 @@ class Specs:
     path: str
     size: int
     first_seen: datetime | None = None
+    kind: str = "video"  # video | audio | image
     height: int | None = None
+    width: int | None = None
     source: tuple[int, str] = (0, "")
     hdr: tuple[int, str] = (0, "")
     codec: str | None = None
@@ -73,7 +75,7 @@ class Specs:
         return int(self.size * 8 / self.duration) if self.duration else 0
 
     def to_dict(self) -> dict:
-        return {"resolution": f"{self.height}p" if self.height else None,
+        return {"kind": self.kind, "resolution": _resolution(self),
                 "source": self.source[1] or None, "hdr": self.hdr[1] or None,
                 "video_codec": self.codec, "audio_codec": self.audio_codec,
                 "lossless_audio": self.lossless, "channels": self.channels or None,
@@ -82,18 +84,35 @@ class Specs:
                 "proper": self.proper}
 
 
+# The steps that mean anything for music and photos: a film's resolution, source and HDR say
+# nothing about an MP3, and showing "unknown" for them would be noise, not a reason.
+KIND_CRITERIA = {
+    "audio": ("audio", "audio_language", "bitrate", "size"),
+    "image": ("resolution", "size"),
+}
+
+
+def _resolution(s: Specs) -> str | None:
+    if s.kind == "image":
+        return f"{s.width} × {s.height}" if s.width and s.height else None
+    return f"{s.height}p" if s.height else None
+
+
 def specs_for(path: str, size: int, info: dict | None, parsed: dict | None,
-              first_seen: datetime | None, sidecar_names: list[str] | None = None) -> Specs:
+              first_seen: datetime | None, sidecar_names: list[str] | None = None,
+              kind: str = "video") -> Specs:
     """Facts from ffprobe (when the file could be read) and the release name."""
     info = info if info and not info.get("error") else {}
     parsed = parsed or {}
     name = Path(path).name
-    s = Specs(path=path, size=size, first_seen=first_seen)
+    s = Specs(path=path, size=size, first_seen=first_seen, kind=kind)
     h = info.get("height")
     if not h and parsed.get("resolution"):
         m = re.match(r"(\d{3,4})", str(parsed["resolution"]))
         h = int(m.group(1)) if m else None
     s.height = int(h) if h else None
+    w = info.get("width")
+    s.width = int(w) if w else None
     spaced = re.sub(r"[._]", " ", name)
     s.source = next(((sc, lb) for sc, lb, rx in _SOURCES if rx.search(spaced)), (0, ""))
     hdr = str(parsed.get("hdr") or "")
@@ -129,6 +148,8 @@ def specs_for(path: str, size: int, info: dict | None, parsed: dict | None,
 
 def _value(s: Specs, crit: str, prefs: dict) -> tuple:
     if crit == "resolution":
+        if s.kind == "image":
+            return ((s.width or 0) * (s.height or 0),)
         return (s.height or 0,)
     if crit == "source":
         return (s.source[0],)
@@ -153,7 +174,7 @@ def _value(s: Specs, crit: str, prefs: dict) -> tuple:
 
 def _describe(s: Specs, crit: str) -> str:
     if crit == "resolution":
-        return f"{s.height}p" if s.height else "unknown resolution"
+        return _resolution(s) or ("unknown size" if s.kind == "image" else "unknown resolution")
     if crit == "source":
         return s.source[1] or "unknown source"
     if crit == "hdr":
@@ -185,8 +206,12 @@ def _bytes(n: int) -> str:
     return f"{n} B"
 
 
-def criteria(cfg: dict | None) -> list[str]:
+def criteria(cfg: dict | None, kind: str = "video") -> list[str]:
     order = [c for c in (cfg or {}).get("order") or DEFAULT_ORDER if c in LABELS and c != "proper"]
+    if kind in KIND_CRITERIA:
+        # Music and photos: only their own steps, and no proper / repack (a release word).
+        keep = KIND_CRITERIA[kind]
+        return [c for c in order if c in keep] or ["size"]
     if QUALITY_END in order:
         order.insert(order.index(QUALITY_END), "proper")
     else:
@@ -194,10 +219,11 @@ def criteria(cfg: dict | None) -> list[str]:
     return order
 
 
-def rank(specs: list[Specs], cfg: dict | None = None) -> list[tuple[Specs, list[str], str]]:
+def rank(specs: list[Specs], cfg: dict | None = None,
+         kind: str = "video") -> list[tuple[Specs, list[str], str]]:
     """Best first. Returns (specs, facts, why) for each file."""
     cfg = cfg or {}
-    order = criteria(cfg)
+    order = criteria(cfg, kind)
 
     def key(s: Specs) -> tuple:
         k: tuple = ()

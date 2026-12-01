@@ -472,3 +472,51 @@ def test_p6_unknown_types_left_alone_live(lib, db):
     assert not sub.exists() and (keep.parent / "Cars (2006).en.srt").exists()
     assert dup.parent.is_dir()  # still holds the left-alone files: not pruned
     _left_noted(res, left)
+
+
+# --- the keeper check matches the kind of file: music and photos, not only video -----------
+
+
+def image_probe(_path: str) -> dict:
+    """ffprobe on a photo: a picture with no length."""
+    return {"width": 4000, "height": 3000, "has_video": True, "duration": None}
+
+
+def audio_probe(_path: str) -> dict:
+    return {"duration": 185.0, "has_video": False, "audio_codecs": ["flac"], "channels": 2}
+
+
+def _copies(lib, name: str):
+    root = lib["movies"]
+    return (write(root / "Keep" / name, A), write(root / "Copy" / name, A))
+
+
+def test_photo_copy_is_removed_with_an_image_keeper(lib, db):
+    keep, dup = _copies(lib, "IMG_0001.jpg")
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid, probe=image_probe)
+    assert res.status == "executed", res.reason
+    assert keep.exists() and not dup.exists()
+    assert audit_rows(db)[0].mode == "trashed"
+
+
+def test_audio_copy_is_removed_with_an_audio_keeper(lib, db):
+    keep, dup = _copies(lib, "Song.flac")
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid, probe=audio_probe)
+    assert res.status == "executed", res.reason
+    assert keep.exists() and not dup.exists()
+
+
+def test_unreadable_photo_keeper_deletes_nothing(lib, db):
+    keep, dup = _copies(lib, "IMG_0001.jpg")
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid, probe=lambda _p: {"error": "The file could not be read."})
+    assert_nothing_deleted(db, gid, res, keep, dup, reason_has="readable image")
+
+
+def test_silent_audio_keeper_deletes_nothing(lib, db):
+    keep, dup = _copies(lib, "Song.flac")
+    gid = make_group(db, [keep, dup], keep)
+    res = run(db, gid, probe=lambda _p: {"duration": 0, "error": "ffprobe found no length"})
+    assert_nothing_deleted(db, gid, res, keep, dup, reason_has="playable audio file")
