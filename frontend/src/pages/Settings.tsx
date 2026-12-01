@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useSaveRegistry } from "../lib/saveRegistry";
 import FoldersCard from "../components/FoldersCard";
+import AccountCard from "../components/AccountCard";
 import { AboutCard, AdvancedCard, NamingCard, RulesCard } from "../components/SettingsCards";
 import { HistoryCard, QuarantineCard } from "../components/HistoryCards";
 import { MediaServersCard, RoutingCard, WebhookCard } from "../components/RoutingCards";
@@ -53,6 +54,7 @@ export default function Settings() {
         <h1 className="settings-title">Settings</h1>
         <p className="mm-muted">Change where your media lives, which sources identify it, and the keys those sources need.</p>
       </div>
+      <AccountCard />
       <FoldersCard reg={reg} />
       <Suspense fallback={<p className="mm-muted">Loading sources…</p>}>
         <SourcesCards reg={reg} showSave={false} />

@@ -93,6 +93,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.config_dir.mkdir(parents=True, exist_ok=True)
         setup_logging(settings)
         init_db(settings.db_path)
+        # A new install signs in with admin / admin; a database that already has an account is
+        # left alone, so a changed password survives a restart (accounts.py).
+        from mediamaster import accounts
+
+        with new_session() as db:
+            accounts.ensure_default_account(db)
+            accounts.warn_if_default(db)
         bus.bind_loop(asyncio.get_running_loop())
         from mediamaster.activity.runner import runner as _activity_runner
 

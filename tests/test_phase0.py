@@ -23,12 +23,15 @@ def test_database_wal_and_tables(client, config_dir):
 
 
 def test_setup_once(client):
-    assert client.get("/api/v1/setup").json() == {"needs_setup": True}
+    # A new install already has the default admin / admin account (user request 2026-11-30), so
+    # nothing needs setting up; the wizard replaces that default once, and never again.
+    assert client.get("/api/v1/setup").json() == {"needs_setup": False, "default_credentials": True}
     r = client.post("/api/v1/setup", json={"username": "admin", "password": "correct horse"})
     assert r.status_code == 201
     assert r.json()["api_key"]
     assert "httponly" in r.headers["set-cookie"].lower()
-    assert client.get("/api/v1/setup").json() == {"needs_setup": False}
+    assert client.get("/api/v1/setup").json() == {"needs_setup": False,
+                                                  "default_credentials": False}
     again = client.post("/api/v1/setup", json={"username": "evil", "password": "correct horse"})
     assert again.status_code == 409
 

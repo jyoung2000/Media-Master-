@@ -200,6 +200,12 @@ export interface DetectedTrack {
   confidence: number;
 }
 
+export interface SetupStatus {
+  needs_setup: boolean;
+  /** True while the sign-in is still the default admin / admin (Settings > Sign-in). */
+  default_credentials: boolean;
+}
+
 export interface Me {
   username: string;
   via: string;

@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
-import { ApiError, api, keys, type Me } from "./lib/api";
+import { ApiError, api, keys, type Me, type SetupStatus } from "./lib/api";
 import { useLiveUpdates } from "./lib/events";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
@@ -22,7 +22,7 @@ function CompressRedirect() {
 }
 
 export default function App() {
-  const setup = useQuery({ queryKey: keys.setup, queryFn: () => api<{ needs_setup: boolean }>("/setup") });
+  const setup = useQuery({ queryKey: keys.setup, queryFn: () => api<SetupStatus>("/setup") });
   const me = useQuery({
     queryKey: keys.me,
     queryFn: () => api<Me>("/auth/me"),

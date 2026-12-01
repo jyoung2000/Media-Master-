@@ -136,3 +136,19 @@
 }
 .hs-needs h3 { margin: 0; font-size: 14px; }
 .hs-needs p { margin: 0; }
+
+/* --- Settings > Sign-in (user request 2026-11-30) ------------------------------------------- */
+.mm-account { display: flex; flex-direction: column; gap: 12px; max-width: 420px; }
+.mm-field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.mm-field > .mm-note { font-weight: 400; }
+/* styles.css gives every card input `flex: 1 1 260px` for its side-by-side rows; in this column
+   that made each box 260 px tall, so the sign-in boxes opt out of growing. */
+.mm-cards .mm-account input.mm-input { flex: 0 0 auto; height: 44px; min-height: 44px; width: 100%; }
+.mm-account-do { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.mm-account-do .btn-primary { min-height: 44px; }
+.mm-warn { margin: 0; padding: 10px 12px; border-radius: 8px; background: #FDF0D8; color: #7A4B06; }
+.mm-saved { margin: 0; color: #1C6B2B; font-weight: 600; }
+@media (max-width: 720px) {
+  .mm-account { max-width: none; }
+  .mm-account-do .btn-primary { flex: 1 1 auto; }
+}

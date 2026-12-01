@@ -6,9 +6,9 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 
-from mediamaster import __version__
+from mediamaster import __version__, accounts
 from mediamaster.auth import (
     AuthDep,
     DbDep,
@@ -41,6 +41,14 @@ class Credentials(BaseModel):
 class SetupRequest(BaseModel):
     username: Username
     password: str = Field(min_length=8, max_length=256)
+
+
+class AccountPatch(BaseModel):
+    """Changing the sign-in in Settings: the current password, plus whatever is being changed."""
+
+    current_password: str = Field(min_length=1, max_length=256)
+    username: Username | None = None
+    new_password: Annotated[str, Field(min_length=8, max_length=256)] | None = None
 
 
 class SetupResponse(BaseModel):
@@ -147,18 +155,33 @@ def health(db: DbDep) -> dict:
 
 @router.get("/setup")
 def setup_status(db: DbDep) -> dict:
-    return {"needs_setup": _user_count(db) == 0}
+    """A new install already has the default admin / admin account, so nothing needs setting up;
+    `default_credentials` says that sign-in has not been changed yet."""
+    return {"needs_setup": _user_count(db) == 0,
+            "default_credentials": accounts.using_default(db)}
 
 
 @router.post("/setup", status_code=status.HTTP_201_CREATED)
 def setup(body: SetupRequest, response: Response, db: DbDep) -> SetupResponse:
-    """First-run only: create the single admin account and its API key."""
+    """First-run only: take over the default admin / admin account and make a new API key.
+
+    Allowed only while the sign-in is still the default, so the wizard can never take an account
+    over once its owner has chosen a username and password.
+    """
     with _setup_lock:
-        if _user_count(db) > 0:
+        if _user_count(db) > 0 and not accounts.using_default(db):
             raise HTTPException(status.HTTP_409_CONFLICT, "Setup is already complete")
-        user = User(username=body.username, password_hash=hash_password(body.password))
-        db.add(user)
-        db.flush()
+        user = accounts.the_account(db)
+        if user is None:
+            user = User(username=body.username, password_hash=hash_password(body.password))
+            db.add(user)
+            db.flush()
+        else:
+            user.username = body.username
+            user.password_hash = hash_password(body.password)
+        accounts.mark_changed(db)
+        # Whoever was signed in with the default sign-in is signed out.
+        db.execute(delete(UserSession).where(UserSession.user_id == user.id))
         api_key = rotate_api_key(db)  # commits
     create_session(db, user, response)
     return SetupResponse(username=user.username, api_key=api_key)
@@ -201,6 +224,45 @@ def me(principal: AuthDep) -> Me:
 def new_api_key(_: AuthDep, db: DbDep) -> dict:
     """Replace the API key. The old key stops working at once."""
     return {"api_key": rotate_api_key(db)}
+
+
+@router.patch("/auth/account")
+def change_account(body: AccountPatch, principal: AuthDep, request: Request, db: DbDep) -> dict:
+    """Change the username, the password, or both (Settings > Sign-in).
+
+    The current password is always needed, so a borrowed session cannot lock its owner out, and
+    wrong guesses are throttled like a sign-in. The other devices are signed out; the device that
+    made the change stays signed in.
+    """
+    client = request.client.host if request.client else "unknown"
+    wait = login_throttle.retry_after(client)
+    if wait:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many wrong passwords. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+    user = db.get(User, principal.user_id)
+    if not verify_password(user.password_hash if user else None, body.current_password):
+        login_throttle.fail(client)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "That is not your current password")
+    login_throttle.reset(client)
+    if body.username is None and body.new_password is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Type a new username or a new password.")
+    if body.username is not None:
+        user.username = body.username
+    if body.new_password is not None:
+        user.password_hash = hash_password(body.new_password)
+    accounts.mark_changed(db)
+    db.execute(
+        delete(UserSession).where(
+            UserSession.user_id == user.id,
+            UserSession.token_hash != (principal.token_hash or ""),
+        )
+    )
+    db.commit()
+    return {"username": user.username, "default_credentials": False}
 
 
 @router.get("/settings")

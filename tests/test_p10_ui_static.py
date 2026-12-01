@@ -251,3 +251,31 @@ def test_the_suspicious_rows_keep_the_touch_target_at_phone_width():
     css = (SRC / "styles.css").read_text(encoding="utf-8")
     assert ".sus-do .btn, .sus-do .btn-danger, .sus-top .btn { min-height: 44px; }" in css
     assert "th.sus-name" in css, "the badge keeps its own line above the file name on a phone"
+
+
+# --- Settings > Sign-in (user request 2026-11-30) ---------------------------------------------
+
+
+def test_settings_has_the_sign_in_card():
+    assert "<AccountCard />" in read("pages/Settings.tsx")
+    card = read("components/AccountCard.tsx")
+    assert 'api<{ username: string }>("/auth/account"' in card and '"PATCH"' in card
+    assert "current_password" in card, "the current password is always sent"
+    assert "autoComplete=\"new-password\"" in card and "autoComplete=\"current-password\"" in card
+    assert "Save sign-in" in card
+
+
+def test_the_default_sign_in_is_called_out_until_it_is_changed():
+    card = read("components/AccountCard.tsx")
+    assert "status.data?.default_credentials" in card
+    assert "<strong>admin</strong>" in card
+    assert "default_credentials" in read("pages/Login.tsx"), "the sign-in page says the default once"
+    assert "default_credentials: boolean" in read("lib/api.ts")
+
+
+def test_the_sign_in_boxes_keep_the_touch_target():
+    css = (SRC / "styles_history_settings.css").read_text(encoding="utf-8")
+    # styles.css gives card inputs `flex: 1 1 260px`, which outranks a plain `.mm-input`
+    # rule and stretched every box to 260 px; the selector has to beat it.
+    assert ".mm-cards .mm-account input.mm-input { flex: 0 0 auto; height: 44px;" in css
+    assert ".mm-account-do .btn-primary { min-height: 44px; }" in css

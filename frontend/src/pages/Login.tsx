@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { api, keys } from "../lib/api";
+import { api, keys, type SetupStatus } from "../lib/api";
 
 export default function Login() {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  // A new install signs in with admin / admin, so say so until that sign-in is changed.
+  const status = useQuery({ queryKey: keys.setup, queryFn: () => api<SetupStatus>("/setup") });
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const login = useMutation({
@@ -23,6 +25,12 @@ export default function Login() {
     <div className="center">
       <form className="card" onSubmit={submit}>
         <h1>Sign in to mediamaster</h1>
+        {status.data?.default_credentials && (
+          <p className="mm-note" role="status">
+            This install still has its first sign-in: <strong>admin</strong> and <strong>admin</strong>.
+            Change it in Settings once you are in.
+          </p>
+        )}
         <label>
           Username
           <input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus />
