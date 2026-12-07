@@ -58,14 +58,14 @@ export function Sidebar(props: {
   const find = (scope: SizeRow["scope"], key: string) => rows.find((r) => r.scope === scope && r.key === key);
   const s = summary.data;
   const views: { id: string; label: string; count?: number; href: string; active: boolean }[] = [
-    { id: "all", label: "All files", count: s?.total, href: "/", active: view === "all" && !folder && !library && !locked },
+    { id: "all", label: "All files", count: s?.total, href: "/?view=all", active: view === "all" && !folder && !library && !locked },
     { id: "left", label: "Left to sort", count: s?.left, href: "/?view=left", active: view === "left" },
     { id: "needs_you", label: "Needs you", count: s?.needs_you, href: "/?view=needs_you", active: view === "needs_you" },
     { id: "sorted", label: "Sorted", count: s?.sorted, href: "/?view=sorted", active: view === "sorted" },
     { id: "duplicates", label: "Duplicates", count: s?.duplicates, href: "/?view=duplicates", active: view === "duplicates" },
     { id: "suspicious", label: "Suspicious", count: s?.suspicious, href: "/?view=suspicious", active: view === "suspicious" },
     { id: "problems", label: "Problems", count: s?.problems, href: "/?view=problems", active: view === "problems" },
-    { id: "locked", label: "Locked", count: lockedCount.data?.total, href: "/?locked=true", active: view === "all" && library === null && folder === null && lockedOn },
+    { id: "locked", label: "Locked", count: lockedCount.data?.total, href: "/?view=all&locked=true", active: view === "all" && library === null && folder === null && lockedOn },
     { id: "compress-video", label: "Videos to make smaller", count: videos.data?.total, href: "/?view=compress&kind=video", active: view === "compress" && kind !== "image" },
   ];
   // Shown when pictures can be optimized, and always while a compress view is open, so the two views

@@ -240,15 +240,18 @@ class PlannedSort:
     sidecars: list[tuple[Path, Path]]
 
 
-def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path], running: bool = False) -> str | None:
+def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path], running: bool = False,
+               locks=None) -> str | None:
     """The checks a sort runs before it touches anything; the reason it would refuse. A lock is
-    checked when the sort is planned and again when it runs (plan §8.1)."""
+    checked when the sort is planned and again when it runs (plan §8.1). `locks`: a LockSnapshot
+    for a planning loop; a run (running=True) always asks live."""
     src, dst = Path(plan.src), Path(plan.dst)
     if m.path != plan.src:
         return "The file moved since the plan was made; it will be planned again."
     if not libraries.is_allowed(src, allowed) or not libraries.is_allowed(dst, allowed):
         return "The file or its destination is outside your folders."
-    if is_locked(plan.src) is not None or is_locked(plan.dst) is not None:  # where it is, and where it would go
+    locked = (lambda p: locks.check(p)) if locks is not None and not running else is_locked
+    if locked(plan.src) is not None or locked(plan.dst) is not None:  # where it is, and where it would go
         return LOCKED_SINCE if running else LOCKED
     try:
         st = os.stat(src)
@@ -276,18 +279,26 @@ def plan_sort(db: Session, file_ids: list[int] | None = None, *,
     q = select(PlanRow).where(PlanRow.status.in_(("planned", "held") if include_held else ("planned",)))
     if file_ids is not None:
         q = q.where(PlanRow.media_file_id.in_(file_ids))
+    from mediamaster.filemgr.locks import LockSnapshot
+
     allowed = libraries.allowed_roots(db)
+    locks = LockSnapshot(db)  # read once: a whole-library preview asked the database twice per path
+    plans = list(db.scalars(q.order_by(PlanRow.id)))
+    ids = [p.media_file_id for p in plans]
+    files: dict[int, MediaFile] = {}
+    for k in range(0, len(ids), 500):
+        files.update({m.id: m for m in db.scalars(select(MediaFile).where(MediaFile.id.in_(ids[k:k + 500])))})
     out = []
-    for plan in db.scalars(q.order_by(PlanRow.id)):
-        m = db.get(MediaFile, plan.media_file_id)
+    for plan in plans:
+        m = files.get(plan.media_file_id)
         if m is None or m.state != "planned":
             continue
-        reason = _check_one(plan, m, allowed)
+        reason = _check_one(plan, m, allowed, locks=locks)
         if reason is None and os.path.lexists(plan.dst):
             reason = EXISTS
         sides = _sidecar_moves(plan, allowed) if reason is None else []
         for sp, dp in sides:  # a locked sidecar holds its video back, at the plan as at the run (P3-I8, rule L1)
-            if is_locked(str(sp)) is not None or is_locked(str(dp)) is not None:
+            if locks.check(str(sp)) is not None or locks.check(str(dp)) is not None:
                 reason, sides = f"Locked: {sp.name} is locked, so the file was left in place.", []
                 break
         out.append(PlannedSort(plan, m, reason, sides))

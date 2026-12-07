@@ -10,6 +10,7 @@ import { Sidebar, type SideTarget } from "../components/files/Sidebar";
 import { FilesList, type MenuAt } from "../components/files/FilesList";
 import { Pane } from "../components/files/Pane";
 import { Player } from "../components/files/Player";
+import DuplicatePanels from "../components/DuplicatePanels";
 import SuspiciousFiles from "../components/SuspiciousFiles";
 import { bodiesOf, entriesFor, type Ask, type Handlers, type LibInfo, type Target } from "../components/files/menu";
 import { AskDialog } from "../components/files/Ask";
@@ -43,6 +44,10 @@ export default function Browse() {
   const run = useSaySo();
 
   const [sel, setSel] = useState<Sel>(EMPTY);
+  // Duplicates: two panels (kept copy | worse copies) by default; the plain file list stays one click away.
+  const [dupMode, setDupModeState] = useState<"panels" | "list">(() => (localStorage.getItem("mm.dupMode") === "list" ? "list" : "panels"));
+  const setDupMode = (m: "panels" | "list") => { localStorage.setItem("mm.dupMode", m); setDupModeState(m); };
+  const dupPanels = f.view === "duplicates" && !f.folder && dupMode === "panels";
   const [menu, setMenu] = useState<Menu | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string; lock: boolean; row: Row } | null>(null);
@@ -271,7 +276,13 @@ export default function Browse() {
             <button type="button" className="link-btn" onClick={() => setNote(null)}>Dismiss</button>
           </p>
         )}
-        {f.view === "suspicious" ? <SuspiciousFiles /> : (
+        {f.view === "duplicates" && !f.folder && (
+          <div className="dup2-mode" role="group" aria-label="How to show duplicates">
+            <button type="button" className="btn" aria-pressed={dupMode === "panels"} onClick={() => setDupMode("panels")}>Side by side</button>
+            <button type="button" className="btn" aria-pressed={dupMode === "list"} onClick={() => setDupMode("list")}>File list</button>
+          </div>
+        )}
+        {f.view === "suspicious" ? <SuspiciousFiles /> : dupPanels ? <DuplicatePanels /> : (
         <FilesList
           f={f}
           sel={sel}
@@ -290,7 +301,7 @@ export default function Browse() {
           onSetParam={setParam}
         />)}
       </div>
-      {f.view !== "suspicious" && <Pane
+      {f.view !== "suspicious" && !dupPanels && <Pane
         f={f}
         onClose={() => setSel(EMPTY)}
         sel={sel}

@@ -895,3 +895,34 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .sus-do { margin-top: 8px; display: flex; }
   .sus-do .btn, .sus-do .btn-danger { flex: 1 1 auto; }
 }
+
+/* Duplicates side by side: kept copy | worse copies (owner request 2026-12-07) */
+.dup2-mode { display: flex; gap: 6px; margin: 4px 0; }
+.dup2-mode .btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.dup2 { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.dup2-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dup2-cat { height: 36px; }
+.dup2-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 12px; }
+.dup2-head { position: sticky; top: 0; z-index: 1; padding: 10px 12px; border: 1px solid var(--border); border-bottom: 2px solid var(--border); border-radius: 10px 10px 0 0; background: var(--surface); }
+.dup2-head.dup2-left { border-top: 3px solid #2f9e5b; }
+.dup2-head.dup2-right { border-top: 3px solid #d9822b; }
+.dup2-all { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.dup2-all input, .dup2-check { width: 20px; height: 20px; flex: 0 0 auto; }
+.dup2-row { display: contents; }
+.dup2-cell { padding: 10px 12px; border-left: 1px solid var(--border); border-right: 1px solid var(--border); border-bottom: 1px solid var(--row-line); background: var(--surface); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.dup2-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.dup2-tag { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--ground); border: 1px solid var(--border); }
+.dup2-tag-ok { border-color: #2f9e5b; color: #2f9e5b; }
+.dup2-copy { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 6px 8px; border-radius: 8px; flex-wrap: wrap; }
+.dup2-keep { background: color-mix(in srgb, #2f9e5b 8%, transparent); }
+.dup2-right .dup2-copy { background: color-mix(in srgb, #d9822b 7%, transparent); }
+.dup2-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 200px; }
+.dup2-name, .dup2-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup2-facts { display: flex; flex-wrap: wrap; gap: 4px; }
+.dup2-fact { font-size: 12px; padding: 1px 6px; border-radius: 6px; background: var(--ground); border: 1px solid var(--row-line); }
+.dup2-swap { align-self: flex-start; padding: 0; }
+@media (max-width: 760px) {
+  .dup2-grid { grid-template-columns: minmax(0, 1fr); }
+  .dup2-head.dup2-left { display: none; }
+  .dup2-cell.dup2-right { border-bottom: 2px solid var(--border); margin-bottom: 8px; }
+}

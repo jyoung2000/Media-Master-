@@ -14,14 +14,26 @@ def reserve(paths) -> None:
         _reserved[key] = tuple({Path(p).resolve() for p in paths})
 
 
+_resolved: dict[str, Path] = {}
+
+
+def _config() -> Path:
+    raw = str(get_settings().config_dir)
+    hit = _resolved.get(raw)
+    if hit is None:
+        hit = _resolved[raw] = Path(raw).resolve()
+    return hit
+
+
 def roots() -> tuple[Path, ...]:
-    config = get_settings().config_dir.resolve()
+    config = _config()
     with _mu:
         return (config / 'datasets', *_reserved.get(str(config), ()))
 
 
-def protected(path: str | Path, *, ancestors: bool = False) -> bool:
-    p = Path(path).resolve()
+def protected(path: str | Path, *, ancestors: bool = False, resolved: bool = False) -> bool:
+    """`resolved`: the caller already resolved `path` (saves a realpath per check in big loops)."""
+    p = Path(path) if resolved else Path(path).resolve()
     return any(p == r or p.is_relative_to(r) or (ancestors and r.is_relative_to(p)) for r in roots())
 
 

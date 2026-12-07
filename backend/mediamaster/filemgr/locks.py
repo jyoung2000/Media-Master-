@@ -77,6 +77,47 @@ def is_locked(path: str, db: Session | None = None, *, file_locks: bool | None =
     return None
 
 
+class LockSnapshot:
+    """Every lock, read once, for a planning loop over thousands of paths (a sort preview of a whole
+    library). Same answers as `is_locked`. A run still asks `is_locked` live for each file before it
+    touches it, so a lock placed after the snapshot is never missed by a real change."""
+
+    def __init__(self, db: Session) -> None:
+        rows = list(db.scalars(select(Lock)))
+        self._by_path = {r.path: r for r in rows}
+        self._by_inode = {}
+        for r in sorted(rows, key=lambda r: r.id):
+            if r.kind == "file" and r.dev is not None and r.inode is not None:
+                self._by_inode.setdefault((r.dev, r.inode), r)
+
+    def __bool__(self) -> bool:
+        return bool(self._by_path)
+
+    def check(self, path: str) -> LockInfo | None:
+        if not self._by_path:
+            return None
+        p = str(path)
+        anc = _ancestors(p)
+        own = self._by_path.get(p)
+        if own is not None and own.kind == "file":
+            return LockInfo(kind="file", path=p, by_folder=None, note=own.note)
+        for a in anc[1:]:
+            r = self._by_path.get(a)
+            if r is not None and r.kind == "folder":
+                return LockInfo(kind="folder", path=a, by_folder=os.path.basename(a.rstrip("/")) or a)
+        if own is not None:
+            return LockInfo(kind="folder", path=p, by_folder=None)
+        if self._by_inode:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                return None
+            r = self._by_inode.get((st.st_dev, st.st_ino))
+            if r is not None:
+                return LockInfo(kind="file", path=r.path, by_folder=None, note=r.note)
+        return None
+
+
 def _lock_by_inode(db: Session, path: str, file_locks: bool | None = None) -> Lock | None:
     """The file lock whose stored (dev, inode) is the file now at `path` (one lstat, one indexed lookup)."""
     if file_locks is False or (file_locks is None and not file_locks_exist(db)):

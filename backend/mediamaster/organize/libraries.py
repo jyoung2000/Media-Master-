@@ -168,7 +168,7 @@ def allowed_roots(db: Session) -> list[Path]:
 def is_allowed(path: Path, allowed: list[Path]) -> bool:
     from mediamaster.dataset_safety import protected
 
-    if protected(path, ancestors=True):
-        return False
     rp = path.resolve() if path.exists() or path.is_symlink() else path.parent.resolve() / path.name
+    if protected(rp, ancestors=True, resolved=True):
+        return False
     return any(rp == a or rp.is_relative_to(a) for a in allowed)

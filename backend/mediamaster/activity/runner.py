@@ -46,6 +46,22 @@ WINDOWS_PAUSE_WORDS = "Pausing after this file, which can take up to an hour."
 _SUSPEND = hasattr(signal, "SIGSTOP") and hasattr(signal, "SIGCONT")  # POSIX: an encoder can be suspended
 
 
+
+def _with_retry(fn, tries: int = 6):
+    """Run a short write again when SQLite says the database is locked (a long scan transaction)."""
+    import time as _time
+
+    from sqlalchemy.exc import OperationalError
+
+    for n in range(tries):
+        try:
+            return fn()
+        except OperationalError as exc:
+            if "locked" not in str(exc) or n == tries - 1:
+                raise
+            _time.sleep(0.5 * (n + 1))
+    return None
+
 class Stopped(Exception):
     """Raised inside a job body at a safe point when Stop was requested."""
 
@@ -518,6 +534,22 @@ class JobRunner:
         finally:
             self._finish(ctl, status, reason, result)
 
+    @staticmethod
+    def _close_items(job_id: int, keep: bool, status: str) -> int:
+        with new_session() as db:
+            left = list(db.scalars(select(JobItem.id).where(JobItem.job_id == job_id, JobItem.state == "pending")))
+            if keep:
+                db.execute(update(JobItem).where(JobItem.job_id == job_id, JobItem.state == "running")
+                           .values(state="pending"))
+            else:
+                if left and status != "done":
+                    db.execute(update(JobItem).where(JobItem.id.in_(left)).values(state="stopped"))
+                # an item that was running when the job ended did not finish: it is not done
+                db.execute(update(JobItem).where(JobItem.job_id == job_id, JobItem.state == "running")
+                           .values(state="failed" if status == "failed" else "stopped"))
+            db.commit()
+            return len(left)
+
     def _finish(self, ctl: Ctl, status: str, reason: str | None, result: Any) -> None:
         with self._mu:
             if not ctl.writer and ctl.reader_key is not None:
@@ -530,30 +562,25 @@ class JobRunner:
             if keep:
                 status, reason = "paused", K.RESTART_REASON
             pending_left = 0
-            with new_session() as db:
-                left = list(db.scalars(select(JobItem.id).where(JobItem.job_id == ctl.job_id,
-                                                               JobItem.state == "pending")))
-                pending_left = len(left)
-                if keep:
-                    db.execute(update(JobItem).where(JobItem.job_id == ctl.job_id, JobItem.state == "running")
-                               .values(state="pending"))
-                else:
-                    if pending_left and status != "done":
-                        db.execute(update(JobItem).where(JobItem.id.in_(left)).values(state="stopped"))
-                    # an item that was running when the job ended did not finish: it is not done
-                    db.execute(update(JobItem).where(JobItem.job_id == ctl.job_id, JobItem.state == "running")
-                               .values(state="failed" if status == "failed" else "stopped"))
-                if status == "done" and pending_left:
-                    status = "stopped"
-                db.commit()
+            try:
+                pending_left = _with_retry(lambda: self._close_items(ctl.job_id, keep, status))
+            except Exception:  # noqa: BLE001 - the job must still let go of its folders (below)
+                log.exception("job %s: could not record its items as ended", ctl.job_id)
+            if status == "done" and pending_left:
+                status = "stopped"
+            # Always released, even when the database was busy: a job that kept its keys held every later
+            # job on the same folders (a sort of /data/TV) waiting for ever behind a scan that had ended.
             self._release_keys(ctl)
             self._drop_claims(ctl.job_id, ctl.claims)
             self._claim_titles.pop(ctl.job_id, None)
             self._ctls.pop(ctl.job_id, None)
-            self._persist(ctl.job_id, status=status, finished_at=None if keep else _now(), reason=reason,
-                          result=json.dumps(_plain(result), separators=(",", ":")) if result is not None else None,
-                          current_path=None, phase=None, pos_bytes=0, can_pause=False, can_stop=False,
-                          queue_pos=None)
+            try:
+                _with_retry(lambda: self._persist(
+                    ctl.job_id, status=status, finished_at=None if keep else _now(), reason=reason,
+                    result=json.dumps(_plain(result), separators=(",", ":")) if result is not None else None,
+                    current_path=None, phase=None, pos_bytes=0, can_pause=False, can_stop=False, queue_pos=None))
+            except Exception:  # noqa: BLE001 - start-up marks a job left "running" as interrupted
+                log.exception("job %s: could not record how it ended", ctl.job_id)
             ctl.result = result
             self._publish(ctl.job_id)  # the final state is published before anyone waiting is woken
             ctl.done_ev.set()
