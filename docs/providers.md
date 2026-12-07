@@ -29,14 +29,18 @@ machine that can reach the hosts to verify the shapes.
   endorsed or certified by TMDB."). The attribution and logo requirement was **not** shown in
   the search results; the text used is the one SPEC §5.3 assumes. Confirm on the live site.
 
-## TVmaze (built) — synthetic, not live-verified
+## TVmaze (built) — public API verified for the anime and TV preview paths
 
 - Docs: https://www.tvmaze.com/api, https://www.tvmaze.com/api/plans.
 - Authentication: none for the public API.
 - Rate limits: "at least 20 calls every 10 seconds per IP address"; excess returns `429`, back
   off and retry after a short pause. Rate limiting happens on the backend, not the edge cache,
-  so cached endpoints rarely hit it. Paid tiers: 40 or 80 calls per key. mediamaster runs at
-  10 per 10 s, as in SPEC §5.3. No deviation.
+  so cached endpoints rarely hit it. Paid tiers: 40 or 80 calls per key. TV and anime
+  share one scheduler queue: one request at a time, at most 5 per 10 seconds (one every
+  two seconds), with persistent cache, coalescing, and a persisted cooldown after `429`.
+  The provider explicitly allows temporarily stricter limits: no client can promise
+  never to receive `429`, particularly behind a shared IP. The scheduler respects
+  `Retry-After`, reduces its own pace on `429`, and never evades an upstream limit.
 - Terms: data licensed CC BY-SA; any use (commercial included) with credit linking back to
   TVmaze and ShareAlike compliance.
 - Endpoints used: `/search/shows?q=`, `/shows/{id}?embed=episodes` (one call for a whole
@@ -307,6 +311,44 @@ the 401 body (never cached) to the client for this. Fixtures `limit_reached_401.
 hand-written from the same memory. Run
 `MEDIAMASTER_LIVE=1 OMDB_API_KEY=… uv run pytest tests/test_live_sources.py -k omdb -v`
 to check.
+
+## Anime scraper (TVmaze)
+
+The **Anime metadata scraper** card in Settings searches and retrieves series, numbered seasons, episode titles and air dates from TVmaze’s public API. It accepts only shows tagged both `Animation` and `Anime`, so a same-name live-action adaptation is not an anime match. Downloads are demand-driven, not a crawl of every show. It needs no API key and uses the existing TVmaze rate-limit queue and persistent response cache, shared with ordinary TV lookups. TVmaze data is attributed under CC BY-SA 4.0. Official API: https://www.tvmaze.com/api.
+
+Choose **Use for anime matching** to explicitly make the scraper the first anime source. Other enabled sources stay enabled as fallbacks. If it is not selected first, the established local-first anime mapping behavior stays unchanged. The scraper uses TVmaze-native season numbering, not a conversion claiming it matches TMDB or TheTVDB. Episode-list gaps, duplicates, and missing seasons are refused rather than shifting absolute episode numbers. Unnumbered specials are not assigned invented numbers; missing titles or dates stay missing. Numbered ordinary episodes feed the existing identity, episode, placement, and naming models. Previewing metadata never moves library files.
+
+Jikan/MyAnimeList and Anime-Lists remain available for entry-based anime and alternate numbering. Jikan was unreachable from both the Windows host and Unraid container during implementation; it is not presented as live-verified. The TVmaze integration was chosen after the official API returned anime series/episodes on both machines. Tests use explicitly synthetic responses for failure cases, separate from the real-provider smoke check.
+
+## Keyless TV and movie previews
+
+**Settings → TV metadata scraper** searches TVmaze's public structured API. Selecting a
+series previews native season and episode numbers, titles, and air dates. One embedded
+show request retrieves the episode list and shares the anime scraper's TVmaze cache
+and paced queue. Unnumbered specials are omitted rather than invented; duplicate or
+invalid regular episode numbers are refused in the preview. **Use for TV matching**
+moves the existing `tvmaze` source to the front without switching off the others;
+the ordinary TV matching and naming pipeline uses the same provider.
+
+**Settings → Movie metadata (local IMDb)** searches the *already installed* official
+IMDb index. This is an offline dataset lookup, **not HTML scraping or a live IMDb API**;
+there are no per-movie network requests to rate-limit. It includes titles, original
+titles, years and runtime, but no plots, cast, or artwork. If the dataset is not
+installed, the card points users to the IMDb installation card instead of enabling a
+broken primary source. **Use for movie matching** moves existing `imdb` to the front;
+other enabled movie sources remain fallbacks. IMDb's free datasets are for personal,
+non-commercial use. Previewing either source never changes media files or dataset files.
+
+Both preview routes require authentication, accept bounded searches and fixed-format
+IDs, and never take a user-supplied host/URL. They use the existing provider pipeline
+and do not create new provider identities or a second upstream request allowance.
+
+## More metadata sources and credential storage
+
+- **Settings → Sources** has official setup or documentation links. Trakt uses your app’s Client ID, not a Client Secret. MovieMeter uses a key from its developer registration form and currently supports movie lookups in mediaMaster. New sources start off so upgrades do not change your lookup order.
+- **IMDb (local dataset)** requires no key for lookups. Open **Settings → IMDb dataset** for installation, storage, and refresh controls. The default is `/config/datasets/imdb`, with a daily check at 02:00 in the container timezone. Choose a dedicated, writable folder on a persistent mount outside all library and watch folders. Save changes and choose **Download and install** or **Update now**. Each successful index becomes active as one unit; a failed update leaves the prior index in use. The updater retains the previous generation, so allow room for multiple copies during a refresh. Enable IMDb in Sources for Movies or TV to use it. The official files are for personal, non-commercial use and supply title and episode metadata, not artwork or plots.
+- Keys saved in Settings are encrypted in `/config/mediamaster.db`. Keep the same `/config` mount when stopping, upgrading, or recreating the container. Back up both `mediamaster.db` and `secret.key` together. Losing either can make the saved keys unrecoverable. Do not share the backup.
+- tinyMediaManager can use its own registered app key for TMDB; that does not make TMDB keyless for other apps. TVmaze has a public API that needs no key. MPDB.TV is a private scraper and is not integrated. Universal is tinyMediaManager’s field-by-field combination of other scrapers, not a metadata feed; mediaMaster offers ordered fallbacks, not Universal’s field-by-field merge.
 
 ## NFO files (Phase 7)
 

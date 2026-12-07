@@ -293,6 +293,10 @@ class Identifier:
                                 return await self.from_details(g, prov, found[0], "id")
                 elif prov.id == "tvmaze" and ids.get("tvmaze"):
                     return await self.from_details(g, prov, ids["tvmaze"], "id")
+                elif prov.id == "imdb" and ids.get("imdb"):
+                    return await self.from_details(g, prov, ids["imdb"], "id")
+                elif prov.id == "moviemeter" and kind == Kind.MOVIE and ids.get("imdb"):
+                    return await self.from_details(g, prov, ids["imdb"], "id")
             except SourceError as exc:
                 log.info("explicit id lookup on %s failed: %s", prov.id, exc.message)
         return None

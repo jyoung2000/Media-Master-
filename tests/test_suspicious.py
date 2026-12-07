@@ -183,6 +183,29 @@ def test_remove_moves_the_file_to_quarantine(client, lib):
     assert [Path(i["quarantine_path"]).name for i in q] == ["run.exe"]
 
 
+def test_remove_in_preview_mode_changes_nothing_until_applied(client, lib):
+    """Preview mode covers Remove too (SPEC §17.1): the first answer is the list of moves; nothing is
+    moved, journaled or dropped from the list until the same request comes back with that token."""
+    p = write(lib["movies"] / "A" / "run.exe", EXE)
+    scan(client)
+    assert client.patch("/api/v1/settings", json={"dry_run": True}).status_code == 200
+    rid = items(client)[0]["id"]
+    body = {"ids": [rid]}
+    changes_before = client.get("/api/v1/history?limit=50").json()
+    prev = client.post("/api/v1/suspicious/remove", json=body).json()
+    assert prev["preview"] is True and prev["count"] == 1
+    assert prev["ops"][0]["op"] == "quarantine" and prev["ops"][0]["src"] == str(p)
+    assert p.exists() and trash_files(lib) == [] and len(items(client)) == 1
+    assert client.get("/api/v1/history?limit=50").json() == changes_before, "no change row in preview"
+    r = client.post("/api/v1/suspicious/remove?preview=false", json=body)
+    assert r.status_code == 409 and p.exists(), "no token, no move"
+    r = client.post("/api/v1/suspicious/remove?preview=false&preview_token=wrong", json=body)
+    assert r.status_code == 409 and p.exists()
+    r = client.post(f"/api/v1/suspicious/remove?preview=false&preview_token={prev['preview_token']}", json=body)
+    assert r.status_code == 200 and r.json()["moved"] == 1, r.text
+    assert not p.exists() and [q.read_bytes() for q in trash_files(lib)] == [EXE]
+
+
 def test_force_delete_needs_a_confirmed_preview(client, lib):
     p = write(lib["movies"] / "A" / "run.exe", EXE)
     scan(client)

@@ -69,8 +69,10 @@ def _scopes(db: Session, staging: bool) -> list[Path]:
 
 
 def _in(path: str, scopes: list[Path]) -> bool:
+    from mediamaster.dataset_safety import protected
+
     p = Path(path)
-    return any(p == s or p.is_relative_to(s) for s in scopes)
+    return not protected(p) and any(p == s or p.is_relative_to(s) for s in scopes)
 
 
 class _UF:

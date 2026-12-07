@@ -14,6 +14,7 @@ import SuspiciousFiles from "../components/SuspiciousFiles";
 import { bodiesOf, entriesFor, type Ask, type Handlers, type LibInfo, type Target } from "../components/files/menu";
 import { AskDialog } from "../components/files/Ask";
 import { ChangeMatch } from "../components/files/ChangeMatch";
+import { ShareDialog } from "../components/files/ShareDialog";
 import { EMPTY, count, selectedRows, type Sel } from "../components/files/selection";
 import { readQuery, type Row } from "../components/files/model";
 import { formatSize } from "../lib/format";
@@ -26,6 +27,7 @@ type Dialog =
   | { kind: "ext"; row: Row; name: string; lock: boolean; question: string }
   | { kind: "ask"; ask: Ask }
   | { kind: "match"; id: number }
+  | { kind: "share"; row: Row }
   | { kind: "scan-done" }
   | null;
 
@@ -124,6 +126,7 @@ export default function Browse() {
         () => setDialog({ kind: "delete", rows, what, count: rows.length }));
     },
     watch: (row) => setWatch(row),
+    share: (row) => setDialog({ kind: "share", row }),
     restoreTo: (rows) => setDialog({ kind: "restore-to", rows }),
     setFilter: (k, v) => setParam(k, v),
     clearFilters,
@@ -353,6 +356,11 @@ export default function Browse() {
 
       {dialog?.kind === "match" && (
         <ChangeMatch id={dialog.id} onClose={() => setDialog(null)} onDone={(text) => { setDialog(null); say(text); refresh(); }} />
+      )}
+
+      {dialog?.kind === "share" && (
+        <ShareDialog fileId={dialog.row.kind === "file" ? dialog.row.id : null} path={dialog.row.path} name={dialog.row.name}
+          onClose={() => setDialog(null)} onDone={say} />
       )}
 
       {dialog?.kind === "restore-to" && (

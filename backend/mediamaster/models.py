@@ -666,6 +666,42 @@ class CompressCandidate(Base):
     gone: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
+class Share(Base):
+    """A share link (jShare built in). The link points at the file's identity (`file_uid`, the
+    media_file uid), never at a path, so it keeps working after the file is compressed (the swap
+    keeps the uid), sorted, moved or renamed by mediaMaster. `src_path` is only the last place
+    the file was seen; `src_size` / `src_mtime` are the file as it was prepared, so a link whose
+    file changed (compressed) is prepared again. `expires_at` None = permanent."""
+
+    __tablename__ = "share"
+    __table_args__ = (Index("ix_share_file_uid", "file_uid"),)
+
+    token: Mapped[str] = mapped_column(String(24), primary_key=True)
+    file_uid: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)  # video | audio | image
+    src_path: Mapped[str] = mapped_column(Text, nullable=False)
+    src_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    src_mtime: Mapped[float | None] = mapped_column(Float, nullable=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    expires_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(12), nullable=False)  # queued | processing | ready | error | gone
+    progress: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mode: Mapped[str | None] = mapped_column(String(12), nullable=True)  # direct | remux | transcode | audio | image
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    thumb_w: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    thumb_h: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    preview: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    options: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
+    meta: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
+    views: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
 class SuspiciousFile(Base):
     """One file the security scan flagged (SPEC §8.1 neighbour: programs and disguises in a media
     library). Heuristics only, no signature database: the row holds the rule that matched, the

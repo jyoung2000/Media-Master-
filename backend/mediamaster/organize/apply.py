@@ -78,6 +78,10 @@ _renameat2 = _load_renameat2()
 
 def rename_noreplace(src: Path | str, dst: Path | str) -> None:
     """Rename on one filesystem. Raises FileExistsError, never replaces an existing ``dst``."""
+    from mediamaster.dataset_safety import require_media_path
+
+    require_media_path(src)
+    require_media_path(dst)
     fn = _renameat2
     if fn is not None:
         if fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst), _RENAME_NOREPLACE) == 0:
@@ -136,6 +140,10 @@ def _makedirs(ch: Change, fid: int, d: Path, allowed: list[Path]) -> None:
 
 def _do(op: str, src: Path, dst: Path, fallback: str) -> str:
     """Run one file operation without ever overwriting. Returns the op actually run."""
+    from mediamaster.dataset_safety import require_media_path
+
+    require_media_path(src)
+    require_media_path(dst)
     if os.path.lexists(dst):
         raise FileExistsError(str(dst))
     if op == "move":

@@ -26,12 +26,13 @@ DEFAULTS: dict[str, Any] = {
     "duplicate_rank": {"order": ["resolution", "source", "hdr", "codec", "audio",
                                  "audio_language", "subtitle_language", "bitrate", "size"],
                        "codec": "hevc", "audio_language": "eng", "subtitle_language": "eng"},
-    # Phase 7 (both opt-in, off by default): NFO files beside sorted media, and
-    # spoken-language detection for untagged audio tracks (downloads a model when turned on).
-    "nfo_write": False,
+    # Phase 7 (both on by default; a saved choice always wins): NFO files beside sorted media
+    # (still nothing is written while Preview mode is on), and spoken-language detection for
+    # untagged audio tracks (downloads its model once, on first start, when no choice is saved).
+    "nfo_write": True,
     # Phase 8: how many recent changes History can revert (1 – 50).
     "history_keep": 10,
-    "speech_detect": False,
+    "speech_detect": True,
     # Phase 9: Compress (plan docs/plans/phase9-plan.md §4.3).
     "compress_codec": "hevc",  # hevc | av1 (only when the probe finds an AV1 encoder)
     "compress_preset": "transparent",  # transparent | balanced | smaller

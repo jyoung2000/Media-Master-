@@ -6,6 +6,7 @@ import {
   type BudgetRow,
   type KeyRow,
   type SourceCategory,
+  type SourceRow,
   type SourcesView,
   type TestResult,
 } from "../lib/api";
@@ -67,8 +68,8 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
 
   const server = useMemo(() => (data ? orderOf(data) : null), [data]);
   const names = useMemo(() => {
-    const m: Record<string, { name: string; needsKey: boolean }> = {};
-    if (data) for (const g of GROUPS) for (const r of data.categories[g.cat]) m[r.id] = { name: r.name, needsKey: r.needs_key };
+    const m: Record<string, SourceRow> = {};
+    if (data) for (const g of GROUPS) for (const r of data.categories[g.cat]) m[r.id] = r;
     return m;
   }, [data]);
   const entered = useMemo(() => {
@@ -164,16 +165,22 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
               <div className="mm-group" key={g.cat}>
                 <h3>{g.title}</h3>
                 {list.map(([id, on], i) => {
-                  const info = names[id] ?? { name: id, needsKey: false };
+                  const info = names[id] ?? { name: id, needs_key: false, setup_url: "" };
                   const role = !on ? "Switched off" : i === firstOn ? "Used first" : "Backup";
-                  const keyNote = !info.needsKey ? "No key needed" : hasKey(id) ? "Key entered" : "Needs a key, add it below";
+                  const keyNote = !info.needs_key ? (id === "imdb" ? "Local import required · No key needed" : "No key needed") : hasKey(id) ? "Key entered" : "Needs a key, add it below";
                   return (
                     <div className="mm-src-row" key={id}>
                       <span className="mm-pos">{i + 1}.</span>
                       <span className="mm-src-text">
                         <span className="mm-src-name">{info.name}</span>
                         <span className="mm-note">{role} · {keyNote}</span>
-                        {on && budgetLine[id] && <span className="mm-note mm-budget">{budgetLine[id]}</span>}
+                        {info.setup_url && <a className="mm-note" href={info.setup_url} target="_blank" rel="noopener noreferrer">
+                          {id === "imdb" ? "Download IMDb datasets" : info.needs_key ? "Get credentials" : "Source documentation"}
+                        </a>}
+                        {id === "imdb" && tests[id] && <span role="status" className="mm-note">
+                          {tests[id] === "running" ? "Testing…" : tests[id].message}
+                        </span>}
+                        {on && id !== "imdb" && budgetLine[id === "anime_scraper" ? "tvmaze" : id] && <span className="mm-note mm-budget">{budgetLine[id === "anime_scraper" ? "tvmaze" : id]}</span>}
                       </span>
                       <button type="button" className="mm-icon-btn" aria-label={`Move ${info.name} up`}
                         disabled={i === 0} onClick={() => move(g.cat, i, -1)}>
@@ -190,6 +197,8 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
                         onClick={() => put(g.cat, list.map((x, n) => (n === i ? [x[0], !x[1]] : x)))}>
                         {on ? "On" : "Off"}
                       </button>
+                      {id === "imdb" && <button type="button" className="mm-btn" onClick={() => runTest(id)}
+                        aria-label="Test local IMDb index" disabled={tests[id] === "running"}>Test</button>}
                     </div>
                   );
                 })}
@@ -202,7 +211,7 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
       <section className="mm-card" aria-labelledby="h-keys">
         <div>
           <h2 id="h-keys">API keys</h2>
-          <p className="mm-muted">Only sources that need a key are listed. Keys stay on your own server and are hidden once saved.</p>
+          <p className="mm-muted">Only sources that need a key are listed. Keys are encrypted on your server. Keep the same /config mount to retain them after restarts.</p>
         </div>
         {data.keys.map((k) => (
           <KeyField key={k.id} k={k} value={typed[k.id]} shown={!k.secret || !!show[k.id]}
@@ -251,7 +260,11 @@ function KeyField(props: {
         <label htmlFor={inputId}>{k.label}</label>
         <span className={isSet ? "mm-chip entered" : "mm-chip"}>{isSet ? "Entered" : "Not set"}</span>
       </div>
-      <div className="mm-help">{k.help}</div>
+      <div className="mm-help">{k.help}{" "}
+        {k.setup_url && <a href={k.setup_url} target="_blank" rel="noopener noreferrer">
+          {anidb ? "Register an AniDB client" : k.id === "trakt" ? "Create a Trakt app" : "Get an API key"}
+        </a>}
+      </div>
       <div className="mm-key-row">
         <input id={inputId} type={shown ? "text" : "password"} value={current} placeholder={placeholder}
           autoComplete="off" spellCheck={false} onChange={(e) => props.onChange(e.target.value)} />

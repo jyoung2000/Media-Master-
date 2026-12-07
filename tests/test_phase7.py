@@ -34,9 +34,10 @@ def _wait(pred, timeout=10.0):
 # --- off by default, nothing heavy imported ------------------------------------------------
 
 
-def test_speech_is_off_by_default_and_imports_nothing(client, admin):
+def test_speech_saved_off_imports_nothing(client, admin):
     """Speech off: its engine and its packages are not imported by the app's requests. Modules that an
     earlier test in the same process imported are not counted (the check is order-independent, FB fix)."""
+    assert client.put("/api/v1/speech", json={"enabled": False}).status_code == 200
     before = set(sys.modules)
     st = client.get("/api/v1/speech").json()
     assert st["enabled"] is False and st["state"] == "off"
@@ -47,8 +48,15 @@ def test_speech_is_off_by_default_and_imports_nothing(client, admin):
     assert not get_settings().models_dir.exists()  # nothing downloaded while off
     imported = set(sys.modules) - before
     assert not {"onnxruntime", "mediamaster.speech.engine"} & imported, sorted(imported)[:20]
-    assert client.get("/api/v1/settings").json()["nfo_write"] is False
+    assert client.patch("/api/v1/settings", json={"nfo_write": False}).json()["nfo_write"] is False
     assert client.get("/api/v1/nfo").json() == {"enabled": False, "dry_run": True, "written": 0}
+
+
+def test_speech_and_nfo_are_on_when_nothing_is_saved(client, admin):
+    """No saved choice: both features are on (settings_store.DEFAULTS)."""
+    assert client.get("/api/v1/settings").json()["nfo_write"] is True
+    assert client.get("/api/v1/speech").json()["enabled"] is True
+    assert client.get("/api/v1/nfo").json()["enabled"] is True
 
 
 def test_speech_endpoints_need_login(client):
@@ -309,11 +317,19 @@ def _apply(c, ids):
     return r.json()
 
 
-def test_nfo_off_by_default_writes_nothing(world, tmp_path):
+def test_nfo_saved_off_writes_nothing(world, tmp_path):
     lib, plans = _sort(world, tmp_path, ["Godzilla.1954.1080p.mkv"])
-    world.patch("/api/v1/settings", json={"dry_run": False})
+    world.patch("/api/v1/settings", json={"dry_run": False, "nfo_write": False})
     assert _apply(world, [plans["Godzilla.1954.1080p.mkv"]["file_id"]])["applied"] == 1
     assert not list(lib.rglob("*.nfo"))
+
+
+def test_nfo_on_by_default_writes_with_no_saved_choice(world, tmp_path):
+    lib, plans = _sort(world, tmp_path, ["Godzilla.1954.1080p.mkv"])
+    assert world.get("/api/v1/settings").json()["nfo_write"] is True
+    world.patch("/api/v1/settings", json={"dry_run": False})
+    assert _apply(world, [plans["Godzilla.1954.1080p.mkv"]["file_id"]])["nfo_written"] == 1
+    assert len(list(lib.rglob("*.nfo"))) == 1
 
 
 def test_nfo_movie_and_episode_written_journaled_and_undone(world, tmp_path):

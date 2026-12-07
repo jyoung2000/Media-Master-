@@ -76,12 +76,12 @@ def test_registry_has_every_kind():
                 "rename_pattern", "delete", "duplicates_scan", "duplicates_remove", "quarantine_clear",
                 "compress_scan", "compress_test", "compress_video", "optimize_images", "nfo", "speech",
                 "speech_model", "dataset_refresh", "backup_export", "backup_plan", "backup_import",
-                "maintenance", "probe", "suspicious_scan"}
+                "maintenance", "probe", "suspicious_scan", "imdb_refresh"}
     assert set(K.KINDS) == expected
     for k in K.KINDS.values():
         assert k.writer != (k.name in {"scan", "identify", "compress_scan", "compress_test", "speech",
                                        "speech_model", "dataset_refresh", "backup_export", "backup_plan",
-                                       "probe", "duplicates_scan", "compress_video",
+                                       "probe", "duplicates_scan", "compress_video", "imdb_refresh",
                                        "suspicious_scan"}) or k.name == "maintenance" \
             or k.name == "compress_video"
         assert sum(s for _n, s in k.phases) == 100, k.name

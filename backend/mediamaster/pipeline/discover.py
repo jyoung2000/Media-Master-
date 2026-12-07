@@ -148,11 +148,17 @@ class WalkSink:
 
 
 def _scan_dir(d: Path, sink: WalkSink | None = None) -> tuple[list[tuple[str, os.stat_result]], list[str]]:
+    from mediamaster.dataset_safety import protected
+
     files: list[tuple[str, os.stat_result]] = []
     dirs: list[str] = []
+    if protected(d):
+        return files, dirs
     try:
         with os.scandir(d) as it:
             for e in it:
+                if protected(d / e.name):
+                    continue
                 if e.name.startswith("."):
                     if sink is not None:
                         sink.hidden(d, e)

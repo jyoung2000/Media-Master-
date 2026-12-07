@@ -91,6 +91,7 @@ def test_real_detection_on_generated_speech(tmp_path, monkeypatch):
 
     with TestClient(create_app()) as c:
         setup_admin(c)
+        assert c.put("/api/v1/speech", json={"enabled": False}).status_code == 200  # on by default; this run starts off
         lib = tmp_path / "lib"
         body = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime", tmp_path / "media" / "New")
         r = c.post(f"/api/v1/watch-rules/{body['new_rule_id']}/scan?wait=true")

@@ -5,14 +5,18 @@ import { api } from "../lib/api";
 import { useSaveRegistry } from "../lib/saveRegistry";
 import FoldersCard from "../components/FoldersCard";
 import AccountCard from "../components/AccountCard";
+import ImdbDatasetCard from "../components/ImdbDatasetCard";
 import { AboutCard, AdvancedCard, NamingCard, RulesCard } from "../components/SettingsCards";
 import { HistoryCard, QuarantineCard } from "../components/HistoryCards";
 import { MediaServersCard, RoutingCard, WebhookCard } from "../components/RoutingCards";
 import { NfoCard, SpokenLanguageCard } from "../components/ExtrasCards";
 import { CompressCard } from "../components/CompressCard";
+import { SharesCard } from "../components/SharesCard";
 import "../styles_history_settings.css";
 
 const SourcesCards = lazy(() => import("../components/SourcesCards"));
+const AnimeScraperCard = lazy(() => import("../components/AnimeScraperCard"));
+const KeylessScraperCard = lazy(() => import("../components/KeylessScraperCard"));
 
 /** UI_SPEC v4 §4 Settings: one scrolling page of cards and one Save changes. The anchors
  * `#folders`, `#compress`, `#history`, `#quarantine` scroll to their card (the older `#h-…` ids too). */
@@ -59,6 +63,14 @@ export default function Settings() {
       <Suspense fallback={<p className="mm-muted">Loading sources…</p>}>
         <SourcesCards reg={reg} showSave={false} />
       </Suspense>
+      <Suspense fallback={<p className="mm-muted">Loading anime scraper…</p>}>
+        <AnimeScraperCard />
+      </Suspense>
+      <Suspense fallback={<p className="mm-muted">Loading TV and movie metadata…</p>}>
+        <KeylessScraperCard kind="tv" />
+        <KeylessScraperCard kind="movie" />
+      </Suspense>
+      <ImdbDatasetCard reg={reg} />
       <NamingCard reg={reg} />
       <RoutingCard reg={reg} />
       <RulesCard />
@@ -67,6 +79,7 @@ export default function Settings() {
       <NfoCard reg={reg} />
       <SpokenLanguageCard reg={reg} />
       <CompressCard reg={reg} />
+      <SharesCard />
       <HistoryCard reg={reg} />
       <QuarantineCard reg={reg} />
       <AdvancedCard reg={reg} />

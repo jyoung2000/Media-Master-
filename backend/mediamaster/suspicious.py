@@ -206,6 +206,10 @@ def walk(roots: list[Path], tick=None) -> list[tuple[str, os.stat_result, bytes]
         stack = [root]
         while stack:
             d = stack.pop()
+            from mediamaster.dataset_safety import protected
+
+            if protected(d):
+                continue
             try:
                 entries = list(os.scandir(d))
             except OSError:
@@ -357,9 +361,23 @@ def _refusal(db: Session, r: SuspiciousFile) -> str | None:
     return None
 
 
-def quarantine(db: Session, ids: list[int]) -> dict:
+def _quarantine_steps(db: Session, rows: list[SuspiciousFile], today: str) -> list[history.Step]:
+    from mediamaster.duplicates import executor
+    from mediamaster.filemgr.delete import root_of
+
+    out = []
+    for r in rows:
+        why = _refusal(db, r)
+        dst = "" if why else str(executor._trash_target(Path(r.path), root_of(db, r.path), today))
+        out.append(history.Step("quarantine", r.path, dst, r.size, "refused" if why else "ok", why))
+    return out
+
+
+def quarantine(db: Session, ids: list[int], *, preview: bool = False, token: str | None = None) -> dict:
     """Remove (the first button): move each chosen file to its library's quarantine folder, so it
-    can be restored from the Quarantine view. Journaled before each move."""
+    can be restored from the Quarantine view. Journaled before each move. Follows preview mode
+    like every other action that changes files (SPEC §17.1): with `preview` it lists the moves and
+    changes nothing; a real run while preview mode is on needs that preview's token."""
     from mediamaster.duplicates import executor
     from mediamaster.filemgr.delete import root_of
 
@@ -367,6 +385,12 @@ def quarantine(db: Session, ids: list[int]) -> dict:
     if not rows:
         raise ValueError("Choose files from the suspicious list.")
     today = datetime.now(UTC).strftime("%Y-%m-%d")
+    steps = _quarantine_steps(db, rows, today)
+    if preview:
+        ok = sum(1 for s in steps if s.will == "ok")
+        return history.preview_payload(
+            steps, title=f"Move {ok} suspicious file{'s' if ok != 1 else ''} to quarantine")
+    history.check_token(db, steps, token)
     ch = history.Change(db, uuid.uuid4().hex, "remove", "user")
     moved = 0
     refused: list[dict] = []

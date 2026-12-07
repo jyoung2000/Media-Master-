@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 
-SETTING = "speech_detect"  # bool, default False
+SETTING = "speech_detect"  # bool, default True (settings_store.DEFAULTS)
 # A detection is stored as a language only at or above this confidence (language probability
 # times the chance that the window holds speech). Below it the track is "unsure".
 MIN_CONFIDENCE = 0.6

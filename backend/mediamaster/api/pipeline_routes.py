@@ -136,6 +136,10 @@ def _validate_path(raw: str) -> str:
     if not p.is_absolute():
         raise HTTPException(422, "Path must be absolute")
     real = Path(os.path.realpath(p))
+    from mediamaster.dataset_safety import protected
+
+    if protected(real, ancestors=True):
+        raise HTTPException(422, "Dataset storage is protected app data, not a media folder.")
     if not real.is_dir():
         raise HTTPException(422, "Folder does not exist")
     roots = [Path(os.path.realpath(r)) for r in get_settings().browse_root_paths]

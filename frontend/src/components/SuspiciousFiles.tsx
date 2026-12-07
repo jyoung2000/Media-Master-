@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, post, type SuspiciousList as List, type SuspiciousRow } from "../lib/api";
 import { formatSize, relativeTime } from "../lib/format";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useSaySo } from "./SaySo";
 import { midTrim } from "../lib/format";
 
 /** The Suspicious files tab (user request 2026-11-30): what the security check found, where each
@@ -19,6 +20,7 @@ function when(row: SuspiciousRow): string {
 
 export default function SuspiciousFiles() {
   const qc = useQueryClient();
+  const saySo = useSaySo();
   const list = useQuery({
     queryKey: keys.suspicious,
     queryFn: () => api<List>("/suspicious?limit=200"),
@@ -38,11 +40,14 @@ export default function SuspiciousFiles() {
     onError: (e: Error) => setError(e.message),
   });
 
+  // Remove follows preview mode: while it is on, the shared preview dialog lists the move first and
+  // nothing changes until "Apply" (SPEC §17.1). Closing the dialog resolves with null.
   const remove = useMutation({
     mutationFn: (row: SuspiciousRow) =>
-      post<{ moved: number; refused: { path: string; reason: string }[] }>("/suspicious/remove", { ids: [row.id] }),
+      saySo<{ moved: number; refused: { path: string; reason: string }[] }>("/suspicious/remove", { ids: [row.id] }),
     onSuccess: (r, row) => {
       setError(null);
+      if (r === null) return;
       setNote(r.moved
         ? `Moved “${row.name}” to quarantine. You can restore it from Quarantine.`
         : (r.refused[0]?.reason ?? "It was left in place."));

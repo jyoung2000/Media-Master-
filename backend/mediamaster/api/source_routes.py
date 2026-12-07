@@ -24,7 +24,8 @@ from mediamaster.sources.registry import run_test
 
 router = APIRouter(prefix="/api/v1/sources", tags=["sources"])
 
-KEY_SOURCES = ("tmdb", "tvdb", "omdb", "anidb")  # UI_SPEC §4: only sources that need one
+KEY_SOURCES = tuple(sid for sid in dict.fromkeys(("tmdb", "tvdb", "omdb", "anidb", *SOURCES))
+                    if SOURCES[sid].categories and SOURCES[sid].needs_key)
 
 
 class SourceRow(BaseModel):
@@ -37,12 +38,14 @@ class SourceRow(BaseModel):
     key_entered: bool
     built: bool
     note: str
+    setup_url: str
 
 
 class KeyRow(BaseModel):
     id: str
     label: str
     help: str
+    setup_url: str
     secret: bool
     entered: bool
     from_environment: bool
@@ -92,7 +95,7 @@ def _view(db) -> SourcesView:
             role_note = {"primary": "Used first", "backup": "Backup", "off": "Switched off"}[role]
             out.append(SourceRow(id=sid, name=sdef.name, position=i + 1, enabled=on, role=role,
                                  needs_key=sdef.needs_key, key_entered=has, built=sdef.built,
-                                 note=f"{role_note} · {key_note}"))
+                                 note=f"{role_note} · {key_note}", setup_url=sdef.setup_url))
             if on:
                 enabled_ids.add(sid)
         cats[cat] = out
@@ -105,7 +108,7 @@ def _view(db) -> SourcesView:
             a = get_anidb(db)
             extra = {"clientver": str(a["clientver"]), "host": a["host"], "port": int(a["port"]),
                      "client": a["client"]}  # not secret: a registered client name
-        keys.append(KeyRow(id=sid, label=f.label, help=sdef.key_help, secret=f.secret,
+        keys.append(KeyRow(id=sid, label=f.label, help=sdef.key_help, setup_url=sdef.setup_url, secret=f.secret,
                            entered=bool(entered.get(sid)),
                            from_environment=entered.get(sid) == "environment", extra=extra))
     credits = [Credit(id=sid, name=SOURCES[sid].name, text=SOURCES[sid].attribution.text,

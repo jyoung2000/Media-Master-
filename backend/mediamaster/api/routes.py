@@ -80,7 +80,7 @@ class PublicSettings(BaseModel):
     duplicate_trash_days: int = 30
     duplicate_scan_staging: bool = False
     duplicate_editions: bool = False
-    nfo_write: bool = False
+    nfo_write: bool = True
     history_keep: int = 10
     compress_codec: str = "hevc"
     compress_preset: str = "transparent"

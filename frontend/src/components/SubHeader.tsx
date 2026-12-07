@@ -6,8 +6,8 @@ import { formatSize } from "../lib/format";
 const LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", new: "New files" };
 
 /** UI_SPEC v4 §2.1: one line under the header on every tab, with each library's live size. Each figure
- * is a button that opens the library (or the Quarantine view) in Files. Figures come from GET /sizes
- * and the `sizes` event; nothing here polls. */
+ * is a button that opens its library in Files. Figures come from GET /sizes and the `sizes` event;
+ * nothing here polls. Quarantine is shown in the Files sidebar instead. */
 export function SubHeader() {
   const navigate = useNavigate();
   const sizes = useQuery({ queryKey: keys.sizes, queryFn: () => api<SizesView>("/sizes") });
@@ -40,13 +40,6 @@ export function SubHeader() {
       });
     }
   }
-  const q = find("quarantine", "");
-  figures.push({
-    key: "quarantine",
-    text: q ? `Quarantine ${formatSize(q.bytes)}` : "Quarantine",
-    hint: `Quarantine: ${q?.files ?? 0} files waiting to be cleared or restored`,
-    go: "/?view=quarantine",
-  });
   return (
     <nav className="subheader" aria-label="Sizes">
       <ul className="subheader-list">

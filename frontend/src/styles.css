@@ -60,6 +60,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 .app-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .app-header .nav-link { min-height: 44px; display: inline-flex; align-items: center; } /* the tabs are 44 px high (UI_SPEC v4 §5) */
+.app-header .header-links { margin-left: auto; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
 .spacer { flex: 1; }
 .progress-block { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -259,6 +260,16 @@ button:disabled { opacity: 0.5; cursor: default; }
 .mm-help { font-size: 12.5px; color: var(--mm-muted); }
 .mm-key-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .mm-cards input:not([type="checkbox"]) { flex: 1 1 260px; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--mm-input); border-radius: 8px; font: inherit; color: inherit; background: var(--mm-surface); }
+.anime-search { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.anime-search .mm-field { flex: 1 1 240px; min-width: 0; }
+/* .mm-field is a column: the row rule's 260px flex-basis would become a 260px height there. */
+.mm-cards .mm-field > input:not([type="checkbox"]), .mm-cards .mm-field > select { flex: 0 0 auto; }
+.mm-cards .mm-field > input[type="time"] { width: 10rem; max-width: 100%; }
+.mm-cards .mm-field > .mm-tz { width: 22rem; }
+.anime-results, .anime-episodes { padding: 0; margin: 0; list-style: none; }
+.anime-results li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--mm-row); }
+.anime-preview { min-width: 0; overflow-wrap: anywhere; }
+.anime-episodes li { padding: 8px 0; border-bottom: 1px solid var(--mm-row); }
 .mm-btn { min-height: 44px; padding: 0 16px; border: 1px solid var(--mm-control); border-radius: 8px; background: var(--mm-surface); color: var(--mm-text); font-weight: 600; }
 .mm-show { min-width: 72px; }
 .mm-result { margin: 2px 0 0; font-size: 13px; color: var(--mm-bad); }

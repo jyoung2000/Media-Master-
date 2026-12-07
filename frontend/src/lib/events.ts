@@ -12,7 +12,7 @@ const LIST_KEYS: readonly (readonly string[])[] = [
 
 /** Everything the screens show, refetched after a resync, a gap or a changed epoch (plan §3.7). */
 function refetchAll(qc: QueryClient) {
-  for (const k of [...LIST_KEYS, keys.activity, keys.sizes, keys.compress]) qc.invalidateQueries({ queryKey: k });
+  for (const k of [...LIST_KEYS, keys.activity, keys.sizes, keys.compress, keys.imdbDataset]) qc.invalidateQueries({ queryKey: k });
 }
 
 /** One EventSource per signed-in tab (plan §3.7, UI_SPEC v4 §5). Nothing here polls: `job` and `sizes`
@@ -100,7 +100,12 @@ export function useLiveUpdates(enabled: boolean) {
     });
     // Phase 2 and 7 (Settings cards): the source budget and the speech model refresh on their events.
     es.addEventListener("sources", (e) => {
-      track(parse(e));
+      const d = parse(e) as { dataset?: string } | null;
+      track(d);
+      if (d?.dataset === "imdb") {
+        qc.invalidateQueries({ queryKey: keys.imdbDataset });
+        return;
+      }
       debounced(() => {
         qc.invalidateQueries({ queryKey: keys.budget });
         qc.invalidateQueries({ queryKey: keys.sources });

@@ -13,6 +13,9 @@ from fastapi.staticfiles import StaticFiles
 
 from mediamaster import __version__, sizes
 from mediamaster.api.pipeline_routes import router as pipeline_router
+from mediamaster.api.dataset_routes import router as dataset_router
+from mediamaster.api.anime_scraper_routes import router as anime_scraper_router
+from mediamaster.api.keyless_scraper_routes import movie_router, tv_router
 from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
@@ -34,6 +37,7 @@ from mediamaster.organize.processor import Processor
 from mediamaster.sources import set_scheduler
 from mediamaster.sources.scheduler import Scheduler
 from mediamaster.sources.secrets import RedactingFilter
+from mediamaster.share.web import router as share_router
 from mediamaster.watcher import WatchService
 
 log = logging.getLogger("mediamaster")
@@ -104,6 +108,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from mediamaster.activity.runner import runner as _activity_runner
 
         _activity_runner.reopen()  # a new app takes work again (its own shutdown may have been final)
+
+        from mediamaster.imdb_dataset import ImdbDatasetService
+
+        imdb_dataset = await asyncio.to_thread(ImdbDatasetService)
+        _app.state.imdb_dataset = imdb_dataset
 
         def _recover() -> None:
             # Phase 10 (plan §3.4): the start-up order, once. Steps 1 to 4 come first; nothing else
@@ -176,8 +185,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             dup_timer = ScanTimer(new_session, settings.duplicate_scan_hours)
             dup_timer.start()
+        if settings.datasets_auto:
+            imdb_dataset.start()
+        from mediamaster import share as share_links
+
+        await asyncio.to_thread(share_links.start, settings, asyncio.get_running_loop())
         log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
         yield
+        await asyncio.to_thread(share_links.stop)
+        await imdb_dataset.stop()
         if dup_timer is not None:
             await dup_timer.stop()
         if datasets is not None:
@@ -208,6 +224,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.add_middleware(SecurityHeaders)
+    app.include_router(anime_scraper_router)
+    app.include_router(tv_router)
+    app.include_router(movie_router)
+    app.include_router(dataset_router)
     app.include_router(source_router)
     app.include_router(mapping_router)
     app.include_router(duplicate_router)
@@ -221,6 +241,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(filemgr_router)
     app.include_router(filemgr_actions_router)
     app.include_router(suspicious_router)
+    app.include_router(share_router)
     app.include_router(pipeline_router)  # before `router`: it ends with the /api 404 catch-all
     app.include_router(router)
     _mount_frontend(app, settings.frontend_dir)

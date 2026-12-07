@@ -36,6 +36,24 @@ def test_header_links_are_exactly_files_history_settings():
     assert links == [("/", "Files"), ("/history", "History"), ("/settings", "Settings")]
     assert "compress" not in fn.lower(), "the header links must not name Compress"
     assert "quarantine" not in fn.lower(), "the header links must not name Quarantine"
+    css = read("styles.css")
+    assert ".app-header .header-links { margin-left: auto; }" in css
+
+
+def test_quarantine_is_not_repeated_in_the_shell_header_but_stays_in_sidebar():
+    subheader = read("components/SubHeader.tsx")
+    sidebar = read("components/files/Sidebar.tsx")
+    assert 'key: "quarantine"' not in subheader
+    assert '<h2 className="side-h">Quarantine</h2>' in sidebar
+    assert 'formatSize(q?.bytes ?? 0)' in sidebar
+
+
+def test_files_search_debounces_live_url_updates():
+    src = read("components/files/FilesList.tsx")
+    assert 'window.setTimeout(() => p.onSetParam("q", search), 250)' in src
+    assert "return () => window.clearTimeout(timer)" in src
+    assert 'onChange={(e) => setSearch(e.target.value)}' in src
+    assert 'setSp(next, { replace: k === "q" })' in read("pages/Browse.tsx")
 
 
 def test_no_compress_link_in_any_header_component():

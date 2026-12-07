@@ -74,6 +74,12 @@ QUARANTINE_LOCK = threading.RLock()
 
 def _remove_file(path: str | Path) -> None:
     """The one function in mediaMaster that removes a file (or a symlink, as a link)."""
+    from mediamaster.dataset_safety import require_not_imdb
+
+    try:
+        require_not_imdb(path)
+    except ValueError as exc:
+        raise RemovalRefused(str(exc)) from None
     os.unlink(path)
 
 
@@ -103,6 +109,22 @@ def discard_app_file(path: str | Path, base: str | Path, suffixes: tuple[str, ..
     rp = p.parent.resolve() / p.name
     if not rp.is_relative_to(b) or rp == b or not p.name.endswith(suffixes) or p.is_symlink():
         raise RemovalRefused(f"refusing to remove {p}: not an app file under {b}")
+    try:
+        _remove_file(rp)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def discard_app_link(path: str | Path, base: str | Path) -> bool:
+    """Remove a symlink this app made inside its own folder `base` (share links point one at a
+    source file for a subtitle burn-in). Only the link goes, never what it points at. Refuses
+    anything that is not a symlink directly under `base`. False when missing."""
+    p = Path(path)
+    b = Path(base).resolve()
+    rp = p.parent.resolve() / p.name
+    if not rp.is_relative_to(b) or rp == b or not p.is_symlink():
+        raise RemovalRefused(f"refusing to remove {p}: not an app link under {b}")
     try:
         _remove_file(rp)
         return True
@@ -507,6 +529,12 @@ def _trash_target(p: Path, root: LibraryRoot, today: str) -> Path:
 
 def _dispose(p: Path, root: LibraryRoot, trash: bool, today: str, target: Path | None = None) -> str:
     """Remove one file (quarantine: move it to <data>/.mediamaster-trash/<date>/)."""
+    from mediamaster.dataset_safety import require_media_path
+
+    try:
+        require_media_path(p)
+    except ValueError as exc:
+        raise RemovalRefused(str(exc)) from None
     if not trash:
         _remove_file(p)
         return "deleted"

@@ -51,6 +51,8 @@ export interface Handlers {
   rename: (row: Row) => void;
   remove: (rows: Row[], what: string) => void;
   watch: (row: Row) => void;
+  /** Share… (jShare built in): a link with a player page and the movie/show info. */
+  share: (row: Row) => void;
   restoreTo: (rows: Row[]) => void;
   setFilter: (param: string, value: string) => void;
   clearFilters: () => void;
@@ -215,6 +217,12 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   // 2. The file-browser basics
   items.push({ id: "sep2", sep: true });
   items.push({ id: "watch", label: "Watch", ...off(!file ? (folder ? "Watch works on one file" : "Watch one file at a time") : undefined), onSelect: () => row && h.watch(row) });
+  const shareable = rows.length === 1 && row != null && ((row.kind === "file" && row.id != null) || row.kind === "image");
+  items.push({
+    id: "share", label: "Share…",
+    ...off(!shareable ? (folder ? "Share works on one file; open the folder and pick a file" : rows.length > 1 ? "Share one file at a time" : "Choose a file to share") : undefined),
+    onSelect: () => row && h.share(row),
+  });
   const lockLabel = anyLocked && rows.every((r) => r.locked) ? "Unlock" : "Lock";
   const wantLock = lockLabel === "Lock";
   items.push({

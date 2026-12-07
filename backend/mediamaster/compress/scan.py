@@ -318,10 +318,17 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
             base = Path(root.path)
             if not base.is_dir():
                 continue
+            from mediamaster.dataset_safety import protected
+
             for dirpath, dirs, files in os.walk(base, followlinks=False):
-                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                if protected(dirpath):
+                    dirs[:] = []
+                    continue
+                dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not protected(Path(dirpath) / d))
                 entries = []
                 for name in sorted(files):
+                    if protected(Path(dirpath) / name):
+                        continue
                     if name.endswith(PART_SUFFIX):
                         if os.path.join(dirpath, name) not in recorded:
                             leftover += 1

@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     browse_roots: str = ""
     # Periodic rescans of watch rules (SPEC §4.1). Off in tests.
     watch_enabled: bool = True
+    # Share links (jShare built in): the public share pages listen on their own port so the
+    # admin UI on `port` is never what a tunnel or proxy exposes. 0 = no public listener
+    # (links are still prepared, e.g. in tests). The transcode cache lives under config_dir
+    # unless this points elsewhere.
+    share_port: int = 8643
+    share_cache_dir: Path | None = None
+    # none | vaapi | auto (auto = vaapi when /dev/dri/renderD128 exists, falling back to CPU).
+    share_hwaccel: str = "auto"
     anime_threshold: int = 60
     # TMDB key from the environment or .env (MEDIAMASTER_TMDB_API_KEY or TMDB_API_KEY).
     # A key entered in Settings → API keys takes precedence. Never logged.
@@ -43,6 +51,8 @@ class Settings(BaseSettings):
     jikan_base_url: str = "https://api.jikan.moe/v4"
     tvdb_base_url: str = "https://api4.thetvdb.com/v4"
     omdb_base_url: str = "https://www.omdbapi.com/"
+    moviemeter_base_url: str = "https://www.moviemeter.nl/api"
+    trakt_base_url: str = "https://api.trakt.tv"
     # Offline anime datasets (SPEC §5.5), downloaded into <config_dir>/datasets at runtime,
     # stream-parsed into SQLite, then the downloaded file is removed. Weekly refresh.
     datasets_auto: bool = True

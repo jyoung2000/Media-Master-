@@ -4,7 +4,7 @@ import { api, keys, post, type NfoRun, type PublicSettings, type SpeechStatus } 
 import { useCard, type CardReg } from "../lib/saveRegistry";
 
 /** Phase 7 cards in the UI_SPEC §4 – §6 style: Spoken language (SPEC §7) and NFO files.
- * Both are off by default and join the page's one Save changes. */
+ * Both are on by default and join the page's one Save changes. */
 
 
 function speechLine(s: SpeechStatus): string {
@@ -58,7 +58,7 @@ export function SpokenLanguageCard({ reg }: { reg?: CardReg }) {
           <span className="mm-note">
             {s.model.ready
               ? `Uses the ${s.model.name} model already in your config folder (${mb(s.model.kept_bytes)}).`
-              : `Turning this on downloads the ${s.model.name} model once: ${mb(s.model.download_bytes)} download, ${mb(s.model.kept_bytes)} kept in your config folder. Nothing is downloaded while it is off.`}
+              : `Detection starts on its own and downloads the ${s.model.name} model once: ${mb(s.model.download_bytes)} download, ${mb(s.model.kept_bytes)} kept in your config folder. Turn it off and nothing is downloaded.`}
             {" "}It works one file at a time at low priority, only on tracks without a language tag, and uses about 300 MB
             of memory while it listens (given back when it is done).
           </span>

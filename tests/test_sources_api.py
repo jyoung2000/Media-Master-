@@ -25,7 +25,8 @@ def test_requires_auth(client):
 def test_defaults_follow_spec(client, admin):
     v = client.get("/api/v1/sources").json()
     cats = {c: [(r["id"], r["enabled"]) for r in rows] for c, rows in v["categories"].items()}
-    assert cats["movie"] == [("tmdb", True), ("omdb", False)]
+    assert cats["movie"] == [("tmdb", True), ("omdb", False), ("imdb", False),
+                             ("moviemeter", False), ("trakt", False)]
     assert cats["tv"][:2] == [("tmdb", True), ("tvmaze", True)]
     assert cats["anime"][:3] == [("local", True), ("kitsu", True), ("tmdb", True)]
     assert all(not e for _, e in cats["anime"][3:])
@@ -33,17 +34,18 @@ def test_defaults_follow_spec(client, admin):
     assert tv[0]["note"] == "Used first · Needs a key, add it below"
     assert tv[1]["note"] == "Backup · No key needed"
     assert v["categories"]["movie"][1]["note"].startswith("Switched off")
-    assert [k["id"] for k in v["keys"]] == ["tmdb", "tvdb", "omdb", "anidb"]
+    assert [k["id"] for k in v["keys"]] == ["tmdb", "tvdb", "omdb", "anidb", "trakt", "moviemeter"]
     assert {c["id"] for c in v["credits"]} >= {"tmdb", "tvmaze", "kitsu"}
 
 
 def test_reorder_and_switch(client, admin):
     body = {"sources": [{"id": "tvmaze", "enabled": True}, {"id": "tmdb", "enabled": False},
-                        {"id": "tvdb", "enabled": False}]}
+                        {"id": "tvdb", "enabled": False}, {"id": "imdb", "enabled": False},
+                        {"id": "trakt", "enabled": False}]}
     v = client.put("/api/v1/sources/tv", json=body).json()
     tv = v["categories"]["tv"]
     assert [(r["id"], r["role"]) for r in tv] == [("tvmaze", "primary"), ("tmdb", "off"),
-                                                  ("tvdb", "off")]
+                                                  ("tvdb", "off"), ("imdb", "off"), ("trakt", "off")]
     # persisted
     assert client.get("/api/v1/sources").json()["categories"]["tv"][0]["id"] == "tvmaze"
     bad = client.put("/api/v1/sources/tv", json={"sources": [{"id": "tvmaze", "enabled": True}]})
@@ -53,7 +55,7 @@ def test_reorder_and_switch(client, admin):
 
 def test_switching_off_every_source_is_refused(client, admin):
     before = [(r["id"], r["enabled"]) for r in client.get("/api/v1/sources").json()["categories"]["movie"]]
-    body = {"sources": [{"id": "tmdb", "enabled": False}, {"id": "omdb", "enabled": False}]}
+    body = {"sources": [{"id": sid, "enabled": False} for sid, _ in before]}
     bad = client.put("/api/v1/sources/movie", json=body)
     assert bad.status_code == 422
     assert "at least one" in bad.json()["detail"].lower()
@@ -65,7 +67,7 @@ def test_anime_on_local_alone_is_allowed(client, admin):
     body = {"sources": [{"id": "local", "enabled": True}, {"id": "kitsu", "enabled": False},
                         {"id": "tmdb", "enabled": False}, {"id": "anilist", "enabled": False},
                         {"id": "anidb", "enabled": False}, {"id": "jikan", "enabled": False},
-                        {"id": "tvdb", "enabled": False}]}
+                        {"id": "tvdb", "enabled": False}, {"id": "anime_scraper", "enabled": False}]}
     assert client.put("/api/v1/sources/anime", json=body).status_code == 200
 
 
@@ -172,7 +174,8 @@ def test_omdb_enabled_without_key_is_harmless(client, admin):
     v = client.get("/api/v1/sources").json()
     omdb = next(r for r in v["categories"]["movie"] if r["id"] == "omdb")
     assert omdb["built"] and not omdb["enabled"] and omdb["needs_key"]
-    body = {"sources": [{"id": "tmdb", "enabled": True}, {"id": "omdb", "enabled": True}]}
+    body = {"sources": [{"id": r["id"], "enabled": r["enabled"] or r["id"] == "omdb"}
+                        for r in v["categories"]["movie"]]}
     v = client.put("/api/v1/sources/movie", json=body).json()
     omdb = next(r for r in v["categories"]["movie"] if r["id"] == "omdb")
     assert omdb["note"] == "Backup · Needs a key, add it below"

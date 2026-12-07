@@ -810,7 +810,7 @@ class Scheduler:
 
     async def download(self, source: str, url: str, dest: str, *, etag: str | None = None,
                        last_modified: str | None = None, max_bytes: int = 512 * 1024 * 1024,
-                       lane: int = BACKGROUND) -> dict:
+                       lane: int = BACKGROUND, on_progress=None) -> dict:
         """Stream one file to `dest` through the source's queue (spacing, pause, circuit
         breaker). Conditional when `etag` / `last_modified` are given. Returns
         {"status": 200 | 304, "etag", "last_modified", "bytes"}. Never retries."""
@@ -842,7 +842,7 @@ class Scheduler:
                     if code != 200:
                         q.failure()
                         raise NotReachable(sid, f"{name} gave an unexpected answer ({code}).")
-                    size = 0
+                    size = reported = 0
                     with open(dest, "wb") as fh:
                         async for chunk in resp.aiter_raw() if _raw_wanted(url) \
                                 else resp.aiter_bytes():
@@ -851,6 +851,14 @@ class Scheduler:
                                 raise NotReachable(sid, f"{name} sent a file larger than "
                                                         "expected; it was not used.")
                             await asyncio.to_thread(fh.write, chunk)
+                            if on_progress and size - reported >= 1024 * 1024:
+                                await asyncio.to_thread(on_progress, size)
+                                reported = size
+                    if on_progress:
+                        await asyncio.to_thread(on_progress, size)
+                    length = resp.headers.get("content-length")
+                    if length and length.isdigit() and not resp.headers.get("content-encoding") and size != int(length):
+                        raise NotReachable(sid, f"{name} download was incomplete; it was not used.")
                     q.success()
                     return {"status": 200, "etag": resp.headers.get("etag"),
                             "last_modified": resp.headers.get("last-modified"), "bytes": size}

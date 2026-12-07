@@ -1,0 +1,311 @@
+"""Share links (jShare built in): a link names the file by its identity, so it keeps working after
+mediaMaster sorts, moves, renames or compresses the file."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+needs_ffmpeg = pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg is not installed")
+
+
+@pytest.fixture
+def share_env(config_dir, monkeypatch):
+    monkeypatch.setenv("MEDIAMASTER_SHARE_PORT", "0")  # no public listener; the public app is tested directly
+    monkeypatch.setenv("MEDIAMASTER_SHARE_HWACCEL", "none")
+    from mediamaster.config import get_settings
+
+    get_settings.cache_clear()
+    from mediamaster.share import config as share_config
+
+    share_config.forget()
+    yield config_dir
+
+
+@pytest.fixture
+def mm(share_env, client, admin):
+    return client
+
+
+@pytest.fixture
+def pub(mm):
+    from mediamaster.share.web import make_public_app
+
+    with TestClient(make_public_app()) as c:
+        yield c
+
+
+def make_video(path: Path, seconds: int = 3, size: str = "320x240", crf: int = 30) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size={size}:rate=24",
+         "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-crf", str(crf), "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(path)],
+        check=True,
+    )
+    return path
+
+
+def add_row(path: Path) -> tuple[int, str]:
+    """A media_file row for the file, as a scan makes it."""
+    from mediamaster.db import new_session
+    from mediamaster.models import MediaFile
+
+    st = path.stat()
+    with new_session() as db:
+        m = MediaFile(path=str(path), unit_path=str(path), unit_kind="file", role="video", dev=st.st_dev,
+                      inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="discovered")
+        db.add(m)
+        db.commit()
+        return m.id, m.uid
+
+
+def move_row(file_id: int, new: Path) -> None:
+    """What a sort/move/rename in mediaMaster does: the file moves and its row's path follows (same uid)."""
+    from mediamaster.db import new_session
+    from mediamaster.models import MediaFile
+
+    with new_session() as db:
+        m = db.get(MediaFile, file_id)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(m.path, new)
+        m.path = str(new)
+        db.commit()
+
+
+def wait_status(mm: TestClient, token: str, want: str = "ready", timeout: float = 90) -> dict:
+    t0 = time.time()
+    s = None
+    while time.time() - t0 < timeout:
+        s = next(x for x in mm.get("/api/v1/shares").json()["shares"] if x["token"] == token)
+        if s["status"] == want or (s["status"] == "error" and want != "error"):
+            break
+        time.sleep(0.3)
+    assert s and s["status"] == want, s
+    return s
+
+
+# ---------------------------------------------------------------- no ffmpeg needed
+
+def test_share_routes_need_sign_in(share_env, client):
+    assert client.get("/api/v1/shares").status_code == 401
+    assert client.post("/api/v1/shares", json={"file_id": 1}).status_code == 401
+    assert client.put("/api/v1/shares-settings", json={"base_url": "https://x.example"}).status_code == 401
+
+
+def test_public_address_setting(mm):
+    r = mm.get("/api/v1/shares-settings").json()
+    assert r["base_url"] == "" and r["public_url"].startswith("http://")
+    assert mm.put("/api/v1/shares-settings", json={"base_url": "not a url"}).status_code == 400
+    r = mm.put("/api/v1/shares-settings", json={"base_url": "https://share.example.com/"}).json()
+    assert r["base_url"] == "https://share.example.com" and r["https"] is True
+    assert mm.get("/api/v1/shares").json()["public_url"] == "https://share.example.com"
+
+
+def test_unknown_link_and_no_admin_routes_on_public_port(pub):
+    r = pub.get("/s/nope")
+    assert r.status_code == 404 and "Link not found" in r.text
+    assert pub.get("/api/v1/shares").status_code == 404  # the admin API is never on the public port
+    assert pub.get("/healthz").json() == {"ok": True}
+
+
+def test_only_media_files_in_the_libraries(mm, tmp_path, data_folder):
+    txt = data_folder / "notes.txt"
+    data_folder.mkdir(parents=True, exist_ok=True)
+    txt.write_text("x")
+    assert mm.post("/api/v1/shares", json={"path": str(txt)}).status_code == 400
+    outside = tmp_path / "elsewhere" / "movie.mp4"  # no libraries set up: only the data folder counts
+    outside.parent.mkdir()
+    outside.write_bytes(b"x")
+    assert mm.post("/api/v1/shares", json={"path": str(outside)}).status_code == 403
+    assert mm.post("/api/v1/shares", json={"file_id": 999999}).status_code == 404
+
+
+# ---------------------------------------------------------------- the real engine
+
+@needs_ffmpeg
+def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_folder):
+    lib = data_folder
+    src = make_video(lib / "incoming" / "Test.Movie.2001.1080p.mp4")
+    (src.parent / "Test.Movie.2001.1080p.nfo").write_text(
+        "<movie><title>Test Movie</title><year>2001</year><plot>A film made for a test.</plot>"
+        "<rating>7.5</rating><genre>Drama</genre></movie>")
+    fid, uid = add_row(src)
+
+    r = mm.post("/api/v1/shares", json={"file_id": fid})
+    assert r.status_code == 200, r.text
+    s = r.json()
+    token = s["token"]
+    assert s["permanent"] is True and s["expires_at"] is None and s["file_uid"] == uid
+    assert s["url"].endswith(f"/s/{token}")
+
+    # asking again for the same file hands back the same link
+    again = mm.post("/api/v1/shares", json={"file_id": fid}).json()
+    assert again["token"] == token and again["reused"] is True
+
+    s = wait_status(mm, token)
+    assert s["mode"] == "direct"
+    assert s["meta"]["matched"] and s["meta"]["title"] == "Test Movie (2001)"
+
+    page = pub.get(f"/s/{token}", headers={"User-Agent": "Mozilla/5.0"})
+    assert page.status_code == 200
+    assert "<video" in page.text and "Test Movie" in page.text and "A film made for a test." in page.text
+    bot = pub.get(f"/s/{token}", headers={"User-Agent": "Discordbot/2.0"}).text
+    assert 'property="og:video"' in bot and 'property="og:image"' in bot and f"/c/{token}.jpg" in bot
+    assert pub.get(f"/c/{token}.jpg").status_code == 200
+    v = pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-99"})
+    assert v.status_code == 206 and len(v.content) == 100
+
+    # 1. sorted and renamed into the library (the row keeps its uid, as mediaMaster's sort does)
+    sorted_to = lib / "Movies" / "Test Movie (2001)" / "Test Movie (2001).mp4"
+    move_row(fid, sorted_to)
+    assert pub.get(f"/s/{token}", headers={"User-Agent": "Mozilla/5.0"}).status_code == 200
+    assert pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
+    s = next(x for x in mm.get("/api/v1/shares").json()["shares"] if x["token"] == token)
+    assert s["src_path"] == str(sorted_to)
+
+    # 2. compressed: a new, different file under the same uid. The link is prepared again and plays it.
+    from mediamaster.db import new_session
+    from mediamaster.models import MediaFile
+
+    newer = make_video(tmp_path / "work" / "new.mkv", seconds=4, size="160x120", crf=40)
+    os.replace(newer, sorted_to.with_suffix(".mkv"))
+    sorted_to.unlink()
+    with new_session() as db:
+        m = db.get(MediaFile, fid)
+        m.path = str(sorted_to.with_suffix(".mkv"))
+        db.commit()
+    page = pub.get(f"/s/{token}", headers={"User-Agent": "Mozilla/5.0"})
+    assert page.status_code == 200  # "Getting this ready" while it is prepared again
+    s = wait_status(mm, token)
+    assert s["mode"] == "remux" and s["width"] == 160 and abs(s["duration"] - 4) < 0.6
+    assert s["src_path"].endswith(".mkv")
+    assert pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
+
+    # 3. gone from the library for a while: a prepared copy (remux) keeps playing meanwhile
+    hidden = tmp_path / "elsewhere.mkv"
+    os.replace(s["src_path"], hidden)
+    assert pub.get(f"/s/{token}", headers={"User-Agent": "Mozilla/5.0"}).status_code == 200
+    assert pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
+    os.replace(hidden, s["src_path"])
+
+    # 4. deleted by the user: the link is gone
+    assert mm.delete(f"/api/v1/shares/{token}").json() == {"ok": True}
+    assert pub.get(f"/s/{token}").status_code == 404
+
+
+@needs_ffmpeg
+def test_direct_link_says_when_its_file_is_away_and_comes_back(mm, pub, tmp_path, data_folder):
+    src = make_video(data_folder / "direct.mp4")
+    fid, _ = add_row(src)
+    token = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()["token"]
+    assert wait_status(mm, token)["mode"] == "direct"
+    hidden = tmp_path / "away.mp4"
+    os.replace(src, hidden)
+    page = pub.get(f"/s/{token}", headers={"User-Agent": "Mozilla/5.0"})
+    assert page.status_code == 503 and "still works" in page.text
+    assert pub.get(f"/v/{token}.mp4").status_code == 404
+    os.replace(hidden, src)
+    assert pub.get(f"/s/{token}", headers={"User-Agent": "Mozilla/5.0"}).status_code == 200
+    wait_status(mm, token)
+    assert pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
+
+
+@needs_ffmpeg
+def test_fingerprint_finds_a_file_whose_row_was_replaced(mm, pub, tmp_path, data_folder):
+    """A file moved outside mediaMaster gets a new row (new uid) on the next scan: the link finds it by
+    its fingerprint and adopts the new identity."""
+    src = make_video(data_folder / "clip.mp4")
+    fid, uid = add_row(src)
+    token = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()["token"]
+    wait_status(mm, token)
+
+    from mediamaster.db import new_session
+    from mediamaster.duplicates.hashing import fingerprint
+    from mediamaster.models import MediaFile, utcnow
+
+    moved = data_folder / "Other" / "clip.mp4"
+    moved.parent.mkdir(parents=True)
+    os.replace(src, moved)
+    with new_session() as db:
+        old = db.get(MediaFile, fid)
+        old.path, old.gone_at = str(src) + ".gone", utcnow()
+        st = moved.stat()
+        db.add(MediaFile(path=str(moved), unit_path=str(moved), unit_kind="file", role="video", dev=st.st_dev,
+                         inode=st.st_ino, size=st.st_size, mtime=st.st_mtime, state="discovered",
+                         fingerprint=fingerprint(moved)))
+        db.commit()
+        new_uid = db.query(MediaFile.uid).filter(MediaFile.path == str(moved)).scalar()
+    assert pub.get(f"/s/{token}", headers={"User-Agent": "Mozilla/5.0"}).status_code == 200
+    s = next(x for x in mm.get("/api/v1/shares").json()["shares"] if x["token"] == token)
+    assert s["src_path"] == str(moved) and s["file_uid"] == new_uid != uid
+
+
+@needs_ffmpeg
+def test_timed_link_and_probe(mm, tmp_path, data_folder):
+    src = make_video(data_folder / "a.mp4")
+    fid, _ = add_row(src)
+    p = mm.get(f"/api/v1/shares/probe?file_id={fid}").json()
+    assert p["kind"] == "video" and p["width"] == 320 and len(p["audio"]) == 1
+    s = mm.post("/api/v1/shares", json={"file_id": fid, "expires_hours": 2, "metadata": False}).json()
+    assert s["permanent"] is False and s["expires_at"] > time.time()
+    s2 = mm.post("/api/v1/shares", json={"file_id": fid, "expires_hours": 0, "metadata": False}).json()
+    assert s2["token"] != s["token"] and s2["permanent"] is True  # a timed link is never handed back as permanent
+    s3 = mm.patch(f"/api/v1/shares/{s['token']}", json={"expires_hours": 0}).json()
+    assert s3["permanent"] is True
+
+
+@needs_ffmpeg
+def test_online_info_goes_through_the_source_scheduler(share_env, monkeypatch, tmp_path, data_folder):
+    """TMDB lookups for a share use mediaMaster's scheduler (its pacing, cache and 429 pause), never
+    a network call of their own; the poster is downloaded the same way."""
+    import io
+
+    import httpx
+    import respx
+    from PIL import Image
+
+    monkeypatch.setenv("TMDB_API_KEY", "k" * 32)
+    from mediamaster.config import get_settings
+
+    get_settings.cache_clear()
+    from mediamaster.share import config as share_config
+
+    share_config.forget()
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 450), (40, 90, 160)).save(buf, "JPEG")
+    with respx.mock(assert_all_called=False) as net:
+        net.get(url__regex=r"https://api\.themoviedb\.org/3/search/movie.*").mock(return_value=httpx.Response(
+            200, json={"results": [{"id": 603, "title": "The Matrix", "release_date": "1999-03-31",
+                                    "popularity": 80, "vote_count": 2000}]}))
+        net.get(url__regex=r"https://api\.themoviedb\.org/3/movie/603.*").mock(return_value=httpx.Response(
+            200, json={"id": 603, "title": "The Matrix", "release_date": "1999-03-31", "runtime": 136,
+                       "overview": "A hacker learns what the Matrix is.", "genres": [{"name": "Action"}],
+                       "vote_average": 8.2, "vote_count": 25000, "poster_path": "/p.jpg",
+                       "external_ids": {"imdb_id": "tt0133093"}, "credits": {"cast": [], "crew": []},
+                       "release_dates": {"results": []}}))
+        img = net.get(url__regex=r"https://image\.tmdb\.org/.*").mock(
+            return_value=httpx.Response(200, content=buf.getvalue(), headers={"content-type": "image/jpeg"}))
+        from fastapi.testclient import TestClient as TC
+
+        from mediamaster.app import create_app
+
+        with TC(create_app()) as c:
+            assert c.post("/api/v1/setup", json={"username": "admin", "password": "correct horse"}).status_code == 201
+            src = make_video(data_folder / "Movies" / "The Matrix (1999)" / "The.Matrix.1999.mp4")
+            fid, _ = add_row(src)
+            token = c.post("/api/v1/shares", json={"file_id": fid}).json()["token"]
+            s = wait_status(c, token)
+            assert s["meta"]["matched"], (s["meta"].get("errors"), s["meta"].get("sources"))
+            assert s["meta"]["title"] == "The Matrix (1999)" and "8.2" in (s["meta"]["line"] or "")
+            assert s["meta"]["poster"] and img.called
+            from mediamaster.sources import get_scheduler
+
+            assert get_scheduler().queue_now("tmdb").cache_misses >= 2  # the lookups went through the scheduler

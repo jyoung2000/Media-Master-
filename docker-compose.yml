@@ -3,7 +3,7 @@ services:
   mediamaster:
     build: .
     image: mediamaster:dev
-    ports: ["8642:8642"]
+    ports: ["8642:8642", "8643:8643"]  # 8643 = public share-link pages (expose only this one)
     environment:
       PUID: "1000"
       PGID: "1000"

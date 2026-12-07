@@ -430,6 +430,15 @@ async def resolve_anime_group(session_factory, providers: list, inp: GroupInput,
             return Decision("needs_review", reason="That source is switched off or not available.")
         dec = await Identifier([prov]).from_details(inp, prov, forced or "", "user")
         return await resolver.from_online(inp, dec, layout=layout)
+    # A user-selected primary anime scraper provides source-native seasons and titles.
+    # Keep the established local-first behavior unless that source was explicitly put first.
+    if providers and providers[0].id == "anime_scraper" and not forced and forced_source is None:
+        primary = await Identifier([providers[0]], auto_score=auto_score, auto_margin=auto_margin).resolve(inp)
+        if primary.status == "matched":
+            if not resolver.episode_titles:
+                for placement in primary.placements.values():
+                    placement.episode_title = None
+            return primary
     if use_local or forced:
         dec = await resolver.resolve(inp, forced=forced, layout=layout)
         if dec is not None:

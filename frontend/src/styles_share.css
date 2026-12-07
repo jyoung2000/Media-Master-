@@ -1,0 +1,44 @@
+/* Share links (jShare built in): the Share dialog and the Settings card. */
+.share-dialog { width: min(720px, 100%); overflow: auto; }
+.share-dialog h2 { font-size: 1.15rem; margin: 0; overflow-wrap: anywhere; }
+.share-dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.share-dialog label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
+.share-dialog input:not([type="checkbox"]), .share-dialog select,
+.share-card input:not([type="checkbox"]) {
+  font: inherit; min-height: 40px; padding: 0 10px; border: 1px solid var(--input); border-radius: 8px;
+  background: var(--surface); color: var(--text); min-width: 0;
+}
+.share-h3 { font-size: 0.95rem; margin: 6px 0; }
+.share-form { display: flex; flex-direction: column; gap: 10px; }
+.share-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.share-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.share-item { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.share-head { display: flex; gap: 10px; align-items: flex-start; }
+.share-thumb { width: 96px; height: 54px; object-fit: cover; border-radius: 6px; flex: none; background: var(--ground); }
+.share-thumb.empty { border: 1px dashed var(--border); }
+.share-txt { min-width: 0; flex: 1; }
+.share-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-meta-line { color: var(--text); }
+.share-state.st-ready { color: #2e9e5b; font-weight: 600; }
+.share-state.st-error, .share-state.st-gone { color: #d0453a; font-weight: 600; }
+.share-link-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.share-link-row input { flex: 1 1 220px; }
+.share-link-row .btn, .share-link-row .btn-primary { min-height: 40px; padding: 0 12px; }
+.btn.danger:hover { border-color: #d0453a; color: #d0453a; }
+.share-meta { display: flex; flex-direction: column; gap: 8px; }
+.share-meta-box { display: flex; gap: 10px; }
+.share-poster { width: 64px; border-radius: 6px; flex: none; align-self: flex-start; }
+.share-plot { margin: 4px 0; }
+.share-rematch { display: flex; gap: 6px; flex-wrap: wrap; }
+.share-rematch input { flex: 1 1 220px; }
+.share-note { margin: 0; overflow-wrap: anywhere; }
+.share-address p { margin: 0; overflow-wrap: anywhere; }
+.share-address code { background: var(--ground); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+.mm-warn-inline { color: #b26a00; }
+.share-card .share-list { max-height: 560px; overflow: auto; }
+@media (max-width: 560px) {
+  .share-head { flex-direction: column; }
+  .share-thumb { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+}

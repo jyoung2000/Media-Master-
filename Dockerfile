@@ -76,10 +76,13 @@ RUN groupadd -g 1000 mediamaster \
 COPY --from=backend /app/.venv /app/.venv
 COPY --from=frontend /src/frontend/dist /app/frontend
 COPY --chmod=0755 backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# Share links: DejaVu fonts for the movie/show poster cards (about 1.5 MB).
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core  && rm -rf /var/lib/apt/lists/*
 # /data must be mounted read-write: Compress writes the new file beside the original and
 # moves the original to <data>/.mediamaster-trash (same drive, a rename).
 VOLUME ["/config", "/data"]
-EXPOSE 8642
+# 8643: the public share-link pages (the only port a tunnel or proxy should expose).
+EXPOSE 8642 8643
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/v1/health' % os.environ.get('MEDIAMASTER_PORT', '8642'), timeout=4)"]
 ENTRYPOINT ["docker-entrypoint.sh"]

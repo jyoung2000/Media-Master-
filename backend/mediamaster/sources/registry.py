@@ -10,12 +10,20 @@ from mediamaster.sources.anilist import AniListProvider
 from mediamaster.sources.catalogue import SOURCES
 from mediamaster.sources.config_store import get_anidb, get_credentials
 from mediamaster.sources.jikan import JikanProvider
+from mediamaster.sources.anime_scraper import AnimeScraperProvider
+from mediamaster.sources.moviemeter import MovieMeterProvider
+from mediamaster.sources.trakt import TraktProvider
 from mediamaster.sources.kitsu import KitsuProvider
 from mediamaster.sources.omdb import OmdbProvider
 from mediamaster.sources.scheduler import BACKGROUND, Scheduler
 from mediamaster.sources.tmdb import TmdbProvider
 from mediamaster.sources.tvdb import TvdbProvider
 from mediamaster.sources.tvmaze import TvmazeProvider
+
+
+def _api_key(source: str) -> str | None:
+    with new_session() as db:
+        return get_credentials(db, source).get("api_key")
 
 
 def _tmdb_key() -> str | None:
@@ -42,6 +50,8 @@ def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND):
     settings = get_settings()
     if source == "tmdb":
         return TmdbProvider(scheduler, _tmdb_key, settings.tmdb_base_url, lane)
+    if source == "anime_scraper":
+        return AnimeScraperProvider(scheduler, settings.tvmaze_base_url, lane)
     if source == "tvmaze":
         return TvmazeProvider(scheduler, settings.tvmaze_base_url, lane)
     if source == "kitsu":
@@ -56,6 +66,14 @@ def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND):
         return OmdbProvider(scheduler, _omdb_key, settings.omdb_base_url, lane)
     if source == "anidb":
         return AniDBProvider(scheduler, _anidb_config, lane)
+    if source == "moviemeter":
+        return MovieMeterProvider(scheduler, lambda: _api_key(source), settings.moviemeter_base_url, lane)
+    if source == "trakt":
+        return TraktProvider(scheduler, lambda: _api_key(source), settings.trakt_base_url, lane)
+    if source == "imdb":
+        from mediamaster.sources.imdb import ImdbProvider, index_path
+
+        return ImdbProvider(index_path())
     if source == "local":
         from mediamaster.sources.local import LocalAnimeProvider
 
@@ -67,12 +85,16 @@ def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND):
 _OK = {
     "tmdb": "TMDB answered and accepted the key.",
     "tvmaze": "TVmaze answered. No key needed.",
+    "anime_scraper": "The anime source answered. No key needed.",
     "kitsu": "Kitsu answered. No key needed.",
     "anilist": "AniList answered. No key needed.",
     "jikan": "Jikan (MyAnimeList) answered. No key needed.",
     "tvdb": "TVDB answered and accepted the key.",
     "anidb": "AniDB answered and accepted the client name.",
     "omdb": "OMDb answered and accepted the key.",
+    "moviemeter": "MovieMeter answered and accepted the key.",
+    "trakt": "Trakt answered and accepted the Client ID.",
+    "imdb": "The local IMDb index is ready. No key needed.",
 }
 
 

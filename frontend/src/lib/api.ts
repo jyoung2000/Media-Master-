@@ -212,6 +212,7 @@ export interface Me {
 }
 
 export const keys = {
+  imdbDataset: ["imdb-dataset"] as const,
   setup: ["setup"] as const,
   me: ["me"] as const,
   summary: ["summary"] as const,
@@ -502,12 +503,14 @@ export interface SourceRow {
   key_entered: boolean;
   built: boolean;
   note: string;
+  setup_url: string;
 }
 
 export interface KeyRow {
   id: string;
   label: string;
   help: string;
+  setup_url: string;
   secret: boolean;
   entered: boolean;
   from_environment: boolean;

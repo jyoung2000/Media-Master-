@@ -1,6 +1,6 @@
 """Opt-in NFO files for Kodi, Jellyfin and Plex (Phase 7).
 
-Off by default (setting `nfo_write`). Layout from the Kodi wiki (NFO_files/Movies, /TV_shows,
+On by default (setting `nfo_write`; a saved choice wins). Layout from the Kodi wiki (NFO_files/Movies, /TV_shows,
 /Episodes, read 2026-11-28): a movie gets `<video name>.nfo` beside the video (root
 `<movie>`), an episode gets `<video name>.nfo` beside it (root `<episodedetails>`), and a
 show gets `tvshow.nfo` in its series folder (root `<tvshow>`). IDs are `<uniqueid type="…">`

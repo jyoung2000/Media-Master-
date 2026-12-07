@@ -93,7 +93,12 @@ DEDUPED_SOLO = and_(MediaFile.role.in_(("other", "sidecar", "extra")),
 
 def _base(view: str, q: str | None):
     main = or_(MAIN_ROW, DEDUPED_SOLO) if view == "duplicates" else MAIN_ROW
+    from mediamaster.dataset_safety import roots
+
     conds = [main, MediaFile.gone_at.is_(None), NOT_A_MIRROR]
+    for root in roots():
+        prefix = str(root)
+        conds.append(~or_(MediaFile.path == prefix, _under(MediaFile.path, prefix + "/")))
     if VIEWS.get(view) is not None:
         conds.append(VIEWS[view])
     if q:

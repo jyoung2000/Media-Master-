@@ -16,6 +16,8 @@ dependencies = [
     "pyoxipng>=9,<10",
     "mozjpeg-lossless-optimization>=1.1,<2",
     "pillow>=11,<13",
+    # Share links (jShare built in): the public watch pages are Jinja templates.
+    "jinja2>=3.1,<4",
 ]
 
 [project.optional-dependencies]

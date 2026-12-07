@@ -64,6 +64,10 @@ def validate_folder(raw: str) -> tuple[str, list[str]]:
     if not raw.startswith("/"):
         raise FolderError("Type a full path that starts with /.")
     p = Path(raw).resolve()
+    from mediamaster.dataset_safety import protected
+
+    if protected(p, ancestors=True):
+        raise FolderError("Dataset storage is protected app data, not a media folder.")
     if not inside_roots(p):
         raise FolderError("That folder is outside the folders mediaMaster may use.")
     if not p.is_dir():
@@ -162,5 +166,9 @@ def allowed_roots(db: Session) -> list[Path]:
 
 
 def is_allowed(path: Path, allowed: list[Path]) -> bool:
+    from mediamaster.dataset_safety import protected
+
+    if protected(path, ancestors=True):
+        return False
     rp = path.resolve() if path.exists() or path.is_symlink() else path.parent.resolve() / path.name
     return any(rp == a or rp.is_relative_to(a) for a in allowed)

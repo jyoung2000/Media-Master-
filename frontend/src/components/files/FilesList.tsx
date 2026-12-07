@@ -51,6 +51,13 @@ export function FilesList(p: ListProps) {
   const jobsQ = useVideoJobs(compressView);
   const [search, setSearch] = useState(f.q);
   useEffect(() => setSearch(f.q), [f.q]);
+  // Keep the list live while avoiding one server request per keystroke. The URL owns the query,
+  // so browser navigation and shared links still restore the same search.
+  useEffect(() => {
+    if (search === f.q) return;
+    const timer = window.setTimeout(() => p.onSetParam("q", search), 250);
+    return () => window.clearTimeout(timer);
+  }, [search, f.q, p.onSetParam]);
   // The series groups the user opened (UI_SPEC v4 §2.4): a long series is one row until it is opened.
   // Closed again when the view or a filter changes, as the selection is.
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -450,7 +457,7 @@ export function FilesList(p: ListProps) {
           <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); p.onSetParam("q", search); }}>
               <label className="sr-only" htmlFor="files-search">Search name or path</label>
               <input id="files-search" type="search" value={search} placeholder="Search name or path"
-                onChange={(e) => { setSearch(e.target.value); p.onSetParam("q", e.target.value); }} />
+                onChange={(e) => setSearch(e.target.value)} />
             </form>
           {quarantine && (
             // UI_SPEC v4 §2.8: the Quarantine view filters by why, and its search box searches name or path

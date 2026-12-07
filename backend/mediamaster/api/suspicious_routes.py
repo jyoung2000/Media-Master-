@@ -46,12 +46,18 @@ def scan_suspicious(_: AuthDep, async_: bool = Query(False, alias="async")) -> d
 
 
 @router.post("/suspicious/remove")
-def remove_suspicious(body: ChosenBody, _: AuthDep, db: DbDep) -> dict:
-    """Remove: each file moves to its library's quarantine folder, so it can be restored."""
+def remove_suspicious(body: ChosenBody, _: AuthDep, db: DbDep, preview: bool | None = None,
+                      preview_token: str | None = Query(None, max_length=128)) -> dict:
+    """Remove: each file moves to its library's quarantine folder, so it can be restored. In preview
+    mode it lists the moves first; the run needs that preview's token (SPEC §17.1)."""
     try:
-        out = suspicious.quarantine(db, body.ids)
+        out = suspicious.quarantine(db, body.ids, preview=history.wants_preview(db, preview), token=preview_token)
+    except history.StaleToken as exc:
+        return refused_response(exc)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    if out.get("preview"):
+        return out
     bus.publish("suspicious", {"status": "changed"})
     bus.publish("files", {"status": "changed"})
     return out
