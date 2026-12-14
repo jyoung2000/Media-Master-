@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, keys, post, type Capabilities, type FileDetail, type Libraries } from "../lib/api";
@@ -92,7 +92,7 @@ export default function Browse() {
   // A menu does not survive a change of place (UI_SPEC v4 §2.6).
   useEffect(() => setMenu(null), [location.pathname, location.search]);
 
-  const setParam = (k: string, v: string) => {
+  const setParam = useCallback((k: string, v: string) => {
     const next = new URLSearchParams(sp);
     if (v) next.set(k, v);
     else next.delete(k);
@@ -100,7 +100,7 @@ export default function Browse() {
       next.delete("folder");
     }
     setSp(next, { replace: k === "q" });
-  };
+  }, [sp, setSp]);
   const go = (to: string) => navigate(to);
   const clearFilters = () => {
     const next = new URLSearchParams(sp);
@@ -299,6 +299,12 @@ export default function Browse() {
           onClearFilters={clearFilters}
           onScan={() => { const d = libsQ.data; for (const f of [...(d?.movie ?? []), ...(d?.tv ?? []), ...(d?.anime ?? [])]) handlers.scan(f.path); }}
           onSetParam={setParam}
+          onOrder={(column, direction) => {
+            const next = new URLSearchParams(sp);
+            next.set("order", column);
+            next.set("dir", direction);
+            setSp(next);
+          }}
         />)}
       </div>
       {f.view !== "suspicious" && !dupPanels && <Pane

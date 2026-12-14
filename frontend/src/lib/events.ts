@@ -5,6 +5,7 @@ import { isStale, mergeSizes, putJob } from "./activity";
 import { jobKey } from "./api_history_settings";
 
 /** Query families that show lists or counts (refetched when a change to files or history lands). */
+const SHARES = ["shares"] as const;
 const LIST_KEYS: readonly (readonly string[])[] = [
   keys.summary, keys.browse, keys.files, keys.folderFiles, ["file"], keys.duplicates,
   keys.history, keys.quarantine, keys.journal, keys.libraries,
@@ -12,13 +13,12 @@ const LIST_KEYS: readonly (readonly string[])[] = [
 
 /** Everything the screens show, refetched after a resync, a gap or a changed epoch (plan §3.7). */
 function refetchAll(qc: QueryClient) {
-  for (const k of [...LIST_KEYS, keys.activity, keys.sizes, keys.compress, keys.imdbDataset]) qc.invalidateQueries({ queryKey: k });
+  for (const k of [...LIST_KEYS, keys.activity, keys.sizes, keys.compress, keys.imdbDataset, SHARES]) qc.invalidateQueries({ queryKey: k });
 }
 
 /** One EventSource per signed-in tab (plan §3.7, UI_SPEC v4 §5). Nothing here polls: `job` and `sizes`
  * are written into the cache as they come; other events refetch the lists they touch. A changed
- * epoch, a gap in `seq` or `resync` refetches everything shown. The 250 ms gathering of bursts is
- * a debounce, not a poll. */
+ * epoch, a gap in `seq` or `resync` refetches everything shown. The 250 ms timer gathers changes only while events arrive. */
 export function useLiveUpdates(enabled: boolean) {
   const qc = useQueryClient();
   useEffect(() => {
@@ -33,16 +33,20 @@ export function useLiveUpdates(enabled: boolean) {
     let timer: number | undefined;
     let epoch: string | null = null;
     let seq: number | null = null;
-    const debounced = (fn: () => void) => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(fn, 250);
+    // Coalesce by query family. A history event must never cancel a pending
+    // file refresh, and continuous activity must not postpone updates forever.
+    const pending = new Set<readonly string[]>();
+    const schedule = (...families: (readonly string[])[]) => {
+      for (const family of families) pending.add(family);
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        for (const queryKey of pending) qc.invalidateQueries({ queryKey });
+        pending.clear();
+      }, 250);
     };
-    // Bursts of file events collapse into one refresh of the lists.
-    const refresh = () =>
-      debounced(() => {
-        for (const k of LIST_KEYS) qc.invalidateQueries({ queryKey: k });
-      });
-    /** Returns false when the event is out of order (the snapshot was refetched instead). */
+    const refresh = () => schedule(...LIST_KEYS);
+    // A gap or a new server epoch requires fresh snapshots.
     const track = (raw: unknown): void => {
       const d = (raw ?? {}) as { seq?: unknown; epoch?: unknown };
       if (typeof d.epoch !== "string" || typeof d.seq !== "number") return;
@@ -69,11 +73,8 @@ export function useLiveUpdates(enabled: boolean) {
       qc.setQueryData(jobKey(d.id), d);
       // A job that finished changes what the lists show (its files, its history change).
       if (d.status === "done" || d.status === "stopped" || d.status === "failed") {
-        // A compress job's measured numbers are saved as the job closes: the list asks now and once more.
-        if (String(d.kind ?? "").startsWith("compress")) {
-          for (const k of LIST_KEYS) qc.invalidateQueries({ queryKey: k });
-          window.setTimeout(() => { for (const k of LIST_KEYS) qc.invalidateQueries({ queryKey: k }); }, 400);
-        } else refresh();
+        refresh();
+        if (String(d.kind ?? "").startsWith("compress")) schedule(keys.compress);
       }
     });
     es.addEventListener("sizes", (e) => {
@@ -86,6 +87,7 @@ export function useLiveUpdates(enabled: boolean) {
       track(parse(e));
       refetchAll(qc);
     });
+    es.addEventListener("shares", (e) => { track(parse(e)); schedule(SHARES); });
     es.addEventListener("summary", (e) => { track(parse(e)); refresh(); });
     es.addEventListener("files", (e) => { track(parse(e)); refresh(); });
     es.addEventListener("scan", (e) => { track(parse(e)); refresh(); });
@@ -93,10 +95,7 @@ export function useLiveUpdates(enabled: boolean) {
     // Phase 8: a change was recorded or finished (History list, quarantine count).
     es.addEventListener("history", (e) => {
       track(parse(e));
-      debounced(() => {
-        qc.invalidateQueries({ queryKey: keys.history });
-        qc.invalidateQueries({ queryKey: keys.quarantine });
-      });
+      schedule(keys.history, keys.quarantine);
     });
     // Phase 2 and 7 (Settings cards): the source budget and the speech model refresh on their events.
     es.addEventListener("sources", (e) => {
@@ -106,10 +105,7 @@ export function useLiveUpdates(enabled: boolean) {
         qc.invalidateQueries({ queryKey: keys.imdbDataset });
         return;
       }
-      debounced(() => {
-        qc.invalidateQueries({ queryKey: keys.budget });
-        qc.invalidateQueries({ queryKey: keys.sources });
-      });
+      schedule(keys.budget, keys.sources);
     });
     es.addEventListener("speech", (e) => {
       track(parse(e));
@@ -120,7 +116,6 @@ export function useLiveUpdates(enabled: boolean) {
       qc.setQueryData<PublicSettings>(keys.settings, parse(e) as PublicSettings);
     });
     // Phase 9: `compress` progress is written into the cached status; everything else refetches.
-    let cTimer: number | undefined;
     es.addEventListener("compress", (e) => {
       const d = parse(e) as { type?: string; state?: string; seen?: number; seq?: number; epoch?: string } & Partial<CompressJob> | null;
       track(d);
@@ -133,18 +128,16 @@ export function useLiveUpdates(enabled: boolean) {
         });
         return;
       }
-      if (cTimer === undefined) {
-        cTimer = window.setTimeout(() => {
-          cTimer = undefined;
-          qc.invalidateQueries({ queryKey: keys.compress });
-          // A finished test or job changes the Files rows too (their compress line and saving).
-          for (const k of LIST_KEYS) qc.invalidateQueries({ queryKey: k });
-        }, 250);
+      if (d.type === "scan" && d.state === "progress" && typeof d.seen === "number") {
+        const seen = d.seen;
+        qc.setQueryData<CompressStatus>(keys.compressStatus, (s) =>
+          s && { ...s, scan: { ...s.scan, scanning: true, seen } });
+        return;
       }
+      schedule(keys.compress, ...LIST_KEYS);
     });
     return () => {
       window.clearTimeout(timer);
-      window.clearTimeout(cTimer);
       es.close();
     };
   }, [enabled, qc]);

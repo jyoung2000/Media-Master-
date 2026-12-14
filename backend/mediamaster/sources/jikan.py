@@ -18,6 +18,7 @@ from mediamaster.sources.base import (
     EpisodeRef,
     Kind,
     NumberingScheme,
+    NotReachable,
     year_of,
 )
 from mediamaster.sources.catalogue import SOURCES
@@ -107,15 +108,25 @@ class JikanProvider:
         self.lane = lane
 
     async def _get(self, path: str, params: dict | None = None, **kw):
-        return await self.s.get_json(self.id, f"{self.base}{path}", params=params,
-                                     lane=kw.pop("lane", self.lane), **kw)
+        lane = kw.pop("lane", self.lane)
+        kw.setdefault("wait_if_paused", lane != INTERACTIVE)
+        body = await self.s.get_json(self.id, f"{self.base}{path}", params=params, lane=lane, **kw)
+        if not isinstance(body, dict) or "data" not in body:
+            raise NotReachable(self.id, "Jikan returned an invalid response.")
+        return body
 
     async def search(self, title: str, year: int | None, kind: Kind) -> list[Candidate]:
         body = await self._get("/anime", {"q": title, "limit": 10}, ttl=TTL_SEARCH)
         out = []
-        for d in (body or {}).get("data") or []:
+        if not isinstance(body["data"], list):
+            raise NotReachable(self.id, "Jikan returned invalid search results.")
+        for d in body["data"]:
+            if not isinstance(d, dict) or type(d.get("mal_id")) is not int or d["mal_id"] <= 0:
+                continue
             main, original, alts = _titles(d)
-            out.append(Candidate(self.id, str(d.get("mal_id")), _kind(d), main, _year(d),
+            if not isinstance(main, str) or not main.strip():
+                continue
+            out.append(Candidate(self.id, str(d["mal_id"]), _kind(d), main, _year(d),
                                  original, alts, popularity=d.get("members")))
         return out
 
@@ -123,7 +134,10 @@ class JikanProvider:
         if not ext_id.isdigit():
             raise ValueError(f"not a MyAnimeList id: {ext_id!r}")
         body = await self._get(f"/anime/{ext_id}/full", ttl=_full_ttl)
-        return (body or {}).get("data") or {}
+        data = body["data"]
+        if not isinstance(data, dict) or str(data.get("mal_id")) != ext_id:
+            raise NotReachable(self.id, "Jikan returned a different or invalid entry.")
+        return data
 
     async def details(self, ext_id: str) -> Details:
         d = await self._full(ext_id)
@@ -137,17 +151,27 @@ class JikanProvider:
         d = await self._full(ext_id)
         ttl = TTL_ENDED if _ended(d) else TTL_AIRING
         out: list[EpisodeRef] = []
+        seen = set()
         for page in range(1, MAX_PAGES + 1):
             body = await self._get(f"/anime/{ext_id}/episodes", {"page": page}, ttl=ttl)
-            rows = (body or {}).get("data") or []
+            rows = body["data"]
+            if not isinstance(rows, list) or not isinstance(body.get("pagination", {}), dict):
+                raise NotReachable(self.id, "Jikan returned an invalid episode page.")
             for e in rows:
-                n = e.get("mal_id")  # the episode number
+                n = e.get("mal_id") if isinstance(e, dict) else None
+                if type(n) is not int or n < 1 or n in seen:
+                    raise NotReachable(self.id, "Jikan returned ambiguous episode numbers.")
+                seen.add(n)
                 aired = e.get("aired")
+                if aired is not None and not isinstance(aired, str):
+                    raise NotReachable(self.id, "Jikan returned an invalid air date.")
                 out.append(EpisodeRef(1, n, n, e.get("title") or e.get("title_romanji"),
                                       aired[:10] if aired else None))
             # Stop on the documented end marker; never loop past an empty page.
             if not rows or not ((body or {}).get("pagination") or {}).get("has_next_page"):
                 break
+        else:
+            raise NotReachable(self.id, "Jikan returned too many pages to verify the episode list.")
         return out
 
     async def external_ids(self, ext_id: str) -> dict[str, str]:

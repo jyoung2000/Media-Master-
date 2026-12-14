@@ -96,7 +96,8 @@ def external_sub_language(name: str, video_stem: str | None = None) -> tuple[str
     return None, flags
 
 
-def file_languages(db: Session, m: MediaFile, media: dict | None = None) -> dict:
+def file_languages(db: Session, m: MediaFile, media: dict | None = None, *,
+                   sidecars: list[str] | None = None) -> dict:
     """Audio and subtitle languages of one video, from ffprobe plus external subtitles.
 
     Returns {"audio": [...], "subs": [...], "audio_untagged": n, "sub_untagged": n,
@@ -110,9 +111,11 @@ def file_languages(db: Session, m: MediaFile, media: dict | None = None) -> dict
     subs = normalize_list(media.get("sub_langs"))
     sub_untagged = int(media.get("sub_untagged") or 0)
     stem = PurePosixPath(m.path).stem
-    for s in db.scalars(select(MediaFile.path).where(MediaFile.parent_id == m.id,
-                                                     MediaFile.role == "sidecar",
-                                                     MediaFile.gone_at.is_(None))):
+    if sidecars is None:
+        sidecars = list(db.scalars(select(MediaFile.path).where(MediaFile.parent_id == m.id,
+                                                                 MediaFile.role == "sidecar",
+                                                                 MediaFile.gone_at.is_(None))))
+    for s in sidecars:
         name = PurePosixPath(s).name
         if PurePosixPath(name).suffix.lower() not in SUBTITLE_EXTENSIONS:
             continue

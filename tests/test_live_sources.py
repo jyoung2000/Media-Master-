@@ -69,6 +69,25 @@ def test_live_tvmaze(tmp_path):
     assert res[0].ext_id == "169" and len(eps) >= 62 and ids.get("tvdb") == "81189"
 
 
+def test_live_anime_preview(tmp_path):
+    from mediamaster.sources.anime_scraper import AnimeScraperProvider
+
+    s = sched(tmp_path)
+    p = AnimeScraperProvider(s, BASES["tvmaze"])
+
+    async def go():
+        try:
+            hits = await p.search("Cowboy Bebop", 1998, Kind.SERIES)
+            assert any(c.ext_id == "1121" for c in hits)
+            return await p.scrape("1121")
+        finally:
+            await s.close()
+
+    result = asyncio.run(go())
+    assert result["series"]["title"] == "Cowboy Bebop"
+    assert result["series"]["episode_count"] == len(result["episodes"]) == 26
+
+
 def test_live_kitsu(tmp_path):
     s = sched(tmp_path)
     p = KitsuProvider(s, BASES["kitsu"])

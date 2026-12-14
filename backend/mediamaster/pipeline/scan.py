@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from mediamaster.filemgr.locks import refresh_lock_inode
@@ -170,7 +171,8 @@ class _Batch:
         # Phase 10 part 3 (plan §5.1): the rows this scan creates carry this time as first_seen_at.
         self.scan_start = scan_start or _now_dt()
         self.copy_uids: dict[str, str] = {}
-        self.created: list[MediaFile] = []  # the rows this batch creates (fix pass I, R7-I1)
+        self.arrivals: list[MediaFile] = []  # new, revived or changed at this path
+        self.parsed: list[tuple[MediaFile, dict]] = []
         self.missing: list | None = None  # the locked files not at their paths, asked once per scan
 
     def add(self, u: ReleaseUnit) -> None:
@@ -191,15 +193,25 @@ class _Batch:
                 existing[row.path] = row
         # plan §5.2: a copy, hard link or symlink made by a sort gives its new file its uid
         self.copy_uids = copy_uids_for(db, [p for p in paths if p not in existing])
+        # Read fingerprints before changing any source row in this batch.
+        if self.missing is None:
+            self.missing = missing_locked_files(db)
         for u in self.units:
             self._unit(u, existing, now)
-        if self.created:
-            # fix pass I (R7-I1): a new row that is a copy of a locked file that is not at its path is locked now,
-            # in this transaction, so no planner sees it unlocked. Asked once per scan; no lock, no extra query.
-            if self.missing is None:
-                self.missing = missing_locked_files(db)
-            lock_new_copies(db, self.created, self.missing)
-        self.created = []
+        if self.parsed:
+            # One upsert batch, including previously discovered files. No SELECT per title.
+            db.flush()
+            stmt = insert(ParsedNameRow)
+            fields = ("parser_version", "title", "year", "season", "data")
+            db.execute(stmt.on_conflict_do_update(
+                index_elements=[ParsedNameRow.media_file_id],
+                set_={key: stmt.excluded[key] for key in fields}),
+                [dict(media_file_id=row.id, **values) for row, values in self.parsed])
+            self.parsed.clear()
+        if self.arrivals:
+            # Include replaced and revived rows before any planner can see them.
+            lock_new_copies(db, self.arrivals, self.missing)
+            self.arrivals.clear()
         db.commit()
         db.expunge_all()
         self.units.clear()
@@ -218,7 +230,10 @@ class _Batch:
             row.path = f"{row.path}.gone-{row.uid}"
             existing.pop(str(e.path), None)
             row = None
+        arriving = row is None or row.gone_at is not None or not _same_key(row, e)
         if row is not None and _same_key(row, e) and row.state != "discovered":
+            if arriving:
+                self.arrivals.append(row)
             if row.gone_at is not None or row.unit_path != str(u.path) or row.role != e.role:
                 row.gone_at = None
                 row.unit_path, row.unit_kind, row.role = str(u.path), u.kind, e.role
@@ -234,7 +249,6 @@ class _Batch:
                 row = MediaFile(path=str(e.path), first_seen_at=self.scan_start, state="discovered",
                                 uid=uid or new_uid())
                 self.db.add(row)
-                self.created.append(row)
             st.new += 1
         elif not _same_key(row, e):
             st.changed += 1
@@ -244,6 +258,8 @@ class _Batch:
                 kept_fp = copy_back_proof(self.db, row, str(e.path))
                 if kept_fp is not None:
                     refresh_lock_inode(self.db, str(e.path), e.dev, e.inode)
+        if arriving:
+            self.arrivals.append(row)
         row.watch_rule_id = self.rule_id
         row.unit_path, row.unit_kind, row.role = str(u.path), u.kind, e.role
         _apply_stat(row, e)
@@ -267,7 +283,8 @@ class _Batch:
                 else:
                     self._parse_and_classify(main_row, u)
                     st.classified += 1
-            db.flush()
+            if main_row.id is None and len(u.members) > 1:
+                db.flush()  # sidecars need this parent's id
         for m in u.members:
             if u.main is not None and m is u.main:
                 continue
@@ -295,14 +312,8 @@ class _Batch:
             row.state, row.state_reason = "skipped", EXTRA_REASON
         else:
             row.state, row.state_reason = "classified", None
-        pn = self.db.get(ParsedNameRow, row.id) if row.id is not None else None
-        if pn is None:
-            self.db.flush()
-            pn = ParsedNameRow(media_file_id=row.id)
-            self.db.add(pn)
-        pn.parser_version = PARSER_VERSION
-        pn.title, pn.year, pn.season = p.title, p.year, p.season
-        pn.data = json.dumps(p.to_dict(), separators=(",", ":"))
+        self.parsed.append((row, dict(parser_version=PARSER_VERSION, title=p.title, year=p.year,
+                                      season=p.season, data=json.dumps(p.to_dict(), separators=(",", ":")))))
 
 
 def scan_rule(

@@ -64,6 +64,8 @@ _UNSUPPORTED = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
 
 
 def _load_renameat2():
+    if os.name != "posix":
+        return None
     try:
         fn = ctypes.CDLL(None, use_errno=True).renameat2
     except (OSError, AttributeError):
@@ -495,13 +497,19 @@ def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str) -> dict:
 
     with new_session() as db:
         planned: list[PlannedSort] = []
-        for pid in plan_ids:
-            plan = db.get(PlanRow, pid)
-            m = db.get(MediaFile, plan.media_file_id) if plan is not None else None
-            if plan is None or m is None:
-                planned.append(PlannedSort(SimpleNamespace(id=pid), SimpleNamespace(id=-1), None, []))  # skipped
-                continue
-            planned.append(PlannedSort(plan, m, None, None))
+        # Load pairs together. Keep a slot for every item (including a
+        # vanished plan) so a resumed job still uses the original sequence.
+        for i in range(0, len(plan_ids), 500):
+            batch = plan_ids[i:i + 500]
+            rows = db.execute(select(PlanRow, MediaFile)
+                              .join(MediaFile, MediaFile.id == PlanRow.media_file_id)
+                              .where(PlanRow.id.in_(batch)))
+            by_id = {p.id: (p, m) for p, m in rows}
+            for pid in batch:
+                if pid in by_id:
+                    planned.append(PlannedSort(*by_id[pid], None, None))
+                else:
+                    planned.append(PlannedSort(SimpleNamespace(id=pid), SimpleNamespace(id=-1), None, []))
         stats = apply_plans(db, planned=planned, kind=kind, trigger=trigger, ctx=ctx)
         return stats.to_dict()
 
@@ -810,6 +818,22 @@ def _put_back(db: Session, j: JournalOp) -> None:
         raise ApplyError(str(exc)) from None
 
 
+def _swap_locked(j: JournalOp, here: str) -> bool:
+    """A scan may have followed a manual move that has no journal step.
+    Use its live identity to veto a revert, never to delete an unjournaled path.
+    """
+    from sqlalchemy.orm import object_session
+
+    db = object_session(j)
+    if is_locked(here, db) is not None:
+        return True
+    if db is None or not j.uid:
+        return False
+    path = db.scalar(select(MediaFile.path).where(
+        MediaFile.uid == j.uid, MediaFile.gone_at.is_(None), MediaFile.path != here))
+    return bool(path and is_locked(path, db) is not None)
+
+
 def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, str | None]:
     """How to reverse one journal row, and why it would be refused (None: it can run)."""
     if j.op in PUT_BACK_OPS:
@@ -911,7 +935,7 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
         inv = _Inverse(j, "swap_out", here, "", "swap_out", leave=here)
         if not libraries.is_allowed(Path(here), allowed):
             return inv, NEW_OUTSIDE
-        if is_locked(here) is not None:  # R6-B1: the file the swap put in place
+        if _swap_locked(j, here):
             return inv, LOCKED
         if not view.exists(here):
             # Already gone: nothing to remove, and the original can come back (Phase 9 fix
@@ -1109,6 +1133,8 @@ def _swap_out(j: JournalOp, g: _Group, allowed: list[Path], aside: str, here: st
     q = next((i.j for i in g.inv if i.j.op == "quarantine"), None)
     if q is None:
         raise ApplyError(NO_ORIGINAL)
+    if _swap_locked(j, here):
+        raise ApplyError(LOCKED)
     if not aside:
         return  # already gone (planned that way): nothing to set aside
     if not libraries.is_allowed(Path(here), allowed):
@@ -1293,6 +1319,8 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
                     _undo_step(j, Path(j.src), Path(j.dst), allowed)
                 if j.op in REMOVE_OF:
                     mark_removed_path(db, j.dst)  # fix pass I (R7-I2): the copy the app removed has no live row
+                elif j.op in REDO_OF:
+                    revive_path(db, j.dst, j.uid)
         except (OSError, ApplyError, executor.RemovalRefused) as exc:
             j.status = prev  # nothing was changed by the failed step
             msg = OCCUPIED if isinstance(exc, FileExistsError) else (

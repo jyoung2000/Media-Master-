@@ -10,7 +10,6 @@ export function SharesCard() {
   const q = useQuery({
     queryKey: shareKeys.all,
     queryFn: () => api<ShareList>("/shares"),
-    refetchInterval: (query) => ((query.state.data?.shares ?? []).some((s) => s.status === "queued" || s.status === "processing") ? 2000 : false),
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ["shares"] });
   const shares = q.data?.shares ?? [];

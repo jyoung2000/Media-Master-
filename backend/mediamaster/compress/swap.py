@@ -37,7 +37,7 @@ from mediamaster.compress import ACTIVE, PART_SUFFIX, human, keep_days, plural
 from mediamaster.duplicates import executor
 from mediamaster.history import NOT_RUN, UNCLEAR, Change, Step
 from mediamaster.filemgr.identity import ORIG_PREFIX, uid_at
-from mediamaster.filemgr.locks import is_locked
+from mediamaster.filemgr.locks import LockSnapshot, is_locked
 from mediamaster.models import ChangeSet, CompressCandidate, CompressJob, JournalOp, LibraryRoot, MediaFile, utcnow
 from mediamaster.organize import libraries
 from mediamaster.organize.apply import ApplyError, rename_noreplace
@@ -94,6 +94,7 @@ def plan_jobs(db: Session, *, kind: str, candidate_ids: list[int] | None = None,
         cands = [rows.get(i) for i in ids]
     allowed = libraries.allowed_roots(db)
     active = _active_ids(db)
+    locks = LockSnapshot(db)  # both precheck and swap still read live locks
     op = "compress" if kind == "video" else "optimize"
     steps, refused = [], []
     for cid, c in zip(ids, cands):
@@ -108,12 +109,12 @@ def plan_jobs(db: Session, *, kind: str, candidate_ids: list[int] | None = None,
             why = "The file is no longer there; scan again."
         elif not libraries.is_allowed(Path(c.path), allowed):
             why = "This file is outside your folders."
-        elif is_locked(c.path, db) is not None:
+        elif locks.check(c.path) is not None:
             why = "Locked: unlock it first."
         elif c.id in active:  # queued already (its own job claims the file, so this comes first)
             why = "Already in the queue."
-        elif _claimed_by_other(c.path) is not None:  # a running job's claim (A-B1)
-            why = f"In use by a running job: {_claimed_by_other(c.path)}."
+        elif (holder := _claimed_by_other(c.path)) is not None:  # a running job's claim (A-B1)
+            why = f"In use by a running job: {holder}."
         elif c.state == "done":
             why = "This file was already compressed."
         elif c.state != "ready":
@@ -158,23 +159,30 @@ def create_jobs(db: Session, kind: str, steps: list[Step], cands: list, *, prese
     same transaction as its job, so a second request for the same file finds it claimed."""
     out, refused = [], []
     now = utcnow()
-    db.commit()  # end any read, so each claim below sees the latest committed state
-    for s, c in zip(steps, cands):
-        if s.will != "ok" or c is None:
+    db.commit()
+    # Claim and insert together in bounded transactions. Returning the winning
+    # IDs handles concurrent requests without rolling back unrelated winners.
+    for i in range(0, len(steps), 250):
+        batch = [(s, c) for s, c in zip(steps[i:i + 250], cands[i:i + 250])
+                 if s.will == "ok" and c is not None]
+        if not batch:
             continue
-        won = db.execute(update(CompressCandidate).where(CompressCandidate.id == c.id,
-                                                         CompressCandidate.state == "ready")
-                         .values(state="queued")).rowcount
-        if not won:
-            db.rollback()
-            refused.append({"id": c.id, "reason": ALREADY_QUEUED, "path": c.path, "name": Path(c.path).name})
-            continue
-        j = CompressJob(kind=kind, candidate_id=c.id, path=c.path, out_path=s.dst, status="queued",
-                        preset=preset if kind == "video" else None, codec=codec if kind == "video" else None,
-                        src_codec=c.codec, src_bytes=c.size, src_mtime=c.mtime, created_at=now)
-        db.add(j)
+        won = set(db.scalars(update(CompressCandidate).where(
+            CompressCandidate.id.in_([c.id for _, c in batch]),
+            CompressCandidate.kind == kind, CompressCandidate.gone.is_(False),
+            CompressCandidate.state == "ready").values(state="queued").returning(CompressCandidate.id)))
+        jobs = []
+        for s, c in batch:
+            if c.id not in won:
+                refused.append({"id": c.id, "reason": ALREADY_QUEUED, "path": c.path, "name": Path(c.path).name})
+                continue
+            won.remove(c.id)
+            jobs.append(CompressJob(kind=kind, candidate_id=c.id, path=c.path, out_path=s.dst, status="queued",
+                                    preset=preset if kind == "video" else None, codec=codec if kind == "video" else None,
+                                    src_codec=c.codec, src_bytes=c.size, src_mtime=c.mtime, created_at=now))
+        db.add_all(jobs)
         db.flush()
-        out.append(j.id)
+        out.extend(j.id for j in jobs)
         db.commit()
     return out, refused
 

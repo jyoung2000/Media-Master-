@@ -129,7 +129,9 @@ class Store:
 
     def _tagged(self) -> Path:
         p = self.base / "Tagged Colour (2012).mkv"
-        ff("-f", "lavfi", "-t", "2", "-i", NOISY.format(size="320x240", rate=24), *H264, "-color_primaries", "bt709",
+        ff("-f", "lavfi", "-t", "2", "-i", NOISY.format(size="320x240", rate=24), *H264,
+           "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+           "-color_primaries", "bt709",
            "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv", "-t", "2", str(p))
         return p
 

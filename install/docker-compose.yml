@@ -20,6 +20,7 @@ services:
       PUID: "1000"
       PGID: "1000"
       UMASK: "002"
+      MEDIAMASTER_COMPRESS_SPEED: "${MEDIAMASTER_COMPRESS_SPEED:-fast}"
       TZ: "${TZ:-America/Chicago}"
       TMDB_API_KEY: "${TMDB_API_KEY:-}"   # optional; Settings > API keys works too
       MEDIAMASTER_COOKIE_SECURE: "false"

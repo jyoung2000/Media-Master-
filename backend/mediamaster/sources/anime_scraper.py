@@ -6,10 +6,11 @@ request allowance. Uses source-native seasons; never labels an entry's release y
 from __future__ import annotations
 
 from dataclasses import asdict
+from itertools import groupby
 
-from mediamaster.sources.base import Candidate, Category, Kind, NotFound, NotReachable
-from mediamaster.sources.scheduler import INTERACTIVE, TTL_AIRING, TTL_SEARCH
-from mediamaster.sources.tvmaze import TvmazeProvider
+from mediamaster.sources.base import Category, NotFound, NotReachable
+from mediamaster.sources.scheduler import INTERACTIVE, TTL_AIRING
+from mediamaster.sources.tvmaze import TvmazeProvider, _year
 
 
 def _anime(show) -> bool:
@@ -17,91 +18,26 @@ def _anime(show) -> bool:
             and isinstance(show.get('genres'), list) and 'Anime' in show['genres'])
 
 
-def _positive(value) -> bool:
-    return type(value) is int and value > 0
-
-
 class AnimeScraperProvider(TvmazeProvider):
     id = 'anime_scraper'
     categories = {Category.ANIME}
 
-    async def _get(self, path: str, params: dict | None = None, **kw):
-        return await self.s.get_json('tvmaze', self.base + path, params=params,
-                                    lane=kw.pop('lane', self.lane), **kw)
-
-    async def search(self, title: str, year: int | None, kind: Kind) -> list[Candidate]:
-        if kind == Kind.MOVIE or not title.strip():
-            return []
-        body = await self._get('/search/shows', {'q': title}, ttl=TTL_SEARCH)
-        if not isinstance(body, list):
-            raise NotReachable(self.id, 'The anime source returned invalid search data.')
-        out = []
-        for item in body[:100]:
-            show = item.get('show') if isinstance(item, dict) else None
-            if not _anime(show) or not _positive(show.get('id')) or not isinstance(show.get('name'), str):
-                continue
-            premiered = show.get('premiered')
-            release = int(premiered[:4]) if isinstance(premiered, str) and premiered[:4].isdigit() else None
-            if year is not None and release not in (year, None):
-                continue
-            out.append(Candidate(self.id, str(show['id']), Kind.SERIES, show['name'], release))
-        return out[:10]
+    def _accept(self, show, year):
+        return _anime(show) and (year is None or _year(show) in (year, None))
 
     async def _show(self, ext_id: str) -> dict:
-        if not ext_id.isascii() or not ext_id.isdigit() or not 0 < int(ext_id) <= 2**31 - 1:
-            raise NotFound(self.id, 'That anime source ID is not valid.')
         body = await super()._show(ext_id)
-        if not _anime(body) or body.get('id') != int(ext_id):
-            raise NotFound(self.id, 'That source entry is not an anime series; no anime metadata was applied.')
-        if not isinstance(body.get('name'), str) or not body['name'].strip():
-            raise NotReachable(self.id, 'The anime source returned an entry without a title.')
-        embedded = body.get('_embedded')
-        if not isinstance(embedded, dict) or not isinstance(embedded.get('episodes'), list):
-            raise NotReachable(self.id, 'The anime source omitted its episode list.')
-        if len(embedded['episodes']) > 20000:
-            raise NotReachable(self.id, 'The anime episode list is too large to process safely.')
-        for episode in embedded['episodes']:
-            if not isinstance(episode, dict):
-                raise NotReachable(self.id, 'The anime source returned an invalid episode.')
-            if any(episode.get(key) is not None and not isinstance(episode[key], str)
-                   for key in ('name', 'airdate')):
-                raise NotReachable(self.id, 'The anime source returned invalid episode titles or dates.')
+        if not _anime(body):
+            raise NotFound(self.id, "That source entry is not an anime series.")
         return body
 
-    async def episodes(self, ext_id: str):
-        body = await self._show(ext_id)
-        rows = body['_embedded']['episodes']
-        if len(rows) > 20000:
-            raise NotReachable(self.id, 'The anime episode list is too large to process safely.')
-        seen = set()
-        by_season = {}
-        for ep in rows:
-            if not isinstance(ep, dict):
-                raise NotReachable(self.id, 'The anime source returned an invalid episode.')
-            season, number = ep.get('season'), ep.get('number')
-            # Unnumbered specials cannot be safely placed or assigned an invented number.
-            if season == 0 or number is None:
-                continue
-            if not _positive(season) or not _positive(number) or (season, number) in seen:
-                raise NotReachable(self.id, 'The anime source returned ambiguous episode numbers.')
-            seen.add((season, number))
-            by_season.setdefault(season, set()).add(number)
-        # Identifier maps absolute numbers by order. Gaps would shift every later episode.
-        for numbers in by_season.values():
-            if min(numbers) != 1 or max(numbers) != len(numbers):
-                raise NotReachable(self.id, 'The anime source has gaps in its episode list; review the match instead of guessing.')
-        if by_season and (min(by_season) != 1 or max(by_season) != len(by_season)):
-            raise NotReachable(self.id, 'The anime source has missing seasons; no absolute numbers were guessed.')
-        episodes = await super().episodes(ext_id)
-        return sorted((e for e in episodes if _positive(e.season) and _positive(e.episode)),
-                      key=lambda e: (e.season, e.episode))
-
-    async def details(self, ext_id: str):
-        details = await super().details(ext_id)
-        episodes = await self.episodes(ext_id)
-        details.episode_count = len(episodes)
-        details.season_count = len({e.season for e in episodes})
-        return details
+    def _episodes(self, body):
+        episodes = super()._episodes(body)
+        # Absolute numbering relies on an unbroken sequence within and across seasons.
+        for expected, (season, group) in enumerate(groupby(episodes, key=lambda e: e.season), 1):
+            if season != expected or any(e.episode != n for n, e in enumerate(group, 1)):
+                raise NotReachable(self.id, "The anime source has gaps in its episode list. Review the match.")
+        return episodes
 
     async def test(self) -> None:
         body = await self._get('/shows/1121', lane=INTERACTIVE, use_cache=False,
@@ -110,11 +46,10 @@ class AnimeScraperProvider(TvmazeProvider):
             raise NotReachable(self.id, 'The source did not return the expected anime series.')
 
     async def scrape(self, ext_id: str) -> dict:
-        details = await self.details(ext_id)
-        episodes = await self.episodes(ext_id)
+        details, episodes = await self.series_metadata(ext_id)
         seasons = []
-        for number in sorted({e.season for e in episodes}):
-            selected = [e for e in episodes if e.season == number]
+        for number, group in groupby(episodes, key=lambda e: e.season):
+            selected = list(group)
             dates = sorted(e.air_date for e in selected if e.air_date)
             seasons.append({'number': number, 'episodes': len(selected),
                             'first_air_date': dates[0] if dates else None,

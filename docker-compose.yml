@@ -8,6 +8,7 @@ services:
       PUID: "1000"
       PGID: "1000"
       UMASK: "002"
+      MEDIAMASTER_COMPRESS_SPEED: "${MEDIAMASTER_COMPRESS_SPEED:-fast}"
       TZ: "America/Chicago"
       # Optional: a TMDB key from .env (Settings › API keys works too).
       TMDB_API_KEY: "${TMDB_API_KEY:-}"

@@ -196,11 +196,10 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
   const box = useRef<HTMLDivElement>(null);
   const q = fileId != null ? `file_id=${fileId}` : `path=${encodeURIComponent(path)}`;
   const key = shareKeys.file(fileId != null ? String(fileId) : path);
-  const probe = useQuery({ queryKey: ["shares", "probe", q], queryFn: () => api<Probe>(`/shares/probe?${q}`), retry: false });
+  const probe = useQuery({ queryKey: ["share-probe", q], queryFn: () => api<Probe>(`/shares/probe?${q}`), retry: false });
   const list = useQuery({
     queryKey: key,
     queryFn: () => api<ShareList>(fileId != null ? `/shares?file_id=${fileId}` : "/shares"),
-    refetchInterval: (query) => ((query.state.data?.shares ?? []).some((s) => s.status === "queued" || s.status === "processing") ? 1500 : false),
   });
   const p = probe.data;
   const mine = (list.data?.shares ?? []).filter((s) => fileId != null || s.src_path === path);
@@ -226,7 +225,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
     setAudio(p.audio.length > 1 ? String(p.audio[Math.max(0, def)].index) : "");
   }, [p]);
 
-  const refresh = () => { qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: shareKeys.all }); };
+  const refresh = () => { qc.invalidateQueries({ queryKey: shareKeys.all }); };
 
   const create = async (watch: boolean) => {
     // Open the tab inside the click so the browser allows it, then send it to the link.

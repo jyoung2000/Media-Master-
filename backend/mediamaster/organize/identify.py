@@ -253,13 +253,18 @@ class Identifier:
     async def from_details(self, g: GroupInput, provider: Any, ext_id: str,
                            method: str, score: int = 100) -> Decision:
         """Resolve straight to a known identity (explicit ID, rule, user choice)."""
-        details = await provider.details(ext_id)
+        embedded = getattr(provider, "series_metadata", None) if self._kind(g) == Kind.SERIES else None
+        if embedded:
+            details, eps = await embedded(ext_id)
+        else:
+            details = await provider.details(ext_id)
         if details.kind != self._kind(g):
             what = "a movie" if details.kind == Kind.MOVIE else "a series"
             return Decision("needs_review", reason=f"The ID points to {what}, but the files "
                             f"look like {'a movie' if g.category == 'movie' else 'episodes'}.",
                             method=method)
-        eps = await provider.episodes(ext_id) if details.kind == Kind.SERIES else []
+        if not embedded:
+            eps = await provider.episodes(ext_id) if details.kind == Kind.SERIES else []
         return self._finish(g, details, eps, score, method)
 
     def _finish(self, g: GroupInput, details: Details, eps: list[EpisodeRef], score: int,
@@ -319,11 +324,16 @@ class Identifier:
         finals: list[tuple[int, Candidate | Details]] = []
         for i, ((ps, _sim), c) in enumerate(scored):
             if i < 2 and ps >= 50:
-                d = await prov.details(c.ext_id)
+                embedded = getattr(prov, "series_metadata", None) if kind == Kind.SERIES else None
+                if embedded:
+                    d, e = await embedded(c.ext_id)
+                else:
+                    d = await prov.details(c.ext_id)
                 ps2, _ = pre_score(g, d)
                 ps2 = max(ps, ps2)
                 if kind == Kind.SERIES:
-                    e = await prov.episodes(c.ext_id)
+                    if not embedded:
+                        e = await prov.episodes(c.ext_id)
                     pl = place_files(g, e)
                     ok = sum(1 for p in pl.values() if p.ok)
                     fit = round(10 * ok / max(1, len(pl)))

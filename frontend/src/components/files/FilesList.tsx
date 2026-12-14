@@ -37,6 +37,7 @@ export interface ListProps {
   /** The never-scanned empty state's Scan (UI_SPEC v4 §2.9). */
   onScan?: () => void;
   onSetParam: (k: string, v: string) => void;
+  onOrder: (column: string, direction: "asc" | "desc") => void;
   onMenuAt?: (row: Row, at: MenuAt) => void;
 }
 
@@ -76,24 +77,24 @@ export function FilesList(p: ListProps) {
   const q = useInfiniteQuery<AnyPage, Error>({
     queryKey: [...keys.browse, "list", quarantine ? "quarantine" : f.folder ? "folder" : grouped ? "groups" : "files", f.folder, f.view, f.q, f.order, f.dir, f.status, f.kind, f.library, f.locked, f.compress, f.why],
     initialPageParam: 0,
-    queryFn: async ({ pageParam }): Promise<AnyPage> => {
+    queryFn: async ({ pageParam, signal }): Promise<AnyPage> => {
       if (quarantine) {
         const qs = new URLSearchParams({ limit: "50", offset: String(pageParam) });
         if (f.q) qs.set("q", f.q);
         if (f.why) qs.set("why", f.why);
-        const pg = await api<QuarantinePage>(`/quarantine?${qs.toString()}`);
+        const pg = await api<QuarantinePage>(`/quarantine?${qs.toString()}`, { signal });
         return { items: pg.items, total: pg.total, folders: undefined, quarantine: pg.items };
       }
       if (grouped) {
-        const gp = await api<GroupPage>(`/browse/groups?${listSearch(f, Number(pageParam), 50)}`);
+        const gp = await api<GroupPage>(`/browse/groups?${listSearch(f, Number(pageParam), 50)}`, { signal });
         return { items: [], total: gp.total, files: gp.files, groups: gp.items };
       }
       const base = listSearch(f, Number(pageParam), 50);
       if (f.folder) {
-        const fv = await api<FolderPage>(`/browse/folder?${base}`);
+        const fv = await api<FolderPage>(`/browse/folder?${base}`, { signal });
         return { items: fv.files.items, total: fv.files.total, folders: fv.folders };
       }
-      const pg = await api<Page<ServerRow>>(`/browse/files?${base}`);
+      const pg = await api<Page<ServerRow>>(`/browse/files?${base}`, { signal });
       return { items: pg.items, total: pg.total };
     },
     getNextPageParam: (last, pages) => {
@@ -107,7 +108,7 @@ export function FilesList(p: ListProps) {
   const childQs = useQueries({
     queries: openKeys.map((gk) => ({
       queryKey: [...keys.browse, "group", gk, f.view, f.q, f.order, f.dir, f.status, f.kind, f.library, f.locked, f.compress],
-      queryFn: () => groupFiles(f, gk),
+      queryFn: ({ signal }: { signal: AbortSignal }) => groupFiles(f, gk, signal),
     })),
   });
   // A signature of the opened groups' data: the rows are rebuilt when it changes, not on every render
@@ -355,8 +356,7 @@ export function FilesList(p: ListProps) {
   // --- columns ----------------------------------------------------------------------------
   const setOrder = (col: string) => {
     const dir = f.order === col && f.dir === "asc" ? "desc" : "asc";
-    p.onSetParam("order", col);
-    p.onSetParam("dir", dir);
+    p.onOrder(col, dir);
   };
   const ariaSort = (col: string) => (f.order === col ? (f.dir === "asc" ? "ascending" : "descending") : "none");
   const arrow = (col: string) => (f.order === col ? (f.dir === "asc" ? " ▲" : " ▼") : "");
@@ -692,10 +692,10 @@ export function FilesList(p: ListProps) {
 export interface GroupPage { items: GroupItem[]; total: number; files: number; limit: number; offset: number }
 
 /** Every file of one series group in the view (GET /browse/files?group=...), 200 at a time. */
-async function groupFiles(f: FilesQuery, gk: string): Promise<ServerRow[]> {
+async function groupFiles(f: FilesQuery, gk: string, signal: AbortSignal): Promise<ServerRow[]> {
   const out: ServerRow[] = [];
   for (;;) {
-    const pg = await api<Page<ServerRow>>(`/browse/files?${listSearch(f, out.length, 200)}&group=${encodeURIComponent(gk)}`);
+    const pg = await api<Page<ServerRow>>(`/browse/files?${listSearch(f, out.length, 200)}&group=${encodeURIComponent(gk)}`, { signal });
     out.push(...pg.items);
     if (pg.items.length === 0 || out.length >= pg.total) return out;
   }

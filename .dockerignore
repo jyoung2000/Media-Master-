@@ -1,6 +1,10 @@
 .git
 .venv
 .env
+.env.*
+**/.env*
+**/*.pem
+**/*.key
 **/node_modules
 frontend/dist
 devconfig

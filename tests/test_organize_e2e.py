@@ -175,7 +175,13 @@ def test_preview_off_sorts_automatically(world_client, tmp_path):
     assert c.patch("/api/v1/settings", json={"dry_run": False}).json()["dry_run"] is False
     c.post(f"/api/v1/watch-rules/{f['new_rule_id']}/scan?wait=true")
     run(c)
-    assert tree(lib) == ["Movies/Inception (2010)/Inception (2010).mkv"]
+    # Default metadata writing is enabled, including on automatic sorts.
+    movie = "Movies/Inception (2010)/Inception (2010)"
+    assert tree(lib) == [movie + ".mkv", movie + ".nfo"]
+    import xml.etree.ElementTree as ET
+
+    metadata = ET.parse(lib / (movie + ".nfo")).getroot()
+    assert metadata.findtext("title") == "Inception" and metadata.findtext("year") == "2010"
     assert tree(staging) == [] and empty_dirs(staging) == []  # the emptied release folder went
 
 

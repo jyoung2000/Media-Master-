@@ -58,8 +58,16 @@ def import_datasets(basics: Path, episodes: Path, output: Path, *,
                     year INTEGER, runtime INTEGER);
                 CREATE TABLE names (name TEXT, id TEXT, kind TEXT, PRIMARY KEY (kind, name, id));
                 CREATE TABLE episodes (id TEXT PRIMARY KEY, parent TEXT, season INTEGER, episode INTEGER);
-                CREATE INDEX episode_parent ON episodes(parent, season, episode);
             ''')
+            # Bound memory while amortizing Python/SQLite overhead on millions of records.
+            title_rows, names, episode_rows = [], [], []
+
+            def flush_titles():
+                db.executemany('INSERT INTO titles VALUES (?, ?, ?, ?, ?, ?)', title_rows)
+                db.executemany('INSERT INTO names VALUES (?, ?, ?)', names)
+                title_rows.clear()
+                names.clear()
+
             titles = total_episodes = 0
             columns = ('tconst', 'titleType', 'primaryTitle', 'originalTitle', 'isAdult', 'startYear', 'runtimeMinutes')
             for num, (ident, typ, title, original, adult, year, runtime) in enumerate(_rows(basics, columns)):
@@ -73,12 +81,14 @@ def import_datasets(basics: Path, episodes: Path, output: Path, *,
                 if kind is None or adult != '0' or not title or title == r'\N':
                     continue
                 original = None if original in (title, r'\N') else original
-                db.execute('INSERT INTO titles VALUES (?, ?, ?, ?, ?, ?)',
-                           (ident, kind, title, original, _number(year), _number(runtime)))
+                title_rows.append((ident, kind, title, original, _number(year), _number(runtime)))
                 if kind != 'episode':
                     for name in {_normalized(t) for t in (title, original) if t} - {''}:
-                        db.execute('INSERT INTO names VALUES (?, ?, ?)', (name, ident, kind))
+                        names.append((name, ident, kind))
                     titles += 1
+                if len(title_rows) >= 5000:
+                    flush_titles()
+            flush_titles()
             for num, (ident, parent, season, episode) in enumerate(_rows(episodes, ('tconst', 'parentTconst', 'seasonNumber', 'episodeNumber'))):
                 if num % 10000 == 0:
                     if checkpoint:
@@ -87,8 +97,15 @@ def import_datasets(basics: Path, episodes: Path, output: Path, *,
                         progress('episodes', num)
                 s, e = _number(season), _number(episode)
                 if s is not None and e is not None:
-                    db.execute('INSERT INTO episodes VALUES (?, ?, ?, ?)', (ident, parent, s, e))
+                    episode_rows.append((ident, parent, s, e))
                     total_episodes += 1
+                    if len(episode_rows) >= 5000:
+                        db.executemany('INSERT INTO episodes VALUES (?, ?, ?, ?)', episode_rows)
+                        episode_rows.clear()
+            db.executemany('INSERT INTO episodes VALUES (?, ?, ?, ?)', episode_rows)
+            if checkpoint:
+                checkpoint()
+            db.execute('CREATE INDEX episode_parent ON episodes(parent, season, episode)')
             if not titles:
                 raise ValueError('No IMDb movies or shows found in title.basics.')
             db.commit()
@@ -97,7 +114,9 @@ def import_datasets(basics: Path, episodes: Path, output: Path, *,
         path.replace(output)
         return titles, total_episodes
     finally:
-        path.unlink(missing_ok=True)
+        from mediamaster.duplicates.executor import discard_imdb_temp
+
+        discard_imdb_temp(path)
 
 
 def main() -> None:
@@ -137,15 +156,22 @@ class ImdbProvider:
         name = _normalized(title)
         if not name:
             return []
-        # Index range avoids scanning millions of titles on every lookup. Match exact titles
-        # first, then longer titles beginning with the same words.
+        # Two ordered index seeks. A prefix like "the" must not sort every matching
+        # movie to find the first page. Normalized titles use single ASCII spaces.
         rows = await self._query('''
-            SELECT t.id,t.title,t.original,t.year,n.name FROM names n JOIN titles t ON t.id=n.id
-            WHERE n.kind=? AND n.name>=? AND n.name<?
-              AND (n.name=? OR substr(n.name,length(?)+1,1)=' ')
-              AND (? IS NULL OR t.year=? OR t.year IS NULL)
-            ORDER BY n.name<>?, n.name, t.year DESC, t.id LIMIT 40
-        ''', kind, name, name + chr(0x10FFFF), name, name, year, year, name)
+            SELECT * FROM (
+                SELECT t.id,t.title,t.original,t.year,n.name FROM names n JOIN titles t ON t.id=n.id
+                WHERE n.kind=? AND n.name=? AND (? IS NULL OR t.year=? OR t.year IS NULL)
+                ORDER BY t.year DESC, t.id LIMIT 40
+            )
+            UNION ALL
+            SELECT * FROM (
+                SELECT t.id,t.title,t.original,t.year,n.name FROM names n JOIN titles t ON t.id=n.id
+                WHERE n.kind=? AND n.name>=? AND n.name<? AND (? IS NULL OR t.year=? OR t.year IS NULL)
+                ORDER BY n.name, t.year DESC, t.id LIMIT 40
+            )
+            ORDER BY name, year DESC, id LIMIT 40
+        ''', kind, name, year, year, kind, name + ' ', name + '!', year, year)
         candidates = {}
         for ident, primary, original, release, _ in rows:
             candidates[ident] = Candidate(self.id, ident, kind, primary, release, original)

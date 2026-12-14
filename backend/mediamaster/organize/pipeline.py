@@ -106,11 +106,18 @@ def assign_groups(db: Session, batch: int = 500) -> list[int]:
         ).all()
         if not rows:
             break
-        cache: dict[str, SeriesGroup] = {}
+        # A lookup inside the loop also autoflushes the previous file. Read the
+        # batch's mirror paths and group keys first, then flush new groups once.
+        last = rows[-1][0].id
+        mirrors = dict(db.execute(
+            select(MediaFile.id, PlanRow.media_file_id)
+            .join(PlanRow, PlanRow.dst == MediaFile.path)
+            .where(MediaFile.id.in_([m.id for m, _ in rows]), PlanRow.status == "applied",
+                   PlanRow.media_file_id != MediaFile.id)
+        ).all())
+        pending = []
         for m, pn in rows:
-            last = m.id
-            mirror = db.scalar(select(PlanRow.media_file_id).where(
-                PlanRow.dst == m.path, PlanRow.status == "applied", PlanRow.media_file_id != m.id))
+            mirror = mirrors.get(m.id)
             if mirror is not None:
                 # The hard link, copy or symlink this app made for a sorted file: counted once.
                 m.role, m.parent_id, m.state = "link", mirror, "applied"
@@ -124,14 +131,20 @@ def assign_groups(db: Session, batch: int = 500) -> list[int]:
                 # Nothing in the name ties it to the other files in the folder (IMG_1234.mp4,
                 # video.mkv): one answer must not assign unrelated files together (audit M9).
                 key += f"|file{m.id}"
-            g = cache.get(key) or db.scalar(select(SeriesGroup).where(SeriesGroup.key == key))
+            pending.append((m, key, p, folder))
+        keys = {key for _, key, _, _ in pending}
+        cache = {g.key: g for g in db.scalars(select(SeriesGroup).where(SeriesGroup.key.in_(keys)))}
+        for m, key, p, folder in pending:
+            g = cache.get(key)
             if g is None:
                 g = SeriesGroup(key=key, memo_key=memo_key(m.category, p.title, p.year),
                                 category=m.category, title=p.title, year=p.year, folder=folder,
                                 status="pending", candidates="[]")
                 db.add(g)
-                db.flush()
-            cache[key] = g
+                cache[key] = g
+        db.flush()
+        for m, key, _, _ in pending:
+            g = cache[key]
             m.group_id = g.id
             touched.add(g.id)
         db.commit()
@@ -218,6 +231,13 @@ def save_decision(db: Session, gid: int, dec: Decision, decided_by: str = "auto"
     ident = save_identity(db, g.category, dec.details, dec.episodes) if dec.details else None
     g.identity_id = ident.id if ident else None
     matched = review = 0
+    # Load existing matches once. A merge or delete query per episode also
+    # flushed all the preceding edits one at a time.
+    current = {}
+    for i in range(0, len(files), 500):
+        ids = [m.id for m in files[i:i + 500]]
+        current.update({mt.media_file_id: mt for mt in db.scalars(
+            select(Match).where(Match.media_file_id.in_(ids)))})
     if dec.status != "matched" or ident is None:
         g.status = "needs_review"
         _open_review(db, g, dec.reason or "Needs a decision.")
@@ -229,7 +249,8 @@ def save_decision(db: Session, gid: int, dec: Decision, decided_by: str = "auto"
                 events.append({"id": m.id, "path": m.path, "dst": None, "reason": dec.reason})
             m.state, m.state_reason = "needs_review", dec.reason
             m.updated_at = utcnow()
-            db.query(Match).filter(Match.media_file_id == m.id).delete()
+            if m.id in current:
+                db.delete(current[m.id])
             review += 1
         db.commit()
         post.record("needs_review", events)  # SPEC §4.7 webhook
@@ -240,16 +261,17 @@ def save_decision(db: Session, gid: int, dec: Decision, decided_by: str = "auto"
         if m.state == "applied":
             continue  # sorted files stay as they are; Change match on one undoes it first
         pl = dec.placements.get(m.id) or Placement(m.id, ok=False, reason="Not placed.")
-        mt = db.get(Match, m.id) or Match(media_file_id=m.id)
         if not pl.ok:
             m.state, m.state_reason = "needs_review", pl.reason
-            db.query(Match).filter(Match.media_file_id == m.id).delete()
+            if m.id in current:
+                db.delete(current[m.id])
             review += 1
             continue
+        mt = current.get(m.id) or Match(media_file_id=m.id)
         mt.identity_id, mt.season = ident.id, pl.season
         mt.episodes, mt.episode_title = json.dumps(pl.episodes), pl.episode_title
         mt.score, mt.method, mt.decided_by, mt.note = dec.score, dec.method, decided_by, pl.note
-        db.merge(mt)
+        db.add(mt)
         m.duplicate_of = pl.duplicate_of
         if m.state != "planned" or decided_by == "user":
             m.state, m.state_reason = "matched", None
@@ -439,6 +461,12 @@ async def resolve_anime_group(session_factory, providers: list, inp: GroupInput,
                 for placement in primary.placements.values():
                     placement.episode_title = None
             return primary
+        # A failed primary or an empty search cannot contribute a second
+        # opinion. Do not spend another timeout on it after the local lookup.
+        if primary.details is None:
+            online = [p for p in online if p.id != "anime_scraper"]
+            if not online and not use_local:
+                return primary
     if use_local or forced:
         dec = await resolver.resolve(inp, forced=forced, layout=layout)
         if dec is not None:

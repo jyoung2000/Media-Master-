@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import and_, exists, func, literal, or_, select
+from sqlalchemy import and_, case, exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster.models import (
@@ -31,25 +31,22 @@ COMPRESS_STATES = ("can_shrink", "queued", "compressed", "skipped")
 FILTERS = ("status", "kind", "library", "locked", "compress")
 
 
-def _latest_job():
-    """One row per path: the newest compress job of that path (a subquery, one row per path)."""
-    sub = (select(CompressJob.path.label("path"), func.max(CompressJob.id).label("id"))
-           .group_by(CompressJob.path).subquery())
-    return sub
+def _latest_job(path=MediaFile.path):
+    """One backwards seek on the indexed path per displayed row, even with years of history."""
+    return (select(CompressJob.id).where(CompressJob.path == path)
+            .order_by(CompressJob.id.desc()).limit(1).correlate(path.class_).scalar_subquery())
 
 
 def _lock_on(path_col):
     """A lock on the path itself, or on a folder above it."""
-    file_lock = exists().where(Lock.path == path_col, Lock.kind == "file").correlate(MediaFile)
+    file_lock = exists().where(Lock.path == path_col, Lock.kind == "file").correlate(path_col.class_)
     folder_lock = exists().where(
         Lock.kind == "folder",
-        func.substr(path_col, 1, func.length(Lock.path) + 1) == Lock.path + "/").correlate(MediaFile)
+        func.substr(path_col, 1, func.length(Lock.path) + 1) == Lock.path + "/").correlate(path_col.class_)
     return or_(file_lock, folder_lock)
 
 
 def case_state():
-    from sqlalchemy import case
-
     return case(
         (CompressCandidate.state.in_(("queued", "running")), literal("queued")),
         (CompressCandidate.state == "done", literal("compressed")),
@@ -61,13 +58,17 @@ def case_state():
 
 def filter_conds(db: Session, filters: dict, shown) -> list:
     conds: list = []
+    if filters.get("kind") == "image":
+        # This query only resolves media IDs. Standalone pictures have candidate IDs.
+        conds.append(literal(False))
     st = filters.get("status")
     if st:
         conds.append(V.STATUS == st)
     lib = filters.get("library")
     if lib not in (None, "", "all"):
         # One library folder id, or several ("3,5,7": a library's folders, UI_SPEC v4 §2.1).
-        roots = [r for r in (db.get(LibraryRoot, int(x)) for x in str(lib).split(",") if x.strip().isdigit()) if r]
+        ids = {int(x) for x in str(lib).split(",") if x.strip().isdigit()}
+        roots = list(db.scalars(select(LibraryRoot).where(LibraryRoot.id.in_(ids))))
         if not roots:
             conds.append(literal(False))
         else:
@@ -85,17 +86,24 @@ def filter_conds(db: Session, filters: dict, shown) -> list:
 
 def _comp_state_cond(state: str):
     return exists().where(CompressCandidate.path == MediaFile.path, CompressCandidate.kind == "video",
-                          case_state() == state).correlate(MediaFile)
+                          CompressCandidate.gone.is_(False), case_state() == state).correlate(MediaFile)
 
 
-def basename_expr():
+def basename_expr(path=MediaFile.path):
     """The file name of MediaFile.path (SQLite: the text after the last slash)."""
-    return func.substr(MediaFile.path, func.length(func.rtrim(MediaFile.path, func.replace(MediaFile.path, "/", ""))) + 1)
+    return func.substr(path, func.length(func.rtrim(path, func.replace(path, "/", ""))) + 1)
+
+
+def saving_expr(path):
+    saving = (select(case((CompressJob.status == "done", CompressJob.src_bytes - CompressJob.out_bytes)))
+              .where(CompressJob.path == path)
+              .order_by(CompressJob.id.desc()).limit(1).correlate(path.class_).scalar_subquery())
+    return func.coalesce(saving, -1)
 
 
 def _order_expr(order: str, shown):
     if order == "name":
-        return basename_expr()
+        return basename_expr(shown)
     if order == "size":
         return MediaFile.size
     if order == "changed":
@@ -103,7 +111,7 @@ def _order_expr(order: str, shown):
     if order == "status":
         return V.STATUS
     if order == "saving":
-        return func.coalesce(CompressJob.src_bytes - CompressJob.out_bytes, -1)
+        return saving_expr(MediaFile.path)
     return shown
 
 
@@ -123,7 +131,7 @@ def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = 
     conds = V._base("all" if compress_view else view, q)
     if compress_view:
         conds.append(exists().where(CompressCandidate.path == MediaFile.path,
-                                    CompressCandidate.kind == "video").correlate(MediaFile))
+                                    CompressCandidate.kind == "video", CompressCandidate.gone.is_(False)).correlate(MediaFile))
     if group:
         keys = [group] if isinstance(group, str) else list(group)
         conds.append(or_(*[V._group_filter(k) for k in keys]))
@@ -139,28 +147,36 @@ def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = 
         if not recursive:
             conds.append(func.instr(rest, "/") == 0)
     conds += filter_conds(db, filters, shown)
-    latest = _latest_job()
-    stmt = (V._joined(select(MediaFile, V.STATUS, PlanRow, Match, Identity, shown_label(shown),
-                             CompressCandidate, CompressJob))
+    # Count, sort and resolve selections with narrow rows. Only the page being
+    # returned needs the full media, identity, plan, candidate and latest job.
+    stmt = select(MediaFile.id)
+    if q or group or exclude_groups:
+        stmt = (stmt.outerjoin(Match, Match.media_file_id == MediaFile.id)
+                .outerjoin(Identity, Identity.id == Match.identity_id))
+    if group or exclude_groups:
+        from mediamaster.models import SeriesGroup
+
+        stmt = stmt.outerjoin(SeriesGroup, SeriesGroup.id == MediaFile.group_id)
+    if (folder is not None or view in ("duplicates", "problems") or filters.get("status")
+            or filters.get("library") or order == "status"):
+        stmt = stmt.outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+    return stmt.where(*conds), conds, shown
+
+
+def page_rows(stmt, order: str | None, direction: str, shown, limit: int, offset: int):
+    key = _order_expr(order or "path", shown).label("sort_key")
+    page = (stmt.add_columns(key).order_by(key.desc() if direction == "desc" else key, MediaFile.id)
+            .limit(limit).offset(offset).subquery())
+    return (select(MediaFile, V.STATUS, PlanRow, Match, Identity, shown.label("shown_path"),
+                   CompressCandidate, CompressJob)
+            .select_from(page).join(MediaFile, MediaFile.id == page.c.id)
+            .outerjoin(Match, Match.media_file_id == MediaFile.id)
+            .outerjoin(Identity, Identity.id == Match.identity_id)
+            .outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
             .outerjoin(CompressCandidate, and_(CompressCandidate.path == MediaFile.path,
-                                               CompressCandidate.kind == "video"))
-            .outerjoin(latest, latest.c.path == MediaFile.path)
-            .outerjoin(CompressJob, CompressJob.id == latest.c.id)
-            .where(*conds))
-    return stmt, conds, shown
-
-
-def shown_label(shown):
-    return shown.label("shown_path")
-
-
-def ordered(stmt, order: str | None, direction: str, shown):
-    expr = _order_expr(order or "path", shown)
-    if direction == "desc":
-        expr = expr.desc()
-    else:
-        expr = expr.asc()
-    return stmt.order_by(expr, MediaFile.id)
+                                               CompressCandidate.kind == "video", CompressCandidate.gone.is_(False)))
+            .outerjoin(CompressJob, CompressJob.id == _latest_job())
+            .order_by(page.c.sort_key.desc() if direction == "desc" else page.c.sort_key, page.c.id))
 
 
 def compress_out(c: CompressCandidate | None, j: CompressJob | None) -> dict | None:
@@ -170,7 +186,7 @@ def compress_out(c: CompressCandidate | None, j: CompressJob | None) -> dict | N
     if j is not None and j.status == "done" and j.src_bytes and j.out_bytes is not None:
         saving = j.src_bytes - j.out_bytes
     state = "queued" if c.state in ("queued", "running") else "compressed" if c.state == "done" else (
-        "skipped" if c.state == "skipped" else "can_shrink")
+        "can_shrink" if c.state == "ready" else "skipped")
     # UI_SPEC v4 §10: the new name when the container changes ("Movie.AVI becomes Movie.mkv").
     from pathlib import PurePath
 
@@ -223,12 +239,12 @@ def resolve(db: Session, selection: dict, limit: int = 50000) -> list[int]:
         stmt, _conds, shown = listing_stmt(db, view, selection.get("q"), folder=selection.get("folder"),
                                            filters=selection.get("filters") or {}, recursive=True,
                                            group=groups or None, exclude_groups=except_groups or None)
-        stmt = ordered(stmt, None, "asc", shown)
+        stmt = stmt.order_by(shown, MediaFile.id)
         skip = {int(i) for i in (selection.get("except") or [])}
-        for row in db.execute(stmt.with_only_columns(MediaFile.id, MediaFile.path).limit(limit + len(skip) + 1)).all():
-            if row[0] not in skip and row[0] not in seen:
-                out.append(row[0])
-                seen.add(row[0])
+        for mid in db.scalars(stmt.limit(limit + len(skip) + 1)):
+            if mid not in skip and mid not in seen:
+                out.append(mid)
+                seen.add(mid)
             if len(out) >= limit:
                 break
     return out

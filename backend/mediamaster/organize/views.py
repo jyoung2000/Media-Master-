@@ -102,8 +102,8 @@ def _base(view: str, q: str | None):
     if VIEWS.get(view) is not None:
         conds.append(VIEWS[view])
     if q:
-        like = f"%{q.strip()}%"
-        conds.append(or_(MediaFile.path.ilike(like), Identity.title.ilike(like)))
+        conds.append(or_(MediaFile.path.contains(q.strip(), autoescape=True),
+                         Identity.title.contains(q.strip(), autoescape=True)))
     return conds
 
 
@@ -198,7 +198,7 @@ def _group_title_sql():
 
 
 def list_groups(db: Session, view: str, q: str | None, limit: int, offset: int,
-                filters: dict | None = None) -> dict:
+                filters: dict | None = None, order: str = "name", direction: str = "asc") -> dict:
     """One row per series group (UI_SPEC v4 §2.4, status views): `total` is the number of groups and
     `files` the number of files in them, both under the view, q and filters."""
     from mediamaster.filemgr import listing as L
@@ -209,19 +209,35 @@ def list_groups(db: Session, view: str, q: str | None, limit: int, offset: int,
                           func.sum(case((MediaFile.state == "applied", 1), else_=0)),
                           func.min(MediaFile.id))
                    .where(*conds).group_by(gk))
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    files = db.scalar(_joined(select(func.count(MediaFile.id))).where(*conds)) or 0
-    rows = db.execute(stmt.order_by(func.lower(func.min(gt))).limit(limit).offset(offset)).all()
+    # Window aggregates reuse the grouped rows. A page beyond the end still
+    # needs totals, but no titles or other details.
+    page = stmt.add_columns(func.count().over(), func.sum(func.count()).over())
+    # Group size/saving are totals, changed is the newest member and status
+    # uses the first status alphabetically. The group key breaks ties across pages.
+    sort = func.lower(func.min(gt))
+    if order == "size":
+        sort = func.sum(MediaFile.size)
+    elif order == "changed":
+        sort = func.max(MediaFile.mtime)
+    elif order == "status":
+        sort = func.min(STATUS)
+    elif order == "saving":
+        sort = func.sum(func.max(0, L._order_expr("saving", MediaFile.path)))
+    rows = db.execute(page.order_by(sort.desc() if direction == "desc" else sort, gk)
+                      .limit(limit).offset(offset)).all()
+    total, files = rows[0][-2:] if rows else (0, 0)
+    if not rows and offset:
+        counts = stmt.with_only_columns(func.count().label("n")).subquery()
+        total, files = db.execute(select(func.count(), func.coalesce(func.sum(counts.c.n), 0))).one()
     items = [{"key": k, "title": _title(t), "count": c, "sorted": s or 0, "first_id": fid, "file": None}
-             for k, t, c, s, fid in rows]
+             for k, t, c, s, fid, _, _ in rows]
     # A one-file group (a movie) is shown as its file row, not as a title row.
     singles = {it["first_id"]: it for it in items if it["count"] == 1}
     if singles:
-        roots = _root_parents(db)
-        for m, st, plan, mt, ident in db.execute(_joined(
-                select(MediaFile, STATUS, PlanRow, Match, Identity)
-                .where(MediaFile.id.in_(list(singles))))).all():
-            singles[m.id]["file"] = row_out(m, st, plan, mt, ident, roots)
+        stmt = select(MediaFile.id).where(MediaFile.id.in_(singles.keys()))
+        rows = db.execute(L.page_rows(stmt, "path", "asc", MediaFile.path, len(singles), 0))
+        for item in _video_items(db, rows):
+            singles[item["id"]]["file"] = item
     return {"items": items, "total": total, "files": files, "limit": limit, "offset": offset}
 
 
@@ -245,54 +261,77 @@ def list_files(db: Session, view: str, q: str | None, limit: int, offset: int,
                order: str | None = None, direction: str = "asc") -> dict:
     """One page of a view. Ordering and filters are on the server (Phase 10 part 3, plan §8.6); the
     query is the one the selection resolver uses (filemgr/listing.py), so they agree."""
-    from sqlalchemy import func as _func
-
     from mediamaster.filemgr import listing as L
-    from mediamaster.filemgr.locks import is_locked
-    from mediamaster.models import CompressCandidate, CompressJob
 
     if view == "compress" and (filters or {}).get("kind") == "image":
-        return _image_page(db, q, limit, offset, order, direction)
-    stmt, _conds, shown = L.listing_stmt(db, view, q, folder=folder, filters=filters, group=group)
-    total = db.scalar(select(_func.count()).select_from(stmt.with_only_columns(MediaFile.id).subquery())) or 0
-    rows = db.execute(L.ordered(stmt, order, direction, shown).limit(limit).offset(offset)).all()
+        return _image_page(db, q, limit, offset, order, direction, filters)
+    stmt, _, shown = L.listing_stmt(db, view, q, folder=folder, filters=filters, group=group, order=order)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    if total <= offset:
+        return {"items": [], "total": total, "limit": limit, "offset": offset}
+    rows = db.execute(L.page_rows(stmt, order, direction, shown, limit, offset)).all()
+    return {"items": _video_items(db, rows), "total": total, "limit": limit, "offset": offset}
+
+
+def _video_items(db: Session, rows) -> list[dict]:
+    from mediamaster.filemgr import listing as L
+    from mediamaster.filemgr.locks import LockSnapshot
+
     roots = _root_parents(db)
+    locks = LockSnapshot(db)
     items = []
     for m, st, plan, mt, ident, sp, cand, job in rows:
         out = row_out(m, st, plan, mt, ident, roots, shown=sp)
         out["kind"] = "video"
         out["compress"] = L.compress_out(cand, job)
-        info = is_locked(m.path, db)
+        info = locks.check(m.path)
         out["locked"] = info is not None
         out["locked_by"] = info.by_folder if info is not None and info.by_folder else None
         out["uid"] = m.uid
         items.append(out)
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    return items
 
 
 def _image_page(db: Session, q: str | None, limit: int, offset: int, order: str | None,
-                direction: str) -> dict:
+                direction: str, filters: dict) -> dict:
     """Pictures to optimize: compress candidates with no media_file row (plan §8.7). Only the
     compress view lists them."""
     from mediamaster.filemgr import listing as L
-    from mediamaster.models import CompressCandidate
+    from mediamaster.filemgr.locks import LockSnapshot
+    from mediamaster.models import CompressCandidate as C, CompressJob
 
-    conds = [CompressCandidate.kind == "image", CompressCandidate.gone.is_(False)]
+    conds = [C.kind == "image", C.gone.is_(False)]
+    status = case((C.state == "ready", "ready"), else_="problem")
     if q:
-        conds.append(CompressCandidate.path.ilike(f"%{q.strip()}%"))
+        conds.append(C.path.contains(q.strip(), autoescape=True))
+    if filters.get("status"):
+        conds.append(status == filters["status"])
+    if filters.get("compress"):
+        conds.append(L.case_state() == filters["compress"])
+    if filters.get("locked") in ("true", "false", True, False):
+        locked = L._lock_on(C.path)
+        conds.append(locked if filters["locked"] in ("true", True) else ~locked)
+    lib = filters.get("library")
+    if lib not in (None, "", "all"):
+        ids = {int(x) for x in str(lib).split(",") if x.strip().isdigit()}
+        roots = list(db.scalars(select(LibraryRoot.path).where(LibraryRoot.id.in_(ids))))
+        conds.append(or_(*[_under(C.path, p.rstrip("/") + "/") for p in roots]) if roots else literal(False))
     total = db.scalar(select(func.count()).where(*conds)) or 0
-    col = {"size": CompressCandidate.size, "changed": CompressCandidate.mtime}.get(order or "name",
-                                                                                 CompressCandidate.path)
+    col = {"size": C.size, "changed": C.mtime, "name": L.basename_expr(C.path),
+           "saving": L.saving_expr(C.path), "status": status}.get(order, C.path)
     col = col.desc() if direction == "desc" else col.asc()
-    rows = db.scalars(select(CompressCandidate).where(*conds).order_by(col, CompressCandidate.id)
-                      .limit(limit).offset(offset)).all()
+    rows = db.execute(select(C, CompressJob).outerjoin(CompressJob, CompressJob.id == L._latest_job(C.path))
+                      .where(*conds).order_by(col, C.id).limit(limit).offset(offset))
+    locks = LockSnapshot(db)
     items = []
-    for c in rows:
+    for c, job in rows:
+        lock = locks.check(c.path)
         items.append({"id": None, "candidate_id": c.id, "kind": "image", "name": PurePosixPath(c.path).name,
                       "sub": c.reason or ("Picture, ready to optimize" if c.state == "ready" else c.state),
-                      "status": "ready" if c.state == "ready" else "problem", "size": c.size,
+                      "status": "ready" if c.state == "ready" else "problem", "size": c.size, "changed": c.mtime,
                       "duration": None, "title": None, "episode": None, "path": c.path,
-                      "compress": L.compress_out(c, None), "locked": False, "locked_by": None, "uid": None})
+                      "compress": L.compress_out(c, job), "locked": lock is not None,
+                      "locked_by": lock.by_folder if lock else None, "uid": None})
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
@@ -303,7 +342,10 @@ def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, 
     prefix = folder.rstrip("/") + "/"
     rest = func.substr(path_in(prefix), len(prefix) + 1)
     name = func.substr(rest, 1, func.instr(rest, "/") - 1).label("name")
+    from mediamaster.filemgr import listing as L
+
     conds = _base(view, q) + [in_folder(prefix), func.instr(rest, "/") > 0]
+    conds += L.filter_conds(db, filters or {}, MediaFile.path)
     stmt = _joined(select(name, func.count(),
                           func.sum(case((MediaFile.state == "applied", 1), else_=0)))
                    .where(*conds).group_by(name))

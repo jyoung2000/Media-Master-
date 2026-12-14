@@ -375,16 +375,18 @@ class CompressSel(BaseModel):
 
 
 def _video_candidate_ids(db, ids: list[int], limit: int | None = None) -> list[int]:
-    paths = dict(db.execute(select(MediaFile.id, MediaFile.path).where(MediaFile.id.in_(ids))).all())
+    # Resolve by indexed path in batches, then restore the selection order.
     out = []
-    for mid in ids:
-        p = paths.get(mid)
-        if p is None:
-            continue
-        cid = db.scalar(select(CompressCandidate.id).where(CompressCandidate.path == p,
-                                                           CompressCandidate.kind == "video"))
-        if cid is not None:
-            out.append(cid)
+    for i in range(0, len(ids), 500):
+        batch = ids[i:i + 500]
+        matches = dict(db.execute(
+            select(MediaFile.id, CompressCandidate.id)
+            .join(CompressCandidate, CompressCandidate.path == MediaFile.path)
+            .where(MediaFile.id.in_(batch), CompressCandidate.kind == "video")
+        ).all())
+        out.extend(matches[mid] for mid in batch if mid in matches)
+        if limit and len(out) >= limit:
+            break
     return out[:limit] if limit else out
 
 

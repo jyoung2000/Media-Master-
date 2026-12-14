@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -69,6 +70,9 @@ class Settings(BaseSettings):
     # Phase 9: probe ffmpeg's encoders in a background thread at startup (off in tests; the
     # first call that needs a result probes then).
     compress_probe_at_start: bool = True
+    # Encoder effort is independent of the quality preset and verification thresholds.
+    compress_speed: Literal["fast", "efficient"] = "fast"
+
     anime_offline_db_url: str = ("https://github.com/manami-project/anime-offline-database/"
                                  "releases/latest/download/anime-offline-database.jsonl")
     anime_lists_url: str = ("https://raw.githubusercontent.com/Anime-Lists/anime-lists/"

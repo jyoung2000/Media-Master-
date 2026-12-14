@@ -16,14 +16,30 @@ Settings › Spoken language listens to audio tracks that carry no language tag 
 
 Turning it on downloads the Whisper tiny model once (116 MB download, 103 MB kept in `/config/models`) from GitHub releases. The engine is Whisper tiny as ONNX (onnxruntime); see session-notes.md for why it is not faster-whisper.
 
-## Compress (Phase 9)
+## Compression in Files
 
-The Compress screen makes files smaller. **Compress video (audio and subtitles untouched)** re-encodes only the picture to HEVC at near-transparent quality; audio, subtitles, attachments and chapters are copied bit for bit and each file is checked (track layout, chapter count, length, frame count, stream checksums) before it replaces the original. **Optimize images (lossless)** rewrites PNG and JPEG files smaller with identical pixels. Originals move to quarantine (`<data>/.mediamaster-trash`) and History restores them until they are purged (`compress_keep_originals_days`, default 7).
+Open **Files** to compress videos or optimize pictures. **Compress video** re-encodes only the picture to HEVC or AV1. The conversion is lossy. The app copies audio, subtitles, attachments and chapters, then checks each file before replacement. It verifies track layout, chapter count, timing, frame count and picture quality. Copied audio and subtitle checksums are checked by default. **Optimize images (lossless)** rewrites PNG and JPEG files smaller with identical pixels. Originals move to quarantine (`<data>/.mediamaster-trash`) and History restores them until they are purged (`compress_keep_originals_days`, default 7).
 
 - Needs `ffmpeg` and `ffprobe` on PATH. The Docker image ships jellyfin-ffmpeg: pass the Intel GPU in with `--device /dev/dri:/dev/dri` (Unraid: the "Intel GPU" field) for Quick Sync; without it Compress runs in "CPU mode" (libx265, slow). `docker build --build-arg FFMPEG=static .` keeps the smaller static ffmpeg without Quick Sync.
+- Both Compose files default to `MEDIAMASTER_COMPRESS_SPEED=fast`. This uses x265 superfast with a one-step CRF reduction, Quick Sync veryfast, NVENC p2 or SVT-AV1 preset 10. The encoder probe, sample and full encode use the same speed. Hardware support depends on the host, driver and devices passed into Docker.
+- Set `MEDIAMASTER_COMPRESS_SPEED=efficient` and recreate the container to use the earlier, slower encoder presets. Faster settings can produce larger files or fewer accepted results on some material. Try a sample first. Both modes keep the same quality and minimum savings checks.
 - The media share (`/data`) must be mounted read-write.
 - Image optimizing uses `pyoxipng`, `mozjpeg-lossless-optimization` and `Pillow` (default install; loaded only while images are optimized).
 - HDR and Dolby Vision video, interlaced video, hard-linked files and files changed in the last 15 minutes are left alone.
+
+## Metadata and performance checks
+
+In **Settings**, TV and anime previews share the same TVmaze rate limit and cache. The movie preview uses the installed IMDb data. Run the IMDb update from Settings before using movie lookup on a new installation. Source order and enabled providers control automatic matching. Uncertain matches still go to review.
+
+For a local comparison on generated data, run these commands from the repository root in PowerShell. The tools use temporary libraries and require no mounted media or provider credentials.
+
+```powershell
+docker build -t mediamaster:optimized .
+docker run --rm --network none --no-healthcheck --user 1000:1000 --entrypoint python -v "${PWD}/tools:/tools:ro" mediamaster:optimized /tools/benchmark_library.py
+docker run --rm --network none --no-healthcheck --user 1000:1000 --entrypoint python -v "${PWD}/tools:/tools:ro" mediamaster:optimized /tools/benchmark_compression.py
+```
+
+The library benchmark uses 10,000 synthetic rows and plans 1,000 episodes. The video benchmark times three jobs on the same eight-second 720p test pattern, including verification and replacement. The results depend on the storage, CPU, available encoders and footage.
 
 ## NFO files (optional)
 

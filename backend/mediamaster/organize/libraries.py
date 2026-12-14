@@ -109,10 +109,10 @@ def roots(db: Session) -> list[LibraryRoot]:
 
 
 def root_for(db: Session, category: str, near: str | None = None,
-             target_id: int | None = None) -> LibraryRoot | None:
+             target_id: int | None = None, *, available: list[LibraryRoot] | None = None) -> LibraryRoot | None:
     """The folder a title goes to (plan §7): the folder that holds `near` (a series already in one of
     the category's folders), else the folder marked new_titles, else the first folder."""
-    rs = roots(db)
+    rs = roots(db) if available is None else available
     if target_id is not None:
         for r in rs:
             if r.id == target_id and r.category == category:

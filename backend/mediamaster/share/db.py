@@ -9,6 +9,7 @@ import time
 from sqlalchemy import select
 
 from mediamaster.db import new_session
+from mediamaster.events import bus
 from mediamaster.models import Share
 
 FIELDS = {
@@ -35,6 +36,7 @@ def create(token: str, kind: str, src_path: str, title: str, expires_at: float |
                      expires_at=expires_at, status="queued", options=json.dumps(options),
                      **{k: v for k, v in extra.items() if k in FIELDS}))
         db.commit()
+    bus.publish("shares", {})
     return get(token)
 
 
@@ -74,7 +76,11 @@ def update(token: str, **fields) -> None:
             return
         for k, v in fields.items():
             setattr(r, k, v)
+        if not db.is_modified(r):
+            return
         db.commit()
+    # Client lists are authenticated. Never put a share token or a path on the bus.
+    bus.publish("shares", {})
 
 
 def add_view(token: str) -> None:
@@ -91,6 +97,7 @@ def delete(token: str) -> None:
         if r is not None:
             db.delete(r)
             db.commit()
+            bus.publish("shares", {})
 
 
 def expired_tokens() -> list[str]:

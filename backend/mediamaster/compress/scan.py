@@ -12,10 +12,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import subprocess
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 
@@ -320,38 +321,44 @@ def scan(db: Session, kinds: set[str], *, on_progress: Callable[[int], None] | N
                 continue
             from mediamaster.dataset_safety import protected
 
+            # A movie library often has just one video per folder. Batch across
+            # folders so both probe slots stay busy and large folders stay bounded.
+            entries = []
             for dirpath, dirs, files in os.walk(base, followlinks=False):
                 if protected(dirpath):
                     dirs[:] = []
                     continue
                 dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not protected(Path(dirpath) / d))
-                entries = []
                 for name in sorted(files):
-                    if protected(Path(dirpath) / name):
-                        continue
                     if name.endswith(PART_SUFFIX):
-                        if os.path.join(dirpath, name) not in recorded:
+                        if not protected(Path(dirpath) / name) and os.path.join(dirpath, name) not in recorded:
                             leftover += 1
                         continue
                     if name.endswith(".mm-partial"):
                         continue
                     ext = os.path.splitext(name)[1].lower()
                     kind = _kind_of(ext, kinds)
-                    if kind is not None:
-                        entries.append((os.path.join(dirpath, name), ext, kind))
-                if entries:
-                    seen += _scan_dir(db, root.id, entries, now, pool, probe, started, depth, checkpoint)
-                    if on_progress and time.monotonic() - last_tick >= 1.0:
-                        last_tick = time.monotonic()
-                        on_progress(seen)
+                    if kind is None or protected(Path(dirpath) / name):
+                        continue
+                    entries.append((os.path.join(dirpath, name), ext, kind))
+                    if len(entries) == 64:
+                        seen += _scan_dir(db, root.id, entries, now, pool, probe, started, depth, checkpoint)
+                        entries = []
+                        if on_progress and time.monotonic() - last_tick >= 1.0:
+                            last_tick = time.monotonic()
+                            on_progress(seen)
+            if entries:
+                seen += _scan_dir(db, root.id, entries, now, pool, probe, started, depth, checkpoint)
+                if on_progress:
+                    on_progress(seen)
             # Rows of this root the walk did not see are gone (kept for their history).
             db.execute(update(CompressCandidate).where(
                 CompressCandidate.root_id == root.id, CompressCandidate.kind.in_(kinds),
                 (CompressCandidate.scanned_at < started) | CompressCandidate.scanned_at.is_(None))
                 .values(gone=True))
             db.commit()
-    except Stopped:  # the walk did not finish: the rows found so far are kept, nothing is marked gone
-        db.commit()
+    except Stopped:  # completed batches stay committed. Never publish unjudged rows as ready.
+        db.rollback()
         raise
     finally:
         if pool is not None:
@@ -390,7 +397,7 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
             st = os.lstat(path)
         except OSError:
             continue
-        is_link = os.path.islink(path)
+        is_link = stat.S_ISLNK(st.st_mode)
         c = rows.get(path)
         if c is None:
             c = CompressCandidate(kind=kind, path=path, size=st.st_size, mtime=st.st_mtime, verdict="ready",
@@ -419,8 +426,21 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
             c.facts = json.dumps({"picture": _picture_problem(c.path, ext) or "ok"})
     probed = {}
     if need and pool is not None:
-        for c, f in zip(need, pool.map(lambda c: probe(c.path, c.size), need)):
-            probed[c.path] = f
+        # Never pass session-bound objects to worker threads or queue a whole
+        # library ahead of Stop. At most two probes may be outstanding.
+        pending = {}
+        for c in need:
+            if len(pending) == 2:
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    probed[pending.pop(future)] = future.result()
+            if checkpoint is not None:
+                checkpoint()
+            pending[pool.submit(probe, c.path, c.size)] = c.path
+        for future, path in pending.items():
+            probed[path] = future.result()
+        if checkpoint is not None:
+            checkpoint()
     for c, ext, is_link, nlink, unchanged in work:
         f = probed.get(c.path)
         if f is not None:
@@ -433,7 +453,7 @@ def _scan_dir(db: Session, root_id: int, entries: list[tuple[str, str, str]], no
         verdict, code, reason = judge(db, c, ext=ext, is_link=is_link, nlink=nlink, unchanged=unchanged,
                                       now=now, facts=f, out_depth=depth)
         c.verdict, c.reason_code, c.reason = verdict, code, reason
-    # The active jobs are read here, per folder, after this folder's rows are written (second
+    # The active jobs are read here, per batch, after its rows are written (second
     # review: read once at the start, a job that started or ended during the scan left a stale
     # state). The flush holds SQLite's write lock until the commit, so a worker's own state
     # change commits after this one and wins.

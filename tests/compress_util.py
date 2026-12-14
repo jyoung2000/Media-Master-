@@ -171,7 +171,10 @@ def build_one(name: str, out: Path, work: Path) -> Path:
         args = [*_video(), *_sine(440), "-c:v", "libx265", "-preset", "ultrafast", "-crf", "30",
                 "-x265-params", "log-level=error", "-c:a", "aac", str(tmp)]
     elif name == "hdr":
-        args = [*_video(), *_sine(440), *H264, "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+        args = [*_video(), *_sine(440), *H264,
+                # Jellyfin FFmpeg 7 drops the transfer/primaries options on untagged lavfi frames.
+                "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+                "-color_primaries", "bt2020", "-color_trc", "smpte2084",
                 "-colorspace", "bt2020nc", "-c:a", "aac", str(tmp)]
     elif name == "interlaced":
         args = [*_video(), *_sine(440), *H264, "-flags", "+ilme+ildct", "-top", "1", "-c:a", "ac3",

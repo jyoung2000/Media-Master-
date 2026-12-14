@@ -105,6 +105,26 @@ def compress_media(tmp_path_factory):
     return Media(tmp_path_factory.mktemp("compress-media"))
 
 
+@pytest.fixture
+def realtime_encode(monkeypatch):
+    """Keep the actual encoder alive for POSIX signal tests even on very fast hosts.
+
+    FFmpeg reads at the source rate only in these tests. Otherwise the whole
+    eight-second clip can finish before the first progress update, and a kill
+    intended for the encoder hits the verifier instead.
+    """
+    from mediamaster.compress import commands
+
+    build = commands.encode_argv
+
+    def paced(*args, **kwargs):
+        argv = build(*args, **kwargs)
+        argv.insert(argv.index("-i"), "-re")
+        return argv
+
+    monkeypatch.setattr(commands, "encode_argv", paced)
+
+
 @pytest.fixture(autouse=True)
 def _job_runner_open():
     """Phase 10 fix: an app's final shutdown keeps the job runner closed; every test starts with it open."""

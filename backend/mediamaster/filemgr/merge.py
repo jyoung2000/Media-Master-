@@ -421,7 +421,7 @@ def missing_locked_files(db: Session) -> list[MissingLock]:
 
 
 def lock_new_copies(db: Session, created: list[MediaFile], missing: list[MissingLock]) -> int:
-    """Fix pass I (R7-I1, rule L2 at the creation of a row): a row this scan creates whose file has the size of a
+    """Fix pass I (R7-I1, rule L2 at the creation of a row): a new or changed row whose file has the size of a
     missing locked file, and whose fingerprint, computed now, equals that row's valid fingerprint, gets the lock
     "This may be the locked file ..." in the same transaction that creates it. A row on the locked file's (dev,
     inode) is left to rule L1 and to the merge. Returns the locks added."""
@@ -455,6 +455,8 @@ def lock_new_copies(db: Session, created: list[MediaFile], missing: list[Missing
                 row.fingerprint, row.fingerprint_key = now, stat_key(st)
             if now != ml.fingerprint:
                 continue
+            if _has_lock(db, row.path):
+                break  # A replaced or revived destination can already carry its own lock.
             db.add(Lock(path=row.path, kind="file", dev=st.st_dev, inode=st.st_ino, uid=row.uid,
                         may_be_of=ml.uid, note=_lock_note(ml.path), created_at=utcnow()))
             db.flush()

@@ -166,7 +166,7 @@ def _proc_state(pid: int) -> str:
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="POSIX only: an encoder is suspended with SIGSTOP")
-def test_pause_suspends_the_encoder_and_resume_continues(client, admin, tmp_path, compress_media):
+def test_pause_suspends_the_encoder_and_resume_continues(client, admin, tmp_path, compress_media, realtime_encode):
     """Pause stops the recorded encoder of the encode in progress (within a second), no progress is made while
     it is stopped, and Resume lets it finish."""
     import compress_util as cu
@@ -201,7 +201,7 @@ def test_pause_suspends_the_encoder_and_resume_continues(client, admin, tmp_path
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="POSIX only: an encoder is suspended with SIGSTOP")
-def test_stop_of_a_paused_encode_leaves_the_original(client, admin, tmp_path, compress_media):
+def test_stop_of_a_paused_encode_leaves_the_original(client, admin, tmp_path, compress_media, realtime_encode):
     """Stop asks first (the encode is above 0 %), then ends the suspended encoder (SIGCONT, SIGTERM), removes its
     .part, and leaves the original untouched."""
     import compress_util as cu

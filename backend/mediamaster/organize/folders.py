@@ -178,9 +178,12 @@ def save(db: Session, body: dict, busy_title) -> list[int]:
     that uses a folder (None when none does). Raises FolderError (400) or Refused409."""
     wanted = {cat: _wanted(body.get(cat), cat) for cat in (*CATEGORIES, "new")}
     resolved = check(db, wanted)
-    changed: list[int] = []
+    # Never wait for the runner mutex while holding SQLite's write lock.
+    # A finishing scan needs that write lock before it can release the mutex.
+    roots = libraries.roots(db)
+    assignments, removed = [], []
     for cat in CATEGORIES:
-        rows = [r for r in libraries.roots(db) if r.origin == "folders" and r.category == cat]
+        rows = [r for r in roots if r.origin == "folders" and r.category == cat]
         by_id = {r.id: r for r in rows}
         by_path = {r.path: r for r in rows}
         wanted_list = resolved[cat]
@@ -199,35 +202,25 @@ def save(db: Session, body: dict, busy_title) -> list[int]:
             if row is None:
                 row = LibraryRoot(category=cat, path=path, organize_in_place=True, deletions_allowed=False,
                                   origin="folders", new_titles=False)
-                db.add(row)
             elif row.path != path and row.id is not None:
                 title = busy_title(f"lr:{row.id}")  # a folder whose path changes is removed and re-added
                 if title is not None:
                     raise Refused409(f"In use by a running job: {title}.")
             if row in spare:
                 spare.remove(row)
-            row.path = path
-            row.category = cat
-            row.origin = "folders"
-            row.new_titles = i == pick
-            db.flush()
-            keep.add(row.id)
-            libraries.sync_library_rule(db, row)
+            assignments.append((row, path, i == pick))
+            if row.id is not None:
+                keep.add(row.id)
         for row in rows:
             if row.id not in keep:
                 key = f"lr:{row.id}"
                 title = busy_title(key)
                 if title is not None:
                     raise Refused409(f"In use by a running job: {title}.")
-        for row in rows:
-            if row.id not in keep:
-                rule = db.scalar(select(WatchRule).where(WatchRule.library_id == row.id))
-                if rule is not None:
-                    db.delete(rule)
-                db.delete(row)
-        db.flush()
+                removed.append(row)
     # New files folders
     existing = {w.path: w for w in db.scalars(select(WatchRule).where(WatchRule.library_id.is_(None)))}
+    rules = []
     keep_rules: set[int] = set()
     for path, rid in resolved["new"]:
         w = existing.get(path)
@@ -238,17 +231,34 @@ def save(db: Session, body: dict, busy_title) -> list[int]:
         if w is None:
             w = WatchRule(path=path, include_extensions=json.dumps(sorted(VIDEO_EXTENSIONS)),
                           ignore_patterns=json.dumps(NEW_IGNORE))
-            db.add(w)
-            db.flush()
         else:
-            w.path = path
-        keep_rules.add(w.id)
-        changed.append(w.id)
-    for w in list(db.scalars(select(WatchRule).where(WatchRule.library_id.is_(None)))):
+            if w.path != path:
+                title = busy_title(f"wr:{w.id}")
+                if title is not None:
+                    raise Refused409(f"In use by a running job: {title}.")
+            keep_rules.add(w.id)
+        rules.append((w, path))
+    for w in existing.values():
         if w.id not in keep_rules:
             title = busy_title(f"wr:{w.id}")
             if title is not None:
                 raise Refused409(f"In use by a running job: {title}.")
+
+    for row, path, primary in assignments:
+        row.path, row.new_titles = path, primary
+        db.add(row)
+        db.flush()
+        libraries.sync_library_rule(db, row)
+    for row in removed:
+        rule = db.scalar(select(WatchRule).where(WatchRule.library_id == row.id))
+        if rule is not None:
+            db.delete(rule)
+        db.delete(row)
+    for w, path in rules:
+        w.path = path
+        db.add(w)
+    for w in existing.values():
+        if w.id not in keep_rules:
             db.delete(w)
     db.flush()
-    return changed
+    return [w.id for w, _ in rules]

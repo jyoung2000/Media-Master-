@@ -30,7 +30,7 @@ def _svc():
     return get_service()
 
 
-def test_kill_ffmpeg_mid_job(client, lib, compress_media):
+def test_kill_ffmpeg_mid_job(client, lib, compress_media, realtime_encode):
     src = compress_media.copy("long", lib["movie"] / "K")
     digest, st0 = sha(src), src.stat()
     cu.preview_off(client)
@@ -40,7 +40,7 @@ def test_kill_ffmpeg_mid_job(client, lib, compress_media):
     jid = r.json()["job_ids"][0]
     cu.wait_for(lambda: (cu.job(client, jid)["progress"] or 0) > 0, 60)
     proc = _svc().current_process("video")
-    assert proc is not None
+    assert proc is not None and cu.job(client, jid)["status"] == "running"
     assert list(src.parent.glob("*.mm-compress.part"))
     os.kill(proc.pid, signal.SIGKILL)
     j = cu.wait_for(lambda: (lambda x: x if x["status"] == "failed" else None)(cu.job(client, jid)), 30)

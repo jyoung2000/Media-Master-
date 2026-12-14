@@ -18,6 +18,7 @@ from mediamaster.activity.runner import JobBusy, Stopped, runner
 from mediamaster.config import get_settings
 from mediamaster.db import new_session
 from mediamaster.events import bus
+from mediamaster.models import iso_utc
 from mediamaster.settings_store import get_setting, set_setting
 
 CONFIG = 'imdb.dataset.config'
@@ -58,7 +59,8 @@ def due_slot(config: dict, state: dict, now: datetime) -> str | None:
     if not config['enabled']:
         return None
     day = now.astimezone(ZoneInfo(config['timezone'])).date()
-    return day.isoformat() if state.get('schedule_day') != day.isoformat() and now >= _scheduled(day, config) else None
+    slot = str(day)
+    return slot if state.get('schedule_day') != slot and now >= _scheduled(day, config) else None
 
 
 def next_run(config: dict, state: dict, now: datetime | None = None) -> str | None:
@@ -70,9 +72,9 @@ def next_run(config: dict, state: dict, now: datetime | None = None) -> str | No
     else:
         day = now.astimezone(ZoneInfo(config['timezone'])).date()
         target = _scheduled(day, config)
-        if target <= now or state.get('schedule_day') == day.isoformat():
+        if target <= now or state.get('schedule_day') == str(day):
             target = _scheduled(day + timedelta(days=1), config)
-    return target.isoformat().replace('+00:00', 'Z')
+    return iso_utc(target).replace('.000Z', 'Z')
 
 
 def active_index() -> Path:
@@ -210,6 +212,7 @@ class ImdbDatasetService:
             self._state(**updates)
 
     def _refresh(self, cfg: dict, ctx) -> dict:
+        from mediamaster.duplicates.executor import discard_imdb_generation
         from mediamaster.sources.imdb import import_datasets
         from mediamaster.sources.scheduler import Scheduler
 
@@ -303,7 +306,7 @@ class ImdbDatasetService:
             for folder in target.glob('.imdb-generation-*'):
                 if (folder not in keep and folder != work and folder.is_dir() and not folder.is_symlink()
                         and (folder / MARKER).is_file()):
-                    shutil.rmtree(folder, ignore_errors=True)
+                    discard_imdb_generation(target, folder)
             return {'titles': titles, 'episodes': episodes, 'unchanged': unchanged}
         except Stopped:
             self._state(status='interrupted', message='IMDb update stopped. The previous index was kept.')
@@ -313,7 +316,7 @@ class ImdbDatasetService:
             raise
         finally:
             if work is not None and not committed:
-                shutil.rmtree(work, ignore_errors=True)
+                discard_imdb_generation(target, work)
             with self.lock:
                 self.running = False
             bus.publish('sources', {'dataset': 'imdb'})
@@ -328,7 +331,7 @@ class ImdbDatasetService:
             self.update('schedule', now=now)
         except (JobBusy, ValueError, OSError) as exc:
             # Invalid/offline locations must not trigger a retry every timer tick.
-            slot = (now or datetime.now(UTC)).astimezone(ZoneInfo(cfg['timezone'])).date().isoformat()
+            slot = str((now or datetime.now(UTC)).astimezone(ZoneInfo(cfg['timezone'])).date())
             self._state(status='failed', message=str(exc), schedule_day=slot)
 
     def start(self) -> None:

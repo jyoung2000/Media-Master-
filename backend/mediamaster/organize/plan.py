@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import os
+from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mediamaster.filemgr.locks import is_locked
+from mediamaster.filemgr.locks import LockSnapshot
 from mediamaster.models import (
     Identity,
     Match,
@@ -152,21 +153,19 @@ def what_label(match: Match | None, ident: Identity) -> str:
     return ident.title
 
 
-def sidecar_targets(db: Session, video: MediaFile, dst: Path) -> list[list[str]]:
+def sidecar_targets(video: MediaFile, dst: Path, paths: list[str]) -> list[list[str]]:
     """Subtitles, .nfo and artwork follow the video; language / forced / sdh suffixes are
     kept (SPEC §4.7). Extras and other files stay where they are."""
     out = []
     stem = PurePosixPath(video.path).stem
     dst_stem = dst.name[: -len(dst.suffix)] if dst.suffix else dst.name
-    for s in db.scalars(select(MediaFile).where(MediaFile.parent_id == video.id,
-                                                MediaFile.role == "sidecar",
-                                                MediaFile.gone_at.is_(None))):
-        name = PurePosixPath(s.path).name
+    for path in paths:
+        name = PurePosixPath(path).name
         if name.startswith(stem) and len(name) > len(stem) and name[len(stem)] in ".-":
             suffix = name[len(stem):]
         else:
             suffix = "." + name  # e.g. Subs/English.srt → <stem>.English.srt
-        out.append([s.path, str(dst.parent / (dst_stem + suffix))])
+        out.append([path, str(dst.parent / (dst_stem + suffix))])
     return out
 
 
@@ -180,41 +179,56 @@ class Target:
         self.error_state = "matched"
 
 
-def _existing_title_path(db: Session, m: MediaFile, ident, category: str) -> str | None:
-    """The path of another applied file of the same identity, in one of this category's folders."""
-    from mediamaster.organize import libraries as lib
+class _PlanInputs:
+    """One batch of whole identities. Reuse the same sidecars for language and naming."""
 
-    roots = [r.path for r in lib.roots(db) if r.category == category]
-    if not roots:
-        return None
-    rows = db.scalars(select(MediaFile.path).join(Match, Match.media_file_id == MediaFile.id).where(
-        Match.identity_id == ident.id, MediaFile.id != m.id, MediaFile.state == "applied",
-        MediaFile.gone_at.is_(None)).order_by(MediaFile.id)).all()
-    for p in rows:
-        if any(Path(p).is_relative_to(r) for r in roots):
-            return p
-    return None
+    def __init__(self, db: Session, identity_ids: list[int], files: list[MediaFile]):
+        self.roots = libraries.roots(db)
+        self.locks = LockSnapshot(db)
+        self.sidecars: dict[int, list[str]] = defaultdict(list)
+        self.plans: dict[int, PlanRow] = {}
+        self.near: dict[tuple[int, str], str] = {}
+        for i in range(0, len(files), 500):
+            ids = [m.id for m in files[i:i + 500]]
+            for parent, path in db.execute(
+                select(MediaFile.parent_id, MediaFile.path)
+                .where(MediaFile.parent_id.in_(ids), MediaFile.role == "sidecar", MediaFile.gone_at.is_(None))
+                .order_by(MediaFile.id)
+            ):
+                self.sidecars[parent].append(path)
+            self.plans.update({p.media_file_id: p for p in db.scalars(
+                select(PlanRow).where(PlanRow.media_file_id.in_(ids)))})
+        for iid, path in db.execute(
+            select(Match.identity_id, MediaFile.path).join(MediaFile, Match.media_file_id == MediaFile.id)
+            .where(Match.identity_id.in_(identity_ids), MediaFile.state == "applied", MediaFile.gone_at.is_(None))
+            .order_by(MediaFile.id)
+        ):
+            for root in self.roots:
+                if (iid, root.category) not in self.near and Path(path).is_relative_to(root.path):
+                    self.near[iid, root.category] = path
 
 
-def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
+def compute_target(db: Session, m: MediaFile, cfg: dict, *, batch: _PlanInputs | None = None,
+                   parsed_row: ParsedNameRow | None = None) -> Target:
     t = Target()
     t.match = mt = db.get(Match, m.id)
     if mt is None:
         t.error, t.error_state = "Not matched.", "needs_review"
         return t
     t.ident = ident = db.get(Identity, mt.identity_id)
-    pn = db.get(ParsedNameRow, m.id)
+    pn = parsed_row if batch is not None else db.get(ParsedNameRow, m.id)
     t.parsed = parsed = parsed_from_json(pn.data) if pn else None
     media = (ensure_media(db, m) if _needs_probe(cfg, parsed)
              else json.loads(m.media_info) if m.media_info else {})
-    langs = file_languages(db, m, media)
+    langs = file_languages(db, m, media, sidecars=batch.sidecars[m.id] if batch else None)
     if langs["audio"] or langs["subs"]:
         media = {**media, "audio_langs": langs["audio"], "sub_langs": langs["subs"]}
     rule = db.get(WatchRule, m.watch_rule_id) if m.watch_rule_id else None
     category = ident.category if ident.category in ("movie", "tv", "anime") else m.category
+    available = batch.roots if batch else libraries.roots(db)
     root = None
     if rule is not None and rule.target_library_id is not None:
-        root = libraries.root_for(db, category, target_id=rule.target_library_id)
+        root = libraries.root_for(db, category, target_id=rule.target_library_id, available=available)
         if root is not None and root.id != rule.target_library_id:
             root = None  # the watch rule's own target wins; otherwise routing decides
     if root is None and cfg.get("routing"):
@@ -223,7 +237,15 @@ def compute_target(db: Session, m: MediaFile, cfg: dict) -> Target:
     if root is None:
         # A title that already has a folder in one of the category's folders goes there (plan §7, P3-I7):
         # the folder of its applied file, looked up by identity, so that a series is not split.
-        root = libraries.root_for(db, category, near=_existing_title_path(db, m, ident, category))
+        if batch is not None:
+            near = batch.near.get((ident.id, category))
+        else:
+            paths = db.scalars(select(MediaFile.path).join(Match, Match.media_file_id == MediaFile.id).where(
+                Match.identity_id == ident.id, MediaFile.id != m.id, MediaFile.state == "applied",
+                MediaFile.gone_at.is_(None)).order_by(MediaFile.id))
+            near = next((p for p in paths if any(r.category == category and Path(p).is_relative_to(r.path)
+                                                for r in available)), None)
+        root = libraries.root_for(db, category, near=near, available=available)
     if root is None:
         t.error = NO_ROOT.format(label=libraries.LABELS[category])
         return t
@@ -264,8 +286,8 @@ LOCKED_PLAN = "Locked: unlock it first."
 
 
 def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
-              claimed: dict[str, int]) -> PlanRow | None:
-    plan = db.scalar(select(PlanRow).where(PlanRow.media_file_id == m.id))
+              claimed: dict[str, int], batch: _PlanInputs) -> PlanRow | None:
+    plan = batch.plans.get(m.id)
     if t.error:
         m.state, m.state_reason = t.error_state, t.error
         if plan is not None and plan.status != "applied":
@@ -278,10 +300,10 @@ def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
     held = plan.status == "held"
     dst = t.dst
     plan.src, plan.dst, plan.reason = m.path, str(dst), None
-    plan.sidecars = json.dumps(sidecar_targets(db, m, dst) if str(dst) != m.path else [])
+    plan.sidecars = json.dumps(sidecar_targets(m, dst, batch.sidecars[m.id]) if str(dst) != m.path else [])
     key = str(dst).casefold()
     m.updated_at = utcnow()
-    if str(dst) != m.path and (is_locked(m.path, db) is not None or is_locked(str(dst), db) is not None):
+    if str(dst) != m.path and (batch.locks.check(m.path) or batch.locks.check(str(dst))):
         # A locked file is not planned to move (P3-I8): it waits as held, and the apply refuses it too.
         plan.action, plan.status, plan.reason = t.action, "held", LOCKED_PLAN
         m.state, m.state_reason = "planned", LOCKED_PLAN
@@ -331,32 +353,50 @@ def plan_pending(db: Session) -> int:
     kept (else the first by path); the others are second copies for duplicate review.
     """
     cfg = naming_config(db)
-    claimed: dict[str, int] = {p.dst.casefold(): p.media_file_id
-                               for p in db.scalars(select(PlanRow).where(PlanRow.status == "applied"))}
-    base = (select(MediaFile).join(Match, Match.media_file_id == MediaFile.id)
-            .where(MediaFile.state.in_(_OPEN), MediaFile.role == "video",
-                   MediaFile.gone_at.is_(None)))
-    ident_ids = sorted(set(db.scalars(base.with_only_columns(Match.identity_id))))
+    claimed = {dst.casefold(): mid for dst, mid in db.execute(
+        select(PlanRow.dst, PlanRow.media_file_id).where(PlanRow.status == "applied"))}
+    base = (select(MediaFile, Match, Identity, ParsedNameRow, WatchRule)
+            .join(Match, Match.media_file_id == MediaFile.id)
+            .join(Identity, Identity.id == Match.identity_id)
+            .outerjoin(ParsedNameRow, ParsedNameRow.media_file_id == MediaFile.id)
+            .outerjoin(WatchRule, WatchRule.id == MediaFile.watch_rule_id)
+            .where(MediaFile.state.in_(_OPEN), MediaFile.role == "video", MediaFile.gone_at.is_(None)))
+    ident_ids = list(db.scalars(base.with_only_columns(Match.identity_id).distinct().order_by(Match.identity_id)))
     n = 0
-    for iid in ident_ids:
-        files = list(db.scalars(base.where(Match.identity_id == iid).order_by(MediaFile.path)))
-        targets = {m.id: compute_target(db, m, cfg) for m in files}
-
-        def in_place(m: MediaFile) -> bool:
-            return targets[m.id].dst is not None and str(targets[m.id].dst) == m.path
-
-        buckets: dict[tuple, list[MediaFile]] = {}
-        for m in files:
-            if not targets[m.id].error:
-                buckets.setdefault(item_key(targets[m.id]), []).append(m)
-        dup: dict[int, int] = {}
-        for ms in buckets.values():
-            ms.sort(key=lambda m: (not in_place(m), m.path))
-            for other in ms[1:]:
-                dup[other.id] = ms[0].id
-        for m in sorted(files, key=lambda m: (not in_place(m), m.path)):
-            plan_file(db, m, targets[m.id], dup.get(m.id), claimed)
-            n += 1
+    for i in range(0, len(ident_ids), 50):
+        ids = ident_ids[i:i + 50]
+        # Keep rows referenced through target calculation: db.get can reuse the
+        # joined Match, Identity and WatchRule from the session's identity map.
+        rows = db.execute(base.where(Match.identity_id.in_(ids)).order_by(Match.identity_id, MediaFile.path)).all()
+        batch = _PlanInputs(db, ids, [row[0] for row in rows])
+        by_identity = defaultdict(list)
+        targets = {}
+        # A template may need ffprobe. Do not hold SQLite's write lock while
+        # waiting for it or when checking destinations on disk.
+        with db.no_autoflush:
+            for m, mt, _, pn, _ in rows:
+                by_identity[mt.identity_id].append(m)
+                targets[m.id] = compute_target(db, m, cfg, batch=batch, parsed_row=pn)
+            for files in by_identity.values():
+                _plan_identity(db, files, targets, claimed, batch)
+        n += len(rows)
         db.commit()
-    # Matched files whose identity vanished, or without a match row: back to review.
     return n
+
+
+def _plan_identity(db: Session, files: list[MediaFile], targets: dict[int, Target],
+                   claimed: dict[str, int], batch: _PlanInputs) -> None:
+    def in_place(m: MediaFile) -> bool:
+        return targets[m.id].dst is not None and str(targets[m.id].dst) == m.path
+
+    buckets: dict[tuple, list[MediaFile]] = {}
+    for m in files:
+        if not targets[m.id].error:
+            buckets.setdefault(item_key(targets[m.id]), []).append(m)
+    dup: dict[int, int] = {}
+    for ms in buckets.values():
+        ms.sort(key=lambda m: (not in_place(m), m.path))
+        for other in ms[1:]:
+            dup[other.id] = ms[0].id
+    for m in sorted(files, key=lambda m: (not in_place(m), m.path)):
+        plan_file(db, m, targets[m.id], dup.get(m.id), claimed, batch)

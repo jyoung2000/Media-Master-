@@ -5,8 +5,7 @@
 # driver, libx265, libsvtav1), so video is encoded on Intel Quick Sync when the host passes
 # the GPU in (`--device /dev/dri:/dev/dri`) and on the processor (libx265, "CPU mode")
 # otherwise. `--build-arg FFMPEG=static` keeps the earlier static ffmpeg (libx265 and
-# libsvtav1, no Quick Sync) for a smaller image. WRITTEN, NOT BUILT: no Docker where it was
-# written; the image size with jellyfin-ffmpeg against the 400 MB target is unknown.
+# libsvtav1, no Quick Sync) for a smaller image.
 ARG FFMPEG=jellyfin
 
 # ---- frontend build -------------------------------------------------------
@@ -73,11 +72,13 @@ RUN groupadd -g 1000 mediamaster \
  && useradd -u 1000 -g mediamaster -d /config -M -s /usr/sbin/nologin mediamaster \
  && mkdir -p /config /data \
  && chown mediamaster:mediamaster /config
+# Keep poster fonts in the OS layer so source changes never repeat apt-get.
+RUN if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then \
+      apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core && rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY --from=backend /app/.venv /app/.venv
 COPY --from=frontend /src/frontend/dist /app/frontend
 COPY --chmod=0755 backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-# Share links: DejaVu fonts for the movie/show poster cards (about 1.5 MB).
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core  && rm -rf /var/lib/apt/lists/*
 # /data must be mounted read-write: Compress writes the new file beside the original and
 # moves the original to <data>/.mediamaster-trash (same drive, a rename).
 VOLUME ["/config", "/data"]

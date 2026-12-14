@@ -112,6 +112,7 @@ class Ctl:
     pause_req: bool = False
     stop_req: bool = False
     shutting: bool = False  # the app is closing: a writer ends `paused` for the next start-up (P2-I4)
+    detached: bool = False  # final shutdown reached its join deadline and persisted the restart state
     paused: bool = False
     pause_reason: str | None = None
     discarding: bool = False
@@ -556,6 +557,15 @@ class JobRunner:
                 self._readers.discard((ctl.kind, ctl.reader_key))
             if ctl.job_id in self._queue:
                 self._queue.remove(ctl.job_id)
+            if ctl.detached:
+                # The database may already be closed or belong to a later app instance.
+                # Shutdown persisted the restart state before it released waiters.
+                self._release_keys(ctl)
+                self._drop_claims(ctl.job_id, ctl.claims)
+                self._claim_titles.pop(ctl.job_id, None)
+                self._ctls.pop(ctl.job_id, None)
+                ctl.done_ev.set()
+                return
             # A writer that the app closes is not stopped: it ends paused with its items still pending,
             # so the next start-up resumes it (plan §3.4). Its item in progress goes back to pending.
             keep = ctl.shutting and ctl.writer and status == "stopped" and not ctl.user_stop
@@ -978,6 +988,8 @@ class JobRunner:
             for ctl in ctls:
                 if ctl.thread is not None and not ctl.thread.is_alive():
                     self._ctls.pop(ctl.job_id, None)
+                elif final and ctl.thread is not None and not ctl.external:
+                    ctl.detached = True
             # A job that a request queued while the app closed: nothing dispatches it now, so it is
             # dropped from the queue here, or its waiter would wait for a dispatch that never comes.
             for jid in list(self._queue):

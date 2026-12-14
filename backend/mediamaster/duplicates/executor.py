@@ -33,6 +33,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import threading
 import uuid
 from collections.abc import Callable
@@ -72,14 +73,17 @@ TRASH_DIR = ".mediamaster-trash"
 QUARANTINE_LOCK = threading.RLock()
 
 
-def _remove_file(path: str | Path) -> None:
+def _remove_file(path: str | Path, *, imdb_work: Path | None = None) -> None:
     """The one function in mediaMaster that removes a file (or a symlink, as a link)."""
     from mediamaster.dataset_safety import require_not_imdb
 
-    try:
-        require_not_imdb(path)
-    except ValueError as exc:
-        raise RemovalRefused(str(exc)) from None
+    if imdb_work is None:
+        try:
+            require_not_imdb(path)
+        except ValueError as exc:
+            raise RemovalRefused(str(exc)) from None
+    elif not _imdb_work_file(Path(path), imdb_work):
+        raise RemovalRefused(f"Not a managed IMDb work file: {path}")
     os.unlink(path)
 
 
@@ -88,6 +92,41 @@ def _remove_file(path: str | Path) -> None:
 
 class RemovalRefused(Exception):
     pass
+
+
+def _imdb_work_file(path: Path, folder: Path) -> bool:
+    from mediamaster.imdb_dataset import FILES, MARKER, MARKER_TEXT
+
+    if path.parent != folder or folder.is_symlink() or path.is_symlink() or not path.is_file():
+        return False
+    if re.fullmatch(r"\.imdb-[a-z0-9_]{8}\.sqlite3", path.name):
+        return True  # NamedTemporaryFile made by the index importer
+    marker = folder / MARKER
+    return (folder.name.startswith(".imdb-generation-") and path.name in (*FILES, "imdb.sqlite3", MARKER)
+            and not marker.is_symlink() and marker.is_file() and marker.stat().st_size <= 64
+            and marker.read_bytes() == MARKER_TEXT.encode())
+
+
+def discard_imdb_temp(path: Path) -> None:
+    if path.exists() and re.fullmatch(r"\.imdb-[a-z0-9_]{8}\.sqlite3", path.name):
+        _remove_file(path, imdb_work=path.parent)
+
+
+def discard_imdb_generation(root: Path, folder: Path) -> None:
+    """Only the updater calls this on its retired or failed generations. Never recurse."""
+    from mediamaster.imdb_dataset import MARKER
+
+    if folder.parent != root or folder.is_symlink() or not folder.name.startswith(".imdb-generation-"):
+        return
+    try:
+        files = list(folder.iterdir())
+        if not all(_imdb_work_file(p, folder) for p in files):
+            return  # Keep a directory containing anything unexpected intact.
+        for entry in sorted(files, key=lambda p: p.name == MARKER):
+            _remove_file(entry, imdb_work=folder)
+        folder.rmdir()
+    except (OSError, RemovalRefused):
+        logging.getLogger(__name__).warning("Could not retire IMDb generation %s", folder)
 
 
 def discard_partial(path: str | Path) -> None:

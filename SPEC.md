@@ -751,7 +751,7 @@ One video worker thread (Tests run on it between jobs), an image pool of two thr
 
 ### 18.6 Deployment
 
-The image ships jellyfin-ffmpeg (`hevc_qsv` with Intel's media driver, libx265, libsvtav1); pass the GPU with `--device /dev/dri:/dev/dri` (the entrypoint adds the render device's group to the app's user) and mount the media read-write. `--build-arg FFMPEG=static` keeps the static ffmpeg without Quick Sync. Written, not built: the image size against the 400 MB target is unverified.
+The image ships jellyfin-ffmpeg (`hevc_qsv` with Intel's media driver, libx265, libsvtav1); pass the GPU with `--device /dev/dri:/dev/dri` (the entrypoint adds the render device's group to the app's user) and mount the media read-write. `--build-arg FFMPEG=static` keeps the static ffmpeg without Quick Sync. The tested local Linux image was 720 MB on disk, above the 400 MB target. Its saved Docker archive was 177 MB. The default fast profile and the optional efficient profile are documented in README.md.
 
 ### 18.7 Reached from Files (0.8)
 

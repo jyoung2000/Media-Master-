@@ -192,7 +192,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await asyncio.to_thread(share_links.start, settings, asyncio.get_running_loop())
         log.info("mediamaster %s started; config=%s", __version__, settings.config_dir)
         yield
-        await asyncio.to_thread(share_links.stop)
         await imdb_dataset.stop()
         if dup_timer is not None:
             await dup_timer.stop()
@@ -209,6 +208,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from mediamaster.activity.runner import runner as activity_runner
 
         await asyncio.to_thread(activity_runner.shutdown, 20.0, True)  # final: nothing starts after this
+        # Requests released by shutdown can finish while the loop and database
+        # are live. Share workers also need the scheduler until stopped.
+        await asyncio.to_thread(share_links.stop)
         await notifier.stop()
         post.set_notifier(None)
         await scheduler.close()

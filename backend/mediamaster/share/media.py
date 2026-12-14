@@ -144,6 +144,16 @@ def alive(token: str) -> bool:
 
 # ---------------------------------------------------------------- probing
 
+async def _reap(proc: asyncio.subprocess.Process) -> None:
+    """Close both pipes and reap the child before a share worker's event loop closes."""
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    await proc.communicate()
+
+
 async def _run(args: list[str], timeout: float = 120) -> tuple[int, bytes, bytes]:
     proc = await asyncio.create_subprocess_exec(
         *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
@@ -151,8 +161,11 @@ async def _run(args: list[str], timeout: float = 120) -> tuple[int, bytes, bytes
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
-        proc.kill()
-        raise JobError(f"{args[0]} timed out")
+        await _reap(proc)
+        raise JobError(f"{args[0]} timed out") from None
+    except asyncio.CancelledError:
+        await _reap(proc)
+        raise
     return proc.returncode, out, err
 
 
@@ -285,6 +298,9 @@ async def ffmpeg(token: str, args: list[str], total: float, log_path: Path,
                         last = now
                         db.update(token, progress=round(lo + (hi - lo) * min(1.0, max(0.0, t / total)), 4))
             rc = await proc.wait()
+        except (asyncio.CancelledError, Exception):
+            await _reap(proc)
+            raise
         finally:
             RUNNING.pop(token, None)
     if rc != 0:

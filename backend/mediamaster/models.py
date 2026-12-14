@@ -91,6 +91,7 @@ class MediaFile(Base):
     __table_args__ = (
         Index("ix_media_file_state_role", "state", "role"),
         Index("ix_media_file_dev_inode", "dev", "inode"),
+        Index("ix_media_file_parent_id", "parent_id"),
         Index("ix_media_file_size", "size"),  # fix pass F (0015): same-content candidates by size
     )
 

@@ -855,6 +855,11 @@ class CompressService:
             # What this encoder can't keep (scanned before the rule, or another encoder since).
             facts = scanmod.facts_of(src_info, job.src_bytes or 0)
             sv = verify.first_video(src_info) or {}
+            # Re-check the decoded frame too. Stream headers alone can omit
+            # the transfer function, and a candidate may predate the HDR guard.
+            if (src_frame.get("color_transfer") in scanmod.HDR_TRC
+                    or facts.get("color_transfer") in scanmod.HDR_TRC or facts.get("dovi")):
+                return self._finish(db, job, cand, "skipped", scanmod.WORDS["hdr"], remember=True, code="hdr")
             if src_frame.get("pix_fmt"):
                 facts["chroma"] = picture.chroma_of(src_frame["pix_fmt"])
                 facts["depth"] = picture.depth_of(src_frame["pix_fmt"], sv.get("bits_per_raw_sample"))
@@ -870,7 +875,7 @@ class CompressService:
             argv = commands.encode_argv(
                 ffmpeg, job.path, job.part_path, src_ext=Path(job.path).suffix.lower(),
                 out_ext=Path(job.out_path).suffix.lower(),
-                video_args=commands.video_args(variant, commands.quality(encoder, job.preset or "transparent"),
+                video_args=probe.encoder_args(variant, commands.quality(encoder, job.preset or "transparent"),
                                                fps=picture.encoder_fps(sv)),
                 codec=codec, audio=[s for s in streams if s.get("codec_type") == "audio"],
                 subs=[s for s in streams if s.get("codec_type") == "subtitle"], timing=probe.timing_of(caps),
@@ -1276,7 +1281,7 @@ class CompressService:
             variant, encoder = vv
             src_info, frame = self._source_picture(ffprobe, c.path)
             sv = verify.first_video(src_info or {}) or {}
-            va = commands.video_args(variant, commands.quality(encoder, preset), fps=picture.encoder_fps(sv))
+            va = probe.encoder_args(variant, commands.quality(encoder, preset), fps=picture.encoder_fps(sv))
             colour, full = picture.colour_of(sv, frame), picture.full_range(sv, frame)
             fmt = {"p010le": "yuv420p10le", "nv12": "yuv420p"}.get(commands.pix_fmt_of(va) or "",
                                                                    commands.pix_fmt_of(va) or "yuv420p10le")
@@ -1367,11 +1372,12 @@ class CompressService:
                     st.update(seen=res["seen"], leftover_parts=res["leftover_parts"])
                     from mediamaster.settings_store import set_setting
 
+                    st["finished_at"] = iso_utc(utcnow())
                     set_setting(db, "compress_last_scan", {k: v for k, v in st.items() if k != "scanning"})
                     db.commit()
                 return {"seen": st["seen"], "leftover_parts": st["leftover_parts"]}
             finally:
-                st.update(scanning=False, finished_at=iso_utc(utcnow()))
+                st.update(scanning=False, finished_at=st["finished_at"] or iso_utc(utcnow()))
                 bus.publish("compress", {"type": "scan", "state": "finished", "seen": st["seen"], "kind": label})
                 self.scan_lock.release()
 

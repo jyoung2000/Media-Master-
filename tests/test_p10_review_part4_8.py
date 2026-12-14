@@ -1,7 +1,6 @@
 """Phase 10 part 4, eighth independent review (fix pass I).
 
-Reproduction tests. A test marked strict xfail states what the rules require and fails on the code at the last
-`phase 10 fix I:` commit (61e7d3d). Tests without the mark record behaviour the report describes (they pass today).
+Regression tests for the previously open R8-I1, R8-M1 and R8-M2 findings, plus their controls.
 Generated fixtures in tmp_path only; real scans (`scan_rule`) and real files. Where a test simulates another
 filesystem it rewrites stored values and says so in its docstring (`_other_filesystem`, as reviews 5 to 7 did).
 Report: docs/audits/2026-11-30-phase10-part4-review-8.md.
@@ -55,7 +54,6 @@ def _delete_refusal(db, path: Path) -> str | None:
 # --- R8-I1: the R7-I1 fix covers only a row the scan creates; a row it revives or updates at the destination is free --
 
 
-@pytest.mark.xfail(strict=True, reason="R8-I1: a row revived at the destination path is not locked by L2 at creation")
 def test_r8_i1_a_locked_file_moved_back_by_hand_to_a_path_with_a_gone_row_is_free_after_the_destination_scan(
         db, tmp_path):
     """A round trip by hand: x.mkv was in W2 once (its row went gone when it left), it now lives in W1 and is locked,
@@ -77,7 +75,6 @@ def test_r8_i1_a_locked_file_moved_back_by_hand_to_a_path_with_a_gone_row_is_fre
         f"the locked file at a revived row is free (Delete answers {_delete_refusal(db, dst)!r})")
 
 
-@pytest.mark.xfail(strict=True, reason="R8-I1: a live row updated in place at the destination is not locked")
 def test_r8_i1_a_locked_file_moved_by_hand_over_another_file_on_another_disk_is_free(db, tmp_path):
     """The user moves the locked x.mkv over W2/x.mkv (another file of that name) on the other disk. W2's scan sees a
     changed file on a live row, not a new row: nothing locks it."""
@@ -93,7 +90,6 @@ def test_r8_i1_a_locked_file_moved_by_hand_over_another_file_on_another_disk_is_
     assert _locked(db, dst), f"the locked file over another file is free (Delete: {_delete_refusal(db, dst)!r})"
 
 
-@pytest.mark.xfail(strict=True, reason="R8-I1: an app action in the window leaves the revived row unlocked for good")
 def test_r8_i1_an_app_rename_in_the_window_leaves_the_revived_row_unlocked_after_both_scans(db, tmp_path):
     """As the round trip above; in the window the app renames the file (journaled). Then W1 is scanned: the locked
     row goes gone, and L2 skips every candidate with history, so the file is never locked again (R7-I1's second case,
@@ -194,8 +190,6 @@ def test_r8_gap_the_lock_on_the_compressed_files_own_path_still_refuses_the_reve
     assert refused and "Locked" in refused
 
 
-@pytest.mark.xfail(strict=True, reason="R8-M1: the compress revert does not find a compressed file moved by hand and "
-                                       "scanned, so its lock does not refuse; the original comes back beside it")
 def test_r8_m1_a_compressed_file_locked_moved_by_hand_and_scanned_does_not_refuse_its_compress_revert(db, tmp_path):
     """After the compress, the folder's scan (the row takes the compressed file's stat); the user locks the compressed
     file, moves it by hand in its folder, and the folder is scanned (the merge keeps its row and moves the lock with
@@ -296,7 +290,6 @@ def test_r8_r7i2_the_rollback_of_an_undo_revives_the_copy_row(world, monkeypatch
     assert any(alive for _u, alive in _rows_at(world, side)), f"the subtitle copy's row is gone: {_rows_at(world, side)}"
 
 
-@pytest.mark.xfail(strict=True, reason="R8-M2: a Revert of the Undo makes the copy again and leaves its row gone")
 def test_r8_m2_a_revert_of_the_undo_of_a_copy_sort_leaves_the_remade_copy_without_a_live_row(world):
     """Copy sort, scan, Undo (the copy is removed and, since fix pass I, its row marked gone), then the History revert
     of that Undo (the copy is made again: `_undo_step`'s REDO branch). The re-made copy has no live row until the next

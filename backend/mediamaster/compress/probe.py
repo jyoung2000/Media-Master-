@@ -19,6 +19,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from mediamaster.compress import commands
+from mediamaster.config import get_settings
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +111,11 @@ def _empty(found: bool, version: str | None, words: str) -> dict:
             "_hevc_variant": None, "_av1_variant": None, "_timing": "vsync"}
 
 
+def encoder_args(variant: str, q: int, fps: str | None = None) -> list[str]:
+    """Probe, Test and full encodes must all exercise the same encoder options."""
+    return commands.video_args(variant, q, fps, fast=get_settings().compress_speed == "fast")
+
+
 def run_probe(runner: Runner | None = None, ffmpeg: str | None = "") -> dict:
     """Probe now (no cache). `ffmpeg=""` means: find it on PATH."""
     if ffmpeg == "":
@@ -136,7 +142,7 @@ def run_probe(runner: Runner | None = None, ffmpeg: str | None = "") -> dict:
     def tries(variant: str) -> bool:
         enc = commands.VARIANTS[variant][0]
         q = commands.quality(enc, "transparent")
-        rc, _o, err = run(commands.probe_encode_argv(ffmpeg, commands.video_args(variant, q)), PROBE_TIMEOUT)
+        rc, _o, err = run(commands.probe_encode_argv(ffmpeg, encoder_args(variant, q)), PROBE_TIMEOUT)
         if rc != 0:
             log.info("compress probe: %s failed (exit %s): %s", variant, rc, (err or "")[-400:].strip())
         return rc == 0
@@ -223,10 +229,11 @@ def capabilities(db=None, *, force: bool = False) -> dict:
     now. `force` probes again (Re-detect)."""
     global _current, _probing
     with _lock:
-        if _current is not None and not force:
+        speed = get_settings().compress_speed
+        if _current is not None and not force and (_current.get("_key") or [None])[-1] == speed:
             return _current
         ffmpeg = shutil.which("ffmpeg")
-        key = _key(ffmpeg)
+        key = (*_key(ffmpeg), speed)
         if not force:
             if key in _cache:
                 _current = _cache[key]
