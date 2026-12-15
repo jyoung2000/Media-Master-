@@ -371,6 +371,11 @@ export interface FileDetail {
     /** SPEC §7: tracks without a language tag (flagged, never guessed). */
     audio_untagged?: number;
     sub_untagged?: number;
+    container?: string | null;
+    width?: number | null;
+    height?: number | null;
+    audio_codecs?: (string | null)[];
+    channels?: number | null;
     /** Phase 7: languages heard in untagged audio tracks (stored as detected, never as tags). */
     audio_detected?: DetectedTrack[];
     readable: boolean | null;
@@ -411,6 +416,7 @@ export interface FileDetail {
 }
 
 export interface FolderRow {
+  locked_by?: string;
   key: string;
   id: number;
   path: string;

@@ -53,6 +53,21 @@ def test_page_queries_are_bounded_and_match_filtered_counts(client):
         assert end["items"] == [] and end["total"] == end["files"] == 50
 
 
+def test_quality_and_savings_follow_changed_container(client):
+    with new_session() as db:
+        path = "/films/movie.mkv"
+        db.add(MediaFile(path=path, unit_path=path, unit_kind="file", role="video",
+                         dev=1, inode=1, size=750, mtime=12, state="classified"))
+        db.add(CompressCandidate(id=1, kind="video", path=path, size=750, mtime=12,
+                                 verdict="done", state="done"))
+        db.add(CompressJob(kind="video", candidate_id=1, path="/films/movie.avi", out_path=path,
+                           status="done", src_bytes=1000, out_bytes=750, quality='{"passed":true}'))
+        db.commit()
+        row = list_files(db, "all", None, 10, 0, order="saving")["items"][0]
+        assert row["compress"]["saving_bytes"] == 250
+        assert row["compress"]["job"]["quality"] == {"passed": True}
+
+
 def test_image_filters_and_savings(client):
     with new_session() as db:
         db.add(LibraryRoot(id=12, category="movie", path="/a"))

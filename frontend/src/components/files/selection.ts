@@ -31,16 +31,37 @@ export function click(sel: Sel, rows: Row[], row: Row, mode: Mode): Sel {
     return { all: false, rows: { [row.key]: row }, except: [], anchor: row.key, cursor: row.key };
   }
   if (mode === "ctrl") {
-    if (sel.all) return { ...sel, cursor: row.key, anchor: row.key, except: sel.except.filter((k) => k !== row.key) };
+    if (sel.all) {
+      const except = sel.except.includes(row.key)
+        ? sel.except.filter((k) => k !== row.key)
+        : [...sel.except, row.key];
+      return { ...sel, cursor: row.key, anchor: row.key, except, rows: { ...sel.rows, [row.key]: row } };
+    }
+    if (row.kind === "file" && row.groupKey) {
+      // Expanded groups have all their children loaded. Turn a selected group into
+      // the explicit remaining children before toggling one of them off.
+      const parent = "G:" + row.groupKey;
+      if (rowsByKey[parent]) {
+        delete rowsByKey[parent];
+        for (const child of rows) {
+          if (child.kind === "file" && child.groupKey === row.groupKey) rowsByKey[child.key] = child;
+        }
+      }
+    }
+    if (row.kind === "group") {
+      for (const child of Object.values(rowsByKey)) {
+        if (child.kind === "file" && child.groupKey === row.groupKey) delete rowsByKey[child.key];
+      }
+    }
     if (rowsByKey[row.key]) delete rowsByKey[row.key];
     else rowsByKey[row.key] = row;
     return { ...sel, all: false, rows: rowsByKey, anchor: row.key, cursor: row.key };
   }
   // shift and ctrl+shift: from the anchor to this row
   const anchor = sel.anchor ?? row.key;
-  const range = between(rows, anchor, row.key);
+  const range = new Set(between(rows, anchor, row.key));
   const next: Record<string, Row> = mode === "shift" ? {} : { ...rowsByKey };
-  for (const r of rows) if (range.includes(r.key)) next[r.key] = r;
+  for (const r of rows) if (range.has(r.key)) next[r.key] = r;
   return { ...sel, all: false, rows: next, cursor: row.key };
 }
 
@@ -63,7 +84,10 @@ export function isSelected(sel: Sel, key: string): boolean {
 /** Rows selected now, as a list (for the menu and the actions). In "all" mode only loaded rows are
  * listed; the count comes from the server. */
 export function selectedRows(sel: Sel): Row[] {
-  return Object.values(sel.rows);
+  const rows = Object.values(sel.rows);
+  if (!sel.all) return rows;
+  const excluded = new Set(sel.except);
+  return rows.filter((r) => !excluded.has(r.key) && !(r.groupKey && excluded.has("G:" + r.groupKey)));
 }
 
 /** The files a selection holds (UI_SPEC v4 §2.4). In "all" mode, `total` less what is left out: a
@@ -71,7 +95,12 @@ export function selectedRows(sel: Sel): Row[] {
  * files; a file inside a selected group is not counted twice. */
 export function count(sel: Sel, total: number): number {
   if (sel.all) {
-    const left = sel.except.reduce((n, k) => n + (sel.rows[k]?.kind === "group" ? (sel.rows[k].files ?? 0) : 1), 0);
+    const excluded = new Set(sel.except);
+    const left = sel.except.reduce((n, k) => {
+      const r = sel.rows[k];
+      if (r?.kind === "group") return n + (r.files ?? 0);
+      return r?.groupKey && excluded.has("G:" + r.groupKey) ? n : n + 1;
+    }, 0);
     return Math.max(0, total - left);
   }
   return Object.values(sel.rows).reduce((n, r) => {

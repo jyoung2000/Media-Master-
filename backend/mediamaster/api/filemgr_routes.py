@@ -58,7 +58,14 @@ def items_lock(body: LockBody, _: AuthDep, db: DbDep) -> dict:
     """Lock or unlock a selection. Changes no file, is no History change, needs no preview
     (plan §8.1). A folder selection locks the folder (everything under it, later files too)."""
     sel = body.selection or {}
-    if sel.get("folder") and not sel.get("ids"):
+    if listing.picture_selection(sel):
+        paths = [c.path for c in db.scalars(listing.pictures(db, sel))]
+        for path in paths:
+            set_file_lock(db, path, body.locked)
+        db.commit()
+        return {"locked": body.locked, "folders": 0, "files": len(paths)}
+    if sel.get("folder") and not any(sel.get(k) for k in (
+            "ids", "except", "except_folders", "filters", "q", "groups", "except_groups")) and sel.get("view", "all") == "all":
         folder = str(sel["folder"]).rstrip("/")
         allowed = libraries.allowed_roots(db)
         if not libraries.is_allowed(Path(folder), allowed):
@@ -89,10 +96,46 @@ def items_lock(body: LockBody, _: AuthDep, db: DbDep) -> dict:
 @router.get("/quarantine")
 def quarantine_list(_: AuthDep, db: DbDep, why: str | None = Query(None),
                     q: str | None = Query(None, max_length=200),
+                    order: str | None = Query(None, pattern="^(name|size|changed)$"),
+                    dir: str = Query("asc", pattern="^(asc|desc)$"),
                     limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
     if why and why not in Q.WHY:
         raise _bad("why is duplicate, deleted or compressed_original.")
-    return Q.list_items(db, why=why or None, q=q, limit=limit, offset=offset)
+    return Q.list_items(db, why=why or None, q=q, limit=limit, offset=offset, order=order, direction=dir)
+
+
+@router.get("/quarantine/{op_id}/download")
+@router.get("/quarantine/{op_id}/stream")
+def quarantine_media(op_id: int, request: Request, _: StreamAuthDep) -> Response:
+    """Serve a recorded, still-quarantined regular file from a configured trash directory."""
+    from mimetypes import guess_type
+    from starlette.responses import FileResponse
+
+    from mediamaster.db import new_session
+    from mediamaster.history import trash_bases
+    from mediamaster.models import JournalOp
+
+    with new_session() as db:
+        op = db.get(JournalOp, op_id)
+        if not op or op.op != "quarantine" or op.status not in ("done", "kept") or not op.dst:
+            raise _bad("Quarantine entry not found.", 404)
+        path = Path(op.dst)
+        if not path.is_absolute() or path.resolve() != path or not any(
+                path.is_relative_to(root) for root in trash_bases(db)):
+            raise _bad("Outside quarantine.", 403)
+        if not path.is_file():
+            raise _bad("This file is no longer in quarantine.", 404)
+        name = Path(op.src).name
+    stream = request.url.path.endswith("/stream")
+    # Slim Linux images do not necessarily install the shared MIME database.
+    mime = {".mkv": "video/x-matroska", ".m4v": "video/mp4", ".m4a": "audio/mp4",
+            ".opus": "audio/ogg", ".flac": "audio/flac", ".wmv": "video/x-ms-wmv",
+            ".avi": "video/x-msvideo"}.get(Path(name).suffix.lower()) or guess_type(name)[0] or ""
+    if stream and not mime.startswith(("video/", "audio/")):
+        raise _bad("This file is not playable.", 415)
+    return FileResponse(path, media_type=mime if stream else "application/octet-stream",
+                        filename=None if stream else name,
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/prefs/files")

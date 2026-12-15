@@ -395,7 +395,10 @@ def items_check_compress(body: CompressSel, _: AuthDep, db: DbDep) -> dict:
     """"Check what can be made smaller" for the selection (a compress_scan job; Phase 9's scan)."""
     from mediamaster.api.compress_routes import ScanBody, scan
 
-    res = scan(_, db, ScanBody(kind="video"), wait=True)
+    from mediamaster.filemgr.listing import picture_selection
+
+    kind = "image" if picture_selection(body.selection or {}) else "video"
+    res = scan(_, db, ScanBody(kind=kind), wait=True)
     return res if isinstance(res, dict) else {"scanned": True}
 
 
@@ -458,10 +461,10 @@ def _image_candidate_ids(db, sel: dict | None) -> list[int]:
     the candidates at the paths of the selected media rows. Images have no media row of their own (plan
     §8.6), so nothing else is taken (P3-I5: never every image of the library)."""
     sel = sel or {}
-    explicit = [int(i) for i in (sel.get("candidate_ids") or [])]
-    if explicit:
-        return list(db.scalars(select(CompressCandidate.id).where(
-            CompressCandidate.kind == "image", CompressCandidate.id.in_(explicit))))
+    from mediamaster.filemgr import listing
+
+    if listing.picture_selection(sel):
+        return list(db.scalars(listing.pictures(db, sel).with_only_columns(CompressCandidate.id)))
     ids = _ids_of(db, sel)
     if not ids:
         return []

@@ -31,10 +31,12 @@ COMPRESS_STATES = ("can_shrink", "queued", "compressed", "skipped")
 FILTERS = ("status", "kind", "library", "locked", "compress")
 
 
-def _latest_job(path=MediaFile.path):
-    """One backwards seek on the indexed path per displayed row, even with years of history."""
-    return (select(CompressJob.id).where(CompressJob.path == path)
-            .order_by(CompressJob.id.desc()).limit(1).correlate(path.class_).scalar_subquery())
+def _latest_job():
+    """The candidate follows extension changes and its indexed jobs follow it."""
+    return (select(CompressJob.id).where(CompressJob.candidate_id == CompressCandidate.id,
+                                         or_(CompressJob.path == CompressCandidate.path,
+                                             CompressJob.out_path == CompressCandidate.path))
+            .order_by(CompressJob.id.desc()).limit(1).correlate(CompressCandidate).scalar_subquery())
 
 
 def _lock_on(path_col):
@@ -96,8 +98,8 @@ def basename_expr(path=MediaFile.path):
 
 def saving_expr(path):
     saving = (select(case((CompressJob.status == "done", CompressJob.src_bytes - CompressJob.out_bytes)))
-              .where(CompressJob.path == path)
-              .order_by(CompressJob.id.desc()).limit(1).correlate(path.class_).scalar_subquery())
+              .select_from(CompressCandidate).join(CompressJob, CompressJob.id == _latest_job())
+              .where(CompressCandidate.path == path).limit(1).correlate(MediaFile).scalar_subquery())
     return func.coalesce(saving, -1)
 
 
@@ -180,6 +182,8 @@ def page_rows(stmt, order: str | None, direction: str, shown, limit: int, offset
 
 
 def compress_out(c: CompressCandidate | None, j: CompressJob | None) -> dict | None:
+    from mediamaster.compress.service import _quality_json
+
     if c is None:
         return None
     saving = None
@@ -209,8 +213,24 @@ def compress_out(c: CompressCandidate | None, j: CompressJob | None) -> dict | N
         "bitrate": c.bitrate,
         "saving_bytes": saving,
         "test": c.test,
-        "job": {"id": j.id, "status": j.status} if j is not None else None,
+        "job": {"id": j.id, "status": j.status, "quality": _quality_json(j.quality)} if j is not None else None,
     }
+
+
+def picture_selection(selection: dict) -> bool:
+    return "candidate_ids" in selection or (selection.get("view") == "compress"
+        and (selection.get("filters") or {}).get("kind") == "image")
+
+
+def pictures(db: Session, selection: dict):
+    """Select only live image candidates, never fall back to a video view."""
+    c = CompressCandidate
+    if "candidate_ids" in selection:
+        return select(c).where(c.kind == "image", c.gone.is_(False),
+                               c.id.in_([int(i) for i in selection["candidate_ids"]]))
+    conds, _ = V.image_conditions(db, selection.get("q"), selection.get("filters") or {})
+    skip = [int(i) for i in selection.get("except_candidates", [])]
+    return select(c).where(*conds, c.id.not_in(skip))
 
 
 def resolve(db: Session, selection: dict, limit: int = 50000) -> list[int]:
@@ -219,7 +239,11 @@ def resolve(db: Session, selection: dict, limit: int = 50000) -> list[int]:
     every file of those groups in the view; a group row in a selection stands for all its files. With
     `ids` alone the answer is those ids. Otherwise the view, its q and filters, less `except` (media ids)
     and `except_groups` (group keys)."""
+    if picture_selection(selection) or selection.get("view") == "quarantine":
+        return []
     ids = [int(i) for i in (selection.get("ids") or [])]
+    if "ids" in selection and not ids and not selection.get("groups"):
+        return []
     groups = [str(g) for g in (selection.get("groups") or [])]
     except_groups = [str(g) for g in (selection.get("except_groups") or [])]
     if len(ids) > 500:
@@ -239,6 +263,12 @@ def resolve(db: Session, selection: dict, limit: int = 50000) -> list[int]:
         stmt, _conds, shown = listing_stmt(db, view, selection.get("q"), folder=selection.get("folder"),
                                            filters=selection.get("filters") or {}, recursive=True,
                                            group=groups or None, exclude_groups=except_groups or None)
+        if selection.get("folder") and selection.get("except_folders"):
+            prefix = selection["folder"].rstrip("/") + "/"
+            rest = func.substr(shown, len(prefix) + 1)
+            child = func.substr(rest, 1, func.instr(rest, "/") - 1)
+            excluded = [p[len(prefix):] for p in selection["except_folders"] if p.startswith(prefix)]
+            stmt = stmt.where(or_(func.instr(rest, "/") == 0, child.not_in(excluded)))
         stmt = stmt.order_by(shown, MediaFile.id)
         skip = {int(i) for i in (selection.get("except") or [])}
         for mid in db.scalars(stmt.limit(limit + len(skip) + 1)):

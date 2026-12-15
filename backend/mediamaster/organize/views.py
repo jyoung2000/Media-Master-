@@ -292,13 +292,10 @@ def _video_items(db: Session, rows) -> list[dict]:
     return items
 
 
-def _image_page(db: Session, q: str | None, limit: int, offset: int, order: str | None,
-                direction: str, filters: dict) -> dict:
-    """Pictures to optimize: compress candidates with no media_file row (plan §8.7). Only the
-    compress view lists them."""
+def image_conditions(db: Session, q: str | None, filters: dict):
+    """Shared by the picture list and whole-view selection."""
     from mediamaster.filemgr import listing as L
-    from mediamaster.filemgr.locks import LockSnapshot
-    from mediamaster.models import CompressCandidate as C, CompressJob
+    from mediamaster.models import CompressCandidate as C
 
     conds = [C.kind == "image", C.gone.is_(False)]
     status = case((C.state == "ready", "ready"), else_="problem")
@@ -316,11 +313,23 @@ def _image_page(db: Session, q: str | None, limit: int, offset: int, order: str 
         ids = {int(x) for x in str(lib).split(",") if x.strip().isdigit()}
         roots = list(db.scalars(select(LibraryRoot.path).where(LibraryRoot.id.in_(ids))))
         conds.append(or_(*[_under(C.path, p.rstrip("/") + "/") for p in roots]) if roots else literal(False))
+    return conds, status
+
+
+def _image_page(db: Session, q: str | None, limit: int, offset: int, order: str | None,
+                direction: str, filters: dict) -> dict:
+    """Pictures to optimize: compress candidates with no media_file row (plan §8.7). Only the
+    compress view lists them."""
+    from mediamaster.filemgr import listing as L
+    from mediamaster.filemgr.locks import LockSnapshot
+    from mediamaster.models import CompressCandidate as C, CompressJob
+
+    conds, status = image_conditions(db, q, filters)
     total = db.scalar(select(func.count()).where(*conds)) or 0
     col = {"size": C.size, "changed": C.mtime, "name": L.basename_expr(C.path),
-           "saving": L.saving_expr(C.path), "status": status}.get(order, C.path)
+           "saving": func.coalesce(case((CompressJob.status == "done", CompressJob.src_bytes - CompressJob.out_bytes)), -1), "status": status}.get(order, C.path)
     col = col.desc() if direction == "desc" else col.asc()
-    rows = db.execute(select(C, CompressJob).outerjoin(CompressJob, CompressJob.id == L._latest_job(C.path))
+    rows = db.execute(select(C, CompressJob).outerjoin(CompressJob, CompressJob.id == L._latest_job())
                       .where(*conds).order_by(col, C.id).limit(limit).offset(offset))
     locks = LockSnapshot(db)
     items = []
@@ -346,11 +355,24 @@ def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, 
 
     conds = _base(view, q) + [in_folder(prefix), func.instr(rest, "/") > 0]
     conds += L.filter_conds(db, filters or {}, MediaFile.path)
-    stmt = _joined(select(name, func.count(),
-                          func.sum(case((MediaFile.state == "applied", 1), else_=0)))
-                   .where(*conds).group_by(name))
-    folders = [{"name": n, "path": prefix + n, "count": c, "sorted": s or 0}
-               for n, c, s in db.execute(stmt.order_by(func.lower(name)).limit(500)).all()]
+    folders = []
+    if offset == 0:
+        from mediamaster.filemgr.locks import LockSnapshot
+
+        size = func.sum(MediaFile.size)
+        changed = func.max(MediaFile.mtime)
+        sorted_count = func.sum(case((MediaFile.state == "applied", 1), else_=0))
+        stmt = _joined(select(name, func.count(), sorted_count, size, changed)
+                       .where(*conds).group_by(name))
+        col = {"size": size, "changed": changed, "status": sorted_count}.get(order, func.lower(name))
+        locks = LockSnapshot(db)
+        for n, c, done, total, latest in db.execute(stmt.order_by(
+                col.desc() if direction == "desc" else col.asc(), name)):
+            path = prefix + n
+            lock = locks.check_folder(path)
+            folders.append({"name": n, "path": path, "count": c, "sorted": done or 0,
+                            "size": total or 0, "changed": latest, "locked": bool(lock),
+                            "locked_by": lock if lock != path else None})
     files = list_files(db, view, q, limit, offset, folder=folder, filters=filters, order=order,
                        direction=direction)
     return {"path": folder, "folders": folders, "files": files}

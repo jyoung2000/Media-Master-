@@ -93,6 +93,13 @@ class LockSnapshot:
     def __bool__(self) -> bool:
         return bool(self._by_path)
 
+    def check_folder(self, path: str) -> str | None:
+        for ancestor in _ancestors(path):
+            lock = self._by_path.get(ancestor)
+            if lock and lock.kind == "folder":
+                return ancestor
+        return None
+
     def check(self, path: str) -> LockInfo | None:
         if not self._by_path:
             return None

@@ -23,7 +23,7 @@ import { encoderView } from "../lib/encoder";
 
 interface Menu { at: MenuPos; sel: Sel; side?: SideTarget }
 type Dialog =
-  | { kind: "delete"; rows: Row[]; what: string; count: number }
+  | { kind: "delete"; rows: Row[]; selection: Sel; count: number }
   | { kind: "restore-to"; rows: Row[] }
   | { kind: "ext"; row: Row; name: string; lock: boolean; question: string }
   | { kind: "ask"; ask: Ask }
@@ -43,7 +43,7 @@ export default function Browse() {
   const qc = useQueryClient();
   const run = useSaySo();
 
-  const [sel, setSel] = useState<Sel>(EMPTY);
+  const [selection, setSel] = useState<Sel>(EMPTY);
   // Duplicates: two panels (kept copy | worse copies) by default; the plain file list stays one click away.
   const [dupMode, setDupModeState] = useState<"panels" | "list">(() => (localStorage.getItem("mm.dupMode") === "list" ? "list" : "panels"));
   const setDupMode = (m: "panels" | "list") => { localStorage.setItem("mm.dupMode", m); setDupModeState(m); };
@@ -53,6 +53,15 @@ export default function Browse() {
   const [renaming, setRenaming] = useState<{ key: string; value: string; lock: boolean; row: Row } | null>(null);
   const [watch, setWatch] = useState<Row | null>(null);
   const [list, setList] = useState<{ rows: Row[]; total: number }>({ rows: [], total: 0 });
+  // Keep the selection by key while new page data replaces stale row objects.
+  const sel = useMemo(() => {
+    if (!selection.all && !Object.keys(selection.rows).length) return selection;
+    const rows = { ...selection.rows };
+    for (const row of list.rows) {
+      if (selection.all || rows[row.key]) rows[row.key] = row;
+    }
+    return { ...selection, rows };
+  }, [selection, list.rows]);
   const [note, setNote] = useState<{ text: string; error?: boolean; fix?: { label: string; go: () => void } } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
@@ -96,6 +105,10 @@ export default function Browse() {
     const next = new URLSearchParams(sp);
     if (v) next.set(k, v);
     else next.delete(k);
+    if (k === "kind" && v === "image") {
+      next.set("view", "compress");
+      next.delete("folder");
+    }
     if (k === "view") {
       next.delete("folder");
     }
@@ -117,7 +130,7 @@ export default function Browse() {
   const say = (text: string) => setNote({ text });
   const fail = (e: unknown, fix?: { label: string; go: () => void }) => setNote({ text: e instanceof Error ? e.message : String(e), error: true, fix });
   const refresh = () => {
-    for (const k of [keys.browse, keys.summary, keys.sizes, keys.activity]) qc.invalidateQueries({ queryKey: k });
+    for (const k of [keys.browse, keys.summary, keys.sizes, keys.activity, keys.libraries, keys.pane, keys.selection, ["folder-series"]]) qc.invalidateQueries({ queryKey: k });
   };
 
   const handlers: Handlers = {
@@ -125,10 +138,10 @@ export default function Browse() {
     go,
     rename: (row) => startRename(row),
     // Preview mode on: the preview dialog is the one question (UI_SPEC v4 §5), so no confirm first.
-    remove: (rows, what) => {
+    remove: (target) => {
       void api<{ dry_run?: boolean }>("/settings").then(
-        (st) => (st.dry_run !== false ? doDeleteRows(rows) : setDialog({ kind: "delete", rows, what, count: rows.length })),
-        () => setDialog({ kind: "delete", rows, what, count: rows.length }));
+        (st) => (st.dry_run !== false ? doDeleteRows(target) : confirmDelete(target)),
+        () => confirmDelete(target));
     },
     watch: (row) => setWatch(row),
     share: (row) => setDialog({ kind: "share", row }),
@@ -174,11 +187,12 @@ export default function Browse() {
   /** The target of a menu: the selection, or the sidebar item the menu was opened on. */
   const targetOf = (m: Menu): Target => {
     const rows = m.side?.library ? [] : m.side?.row ? [m.side.row] : m.side?.quarantine ? [] : selectedRows(m.sel);
-    return { f, sel: m.sel, rows, side: m.side, total: list.total, libs };
+    return { f, sel: m.sel, rows, side: m.side, total: list.total, libs, encoder };
   };
 
   const openMenu = (at: MenuAt, next: Sel, side?: SideTarget) => {
-    setMenu({ at: { x: at.x, y: at.y, from: at.from ?? (document.activeElement as HTMLElement | null) }, sel: next, side });
+    const anchor = at.x === 0 && at.y === 0 ? at.from?.getBoundingClientRect() : null;
+    setMenu({ at: { x: anchor?.left ?? at.x, y: anchor?.bottom ?? at.y, from: at.from ?? (document.activeElement as HTMLElement | null) }, sel: next, side });
   };
   const menuEntries: MenuEntry[] = useMemo(() => (menu ? entriesFor(targetOf(menu), handlers) : []), [menu, f, libs, list.total]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -221,8 +235,14 @@ export default function Browse() {
       .catch(fail);
   };
 
-  const doDeleteRows = (rows: Row[]) => {
-    const onlyRows: Sel = sel.all ? sel : { ...EMPTY, rows: Object.fromEntries(rows.map((r) => [r.key, r])) };
+  const confirmDelete = (target: Sel) => {
+    const rows = selectedRows(target);
+    if (!rows.length) return;
+    setDialog({ kind: "delete", rows, selection: target, count: count(target, list.total) });
+  };
+  const doDeleteRows = (onlyRows: Sel) => {
+    const rows = selectedRows(onlyRows);
+    if (!rows.length) return;
     const bodies = bodiesOf({ f, sel: onlyRows, rows, total: list.total, libs }) ?? [];
     setDialog(null);
     Promise.all(bodies.map((selection) => run(`/items/delete?wait=false`, { selection })))
@@ -231,7 +251,7 @@ export default function Browse() {
   };
   const doDelete = () => {
     if (dialog?.kind !== "delete") return;
-    doDeleteRows(dialog.rows);
+    doDeleteRows(dialog.selection);
   };
 
   const quarantineRestoreTo = (folder: string) => {
@@ -294,8 +314,20 @@ export default function Browse() {
           renaming={renaming ? { key: renaming.key, value: renaming.value, lock: renaming.lock } : null}
           setRenaming={(r) => setRenaming((cur) => (r && cur ? { ...cur, ...r } : null))}
           onCommitRename={commitRename}
-          onDelete={(rows) => setDialog({ kind: "delete", rows, what: rows.length === 1 ? (rows[0].kind === "folder" ? "folder" : "file") : "items", count: rows.length })}
-          onLoaded={(rows, total) => setList({ rows, total })}
+          onDelete={confirmDelete}
+          onLoaded={(rows, total, complete) => {
+            setList({ rows, total });
+            if (!complete) return;
+            setSel((prev) => {
+              if (prev === EMPTY) return prev;
+              const present = new Set(rows.map(r => r.key));
+              const kept = Object.values(prev.rows).filter(r => present.has(r.key));
+              const except = prev.except.filter(k => present.has(k));
+              if (!rows.length || (!prev.all && !kept.length && !present.has(prev.cursor ?? ""))) return EMPTY;
+              if (kept.length === Object.keys(prev.rows).length && except.length === prev.except.length) return prev;
+              return { ...prev, rows: Object.fromEntries(kept.map(r => [r.key, r])), except };
+            });
+          }}
           onClearFilters={clearFilters}
           onScan={() => { const d = libsQ.data; for (const f of [...(d?.movie ?? []), ...(d?.tv ?? []), ...(d?.anime ?? [])]) handlers.scan(f.path); }}
           onSetParam={setParam}
@@ -324,7 +356,8 @@ export default function Browse() {
 
       {watch && (
         <Player
-          id={watch.id ?? 0}
+          id={watch.opId ?? watch.id ?? 0}
+          quarantine={watch.kind === "quarantine"}
           name={watch.name}
           hasPrev={neighbour(list.rows, watch, -1) !== null}
           hasNext={neighbour(list.rows, watch, 1) !== null}
@@ -350,7 +383,9 @@ export default function Browse() {
             {dialog.rows.length > 3 ? ` and ${dialog.rows.length - 3} more` : ""}.
           </p>
           <p>You can restore them from Quarantine until they are cleared. Nothing is removed for good here.</p>
-          <p className="muted">Total size {formatSize(dialog.rows.reduce((s, r) => s + (r.size ?? 0), 0))}.</p>
+          {!dialog.selection.all && dialog.rows.every(r => r.kind === "file") && (
+            <p className="muted">Total size {formatSize(dialog.rows.reduce((s, r) => s + (r.size ?? 0), 0))}.</p>
+          )}
         </ConfirmDialog>
       )}
 
@@ -390,7 +425,7 @@ export default function Browse() {
 }
 
 function neighbour(rows: Row[], row: Row, dir: 1 | -1): Row | null {
-  const files = rows.filter((r) => r.kind === "file");
+  const files = rows.filter((r) => r.kind === row.kind && (r.kind !== "quarantine" || r.opId != null));
   const i = files.findIndex((r) => r.key === row.key);
   if (i < 0) return null;
   return files[i + dir] ?? null;

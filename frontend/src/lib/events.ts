@@ -7,7 +7,7 @@ import { jobKey } from "./api_history_settings";
 /** Query families that show lists or counts (refetched when a change to files or history lands). */
 const SHARES = ["shares"] as const;
 const LIST_KEYS: readonly (readonly string[])[] = [
-  keys.summary, keys.browse, keys.files, keys.folderFiles, ["file"], keys.duplicates,
+  keys.summary, keys.browse, keys.pane, keys.selection, ["folder-series"], keys.files, keys.folderFiles, ["file"], keys.duplicates,
   keys.history, keys.quarantine, keys.journal, keys.libraries,
 ];
 

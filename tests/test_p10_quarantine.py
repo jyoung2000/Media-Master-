@@ -150,3 +150,24 @@ def test_force_delete_unrecorded_file_and_never_a_live_file(client, admin, tmp_p
     # a recorded quarantine file is not taken by path (it has its own row)
     rec = _items(client)[0]["quarantine_path"]
     assert client.post("/api/v1/quarantine/delete?preview=true", json={"paths": [rec]}).json()["count"] == 0
+
+
+def test_quarantine_order_and_recorded_media(client, admin, tmp_path):
+    from pathlib import Path
+
+    names = _quarantine_some(tmp_path, 3)
+    items = client.get("/api/v1/quarantine?order=name&dir=asc").json()["items"]
+    assert [i["name"] for i in items] == names
+    assert client.get("/api/v1/quarantine?order=size&dir=desc").json()["items"][0]["name"] == names[-1]
+    assert client.get("/api/v1/quarantine", params={"q": "%"}).json()["total"] == 0
+    path = Path(items[0]["quarantine_path"])
+    url = "/api/v1/quarantine/" + str(items[0]["op_id"])
+    for suffix in ["/stream", "/download"]:
+        response = client.get(url + suffix, headers={"Range": "bytes=5-14"})
+        assert response.status_code == 206
+        assert response.content == path.read_bytes()[5:15]
+    assert "attachment" in client.get(url + "/download").headers["content-disposition"]
+    path.unlink()
+    assert client.get(url + "/stream").status_code == 404
+    path.symlink_to(make_file(tmp_path / "other.mkv", 500, 5))
+    assert client.get(url + "/download").status_code == 403

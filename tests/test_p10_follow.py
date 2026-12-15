@@ -894,6 +894,21 @@ def test_walk_hardlink_and_copy_sort(db, lib):
         assert src.exists()
 
 
+def test_files_restore_original_reverses_both_compression_steps(client, clib):
+    src, digest, job = _optimized_image(client, clib)
+    assert cu.sha(src) != digest
+    selected = {"candidate_ids": [job["candidate_id"]]}
+    body = {"selection": selected, "originals_only": True}
+    preview = client.post("/api/v1/items/restore", json={**body, "preview": True})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["count"] > 0
+    assert cu.sha(src) != digest
+    restored = client.post("/api/v1/items/restore", json={
+        **body, "preview": False, "preview_token": preview.json()["preview_token"]})
+    assert restored.status_code == 200, restored.text
+    assert cu.sha(src) == digest
+
+
 def test_compressed_original_listed_and_restored_by_phase9_rules(client, clib):
     """A compressed original in quarantine is not restored by the quarantine restore: the words
     of Phase 9's Restore original say how (plan §5.6)."""

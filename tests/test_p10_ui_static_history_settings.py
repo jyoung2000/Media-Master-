@@ -222,6 +222,19 @@ def test_season_folder_counts_its_own_episodes(client, show):
     assert s["season"] == 1 and s["here"] == 1 and s["episodes"] == 2
 
 
+def test_series_folder_counts_distinct_episodes_not_files(client, show):
+    with new_session() as db:
+        first = db.get(Match, show["ids"]["ep1"])
+        first.episodes = "[1, 2]"
+        second = db.get(Match, show["ids"]["ep2"])
+        second.season = 1
+        second.episodes = "[2]"
+        db.commit()
+    for path in [show["show"], show["season"]]:
+        series = client.get("/api/v1/folders/series", params={"path": str(path)}).json()["series"]
+        assert series["here"] == 2
+
+
 def test_unrelated_folder_has_no_series(client, show, tmp_path):
     other = tmp_path / "Movies"
     other.mkdir()

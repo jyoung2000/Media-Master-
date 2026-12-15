@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { api, keys, type DetectedTrack, type FileDetail, type Libraries, type SizeRow, type SizesView, type UiStatus } from "../../lib/api";
 import { formatDuration, formatSize, langNames, relativeTime } from "../../lib/format";
 import { StatusChip } from "../Status";
 import { midTrim } from "../../lib/format";
 import { mediaIdOf, type FilesQuery, type Row } from "./model";
 import { count, type Sel } from "./selection";
-import { selectionOf, type Target } from "./menu";
+import { bodiesOf, type Target } from "./menu";
 import DuplicateCompare from "../DuplicateCompare";
 import { PaneCompress } from "../compress/PaneCompress";
 import "../../styles_pane.css";
@@ -47,9 +47,9 @@ export function Pane(props: {
   /** Phone width: the sheet's close control (clears the selection). Optional; Escape clears it too. */
   onClose?: () => void;
 }) {
-  const { sel, total, rows, onActions, onWatch, target } = props;
+  const { sel, total, onActions, onWatch, target } = props;
   const n = count(sel, total);
-  const picked = Object.values(sel.rows);
+  const picked = target.rows;
   const single = !sel.all && picked.length === 1 ? picked[0] : null;
   const fileId = single && single.kind === "file" ? mediaIdOf(single.key) : null;
 
@@ -67,12 +67,27 @@ export function Pane(props: {
   if (single && fileId != null) {
     return (
       <PaneFrame cls={cls} onClose={close}>
-        <FilePane id={fileId} row={single} onWatch={onWatch} onActions={onActions} />
+        <FilePane key={fileId + ":" + single.changed} id={fileId} row={single} onWatch={onWatch} onActions={onActions} />
       </PaneFrame>
     );
   }
   if (single && single.kind === "folder") {
     return <PaneFrame cls={cls} onClose={close}><FolderPane row={single} onActions={onActions} /></PaneFrame>;
+  }
+  if (single?.kind === "image") {
+    return (
+      <PaneFrame cls={cls} onClose={close}>
+        <h2 className="pane-title">{single.name}</h2>
+        <dl className="facts">
+          <dt>Where it is now</dt><dd title={single.path}>{midTrim(single.path, 70)}</dd>
+          <dt>Size</dt><dd>{single.size != null ? formatSize(single.size) : "—"}</dd>
+          {single.compress?.resolution && <><dt>Dimensions</dt><dd>{single.compress.resolution}</dd></>}
+          {single.locked && <><dt>Locked</dt><dd>{single.lockedBy ?? "Yes"}</dd></>}
+        </dl>
+        <PaneCompress row={single} />
+        <div className="pane-actions"><button type="button" className="btn btn-primary" onClick={(e) => onActions(e, sel)}>Actions</button></div>
+      </PaneFrame>
+    );
   }
   if (single && single.kind === "quarantine") {
     return (
@@ -90,7 +105,7 @@ export function Pane(props: {
   }
   return (
     <PaneFrame cls={cls} onClose={close}>
-      <SelectionPane sel={sel} n={n} rows={rows} target={target} onActions={onActions} />
+      <SelectionPane sel={sel} n={n} rows={picked} target={target} onActions={onActions} />
     </PaneFrame>
   );
 }
@@ -110,32 +125,42 @@ function PaneFrame({ cls, onClose, children }: { cls: string; onClose?: () => vo
 }
 
 function SelectionPane({ sel, n, rows, target, onActions }: { sel: Sel; n: number; rows: Row[]; target: Target; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void }) {
-  const body = selectionOf(target);
-  const summary = useQuery({
+  const quarantine = target.f.view === "quarantine";
+  const bodies = quarantine ? [] : bodiesOf(target) ?? [];
+  const summaries = useQueries({ queries: bodies.map((body) => ({
     queryKey: [...keys.selection, body],
-    enabled: !!body,
-    queryFn: () => api<SelectionSummary>("/selection/summary", { method: "POST", body: JSON.stringify({ selection: body }) }),
-  });
-  const shown = summary.data;
-  const bytes = shown?.bytes ?? rows.reduce((s, r) => s + (r.size ?? 0), 0);
-  const byStatus = shown?.by_status ?? rows.reduce<Record<string, number>>((acc, r) => {
-    if (r.status) acc[r.status] = (acc[r.status] ?? 0) + 1;
-    return acc;
-  }, {});
+    queryFn: ({ signal }: { signal: AbortSignal }) => api<SelectionSummary>("/selection/summary", {
+      method: "POST", body: JSON.stringify({ selection: body }), signal,
+    }),
+  })) });
+  const failed = summaries.find(s => s.isError);
+  const pending = summaries.some(s => s.isPending);
+  const byStatus: Record<string, number> = {};
+  let bytes = 0, locked = 0, files = 0;
+  for (const { data } of summaries) {
+    if (!data) continue;
+    bytes += data.bytes;
+    files += data.files;
+    locked += data.locked;
+    for (const [key, value] of Object.entries(data.by_status)) byStatus[key] = (byStatus[key] ?? 0) + value;
+  }
+  if (quarantine) bytes = rows.reduce((sum, r) => sum + (r.size ?? 0), 0);
   return (
     <>
-      <h2 className="pane-title">{n.toLocaleString()} items selected</h2>
-      <dl className="facts">
+      <h2 className="pane-title">{n.toLocaleString()} {n === 1 ? "item" : "items"} selected</h2>
+      {pending && <p role="status">Counting files…</p>}
+      {!pending && !failed && <dl className="facts">
+        {!quarantine && <><dt>Files</dt><dd>{files.toLocaleString()}</dd></>}
         <dt>Total size</dt><dd>{formatSize(bytes)}</dd>
         {Object.entries(byStatus).map(([k, v]) => (
           <div key={k} className="fact-row"><dt><StatusChip status={k as UiStatus} /></dt><dd>{v.toLocaleString()}</dd></div>
         ))}
-        <dt>Locked</dt><dd>{(shown?.locked ?? rows.filter((r) => r.locked).length).toLocaleString()}</dd>
-      </dl>
+        {!quarantine && <><dt>Locked</dt><dd>{locked.toLocaleString()}</dd></>}
+      </dl>}
       <div className="pane-actions">
         <button type="button" className="btn btn-primary" onClick={(e) => onActions(e, sel)}>Actions</button>
       </div>
-      {summary.isError && <p className="error" role="alert">{(summary.error as Error).message}</p>}
+      {failed && <p className="error" role="alert">{(failed.error as Error).message}</p>}
     </>
   );
 }
@@ -150,6 +175,7 @@ function FolderPane({ row, onActions }: { row: Row; onActions: (e: React.MouseEv
   return (
     <>
       <h2 className="pane-title" title={row.path}>{midTrim(row.path, 60)}</h2>
+      {series.isError && <p role="alert">{series.error.message}</p>}
       {sr && (
         <section className="matched" aria-label="Matched to">
           <h3>Matched to</h3>
@@ -159,10 +185,12 @@ function FolderPane({ row, onActions }: { row: Row; onActions: (e: React.MouseEv
         </section>
       )}
       <dl className="facts">
-        <dt>Files</dt><dd>{(r?.files ?? 0).toLocaleString()}</dd>
-        <dt>Size</dt><dd>{formatSize(r?.bytes ?? 0)}</dd>
+        <dt>Files</dt><dd>{(r?.files ?? row.folderCount ?? 0).toLocaleString()}</dd>
+        <dt>Size</dt><dd>{formatSize(r?.bytes ?? row.size ?? 0)}</dd>
         {r && r.other_files > 0 && (<><dt>Other files</dt><dd>{r.other_files.toLocaleString()} · {formatSize(r.other_bytes)}</dd></>)}
-        <dt>Checked</dt><dd>{r?.checked_at ? relativeTime(r.checked_at) : "Not checked yet"}</dd>
+        {r && <><dt>Checked</dt><dd>{r.checked_at ? relativeTime(r.checked_at) : "Not checked yet"}</dd></>}
+        {row.folderSorted != null && <><dt>Sorted</dt><dd>{row.folderSorted.toLocaleString()}</dd></>}
+        {row.locked && <><dt>Locked</dt><dd>{row.lockedBy ?? "Yes"}</dd></>}
       </dl>
       <div className="pane-actions">
         <button type="button" className="btn btn-primary" onClick={(e) => onActions(e, { all: false, rows: { [row.key]: row }, except: [], anchor: row.key, cursor: row.key })}>Actions</button>
@@ -209,25 +237,27 @@ function Untagged({ n, first, detected }: { n?: number; first: boolean; detected
 }
 
 function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWatch: (r: Row) => void; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void }) {
-  const detail = useQuery({ queryKey: [...keys.pane, id], queryFn: () => api<FileDetail>(`/files/${id}`) });
+  const detail = useQuery({ queryKey: [...keys.pane, id], queryFn: ({ signal }) => api<FileDetail>(`/files/${id}`, { signal }) });
   const d = detail.data;
-  const langs = d ? langNames(d.facts.audio ?? []) : "";
-  const subs = d ? langNames(d.facts.subtitles ?? []) : "";
+  const langs = d?.facts.audio?.length ? langNames(d.facts.audio) : "";
+  const subs = d?.facts.subtitles?.length ? langNames(d.facts.subtitles) : "";
   const m = d?.match ? (d.match as FileMatch) : null;
   return (
     <>
       <div className="pane-player">
         <button type="button" className="poster" onClick={() => onWatch(row)} aria-label={`Watch ${row.name}`}>
-          <img src={`/api/v1/files/${id}/thumb`} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />
+          <img src={`/api/v1/files/${id}/thumb?v=${row.changed ?? 0}`} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />
           <span className="play" aria-hidden="true">▶</span>
         </button>
       </div>
-      {d?.playable === false && (
+      {detail.isPending && <p role="status">Reading media details…</p>}
+      {d?.facts.readable === false && <p role="alert">The file could not be read. Check its location and permissions.</p>}
+      {d?.playable === false && d.facts.readable !== false && (
         <div className="pane-stills">
           <p className="muted">This format cannot play in the browser. The stills are at the start, a quarter, half and three quarters of the way through.</p>
           <div className="stills">
             {[0, 1, 2, 3].map((n) => (
-              <img key={n} src={`/api/v1/files/${id}/frames/${n}`} alt={`Still ${n + 1} of 4`} />
+              <img key={n} src={`/api/v1/files/${id}/frames/${n}?v=${row.changed ?? 0}`} alt={`Still ${n + 1} of 4`} />
             ))}
           </div>
         </div>
@@ -240,6 +270,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           <p>{d.match.title}{d.match.year ? ` (${d.match.year})` : ""}</p>
           {d.match.episode ? <p>{episodeWords(d.match.episode)}</p> : d.match.kind === "movie" && <p className="muted">Movie</p>}
           {d.match.episode_title && <p>{d.match.episode_title}</p>}
+          {!!m?.series_episode_count && <p>{m.series_episode_count} episodes in the series</p>}
           {m?.air_date && <p>Aired {m.air_date}</p>}
           {m?.absolute_episode != null && <p>Absolute episode {m.absolute_episode}</p>}
           {m?.absolute_converted && m.conversion_note && <p className="muted">How it was converted: {m.conversion_note}</p>}
@@ -255,19 +286,24 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
           <p className="muted">{d.note ?? "Its name did not match a title it could be sure of."}</p>
         </section>
       )}
-      {d?.plan && (
+      {d && (
         <dl className="facts">
-          <dt>Where it is now</dt><dd title={row.path}>{midTrim(row.path, 70)}</dd>
-          {d.plan.dst && <><dt>Where it will go</dt><dd title={d.plan.dst}>{midTrim(d.plan.dst, 70)}</dd></>}
+          <dt>Where it is now</dt><dd title={d.where_now}>{midTrim(d.where_now, 70)}</dd>
+          {row.locked && <><dt>Locked</dt><dd>{row.lockedBy ?? "Yes"}</dd></>}
+          {d.plan?.dst && d.plan.dst !== d.where_now && <><dt>{d.plan.status === "applied" ? "Sorted to" : "Where it will go"}</dt><dd title={d.plan.dst}>{midTrim(d.plan.dst, 70)}</dd></>}
         </dl>
       )}
       {d && (
         <dl className="facts">
           {d.facts.quality && (<><dt>Quality</dt><dd>{d.facts.quality}</dd></>)}
+          {d.facts.container && <><dt>Container</dt><dd>{d.facts.container}</dd></>}
+          {!!d.facts.width && !!d.facts.height && <><dt>Dimensions</dt><dd>{d.facts.width} × {d.facts.height}</dd></>}
           {d.facts.duration != null && (<><dt>Length</dt><dd>{formatDuration(d.facts.duration)}</dd></>)}
           <dt>Size</dt><dd>{formatSize(d.facts.size)}</dd>
-          {(langs || d.facts.audio_untagged) && (<><dt>Audio</dt><dd>{langs}<Untagged n={d.facts.audio_untagged} first={!d.facts.audio.length} detected={d.facts.audio_detected} /></dd></>)}
-          {subs && (<><dt>Subtitles</dt><dd>{subs}</dd></>)}
+          {!!d.facts.audio_codecs?.length && <><dt>Audio codecs</dt><dd>{d.facts.audio_codecs.map(c => c?.toUpperCase() || "Unknown").join(", ")}</dd></>}
+          {!!d.facts.channels && <><dt>First audio track</dt><dd>{d.facts.channels} {d.facts.channels === 1 ? "channel" : "channels"}</dd></>}
+          {(langs || !!d.facts.audio_untagged) && (<><dt>Audio</dt><dd>{langs}<Untagged n={d.facts.audio_untagged} first={!langs} detected={d.facts.audio_detected} /></dd></>)}
+          {(subs || !!d.facts.sub_untagged) && (<><dt>Subtitles</dt><dd>{subs}<Untagged n={d.facts.sub_untagged} first={!subs} /></dd></>)}
           {d.match && (<><dt>Matched by</dt><dd>{d.match.source}, confidence {d.match.score} %</dd></>)}
         </dl>
       )}

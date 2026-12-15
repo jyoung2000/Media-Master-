@@ -55,11 +55,15 @@ def _why_sql():
 
 
 def list_items(db: Session, *, why: str | None = None, q: str | None = None, limit: int = 50,
-               offset: int = 0) -> dict:
+               offset: int = 0, order: str | None = None, direction: str = "asc") -> dict:
     """GET /quarantine: one page of recorded items, then the unrecorded files (read-only). The filters
     (`why`, `q`) and the order are in the SQL of the recorded rows, which are paged in SQL; only the rows of
     the page are checked on disk (P3-I9). The unrecorded files are the trash folders' files that no
     recorded row names, in path order, so the page is stable."""
+    from mediamaster.compress import keep_days
+    from mediamaster.filemgr.listing import basename_expr
+
+    original_days = keep_days(db)
     days = int(get_setting(db, "duplicate_trash_days") or 30)
     n_keep = history.keep(db)
     window = history.window_ids(db)
@@ -67,11 +71,14 @@ def list_items(db: Session, *, why: str | None = None, q: str | None = None, lim
     base = [JournalOp.op == "quarantine", JournalOp.status.in_(("done", "kept")), JournalOp.dst != ""]
     conds = list(base)
     if needle:
-        conds.append(func.lower(JournalOp.src).contains(needle))
+        conds.append(func.lower(JournalOp.src).contains(needle, autoescape=True))
     if why:
         conds.append(_why_sql() == why)
     rec_total = int(db.scalar(select(func.count()).select_from(JournalOp).where(*conds)) or 0)
-    rows = list(db.scalars(select(JournalOp).where(*conds).order_by(JournalOp.id.desc())
+    by = {"name": func.lower(basename_expr(JournalOp.src)), "size": JournalOp.size,
+          "changed": JournalOp.created_at}.get(order)
+    sort = JournalOp.id.desc() if by is None else by.desc() if direction == "desc" else by
+    rows = list(db.scalars(select(JournalOp).where(*conds).order_by(sort, JournalOp.id.desc())
                            .offset(max(offset, 0)).limit(limit))) if offset < rec_total else []
     kinds: dict[str, str] = {}
     items = []
@@ -79,7 +86,11 @@ def list_items(db: Session, *, why: str | None = None, q: str | None = None, lim
         if not os.path.lexists(j.dst):  # only the rows of the page are checked on disk
             continue
         w = _why_of(db, j, kinds)
-        kept, purge = _kept_words(db, j, window, n_keep, days)
+        if w == "compressed_original":
+            purge = iso_utc(j.created_at + timedelta(days=original_days)) if original_days >= 0 else None
+            kept = f"Eligible for cleanup on {purge[:10]}" if purge else "Kept until manually cleared"
+        else:
+            kept, purge = _kept_words(db, j, window, n_keep, days)
         try:
             size = os.lstat(j.dst).st_size
         except OSError:
@@ -98,7 +109,17 @@ def list_items(db: Session, *, why: str | None = None, q: str | None = None, lim
                 if needle and needle not in Path(p).name.casefold():
                     continue
                 unrec.append(p)
-        unrec.sort()
+        def loose_key(p):
+            if order == "name":
+                return Path(p).name.casefold(), p
+            if order == "size":
+                try:
+                    return os.lstat(p).st_size, p
+                except OSError:
+                    return -1, p
+            return p
+
+        unrec.sort(key=loose_key, reverse=direction == "desc")
         total = rec_total + len(unrec)
         room = max(limit - len(rows), 0) if offset < rec_total else limit
         un_offset = 0 if offset < rec_total else offset - rec_total

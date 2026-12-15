@@ -2,14 +2,14 @@ import { useState } from "react";
 import { formatDuration } from "../../lib/format";
 
 /** The poster frame of a video (v3 §3, kept): a real frame, or "No preview" when it cannot be read. */
-export function Thumb({ id, duration }: { id: number; duration: number | null }) {
+export function Thumb({ id, duration, changed }: { id: number; changed?: number | null; duration: number | null }) {
   const [failed, setFailed] = useState(false);
   return (
     <span className="thumb">
       {failed ? (
         <span className="no-preview">No preview</span>
       ) : (
-        <img src={`/api/v1/files/${id}/thumb`} alt="" loading="lazy" decoding="async" width={72} height={40}
+        <img src={`/api/v1/files/${id}/thumb?v=${changed ?? 0}`} alt="" loading="lazy" decoding="async" width={72} height={40}
           onError={() => setFailed(true)} />
       )}
       {duration ? <span className="clock">{formatDuration(duration)}</span> : null}

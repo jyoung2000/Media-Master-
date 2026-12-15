@@ -1,4 +1,4 @@
-import type { CompressTest, UiStatus } from "../../lib/api";
+import type { CompressQuality, CompressTest, UiStatus } from "../../lib/api";
 import { parseTest } from "../compress/facts";
 
 /** What the Files screen shows, read from its URL (UI_SPEC v4 §1). Everything here is in the URL, so
@@ -30,7 +30,7 @@ export const STATUS_VIEWS: Record<string, string> = {
 };
 
 export function readQuery(sp: URLSearchParams): FilesQuery {
-  const view = sp.get("view") || "left"; // Phase 10 part 6: the default view is Left to sort (the old screen; UI_SPEC v4 names no default)
+  const view = sp.get("view") || (sp.get("folder") || sp.get("library") ? "all" : "left"); // Phase 10 part 6: the default view is Left to sort (the old screen; UI_SPEC v4 names no default)
   return {
     view,
     folder: sp.get("folder") || null,
@@ -87,6 +87,7 @@ export interface Row {
   sub: string;
   status: UiStatus | null;
   size: number | null;
+  duration?: number | null;
   changed: number | null; // seconds since the epoch
   locked: boolean;
   lockedBy: string | null;
@@ -115,7 +116,7 @@ export interface CompressFacts {
   saving_bytes: number | null;
   /** The candidate's test (components/compress/facts.ts parses the listing's JSON text). */
   test: CompressTest | null;
-  job: { id: number; status: string } | null;
+  job: { id: number; status: string; quality?: CompressQuality | null } | null;
 }
 
 /** A server row from /browse/files or /browse/folder (organize/views.py row_out, image rows). */
@@ -127,6 +128,7 @@ export interface ServerRow {
   sub: string;
   status: UiStatus;
   size: number | null;
+  duration?: number | null;
   changed?: number | null;
   path: string;
   locked?: boolean;
@@ -147,6 +149,7 @@ export function fromServer(r: ServerRow): Row {
     sub: r.sub,
     status: r.status,
     size: r.size,
+    duration: r.duration,
     changed: r.changed ?? null,
     locked: !!r.locked,
     lockedBy: r.locked_by ?? null,
@@ -154,7 +157,12 @@ export function fromServer(r: ServerRow): Row {
   };
 }
 
-export function folderRow(f: { name: string; path: string; count: number; sorted: number }): Row {
+export interface FolderEntry {
+  name: string; path: string; count: number; sorted: number;
+  size?: number; changed?: number; locked?: boolean; locked_by?: string | null;
+}
+
+export function folderRow(f: FolderEntry): Row {
   return {
     key: `d:${f.path}`,
     kind: "folder",
@@ -165,10 +173,10 @@ export function folderRow(f: { name: string; path: string; count: number; sorted
     name: f.name,
     sub: `${f.count} files`,
     status: null,
-    size: null,
-    changed: null,
-    locked: false,
-    lockedBy: null,
+    size: f.size ?? null,
+    changed: f.changed ?? null,
+    locked: !!f.locked,
+    lockedBy: f.locked_by ?? null,
     compress: null,
     folderCount: f.count,
     folderSorted: f.sorted,

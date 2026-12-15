@@ -49,7 +49,7 @@ export interface Handlers {
   run: SaySo;
   go: (to: string) => void;
   rename: (row: Row) => void;
-  remove: (rows: Row[], what: string) => void;
+  remove: (selection: Sel, what: string) => void;
   watch: (row: Row) => void;
   /** Share… (jShare built in): a link with a player page and the movie/show info. */
   share: (row: Row) => void;
@@ -85,10 +85,12 @@ export function selectionOf(t: Target): Record<string, unknown> | null {
   }
   if (t.side?.row?.kind === "folder" && !t.side.row.id) return { folder: t.side.row.path, view: "all" };
   if (t.sel.all) {
+    const except_folders = t.sel.except.filter((k) => k.startsWith("d:")).map((k) => k.slice(2));
+    const except_candidates = t.sel.except.filter((k) => k.startsWith("c:")).map((k) => Number(k.slice(2)));
     const except = t.sel.except.map(mediaIdOf).filter((x): x is number => x !== null);
     // a series group left out (UI_SPEC v4 §2.4): its key, without the "G:" of the row key
     const exceptGroups = t.sel.except.filter((k) => k.startsWith("G:")).map((k) => k.slice(2));
-    return { view: t.f.view === "compress" ? "compress" : t.f.view, q: t.f.q || undefined, folder: t.f.folder ?? undefined, filters: filtersOf(t.f), except, ...(exceptGroups.length ? { except_groups: exceptGroups } : {}) };
+    return { view: t.f.view === "compress" ? "compress" : t.f.view, q: t.f.q || undefined, folder: t.f.folder ?? undefined, filters: filtersOf(t.f), except, except_folders, except_candidates, ...(exceptGroups.length ? { except_groups: exceptGroups } : {}) };
   }
   const rows = t.rows;
   if (rows.length === 1 && rows[0].kind === "folder") return { folder: rows[0].path, view: "all" };
@@ -127,7 +129,10 @@ export function bodiesOf(t: Target): Record<string, unknown>[] | null {
 /** Entries for the menu of a selection, a folder, a heading or a quarantine row (plan §9.4 order). */
 export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   const side = t.side;
-  if (side?.quarantine) return [];
+  if (side?.quarantine) return [
+    { id: "open", label: "Open Quarantine", onSelect: () => h.go("/?view=quarantine") },
+    { id: "settings", label: "Quarantine settings", onSelect: () => h.go("/settings#quarantine") },
+  ];
   if (side?.library) return libraryEntries(t, h);
   const rows = t.rows;
   if (rows.length === 0 && !t.sel.all) return [];
@@ -225,8 +230,9 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   });
   const lockLabel = anyLocked && rows.every((r) => r.locked) ? "Unlock" : "Lock";
   const wantLock = lockLabel === "Lock";
+  const inherited = rows.some((r) => r.lockedBy);
   items.push({
-    id: "lock", label: wantLock ? "Lock" : "Unlock", ...off(noSel ? "Choose files or a folder first." : undefined),
+    id: "lock", label: wantLock ? "Lock" : "Unlock", ...off(inherited ? "Unlock the containing folder first." : noSel ? "Choose files or a folder first." : undefined),
     onSelect: () => h.lock(t, wantLock),
   });
   items.push({
@@ -245,8 +251,11 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   items.push({
     id: "delete", label: "Delete", shortcut: "Del", danger: true,
     ...off(libraryFolder ? "This is one of your library folders; change it in Settings" : noSel ? "Choose files or a folder first." : lockedWhy),
-    onSelect: () => h.remove(rows, folder ? "folder" : rows.length === 1 ? "file" : "items"),
+    onSelect: () => h.remove(t.sel, folder ? "folder" : rows.length === 1 ? "file" : "items"),
   });
+  if (rows.length && rows.every((r) => r.kind === "image")) {
+    return items.filter((item) => ["share", "filter", "compress", "lock"].includes(item.id ?? ""));
+  }
   return items;
 }
 
@@ -317,7 +326,7 @@ function compressEntries(t: Target, h: Handlers, bodies: Record<string, unknown>
       }, "/items/compress?wait=false", "Compressing"),
     },
     {
-      id: "image", label: "Optimize images (lossless)", disabled: !!why || (!pictures && !t.rows.some((r) => r.kind === "image")), reason: why ?? "Choose pictures first",
+      id: "image", label: "Optimize images (lossless)", disabled: !!why || !!lockedWhy || (!pictures && !t.rows.some((r) => r.kind === "image")), reason: lockedWhy ?? why ?? "Choose pictures first",
       onSelect: () => askRun({
         title: "Optimize the selected pictures?", verb: "Optimize", noun: "pictures",
         detail: "Each picture is rewritten smaller with identical pixels, and checked before it replaces the original. The original waits in quarantine for 7 days, so you can restore it. Pictures that cannot be made smaller are skipped, with the reason.",
@@ -331,7 +340,7 @@ function compressEntries(t: Target, h: Handlers, bodies: Record<string, unknown>
         askRun({
           title: "Restore the original of the selected files?", verb: "Restore", noun: "originals",
           detail: "A compressed file is replaced by its original. The compressed copy goes to quarantine.", confirm: "Restore", bodies,
-        }, "/items/restore?async=true", "Restoring the originals", (b) => ({ ...{ selection: b }, mode: "original" }));
+        }, "/items/restore?async=true", "Restoring the originals", (b) => ({ selection: b, originals_only: true, mode: "original" }));
       },
     },
   ];
@@ -346,7 +355,9 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
     h.run("/quarantine/restore?async=true", { op_ids: ops, mode, folder }).then((r) => r !== null && h.done(`Restoring ${ops.length} ${ops.length === 1 ? "file" : "files"}: started.`))
       .catch((e: unknown) => h.fail(e, { label: "Restore to…", go: () => h.restoreTo(rows) }));
   };
+  const compressed = rows.some((r) => r.why === "compressed_original");
   const recorded = rows.every((r) => r.recorded !== false);
+  const canWatch = !!one?.opId && /\.(mp4|mkv|m4v|webm|mov|avi|mpg|mpeg|wmv|mp3|m4a|wav|ogg|flac|opus)$/i.test(one.name);
   // Force delete (removes for good): always a question first, whatever preview mode is; then the server's
   // preview of exactly these files, and the delete with that preview's token.
   const forceDelete = () => {
@@ -372,10 +383,18 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
     });
   };
   return [
-    { id: "restore", label: "Restore", disabled: !recorded, reason: "No record of where this came from", onSelect: () => restore("original") },
-    { id: "restore-to", label: "Restore to…", disabled: !recorded, reason: "No record of where this came from", onSelect: () => h.restoreTo(rows) },
-    { id: "watch", label: "Watch", disabled: rows.length !== 1, reason: "Watch one file at a time", onSelect: () => one && h.watch(one) },
-    { id: "download", label: "Download", disabled: rows.length !== 1, reason: "Download one file at a time", onSelect: () => one && one.opId != null && window.location.assign(`/api/v1/quarantine/${one.opId}/download`) },
+    compressed ? {
+      id: "restore", label: "Restore original", disabled: !one?.opId, reason: "Choose one compressed original",
+      onSelect: () => h.ask({
+        title: "Restore original?", verb: "Restore", noun: "original", bodies: null, confirm: "Restore",
+        detail: "The compressed file will move to quarantine and its original will take its place.",
+        go: () => { h.run("/history/ops/" + one?.opId + "/revert?async=true", {})
+          .then((r) => r !== null && h.done("Restoring the original.")).catch(h.fail); },
+      }),
+    } : { id: "restore", label: "Restore", disabled: !recorded, reason: "No record of where this came from", onSelect: () => restore("original") },
+    { id: "restore-to", label: "Restore to…", disabled: !recorded || compressed, reason: compressed ? "Use Restore original" : "No record of where this came from", onSelect: () => h.restoreTo(rows) },
+    { id: "watch", label: "Watch", disabled: !canWatch, reason: "Choose one recorded video or audio file", onSelect: () => one && h.watch(one) },
+    { id: "download", label: "Download", disabled: !one?.opId, reason: "Choose one recorded file", onSelect: () => one && one.opId != null && window.location.assign(`/api/v1/quarantine/${one.opId}/download`) },
     { id: "history", label: "Show history", disabled: rows.length !== 1, reason: "Show history for one file at a time", onSelect: () => one && h.go(`/history?q=${encodeURIComponent(one.name)}`) },
     { id: "force-delete", label: "Force delete…", disabled: rows.length === 0, reason: "Choose files first", onSelect: forceDelete },
   ];

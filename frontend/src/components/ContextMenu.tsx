@@ -60,7 +60,11 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
       if (box.current && !box.current.contains(e.target as Node)) onClose();
     };
     // A scroll inside the menu (a focus that brings a submenu into view) is not a reason to close it.
+    // Opening via keyboard or click can finish scrolling the trigger into view.
+    let positioned = false;
+    const frame = requestAnimationFrame(() => { positioned = true; });
     const close = (e: Event) => {
+      if (!positioned && e.type === "scroll") return;
       if (box.current && e.target instanceof Node && box.current.contains(e.target)) return;
       onClose();
     };
@@ -68,6 +72,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", close);
@@ -168,7 +173,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
             </button>
             {e.disabled && e.reason && <span className="ctx-reason">{e.reason}</span>}
             {e.submenu && sub === e.id && (
-              <SubMenu entries={e.submenu} onPick={(entry) => { setSub(null); close(); entry.onSelect?.(); }} onBack={() => setSub(null)} />
+              <SubMenu entries={e.submenu} onPick={(entry) => { setSub(null); close(); entry.onSelect?.(); }} onBack={() => { setSub(null); focusIdx(i); }} />
             )}
           </div>
         ),
@@ -179,12 +184,32 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
 
 function SubMenu({ entries, onPick, onBack }: { entries: MenuEntry[]; onPick: (e: Extract<MenuEntry, { sep?: false }>) => void; onBack: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const trigger = el?.previousElementSibling?.closest(".ctx-item-wrap")?.querySelector("button");
+    if (!el || !trigger || el.closest(".ctx-sheet")) return;
+    const rect = trigger.getBoundingClientRect();
+    const left = rect.right + el.offsetWidth <= window.innerWidth - 8 ? rect.right : rect.left - el.offsetWidth;
+    el.style.left = Math.max(8, left) + "px";
+    el.style.top = Math.max(8, Math.min(rect.top, window.innerHeight - el.offsetHeight - 8)) + "px";
+  }, []);
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>("[role=menuitem]:not([aria-disabled=true])")?.focus({ preventScroll: true });
   }, []);
   return (
     <div ref={ref} className="ctx-menu ctx-sub" role="menu" aria-label="Submenu"
-      onKeyDown={(ev) => { if (ev.key === "ArrowLeft" || ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); onBack(); } }}>
+      onKeyDown={(ev) => {
+        if (ev.key === "Tab") return;
+        ev.stopPropagation();
+        if (ev.key === "ArrowLeft" || ev.key === "Escape") { ev.preventDefault(); onBack(); return; }
+        const buttons = Array.from(ev.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+        const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[ev.key];
+        if (next != null) {
+          ev.preventDefault();
+          buttons[(next + buttons.length) % buttons.length]?.focus();
+        }
+      }}>
       {entries.map((e) =>
         e.sep ? <div key={e.id} className="ctx-sep" role="separator" /> : (
           <button key={e.id} type="button" role="menuitem" tabIndex={-1} aria-disabled={e.disabled ? true : undefined}

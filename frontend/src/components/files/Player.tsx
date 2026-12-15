@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
  * browser". */
 export function Player(props: {
   id: number;
+  quarantine?: boolean;
   name: string;
   hasPrev: boolean;
   hasNext: boolean;
@@ -54,7 +55,9 @@ export function Player(props: {
             <button type="button" className="btn" ref={closeBtn} onClick={onClose}>Close</button>
           </span>
         </div>
-        {failed ? (
+        {failed && props.quarantine ? (
+          <p role="alert">This file cannot play in this browser. Download it to use another player.</p>
+        ) : failed ? (
           <div className="player-stills">
             <p className="muted">This format cannot play in the browser. The stills are at the start, a quarter, half and three quarters of the way through.</p>
             <div className="stills">
@@ -64,7 +67,7 @@ export function Player(props: {
             </div>
           </div>
         ) : (
-          <video key={id} className="player-video" controls preload="metadata" src={`/api/v1/files/${id}/stream`}
+          <video key={id} className="player-video" controls preload="metadata" src={`/api/v1/${props.quarantine ? "quarantine" : "files"}/${id}/stream`}
             onError={() => setFailed(true)} aria-label={`Video: ${name}`} />
         )}
       </div>

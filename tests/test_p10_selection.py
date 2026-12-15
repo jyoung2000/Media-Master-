@@ -168,3 +168,40 @@ def test_preview_mode_changes_nothing(client, admin, tmp_path):
     assert f.status_code == 200 and f.json()["preview"] is True
     assert tree_hashes(lib) == before
     assert client.get("/api/v1/history").json()["items"] == []
+
+
+def test_folder_bytes_order_and_partial_lock(client, admin, tmp_path):
+    ids = _rows(tmp_path, 3)
+    root = str(tmp_path / "Lib")
+    page = client.get("/api/v1/browse/folder", params={"path": root, "order": "size", "dir": "desc"}).json()
+    assert [(f["name"], f["size"]) for f in page["folders"]] == [
+        ("Film 2", 1002), ("Film 1", 1001), ("Film 0", 1000)]
+    selection = {"folder": root, "view": "all", "except_folders": [root + "/Film 1"]}
+    r = client.post("/api/v1/items/lock", json={"selection": selection, "locked": True})
+    assert r.json()["files"] == 2
+    summary = client.post("/api/v1/selection/summary", json={"selection": selection}).json()
+    assert (summary["files"], summary["locked"], summary["bytes"]) == (2, 2, 2002)
+    locked = client.get("/api/v1/browse/files?view=all&locked=true").json()
+    assert {i["id"] for i in locked["items"]} == {ids[0], ids[2]}
+
+
+def test_picture_selection_cannot_resolve_to_videos(client, admin, tmp_path):
+    from mediamaster.api.filemgr_actions import _image_candidate_ids
+    from mediamaster.filemgr.listing import resolve
+    from mediamaster.models import CompressCandidate
+
+    _rows(tmp_path, 2)
+    pictures = {"view": "compress", "filters": {"kind": "image"}, "except_candidates": [2]}
+    with new_session() as db:
+        for i in range(1, 4):
+            db.add(CompressCandidate(id=i, kind="image", path=f"/a/{i}.png", size=10 * i, mtime=12,
+                                     verdict="ready", state="ready"))
+        db.commit()
+        assert resolve(db, {"candidate_ids": [1]}) == []
+        assert resolve(db, {"candidate_ids": []}) == []
+        assert resolve(db, {"ids": []}) == []
+        assert resolve(db, {"view": "quarantine"}) == []
+        assert sorted(_image_candidate_ids(db, pictures)) == [1, 3]
+    for selection, size in [(pictures, 40), ({"candidate_ids": [2]}, 20)]:
+        row = client.post("/api/v1/selection/summary", json={"selection": selection}).json()
+        assert row["bytes"] == size

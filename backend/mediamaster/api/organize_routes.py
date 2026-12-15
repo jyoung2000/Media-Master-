@@ -95,7 +95,15 @@ class FoldersBody(BaseModel):
 
 
 def _folders_view(db) -> dict:
-    return folders_mod.view(db)
+    from mediamaster.filemgr.locks import LockSnapshot
+
+    data = folders_mod.view(db)
+    locks = LockSnapshot(db)
+    for category in ("movie", "tv", "anime", "new"):
+        for folder in data[category]:
+            if owner := locks.check_folder(folder["path"]):
+                folder["locked_by"] = owner
+    return data
 
 
 def _runner_busy(key: str) -> str | None:
@@ -352,6 +360,11 @@ def _facts(db, m: MediaFile, parsed: dict | None, info: dict) -> dict:
                                    .upper() or None) if x) or None
     return {
         "quality": quality,
+        "container": info.get("container"),
+        "width": info.get("width"),
+        "height": info.get("height"),
+        "audio_codecs": info.get("audio_codecs") or [],
+        "channels": info.get("channels"),
         "duration": info.get("duration"),
         "size": m.size,
         # SPEC §7: from ffprobe and external subtitle names; the name's hints only when the
@@ -408,6 +421,7 @@ async def _ensure_probe(file_id: int) -> tuple[MediaFile | None, dict]:
                 db.commit()
 
     await asyncio.to_thread(_save)
+    m.probe_key = key
     return m, info
 
 
@@ -442,14 +456,14 @@ _SEASON_FOLDER = re.compile(r"^season\s*0*(\d+)$", re.IGNORECASE)
 def folder_series(_: AuthDep, db: DbDep, path: str = Query(..., min_length=1, max_length=4096)) -> dict:
     """UI_SPEC v4 §2.7: a series folder (or a season folder inside it) shows its series and "N of M
     episodes here". Read from the series groups, the matches and the episode rows the app holds."""
-    groups = db.execute(select(SeriesGroup.folder, SeriesGroup.identity_id).where(
-        SeriesGroup.identity_id.is_not(None))).all()
-    best = None
-    for folder, ident_id in groups:
-        f = folder.rstrip("/\\")
-        if path.rstrip("/\\") == f or path.startswith(f + "/") or path.startswith(f + "\\"):
-            if best is None or len(f) > len(best[0]):
-                best = (f, ident_id)
+    pref = path.replace("\\", "/").rstrip("/")
+    ancestors = [pref]
+    while "/" in ancestors[-1]:
+        ancestors.append(ancestors[-1].rsplit("/", 1)[0])
+    normalized = func.rtrim(func.replace(SeriesGroup.folder, "\\", "/"), "/")
+    best = db.execute(select(normalized, SeriesGroup.identity_id).where(
+        SeriesGroup.identity_id.is_not(None), normalized.in_(ancestors))
+        .order_by(func.length(normalized).desc()).limit(1)).first()
     if best is None:
         return {"series": None}
     ident = db.get(Identity, best[1])
@@ -458,22 +472,18 @@ def folder_series(_: AuthDep, db: DbDep, path: str = Query(..., min_length=1, ma
     base = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
     sm = _SEASON_FOLDER.match(base)
     season = int(sm.group(1)) if sm else None
-    prefix = path.rstrip("/\\")
-    rows = db.execute(select(MediaFile.path, Match.season).join(Match, Match.media_file_id == MediaFile.id)
-                      .where(Match.identity_id == ident.id)).all()
-    here = 0
-    for fpath, mseason in rows:
-        norm = fpath.replace("\\", "/")
-        pref = prefix.replace("\\", "/")
-        if not norm.startswith(pref + "/"):
+    prefix = pref + "/"
+    rows = views._joined(select(Match.season, Match.episodes).where(
+        *views._base("all", None), views.in_folder(prefix), Match.identity_id == ident.id))
+    numbers = set()
+    for mseason, episodes in db.execute(rows):
+        if (season is None and not mseason) or (season is not None and mseason != season):
             continue
-        if season is not None and mseason != season:
-            continue
-        here += 1
-    ep_q = select(func.count()).select_from(EpisodeRow).where(EpisodeRow.identity_id == ident.id,
-                                                              EpisodeRow.season > 0)
-    if season is not None:
-        ep_q = ep_q.where(EpisodeRow.season == season)
+        numbers.update((mseason, ep) for ep in json.loads(episodes or "[]"))
+    here = len(numbers)
+    ep_q = select(func.count()).select_from(EpisodeRow).where(
+        EpisodeRow.identity_id == ident.id,
+        EpisodeRow.season == season if season is not None else EpisodeRow.season > 0)
     total = int(db.scalar(ep_q) or 0)
     return {"series": {"title": ident.title, "year": ident.year, "season": season,
                        "here": here, "episodes": total}}
@@ -490,6 +500,8 @@ async def get_file(file_id: int, _: AuthDep) -> dict:
 def _file_detail(file_id: int, info: dict) -> dict:
     with new_session() as db:
         m = db.get(MediaFile, file_id)
+        if m is None:
+            raise _bad("File not found", status.HTTP_404_NOT_FOUND)
         pn = db.get(ParsedNameRow, file_id)
         parsed = json.loads(pn.data) if pn else None
         out = _file_out(m)

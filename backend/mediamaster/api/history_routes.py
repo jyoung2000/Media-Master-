@@ -192,6 +192,7 @@ class QuarantineRestoreBody(RestoreBody):
 
 
 class ItemsRestoreBody(RestoreBody):
+    originals_only: bool = False
     selection: dict | None = None
 
 
@@ -291,6 +292,46 @@ def restore_items(body: ItemsRestoreBody, _: AuthDep, db: DbDep, async_: bool = 
     from mediamaster.filemgr import listing
     from mediamaster.models import MediaFile
     from mediamaster.restore.follow import DONE_LIKE, STEP_OPS, own_rows
+
+    if body.originals_only:
+        from mediamaster.models import CompressCandidate, CompressJob
+
+        selection = body.selection or {}
+        if listing.picture_selection(selection):
+            candidates = listing.pictures(db, selection).with_only_columns(CompressCandidate.id)
+        else:
+            try:
+                mids = listing.resolve(db, selection)
+            except ValueError as exc:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+            candidates = select(CompressCandidate.id).where(
+                CompressCandidate.kind == "video", CompressCandidate.gone.is_(False),
+                CompressCandidate.path.in_(select(MediaFile.path).where(MediaFile.id.in_(mids))))
+        originals = list(db.scalars(select(JournalOp).select_from(CompressCandidate)
+            .join(CompressJob, CompressJob.id == listing._latest_job())
+            .join(JournalOp, JournalOp.id == CompressJob.op_id)
+            .where(CompressCandidate.id.in_(candidates), CompressCandidate.state == "done",
+                   CompressJob.status == "done", JournalOp.op == "quarantine",
+                   JournalOp.status == "done").order_by(JournalOp.id)))
+        if not originals:
+            return refused_response(history.HistoryRefused("No compressed original is available to restore."))
+        # A compression must reverse the swap and quarantine steps together.
+        # The ordinary file history chain deliberately refuses this operation.
+        window = history.window_ids(db)
+        try:
+            for batch in {row.batch for row in originals}:
+                change = history.change_of(db, batch)
+                if not change or change.kind != "compress":
+                    raise history.HistoryRefused("The compression record is missing.")
+                _check(db, change, window)
+        except history.HistoryRefused as exc:
+            return refused_response(exc)
+        units = {(row.batch, row.unit) for row in originals}
+        ops = [op for op in db.scalars(select(JournalOp).where(
+            JournalOp.unit.in_([row.unit for row in originals]), JournalOp.status == "done"))
+               if (op.batch, op.unit) in units]
+        return _run(db, ops, kind="restore", preview=body.preview, token=body.preview_token,
+                    title=f"Restored {len(originals)} originals", async_=async_)
 
     try:
         ids = listing.resolve(db, body.selection or {})

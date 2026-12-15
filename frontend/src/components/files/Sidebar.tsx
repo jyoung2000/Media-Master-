@@ -111,7 +111,7 @@ export function Sidebar(props: {
         const folders = libs.data?.[cat] ?? [];
         const lib = find("library", cat);
         const checked = folders.some((f) => find("folder", f.key)?.checked_at);
-        const ids = folders.map((f) => f.id);
+        const ids = cat === "new" ? [] : folders.map((f) => f.id);
         return (
           <div className="lib" key={cat}>
             <button
@@ -129,6 +129,8 @@ export function Sidebar(props: {
                 const r = find("folder", f.key);
                 const row = folderRow({ name: shortPath(f.path), path: f.path, count: r?.files ?? 0, sorted: 0 });
                 row.size = r?.bytes ?? null;
+                row.locked = !!f.locked_by;
+                row.lockedBy = f.locked_by && f.locked_by !== f.path ? f.locked_by : null;
                 const when = r?.checked_at ? `Checked ${relativeTime(r.checked_at)}` : "Not checked yet";
                 const active = folder === f.path;
                 return (

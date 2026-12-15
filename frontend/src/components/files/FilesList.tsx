@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useInfiniteQuery, useQuery, useQueries } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, keys, type CompressJob, type Libraries, type Page, type UiStatus } from "../../lib/api";
+import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
 import { StatusChip } from "../Status";
 import { Thumb } from "./Thumb";
-import { EMPTY, click, count, isSelected, selectAll, selectedRows, type Mode, type Sel } from "./selection";
+import { EMPTY, click, count, isSelected, selectAll, type Mode, type Sel } from "./selection";
 import { testSaving } from "../compress/facts";
-import { jobFor, useVideoJobs } from "../compress/jobs";
 import { CompressSub } from "../compress/CompressSub";
 import { folderRow, fromServer, groupRow, listSearch, STATUS_VIEWS, type FilesQuery, type GroupItem, type Row, type ServerRow, type CompressFacts } from "./model";
 import "../../styles_groups.css";
@@ -31,8 +30,8 @@ export interface ListProps {
   renaming: { key: string; value: string; lock: boolean } | null;
   setRenaming: (r: { key: string; value: string; lock: boolean } | null) => void;
   onCommitRename: () => void;
-  onDelete: (rows: Row[]) => void;
-  onLoaded: (rows: Row[], total: number) => void;
+  onDelete: (selection: Sel) => void;
+  onLoaded: (rows: Row[], total: number, complete: boolean) => void;
   onClearFilters: () => void;
   /** The never-scanned empty state's Scan (UI_SPEC v4 §2.9). */
   onScan?: () => void;
@@ -49,7 +48,6 @@ export function FilesList(p: ListProps) {
   const quarantine = f.view === "quarantine";
   const compressView = f.view === "compress";
   const grouped = GROUP_VIEWS.has(f.view) && !f.folder && !quarantine && !compressView;
-  const jobsQ = useVideoJobs(compressView);
   const [search, setSearch] = useState(f.q);
   useEffect(() => setSearch(f.q), [f.q]);
   // Keep the list live while avoiding one server request per keystroke. The URL owns the query,
@@ -82,6 +80,8 @@ export function FilesList(p: ListProps) {
         const qs = new URLSearchParams({ limit: "50", offset: String(pageParam) });
         if (f.q) qs.set("q", f.q);
         if (f.why) qs.set("why", f.why);
+        qs.set("order", f.order === "size" ? "size" : "name");
+        qs.set("dir", f.dir);
         const pg = await api<QuarantinePage>(`/quarantine?${qs.toString()}`, { signal });
         return { items: pg.items, total: pg.total, folders: undefined, quarantine: pg.items };
       }
@@ -98,7 +98,8 @@ export function FilesList(p: ListProps) {
       return { items: pg.items, total: pg.total };
     },
     getNextPageParam: (last, pages) => {
-      const loaded = pages.reduce((n, pg) => n + (pg.groups ?? pg.items).length, 0);
+      // Missing recorded files still consume a slot in the server's quarantine page.
+      const loaded = quarantine ? pages.length * 50 : pages.reduce((n, pg) => n + (pg.groups ?? pg.items).length, 0);
       return loaded < last.total ? loaded : undefined;
     },
   });
@@ -140,14 +141,15 @@ export function FilesList(p: ListProps) {
   const groupCount = grouped ? q.data?.pages[0]?.total ?? 0 : 0;
   const folderCount = q.data?.pages[0]?.folders?.length ?? 0;
   const total = fileTotal + folderCount;
-  useEffect(() => p.onLoaded(rows, total), [rows, total]); // eslint-disable-line react-hooks/exhaustive-deps
+  const complete = !grouped && q.isSuccess && !q.hasNextPage;
+  useEffect(() => p.onLoaded(rows, total, complete), [rows, total, complete]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
   // the Quarantine header says how much is there and where (UI_SPEC v4 §2.8): the folders are the
   // quarantine folders of the libraries
   const qsum = useQuery({
-    queryKey: ["quarantine-summary"],
-    queryFn: () => api<{ files: number; bytes: number; folders: string[] }>("/quarantine/summary"),
+    queryKey: [...keys.quarantine, "summary"],
+    queryFn: () => api<{ files: number; bytes: number; folders: string[]; compress?: { files: number; bytes: number } }>("/quarantine/summary"),
     enabled: quarantine,
   });
 
@@ -163,6 +165,10 @@ export function FilesList(p: ListProps) {
     setHeight(el.clientHeight || 560);
     return () => ro.disconnect();
   }, []);
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+    setScrollTop(0);
+  }, [scopeKey, f.folder, f.why, f.order, f.dir]);
   const first = Math.max(0, Math.floor(scrollTop / ROW_H) - 6);
   const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + 6);
   useEffect(() => {
@@ -281,11 +287,11 @@ export function FilesList(p: ListProps) {
     const gk = row.groupKey ? `G:${row.groupKey}` : null;
     if (gk && sel.all && sel.except.includes(gk)) return false;
     if (gk && !sel.all && sel.rows[gk]) return true;
-    return isSelected(sel, row.key) || !!sel.rows[row.key];
+    return isSelected(sel, row.key);
   };
 
   // --- keyboard --------------------------------------------------------------------------
-  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+  const onKey = async (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const i = cursorIndex >= 0 ? cursorIndex : 0;
     const row = rows[i];
     const k = e.key;
@@ -312,7 +318,14 @@ export function FilesList(p: ListProps) {
     else if (k === " " && row) { e.preventDefault(); setSel(click(sel, rows, row, "plain")); }
     else if ((k === "a" || k === "A") && mod) {
       e.preventDefault();
-      setSel(selectAll(sel, rows));
+      // Quarantine actions take explicit operation IDs. Load all pages before selecting them.
+      if (quarantine && rows.length < total) {
+        let page = await q.fetchNextPage();
+        while (page.hasNextPage && !page.isError) page = await q.fetchNextPage();
+        if (page.isError) return;
+        const all = page.data?.pages.flatMap((pg) => (pg.quarantine ?? []).map(quarantineRow)) ?? [];
+        setSel({ ...selectAll(sel, all), all: false });
+      } else setSel(selectAll(sel, rows));
     } else if (k === "Escape") {
       if (p.renaming) p.setRenaming(null);
       else setSel(EMPTY);
@@ -321,12 +334,13 @@ export function FilesList(p: ListProps) {
       if (row.kind === "group") toggleGroup(row.groupKey as string);
       else if (row.kind === "folder") p.onOpenFolder(row.path);
       else if (row.kind === "file") p.onWatch(row);
-    } else if (k === "F2" && row && !quarantine && row.kind !== "group") {
+    } else if (k === "F2" && row && (row.kind === "file" || row.kind === "folder")) {
       e.preventDefault();
       p.onRename(row);
-    } else if (k === "Delete" && row) {
+    } else if (k === "Delete" && row && !quarantine && row.kind !== "image") {
       e.preventDefault();
-      p.onDelete(onOf(row) ? selectedRows(sel) : [row]);
+      const target = onOf(row) ? sel : click(sel, rows, row, "plain");
+      p.onDelete(target);
     } else if ((k === "F10" && e.shiftKey) || k === "ContextMenu") {
       e.preventDefault();
       const node = grid.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row?.key ?? "")}"]`);
@@ -492,7 +506,7 @@ export function FilesList(p: ListProps) {
         )}
         {quarantine && (
           <p className="quarantine-head muted">
-            {qsum.data && `${plural(qsum.data.files, "file", "files")}, ${formatSize(qsum.data.bytes)}${qsum.data.folders.length ? `, in ${qsum.data.folders.join(", ")}` : ""}. `}
+            {qsum.data && `${plural(qsum.data.files + (qsum.data.compress?.files ?? 0), "file", "files")}, ${formatSize(qsum.data.bytes + (qsum.data.compress?.bytes ?? 0))}${qsum.data.folders.length ? `, in ${qsum.data.folders.join(", ")}` : ""}. `}
             Removed duplicates and deleted files wait here before they're gone for good. Files leave when their time is up or when you clear them; <Link to="/settings#quarantine">Settings › Quarantine</Link> sets the days.
           </p>
         )}
@@ -583,7 +597,7 @@ export function FilesList(p: ListProps) {
                     <span className="row-check" aria-hidden="true">{on ? "☑" : "☐"}</span>
                   )}
                   <div role="gridcell" className="cell-name">
-                    {row.kind === "file" && compressView === false && row.id != null && <Thumb id={row.id} duration={null} />}
+                    {row.kind === "file" && compressView === false && row.id != null && <Thumb key={row.changed} id={row.id} duration={row.duration ?? null} changed={row.changed} />}
                     {row.kind === "image" && <span className="thumb thumb-image" aria-hidden="true">IMG</span>}
                     {row.kind === "folder" && <span className="thumb thumb-folder" aria-hidden="true">DIR</span>}
                     <span className="name-block">
@@ -625,7 +639,7 @@ export function FilesList(p: ListProps) {
                     </div>
                   )}
                   {compressView && (
-                    <div role="gridcell" className="cell-saving">{savingText(row.compress, jobFor(jobsQ.data?.items, row))}</div>
+                    <div role="gridcell" className="cell-saving">{savingText(row.compress)}</div>
                   )}
                   <div role="gridcell" className="cell-size">{row.size != null ? formatSize(row.size) : ""}</div>
                   {!quarantine && !compressView && (
@@ -701,7 +715,7 @@ async function groupFiles(f: FilesQuery, gk: string, signal: AbortSignal): Promi
   }
 }
 
-export interface FolderEntry { name: string; path: string; count: number; sorted: number }
+type FolderEntry = Parameters<typeof folderRow>[0];
 export interface FolderPage { path: string; folders: FolderEntry[]; files: Page<ServerRow> }
 /** One page of the list, whichever endpoint answered it. */
 export interface AnyPage {
@@ -756,9 +770,9 @@ const WHY: Record<string, string> = {
   compressed_original: "Original kept after compressing",
 };
 
-function savingText(c: CompressFacts | null, job: CompressJob | null): string {
+function savingText(c: CompressFacts | null): string {
   if (!c) return "";
-  const saved = c.saving_bytes ?? (job?.status === "done" && job.src_bytes && job.out_bytes != null ? job.src_bytes - job.out_bytes : null);
+  const saved = c.saving_bytes;
   if (saved != null && saved > 0) return `${formatSize(saved)} saved`;
   const t = testSaving(c.test);
   return t ? `${t.pct}${t.fps ? ` · ${t.fps}` : ""}` : "";
