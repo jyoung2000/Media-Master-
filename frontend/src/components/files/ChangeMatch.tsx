@@ -6,7 +6,7 @@ import { useSaySo } from "../SaySo";
 /** Change match (UI_SPEC v4 §2.5 and §2.6; SPEC §4.8): one file's title, chosen from up to five
  * candidates or a title search. The choice applies to the whole series group and is remembered. A
  * file that needs you answers the same question: its group's review is the one it is sent to. A sorted
- * file is put back first (through the preview when preview mode is on). Escape closes. */
+ * file is put back first. Escape closes. */
 export function ChangeMatch({ id, onClose, onDone }: { id: number; onClose: () => void; onDone: (text: string) => void }) {
   const qc = useQueryClient();
   const saySo = useSaySo();

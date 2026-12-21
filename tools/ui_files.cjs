@@ -1020,7 +1020,7 @@ async function main() {
     if (id) await page.request.post(`${BASE}/api/v1/items/rename?wait=true`, { data: { id, name: FILE } });
     return [onDisk && onFiles(), `inline rename: ${onDisk ? "the file on disk has the new name" : "the new name is not on disk"}; URL ${new URL(page.url()).pathname}`];
   });
-  await check("5.6", "rename a folder's files to the naming pattern: a preview first (preview mode), then the apply", async () => {
+  await check("5.6", "rename to the naming pattern after a checked request without a preview switch", async () => {
     const STOP = NAMES.stop || "Stop Film (2024).mkv";
     const MESSY = "Stop Film (2024) copy.mkv";
     // make the folder's file not match the pattern (through the API), so the rename has something to do
@@ -1041,34 +1041,25 @@ async function main() {
     await stateNow("scanned");
     await sleep(500);
     await page.goto(`${BASE}/?q=${encodeURIComponent("Stop Film (2024) copy")}`);
-    const sw = page.getByRole("switch", { name: /Preview mode/ });
-    await sw.waitFor({ timeout: 15000 });
-    // the switch is disabled until the settings are read: read it after that (a click before would be misread)
-    await page.waitForFunction(() => { const b = document.querySelector('[role="switch"]'); return !!b && !b.disabled; }, null, { timeout: 15000 }).catch(() => {});
-    if ((await sw.getAttribute("aria-checked")) !== "true") { await sw.click(); await sleep(400); }
-    const pv = (await sw.getAttribute("aria-checked")) === "true";
     const folder = rowOf(MESSY);
     await folder.waitFor({ timeout: 15000 });
     await folder.click({ button: "right" });
     const pat = page.getByRole("menuitem", { name: /^Rename to the naming pattern/ }).first();
     const offered = (await pat.count()) > 0;
     if (!offered) return [false, `no "Rename to the naming pattern" on the folder menu (menu: ${(await menuNames()).join(" | ")})`];
-    await pat.click();
-    await askDialog().waitFor({ timeout: 8000 }).catch(() => {});
-    const preview = (await askDialog().count()) ? (await askDialog().innerText()).replace(/\s+/g, " ").slice(0, 420) : "";
-    const [ar] = await Promise.all([
-      page.waitForResponse((r) => /\/api\/v1\/items\/rename_pattern/.test(r.url()), { timeout: 15000 }).catch(() => null),
-      askDialog().getByRole("button", { name: /^Apply these/ }).first().click().catch(() => {}),
+    const [checked, ar] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/items/rename_pattern?") && r.url().includes("preview=true")),
+      page.waitForResponse((r) => r.url().includes("/items/rename_pattern?") && r.url().includes("preview=false")),
+      pat.click(),
     ]);
+    const token = (await checked.json()).preview_token;
+    const verified = token && new URL(ar.url()).searchParams.get("preview_token") === token;
+    const noSwitch = await page.getByRole("switch", { name: /Preview mode/ }).count() === 0;
     await sleep(800);
     const back = findNamed(FIXTURES, STOP).length > 0;
-    // preview mode goes back to off, as it was
-    await sw.click().catch(() => {});
-    await askDialog().getByRole("button", { name: /^Turn off/ }).first().click().catch(() => {});
-    // the server's own reasons for skipped files (the dialog does not list them): what the planner saw
     const dg = await (await page.request.post(`${BASE}/api/v1/items/rename_pattern`, { data: { selection: { ids: [id] }, preview: true } })).json().catch(() => ({}));
     const why = JSON.stringify((dg.skipped || []).slice(0, 2).map((x) => x.reason)).slice(0, 160);
-    return [pv && !!preview && !!ar && ar.status() < 300 && back, `preview mode ${pv}; preview "${preview.slice(0, 100)}"; apply answered ${ar ? ar.status() : "none"}; pattern name on disk ${back}; planner skipped ${why}; trace ${trace.join(" | ")}`];
+    return [noSwitch && verified && ar.ok() && back, "pattern name on disk " + back + ", skipped " + why + ", " + trace.join(" | ")];
   });
   await check("5.7", "delete a file from its menu, then restore it from the Quarantine view", async () => {
     const OLD = NAMES.old || "Old Film";

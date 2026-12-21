@@ -136,7 +136,7 @@ export default function DuplicateCompare({ groupId, fileId }: { groupId: number;
       )}
       <p className="muted small">
         Approving deletes nothing yet. When you delete from the Duplicates view, mediaMaster checks again that every file is unchanged,
-        the kept copy plays, and the folder allows deletions{g.dry_run ? "; preview mode is on, so it only lists what would go" : ""}.
+        the kept copy plays, and the folder allows deletions.
       </p>
       {msg && <p className="small" role="status">{msg}</p>}
       {err && <p className="error">{err.message}</p>}

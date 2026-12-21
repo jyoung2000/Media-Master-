@@ -323,7 +323,7 @@ def sort_steps(planned: list[PlannedSort]) -> list[Step]:
 
 def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held: bool = True,
                 batch: str | None = None, kind: str = "sort", trigger: str = "user",
-                planned: list[PlannedSort] | None = None, ctx=None) -> ApplyStats:
+                planned: list[PlannedSort] | None = None, ctx=None, request_nfo: bool = False) -> ApplyStats:
     """Run a sort plan. `ctx` (a job context, Phase 10) yields the items one at a time, so Pause and
     Stop take effect between files; without it the plan runs as one loop, as before."""
     stats = ApplyStats(batch=batch or uuid.uuid4().hex)
@@ -343,7 +343,8 @@ def apply_plans(db: Session, file_ids: list[int] | None = None, *, include_held:
             from mediamaster.organize import nfo
 
             try:
-                res = nfo.write_for_files(db, [e["id"] for e in applied], batch=stats.batch)
+                res = nfo.write_for_files(db, [e["id"] for e in applied], batch=stats.batch,
+                                          requested=request_nfo)
                 stats.nfo_written = res["written"]
             except Exception:  # noqa: BLE001 - an NFO never undoes a sort
                 db.rollback()
@@ -472,7 +473,8 @@ def _sort_items(planned: list[PlannedSort]) -> list[tuple[int | None, str, int]]
 
 
 def start_sort_job(db: Session, planned: list[PlannedSort], *, kind: str = "sort", who: str = "you",
-                   trigger: str = "user", title: str | None = None, file_ids: list[int] | None = None) -> dict:
+                   trigger: str = "user", title: str | None = None, file_ids: list[int] | None = None,
+                   request_nfo: bool = False) -> dict:
     """Start the plan as a job: one item per planned step, locks on the folders it touches. Returns
     the job object at once (the caller waits or answers 202)."""
     from mediamaster.activity.keys import keys_for
@@ -480,15 +482,16 @@ def start_sort_job(db: Session, planned: list[PlannedSort], *, kind: str = "sort
 
     plan_ids = [ps.plan.id for ps in planned]
     keys = keys_for(db, [p for ps in planned for p in (ps.plan.src, ps.plan.dst)])
-    params = {"plan_ids": plan_ids, "kind": kind, "trigger": trigger, "file_ids": file_ids}
+    params = {"plan_ids": plan_ids, "kind": kind, "trigger": trigger, "file_ids": file_ids,
+              "request_nfo": request_nfo}
     n = len(planned)
     label = title or (f"Sorting {n} file" + ("" if n == 1 else "s") if kind == "sort"
                       else f"Sorting {n} files automatically")
     return runner.start(kind, label, who, items=_sort_items(planned), params=params, lock_keys=keys,
-                        run=lambda ctx: _run_sort(ctx, plan_ids, kind, trigger))
+                        run=lambda ctx: _run_sort(ctx, plan_ids, kind, trigger, request_nfo))
 
 
-def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str) -> dict:
+def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str, request_nfo: bool = False) -> dict:
     """The job body: rebuild the plan's steps from its plan rows (the same rows the preview showed)
     and apply them, one item at a time."""
     from types import SimpleNamespace
@@ -510,7 +513,7 @@ def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str) -> dict:
                     planned.append(PlannedSort(*by_id[pid], None, None))
                 else:
                     planned.append(PlannedSort(SimpleNamespace(id=pid), SimpleNamespace(id=-1), None, []))
-        stats = apply_plans(db, planned=planned, kind=kind, trigger=trigger, ctx=ctx)
+        stats = apply_plans(db, planned=planned, kind=kind, trigger=trigger, ctx=ctx, request_nfo=request_nfo)
         return stats.to_dict()
 
 
@@ -525,7 +528,8 @@ def _resume_sort(ctx) -> dict:
         import json as _json
 
         p = _json.loads(job.params) if job is not None and job.params else {}
-    return _run_sort(ctx, list(p.get("plan_ids", [])), p.get("kind", "sort"), p.get("trigger", "user"))
+    return _run_sort(ctx, list(p.get("plan_ids", [])), p.get("kind", "sort"), p.get("trigger", "user"),
+                     p.get("request_nfo", False))
 
 
 def _register_resumers() -> None:

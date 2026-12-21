@@ -30,7 +30,9 @@ def all_sources() -> list[pathlib.Path]:
 
 
 def test_header_links_are_exactly_files_history_settings():
-    src = read("components/PreviewSwitch.tsx")
+    src = read("components/HeaderLinks.tsx")
+    assert "PreviewSwitch" not in read("components/Shell.tsx")
+    assert "Preview mode" not in src
     fn = src[src.index("export function HeaderLinks") :]
     links = re.findall(r'<NavLink to="([^"]+)"[^>]*>([^<]+)</NavLink>', fn)
     assert links == [("/", "Files"), ("/history", "History"), ("/settings", "Settings")]
@@ -51,13 +53,15 @@ def test_quarantine_is_not_repeated_in_the_shell_header_but_stays_in_sidebar():
 def test_files_search_debounces_live_url_updates():
     src = read("components/files/FilesList.tsx")
     assert 'window.setTimeout(() => p.onSetParam("q", search), 250)' in src
+    assert "total >= BULK_LIMIT" in src and "window.setTimeout(searchNow," in src
+    assert 'if (await p.onSetParam("q", search) === false) setSearch(f.q)' in src
     assert "return () => window.clearTimeout(timer)" in src
     assert 'onChange={(e) => setSearch(e.target.value)}' in src
     assert 'setSp(next, { replace: k === "q" })' in read("pages/Browse.tsx")
 
 
 def test_no_compress_link_in_any_header_component():
-    for rel in ("components/Shell.tsx", "components/PreviewSwitch.tsx"):
+    for rel in ("components/Shell.tsx", "components/HeaderLinks.tsx"):
         assert 'to="/compress"' not in read(rel) and "to='/compress'" not in read(rel), rel
 
 

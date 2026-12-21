@@ -7,8 +7,8 @@ show gets `tvshow.nfo` in its series folder (root `<tvshow>`). IDs are `<uniquei
 with exactly one `default="true"`. A multi-episode file gets one `<episodedetails>` block, for
 its first episode: Kodi 22 no longer reads stacked blocks (see session-notes, Open questions).
 
-Safety (SPEC §13): nothing is written while preview mode is on (the run reports what it would
-write); an existing file is never replaced, ours or not (the file is written to a hidden
+Safety (SPEC §13): an explicit write job can run independently of the automatic writer.
+An existing file is never replaced, ours or not (the file is written to a hidden
 partial name and hard-linked into place, which cannot overwrite); every write is journaled
 first, in the same batch as the sort that it describes, so Undo of that file removes it (only
 while it is unchanged and still carries our marker, through the executor); only paths inside
@@ -259,15 +259,16 @@ def planned_paths(db: Session, file_ids: list[int]) -> list[tuple[int, str]]:
     return out
 
 
-def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = None, ctx=None) -> dict:
+def write_for_files(db: Session, file_ids: list[int], *, batch: str | None = None, ctx=None,
+                    requested: bool = False) -> dict:
     """Write NFO files for sorted files (after a sort, or the Settings "write now" run).
 
-    Off → nothing. Preview mode on → nothing is written; the result lists what would be. `ctx` is the
+    Automatic writes respect dry_run. A requested write job has its own authorization. `ctx` is the
     job context of the run (plan §3.8): a checkpoint before each file, and each path is marked."""
     out = {"written": 0, "would_write": 0, "left_alone": 0, "paths": [], "notes": []}
     if not get_setting(db, SETTING):
         return out
-    dry = bool(get_setting(db, "dry_run"))
+    dry = not requested and bool(get_setting(db, "dry_run"))
     allowed = libraries.allowed_roots(db)
     seen: set[str] = set()
     for fid in file_ids:
@@ -329,7 +330,7 @@ def start_nfo_job(db: Session, file_ids: list[int], who: str = "you") -> dict:
 
     def body(ctx):
         with new_session() as sdb:
-            return write_for_files(sdb, file_ids, ctx=ctx)
+            return write_for_files(sdb, file_ids, ctx=ctx, requested=True)
 
     return runner.start("nfo", f"Writing NFO files for {len(items)} files", who, items=items,
                         lock_keys=keys, run=body)

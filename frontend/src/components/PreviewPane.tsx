@@ -35,8 +35,8 @@ function canPlayInBrowser(path: string): boolean {
   return document.createElement("video").canPlayType(type) !== "";
 }
 
-export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
-  id: number; onClose: () => void; dryRun: boolean;
+export default function PreviewPane({ id, onClose, scrollKey = 0 }: {
+  id: number; onClose: () => void;
   /** Bumped by Browse when a row is tapped on a narrow screen: scroll the pane into view. */
   scrollKey?: number;
 }) {
@@ -69,7 +69,6 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
   };
   const saySo = useSaySo();
   const act = useMutation({
-    // Sort this file and Undo change files: in preview mode they open the preview dialog.
     mutationFn: ({ path, body, sayso }: { path: string; body?: unknown; sayso?: boolean }) =>
       sayso ? saySo<unknown>(path, body) : post<unknown>(path, body),
     onSuccess: refresh,
@@ -210,9 +209,6 @@ export default function PreviewPane({ id, onClose, dryRun, scrollKey = 0 }: {
           </button>
         )}
       </div>
-      {dryRun && f.status === "ready" && (
-        <p className="muted small">Preview mode is on: Sort this file shows exactly what would change, and moves it only when you apply that.</p>
-      )}
 
       {f.status === "needs_you" && f.group?.review_id && (
         <Chooser key={`r${id}`} candidates={f.group.candidates} reason={f.group.reason ?? f.ui.sub}

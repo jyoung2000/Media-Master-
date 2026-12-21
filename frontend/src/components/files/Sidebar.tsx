@@ -6,7 +6,7 @@ import { formatSize, relativeTime } from "../../lib/format";
 import { folderRow, type Row } from "./model";
 import "../../styles_sidebar.css";
 
-const LIB_LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", new: "New files" };
+const LIB_LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", mixed: "Mixed", new: "New files" };
 
 /** The last two parts of a folder's path; the full path is the hover text (UI_SPEC v4 §2.3). */
 export function shortPath(path: string): string {
@@ -32,6 +32,7 @@ export function Sidebar(props: {
   locked: string;
   onMenu: (t: SideTarget, e: ReactMouseEvent) => void;
   onScan: (path: string) => void;
+  onLibrary: (ids: string) => void;
   /** Phone width: the sidebar is a sheet that opens from the list's "Views and folders" button. */
   open: boolean;
 }) {
@@ -74,7 +75,7 @@ export function Sidebar(props: {
     views.push({ id: "compress-image", label: "Pictures to optimize", count: pictures.data?.total, href: "/?view=compress&kind=image", active: view === "compress" && kind === "image" });
   }
 
-  const cats = (["tv", "movie", "anime", "new"] as const).filter((c) => (libs.data?.[c] ?? []).length > 0);
+  const cats = (["tv", "movie", "anime", "mixed", "new"] as const).filter((c) => (libs.data?.[c] ?? []).length > 0);
   const total = find("all", "");
   const q = find("quarantine", "");
   const unchecked = cats.some((c) => (libs.data?.[c] ?? []).some((f) => !find("folder", f.key)?.checked_at));
@@ -117,7 +118,7 @@ export function Sidebar(props: {
             <button
               type="button"
               className={`lib-head${library === ids.join(",") && cat !== "new" ? " is-active" : ""}`}
-              onClick={() => navigate(cat === "new" ? `/?folder=${encodeURIComponent(folders[0].path)}` : `/?library=${ids.join(",")}`)}
+              onClick={() => cat === "new" ? navigate("/?folder=" + encodeURIComponent(folders[0].path)) : props.onLibrary(ids.join(","))}
               onContextMenu={(e) => onMenu({ library: { cat, label: LIB_LABEL[cat], ids, paths: folders.map((x) => x.path) } }, e)}
               aria-label={`${LIB_LABEL[cat]}, ${checked && lib ? formatSize(lib.bytes) : "not checked yet"}. Open it.`}
             >

@@ -21,7 +21,8 @@ from mediamaster.organize import libraries
 from mediamaster.organize.libraries import FolderError
 from mediamaster.pipeline.media_types import VIDEO_EXTENSIONS
 
-CATEGORIES = ("movie", "tv", "anime")
+REQUIRED = ("movie", "tv", "anime")
+CATEGORIES = (*REQUIRED, "mixed")
 NEW_IGNORE = ["sample", "trailer", "extras", "featurettes"]
 
 
@@ -77,7 +78,7 @@ def view(db: Session) -> dict:
     out["folders"] = old
     out["libraries"] = libs
     out["new_rule_id"] = new_rule.id if new_rule else None
-    out["warnings"] = libraries.filesystem_warnings({k: old[k] for k in ("movie", "tv", "anime", "new")})
+    out["warnings"] = libraries.filesystem_warnings(old)
     return out
 
 
@@ -115,7 +116,7 @@ def check(db: Session, wanted: dict[str, list[dict]]) -> dict[str, list[tuple[st
     """Validate the whole card (plan §7). Returns the resolved paths per category; raises
     FolderError with plain words that name both folders."""
     resolved: dict[str, list[tuple[str, str]]] = {c: [] for c in (*CATEGORIES, "new")}
-    for cat in CATEGORIES:
+    for cat in REQUIRED:
         if not wanted.get(cat):
             raise FolderError(f"Choose a {_labels(cat)} folder.")
     for cat in (*CATEGORIES, "new"):
@@ -138,7 +139,7 @@ def check(db: Session, wanted: dict[str, list[dict]]) -> dict[str, list[tuple[st
     others: list[tuple[str, str]] = []
     chosen_paths = {p for _c, p in flat}
     for r in db.scalars(select(LibraryRoot).where(LibraryRoot.origin == "routing")):
-        if r.path not in chosen_paths:
+        if r.path not in chosen_paths or any(c == "mixed" and p == r.path for c, p in flat):
             others.append((f"routing folder of {_labels(r.category)}", r.path))
     for w in db.scalars(select(WatchRule).where(WatchRule.library_id.is_(None))):
         if w.path not in chosen_paths:
@@ -177,6 +178,10 @@ def save(db: Session, body: dict, busy_title) -> list[int]:
     (watch rules). Returns the ids of the watch rules that changed. `busy_title(key)` names a job
     that uses a folder (None when none does). Raises FolderError (400) or Refused409."""
     wanted = {cat: _wanted(body.get(cat), cat) for cat in (*CATEGORIES, "new")}
+    # Older clients only send the three dedicated categories and the inbox.
+    if "mixed" not in body:
+        wanted["mixed"] = [{"path": e.path, "id": e.id, "new_titles": e.new_titles}
+                           for e in _entries_of_db(db)["mixed"]]
     resolved = check(db, wanted)
     # Never wait for the runner mutex while holding SQLite's write lock.
     # A finishing scan needs that write lock before it can release the mutex.

@@ -91,6 +91,7 @@ class FoldersBody(BaseModel):
     movie: Any = ""
     tv: Any = ""
     anime: Any = ""
+    mixed: Any = None
     new: Any = ""
 
 
@@ -99,7 +100,7 @@ def _folders_view(db) -> dict:
 
     data = folders_mod.view(db)
     locks = LockSnapshot(db)
-    for category in ("movie", "tv", "anime", "new"):
+    for category in ("movie", "tv", "anime", "mixed", "new"):
         for folder in data[category]:
             if owner := locks.check_folder(folder["path"]):
                 folder["locked_by"] = owner
@@ -122,7 +123,7 @@ def put_folders(body: FoldersBody, request: Request, _: AuthDep, db: DbDep) -> d
     """Save the Folders card: several folders for Movies, TV and Anime (at least one each); New files
     folders are optional. Validation names both folders in each message (plan §7)."""
     try:
-        changed = folders_mod.save(db, body.model_dump(), _runner_busy)
+        changed = folders_mod.save(db, body.model_dump(exclude_unset=True), _runner_busy)
     except FolderError as exc:
         db.rollback()
         raise _bad(str(exc)) from None

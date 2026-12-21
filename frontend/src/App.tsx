@@ -5,6 +5,7 @@ import { ApiError, api, keys, type Me, type SetupStatus } from "./lib/api";
 import { useLiveUpdates } from "./lib/events";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
+import { BulkConfirmProvider } from "./components/BulkConfirm";
 import { SaySoProvider } from "./components/SaySo";
 import { Shell } from "./components/Shell";
 
@@ -52,7 +53,7 @@ export default function App() {
     );
   }
   return (
-    <SaySoProvider>
+    <BulkConfirmProvider><SaySoProvider>
       <Suspense fallback={<p className="center muted">Loading…</p>}>
         <Routes>
           <Route path="/login" element={<Navigate to="/" replace />} />
@@ -72,6 +73,6 @@ export default function App() {
           </Route>
         </Routes>
       </Suspense>
-    </SaySoProvider>
+    </SaySoProvider></BulkConfirmProvider>
   );
 }

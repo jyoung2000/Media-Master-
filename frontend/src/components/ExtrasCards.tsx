@@ -92,11 +92,9 @@ export function NfoCard({ reg }: { reg?: CardReg }) {
     setEdited(null);
   });
   const run = useMutation({
-    mutationFn: () => post<NfoRun>("/nfo/run"),
+    mutationFn: () => post<NfoRun>("/nfo/run?apply=true"),
     onSuccess: (r) => {
-      setResult(r.dry_run
-        ? `Preview mode is on, so nothing was written. ${r.would_write} NFO file${r.would_write === 1 ? "" : "s"} would be written.`
-        : `${r.written} NFO file${r.written === 1 ? "" : "s"} written` + (r.left_alone ? `; ${r.left_alone} left alone because an NFO was already there.` : "."));
+      setResult(`${r.written} NFO file${r.written === 1 ? "" : "s"} written` + (r.left_alone ? `; ${r.left_alone} left alone because an NFO was already there.` : "."));
       qc.invalidateQueries({ queryKey: keys.journal });
     },
   });
@@ -112,7 +110,7 @@ export function NfoCard({ reg }: { reg?: CardReg }) {
           <span className="mm-src-name">Write NFO files</span>
           <span className="mm-note">
             When a file is sorted, an .nfo with the same name goes beside it, and a tvshow.nfo in each show folder. An NFO that
-            is already there is never replaced. Nothing is written while Preview mode is on. Undo of a file removes its NFO
+            is already there is never replaced. Undo of a file removes its NFO
             unless you edited it.
           </span>
         </span>
@@ -124,7 +122,7 @@ export function NfoCard({ reg }: { reg?: CardReg }) {
       {saved && (
         <div>
           <button type="button" className="mm-btn" disabled={run.isPending} onClick={() => run.mutate()}>
-            {settings.data.dry_run ? "Preview NFO files for files already sorted" : "Write NFO files for files already sorted"}
+            Write NFO files for files already sorted
           </button>
           {result && <p className="mm-muted" role="status">{result}</p>}
           {run.error && <p className="mm-result" role="alert">{(run.error as Error).message}</p>}

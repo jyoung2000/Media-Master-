@@ -72,7 +72,7 @@ def _langs(v: Any, label: str) -> list[str]:
 def validate(db: Session, raw: list[dict]) -> list[dict]:
     """Clean a list of rules from the API. Destination folders must be valid, must not be a
     main folder, and must not sit inside (or contain) another folder you picked."""
-    main = {r.category: r.path for r in libraries.roots(db) if is_main(db, r)}
+    main = [(r.category, r.path) for r in libraries.roots(db) if r.origin == "folders"]
     # Watched folders (New files and any other watch rule that is not a library's own scan).
     watched = list(db.scalars(select(WatchRule.path).where(WatchRule.library_id.is_(None))))
     out: list[dict] = []
@@ -82,13 +82,13 @@ def validate(db: Session, raw: list[dict]) -> list[dict]:
         cat = r.get("category")
         if cat not in CATEGORIES:
             raise RuleError(f"{name}: choose Movies, TV or Anime.")
-        if cat not in main:
+        if not any(key == cat for key, _ in main):
             raise RuleError(f"{name}: choose a {libraries.LABELS[cat]} folder on the Folders card first.")
         try:
             path, _w = libraries.validate_folder(str(r.get("path") or ""))
         except libraries.FolderError as exc:
             raise RuleError(f"{name}: {exc}") from None
-        for key, mpath in main.items():
+        for key, mpath in main:
             a, b = Path(path), Path(mpath)
             if a == b:
                 raise RuleError(f"{name}: that is already your {libraries.LABELS[key]} folder.")

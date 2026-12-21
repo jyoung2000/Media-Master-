@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueries } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
+import { BULK_LIMIT } from "../BulkConfirm";
 import { StatusChip } from "../Status";
 import { Thumb } from "./Thumb";
 import { EMPTY, click, count, isSelected, selectAll, type Mode, type Sel } from "./selection";
@@ -35,7 +36,7 @@ export interface ListProps {
   onClearFilters: () => void;
   /** The never-scanned empty state's Scan (UI_SPEC v4 §2.9). */
   onScan?: () => void;
-  onSetParam: (k: string, v: string) => void;
+  onSetParam: (k: string, v: string) => Promise<boolean> | void;
   onOrder: (column: string, direction: "asc" | "desc") => void;
   onMenuAt?: (row: Row, at: MenuAt) => void;
 }
@@ -52,11 +53,16 @@ export function FilesList(p: ListProps) {
   useEffect(() => setSearch(f.q), [f.q]);
   // Keep the list live while avoiding one server request per keystroke. The URL owns the query,
   // so browser navigation and shared links still restore the same search.
-  useEffect(() => {
-    if (search === f.q) return;
-    const timer = window.setTimeout(() => p.onSetParam("q", search), 250);
-    return () => window.clearTimeout(timer);
-  }, [search, f.q, p.onSetParam]);
+  const submitting = useRef(false);
+  const searchNow = async () => {
+    if (submitting.current || search === f.q) return;
+    submitting.current = true;
+    try {
+      if (await p.onSetParam("q", search) === false) setSearch(f.q);
+    } finally {
+      submitting.current = false;
+    }
+  };
   // The series groups the user opened (UI_SPEC v4 §2.4): a long series is one row until it is opened.
   // Closed again when the view or a filter changes, as the selection is.
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -141,6 +147,14 @@ export function FilesList(p: ListProps) {
   const groupCount = grouped ? q.data?.pages[0]?.total ?? 0 : 0;
   const folderCount = q.data?.pages[0]?.folders?.length ?? 0;
   const total = fileTotal + folderCount;
+  useEffect(() => {
+    if (search === f.q || q.isPending) return;
+    // Give people time to finish typing before opening a modal on a large list.
+    const timer = total >= BULK_LIMIT
+      ? window.setTimeout(searchNow, 650)
+      : window.setTimeout(() => p.onSetParam("q", search), 250);
+    return () => window.clearTimeout(timer);
+  }, [search, f.q, p.onSetParam, total, q.isPending]);
   const complete = !grouped && q.isSuccess && !q.hasNextPage;
   useEffect(() => p.onLoaded(rows, total, complete), [rows, total, complete]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -468,7 +482,7 @@ export function FilesList(p: ListProps) {
               )}
             </span>
           )}
-          <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); p.onSetParam("q", search); }}>
+          <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); void searchNow(); }}>
               <label className="sr-only" htmlFor="files-search">Search name or path</label>
               <input id="files-search" type="search" value={search} placeholder="Search name or path"
                 onChange={(e) => setSearch(e.target.value)} />
@@ -668,7 +682,7 @@ export function FilesList(p: ListProps) {
                 <p>Quarantine is empty. Files you delete and removed duplicates wait here before they're gone for good.</p>
               ) : compressView && total === 0 ? (
                 <>
-                  <p>Nothing scanned yet. Scan looks through your Movies, TV and Anime folders. It changes nothing.</p>
+                  <p>Nothing scanned yet. Scan looks through your library folders. It changes nothing.</p>
                   {p.onScan && <button type="button" className="btn btn-primary" onClick={p.onScan}>Scan</button>}
                 </>
               ) : compressView ? (
@@ -684,7 +698,7 @@ export function FilesList(p: ListProps) {
               ) : f.view === "left" ? (
                 <p>Nothing to sort here. Everything is already in place, or was skipped; see Problems for the reasons.</p>
               ) : (
-                <p>Nothing scanned yet. Scan looks through your Movies, TV and Anime folders. It changes nothing.</p>
+                <p>Nothing scanned yet. Scan looks through your library folders. It changes nothing.</p>
               )}
             </div>
           )}
@@ -838,8 +852,8 @@ function chipsOf(f: FilesQuery, libs: Libraries | undefined): { key: string; lab
   if (f.library) {
     const ids = f.library.split(",");
     const names = new Set<string>();
-    for (const cat of ["tv", "movie", "anime", "new"] as const) {
-      if ((libs?.[cat] ?? []).some((x) => ids.includes(String(x.id)))) names.add({ tv: "TV", movie: "Movies", anime: "Anime", new: "New files" }[cat]);
+    for (const cat of ["tv", "movie", "anime", "mixed", "new"] as const) {
+      if ((libs?.[cat] ?? []).some((x) => ids.includes(String(x.id)))) names.add({ tv: "TV", movie: "Movies", anime: "Anime", mixed: "Mixed", new: "New files" }[cat]);
     }
     out.push({ key: "library", label: `Library: ${[...names].join(", ") || "chosen"}`, param: "library" });
   }

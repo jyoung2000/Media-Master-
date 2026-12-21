@@ -1,3 +1,4 @@
+import { BULK_LIMIT } from "./BulkConfirm";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -160,13 +161,13 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
     const l = libs.data?.libraries.find((x) => x.id === Number(id));
     return l && (l.organize_in_place !== v.organize_in_place || l.deletions_allowed !== v.deletions_allowed);
   });
-  const dirty = !!form && !!settings.data && (form.dry_run !== settings.data.dry_run ||
+  const dirty = !!form && !!settings.data && (form.bulk_confirm !== settings.data.bulk_confirm ||
     form.hardlink_fallback !== settings.data.hardlink_fallback || form.anime_layout !== settings.data.anime_layout) || libDirty;
   useCard(reg, "advanced", dirty, async () => {
     // Only this card's own keys: a whole-settings PATCH would undo what another card
     // (Compress) saved a moment ago with the values this card loaded earlier.
     const own = form && {
-      dry_run: form.dry_run, hardlink_fallback: form.hardlink_fallback, anime_layout: form.anime_layout,
+      bulk_confirm: form.bulk_confirm, hardlink_fallback: form.hardlink_fallback, anime_layout: form.anime_layout,
     };
     const s = await api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify(own) });
     qc.setQueryData(keys.settings, s);
@@ -178,7 +179,7 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
   });
   if (!form) return <section className="mm-card"><p className="mm-muted">Loading…</p></section>;
   const lib = (id: number, l: { organize_in_place: boolean; deletions_allowed: boolean }) => libForm[id] ?? l;
-  const label = { movie: "Movies", tv: "TV", anime: "Anime" } as const;
+  const label = { movie: "Movies", tv: "TV", anime: "Anime", mixed: "Mixed" } as const;
   return (
     <section className="mm-card" aria-labelledby="h-advanced">
       <div>
@@ -187,12 +188,12 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
       </div>
       <div className="mm-toggle-row">
         <span className="mm-src-text">
-          <span className="mm-src-name">Preview mode</span>
-          <span className="mm-note">While on, nothing changes on disk until you say so: every sort, deletion, undo or restore first shows exactly what it would do, and runs only when you apply that preview. The same switch is in the header of every screen.</span>
+          <span className="mm-src-name">Require typed confirmation</span>
+          <span className="mm-note">Ask me to type the action before sorting, renaming, deleting or filtering {BULK_LIMIT} or more files. Standard deletion warnings still apply.</span>
         </span>
-        <button type="button" className={form.dry_run ? "mm-switch on" : "mm-switch"} aria-pressed={form.dry_run}
-          aria-label="Preview mode" onClick={() => setForm({ ...form, dry_run: !form.dry_run })}>
-          {form.dry_run ? "On" : "Off"}
+        <button type="button" className={form.bulk_confirm ? "mm-switch on" : "mm-switch"} aria-pressed={form.bulk_confirm}
+          aria-label="Require typed confirmation" onClick={() => setForm({ ...form, bulk_confirm: !form.bulk_confirm })}>
+          {form.bulk_confirm ? "On" : "Off"}
         </button>
       </div>
       <div className="mm-key">

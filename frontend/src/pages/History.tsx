@@ -120,7 +120,7 @@ export default function History() {
     }
   };
 
-  // Revert or Restore a change (through the preview when preview mode is on).
+  // Revert or Restore a change.
   const [askChange, setAskChange] = useState<HChange | null>(null);
   // the menu of a change: a right click, Shift+F10 or the menu key on its row (UI_SPEC v4 §8)
   const [rowMenu, setRowMenu] = useState<{ c: HChange; at: MenuPos } | null>(null);
@@ -388,8 +388,8 @@ export default function History() {
 }
 
 type Refused = { path: string; reason: string; op_id?: number; candidates?: string[] };
-const LIBRARIES: [keyof Pick<Libraries, "movie" | "tv" | "anime" | "new">, string][] = [
-  ["movie", "Movies"], ["tv", "TV"], ["anime", "Anime"], ["new", "New files"],
+const LIBRARIES: [keyof Pick<Libraries, "movie" | "tv" | "anime" | "mixed" | "new">, string][] = [
+  ["movie", "Movies"], ["tv", "TV"], ["anime", "Anime"], ["mixed", "Mixed"], ["new", "New files"],
 ];
 
 /** UI_SPEC v4 §8: "put back N, restored N, refused N", or the job's own words when it did not finish. */
@@ -413,7 +413,7 @@ function refusedOf(j: Job): Refused[] {
 }
 
 /** When each library was last checked: the oldest check of its folders, or "not checked yet". */
-function checkedWords(libs: Libraries | undefined, sizes: SizesView | undefined, cat: keyof Pick<Libraries, "movie" | "tv" | "anime" | "new">): string {
+function checkedWords(libs: Libraries | undefined, sizes: SizesView | undefined, cat: keyof Pick<Libraries, "movie" | "tv" | "anime" | "mixed" | "new">): string {
   const folders = libs?.[cat] ?? [];
   if (!folders.length) return "no folder";
   const checked = folders.map((f) => sizes?.rows.find((x) => x.scope === "folder" && x.key === f.key)?.checked_at ?? null);

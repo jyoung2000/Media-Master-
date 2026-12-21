@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api, keys, type Libraries, type SizeRow, type SizesView } from "../lib/api";
 import { formatSize } from "../lib/format";
 
-const LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", new: "New files" };
+const LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", mixed: "Mixed", new: "New files" };
 
 /** UI_SPEC v4 §2.1: one line under the header on every tab, with each library's live size. Each figure
  * is a button that opens its library in Files. Figures come from GET /sizes and the `sizes` event;
@@ -17,7 +17,7 @@ export function SubHeader() {
   const figures: { key: string; text: string; hint: string; go: string }[] = [];
   const data = libs.data;
   if (data) {
-    for (const cat of ["tv", "movie", "anime", "new"] as const) {
+    for (const cat of ["tv", "movie", "anime", "mixed", "new"] as const) {
       const folders = data[cat] ?? [];
       if (folders.length === 0) continue; // New files only when a New files folder is set (UI_SPEC v4 §2.1)
       const lib = find("library", cat);

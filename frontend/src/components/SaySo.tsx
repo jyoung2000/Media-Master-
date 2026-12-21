@@ -3,11 +3,25 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, keys, post, type PreviewOp, type PreviewResult } from "../lib/api";
 import { formatSize, midTrim } from "../lib/format";
 
-/** Phase 8 (UI_SPEC v2 §8): every action that changes files goes through `run`. While
- * preview mode is on the server answers with the operations it would run; the one shared
- * dialog lists them, and "Apply these N changes" is the explicit say-so: the same request
- * again with preview=false and the preview's token. Resolves with the final result, or with
- * null when the dialog is closed without applying. */
+import { useBulkConfirm } from "./BulkConfirm";
+
+const guarded: Record<string, "RENAME" | "SORT" | "DELETE"> = {
+  "/items/rename": "RENAME", "/items/rename_pattern": "RENAME",
+  "/items/sort": "SORT", "/plans/apply": "SORT",
+  "/items/delete": "DELETE", "/duplicates/execute": "DELETE",
+  "/quarantine/delete": "DELETE", "/quarantine/cleanup": "DELETE", "/compress/purge": "DELETE",
+};
+
+// Validate the same operations again at write time, including for older installations
+// with dry_run off. Item and restore routes read flags from the body.
+function checkedPost<T>(path: string, body: unknown, token?: string) {
+  const flags = { preview: token === undefined, preview_token: token };
+  const payload = path.startsWith("/items/") || path.split("?")[0].endsWith("/restore")
+    ? { ...(body as object), ...flags } : body;
+  const query = token === undefined ? "preview=true" : "preview=false&preview_token=" + encodeURIComponent(token);
+  return post<T>(path + (path.includes("?") ? "&" : "?") + query, payload);
+}
+
 export type SaySo = <T>(path: string, body?: unknown) => Promise<T | null>;
 
 const Ctx = createContext<SaySo | null>(null);
@@ -34,6 +48,7 @@ function isPreview(r: unknown): r is PreviewResult {
 
 export function SaySoProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
+  const confirm = useBulkConfirm();
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,14 +60,27 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
   }, [qc]);
 
   const run = useCallback<SaySo>(async <T,>(path: string, body?: unknown) => {
-    const first = await post<unknown>(path, body);
+    const verb = guarded[path.split("?")[0]];
+    const first = verb ? await checkedPost<unknown>(path, body) : await post<unknown>(path, body);
     if (!isPreview(first)) {
       refresh();
       return first as T;
     }
+    if (!Array.isArray(first.refused) || !first.refused.some((r) => r.candidates?.length)) {
+      if (!first.preview_token) throw new Error("Could not verify the selection. Please try again.");
+      if (!first.count) {
+        throw new Error(first.ops.find((op) => op.reason)?.reason || "There are no eligible files to change.");
+      }
+      const files = "files" in first && typeof first.files === "number" ? Math.max(first.files, first.count) : first.count;
+      if (verb && !await confirm(verb, files)) return null;
+      const result = await checkedPost<T>(path, body, first.preview_token);
+      refresh();
+      return result;
+    }
+    // A restore with multiple matching files still needs a choice.
     setError(null);
     return new Promise<T | null>((resolve) => setPending({ path, body, prev: first, resolve: resolve as (v: unknown) => void }));
-  }, [refresh]);
+  }, [refresh, confirm]);
 
   const close = () => {
     pending?.resolve(null);
@@ -64,14 +92,8 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
     if (!pending) return;
     setBusy(true);
     setError(null);
-    const sep = pending.path.includes("?") ? "&" : "?";
     try {
-      // The routes read the preview either from the query or from the body (the /items routes take a
-      // body model), so the apply says it both ways (Phase 10 part 5).
-      const token = pending.prev.preview_token;
-      const body = pending.body && typeof pending.body === "object" && !Array.isArray(pending.body)
-        ? { ...(pending.body as object), preview: false, preview_token: token } : pending.body;
-      const r = await post<unknown>(`${pending.path}${sep}preview=false&preview_token=${encodeURIComponent(token)}`, body);
+      const r = await checkedPost<unknown>(pending.path, pending.body, pending.prev.preview_token);
       pending.resolve(r);
       setPending(null);
       refresh();
@@ -197,7 +219,7 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, on
   return (
     <div className="dialog-backdrop">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
-        <h2 id="preview-title">Preview: {n} {n === 1 ? "change" : "changes"}</h2>
+        <h2 id="preview-title">Choose files to restore · {n} {n === 1 ? "change" : "changes"}</h2>
         {restore && <p className="muted small preview-words">From where it is now, to where it was.</p>}
         <p className="muted small">
           {prev.title ? `${prev.title}. ` : ""}Nothing has changed yet. These are the exact operations mediaMaster would run.
@@ -244,7 +266,7 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, on
         {error && <p className="error" role="alert">{error}</p>}
         <div className="dialog-actions">
           {stale ? (
-            <button type="button" className="btn-primary" disabled={busy} onClick={onAgain}>Preview again</button>
+            <button type="button" className="btn-primary" disabled={busy} onClick={onAgain}>Check again</button>
           ) : (
             <button ref={applyRef} type="button" className="btn-primary" disabled={busy || n === 0} onClick={onApply}>
               {busy ? "Working…" : `Apply these ${n} ${n === 1 ? "change" : "changes"}`}

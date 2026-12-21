@@ -101,7 +101,7 @@ def filesystem_warnings(paths: dict[str, str]) -> list[str]:
     return []
 
 
-LABELS = {"movie": "Movies", "tv": "TV", "anime": "Anime", "new": "New files"}
+LABELS = {"movie": "Movies", "tv": "TV", "anime": "Anime", "mixed": "Mixed", "new": "New files"}
 
 
 def roots(db: Session) -> list[LibraryRoot]:
@@ -115,7 +115,7 @@ def root_for(db: Session, category: str, near: str | None = None,
     rs = roots(db) if available is None else available
     if target_id is not None:
         for r in rs:
-            if r.id == target_id and r.category == category:
+            if r.id == target_id and r.category in (category, "mixed"):
                 return r
     if near:
         for r in rs:

@@ -202,7 +202,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
           Keep until I purge them
         </label>
         <div className="mm-help">
-          While an original is in quarantine you can restore it from History. While preview mode is on, originals are never cleared automatically.
+          While an original is in quarantine you can restore it from History.
         </div>
       </fieldset>
 

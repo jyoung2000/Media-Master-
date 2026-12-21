@@ -49,7 +49,9 @@ def test_advanced_card_has_no_history_number_or_quarantine_controls():
                  "How many recent changes you can undo", "Switch quarantine off"):
         assert word not in adv, f"AdvancedCard still has {word!r}"
     # What stays on the card is the card's own switches.
-    assert "Preview mode" in adv and "hardlink_fallback" in adv and "anime_layout" in adv
+    assert "Preview mode" not in adv and "dry_run" not in adv
+    assert "Require typed confirmation" in adv and "bulk_confirm: form.bulk_confirm" in adv
+    assert "hardlink_fallback" in adv and "anime_layout" in adv
 
 
 def test_history_and_quarantine_cards_are_on_the_page_with_anchors():

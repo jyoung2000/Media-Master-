@@ -71,6 +71,7 @@ class CompressWindow(BaseModel):
 
 
 class PublicSettings(BaseModel):
+    bulk_confirm: bool
     dry_run: bool
     hardlink_fallback: str = "fail"
     anime_layout: str = "seasons"
@@ -93,6 +94,7 @@ class PublicSettings(BaseModel):
 
 
 class SettingsPatch(BaseModel):
+    bulk_confirm: bool | None = None
     dry_run: bool | None = None
     hardlink_fallback: Literal["copy", "fail"] | None = None
     anime_layout: Literal["seasons", "entries"] | None = None
@@ -115,7 +117,7 @@ class SettingsPatch(BaseModel):
     compress_image_min_saving: int | None = Field(default=None, ge=1, le=90)
 
 
-SETTING_FIELDS = ("dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
+SETTING_FIELDS = ("bulk_confirm", "dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
                   "anime_season_source", "duplicate_trash", "duplicate_trash_days",
                   "duplicate_scan_staging", "duplicate_editions", "nfo_write",
                   "history_keep", "compress_codec", "compress_preset", "compress_min_saving",

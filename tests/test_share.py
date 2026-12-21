@@ -104,6 +104,8 @@ def test_public_address_setting(mm):
     r = mm.get("/api/v1/shares-settings").json()
     assert r["base_url"] == "" and r["public_url"].startswith("http://")
     assert mm.put("/api/v1/shares-settings", json={"base_url": "not a url"}).status_code == 400
+    for bad in ("https://example.org?x=1", "https://host#x", "https://host:abc", "https://name@host"):
+        assert mm.put("/api/v1/shares-settings", json={"base_url": bad}).status_code == 400
     r = mm.put("/api/v1/shares-settings", json={"base_url": "https://share.example.com/"}).json()
     assert r["base_url"] == "https://share.example.com" and r["https"] is True
     assert mm.get("/api/v1/shares").json()["public_url"] == "https://share.example.com"
@@ -309,3 +311,34 @@ def test_online_info_goes_through_the_source_scheduler(share_env, monkeypatch, t
             from mediamaster.sources import get_scheduler
 
             assert get_scheduler().queue_now("tmdb").cache_misses >= 2  # the lookups went through the scheduler
+
+
+@needs_ffmpeg
+def test_discord_full_video(mm, pub, data_folder, monkeypatch):
+    from mediamaster.share import config, media
+
+    monkeypatch.setattr(config, "PREVIEW_SECONDS", 1)
+    monkeypatch.setattr(media, "PREVIEW_MAX_BYTES", 120000)
+    src = make_video(data_folder / "full.mkv", seconds=12, crf=18)
+    fid, _ = add_row(src)
+    host = "https://share.example.com"
+    assert mm.put("/api/v1/shares-settings", json={"base_url": host}).is_success
+    token = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()["token"]
+    path = f"/v/{token}.mp4"
+    assert wait_status(mm, token)["discord_url"] == host + path
+    page = pub.get(f"/s/{token}", headers={"User-Agent": "Discordbot/2.0"}).text
+    assert f'property="og:video" content="{host}{path}"' in page
+    head = pub.head(path)
+    assert head.headers["content-type"] == "video/mp4"
+    size = int(head.headers["content-length"])
+    clip = pub.get(f"/p/{token}.mp4")
+    assert clip.is_success and len(clip.content) < size
+    tail = pub.get(path, headers={"Range": "bytes=-256"})
+    assert tail.status_code == 206 and len(tail.content) == 256
+    video = pub.get(path).content
+    assert len(video) == size and video.endswith(tail.content)
+    duration = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                        "-of", "csv=p=0", "-"], input=video)
+    assert abs(float(duration) - 12) < 0.5
+    assert mm.delete(f"/api/v1/shares/{token}").is_success
+    assert pub.get(path).status_code == 404

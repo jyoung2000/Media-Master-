@@ -31,7 +31,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export interface FolderCount {
-  key: "new" | "movie" | "tv" | "anime";
+  key: "new" | "movie" | "tv" | "anime" | "mixed";
   label: string;
   path: string;
   total: number;
@@ -55,6 +55,7 @@ export interface Summary {
 }
 
 export interface PublicSettings {
+  bulk_confirm?: boolean;
   dry_run: boolean;
   hardlink_fallback: "copy" | "fail";
   anime_layout: "seasons" | "entries";
@@ -431,13 +432,14 @@ export interface Libraries {
   movie: FolderRow[];
   tv: FolderRow[];
   anime: FolderRow[];
+  mixed?: FolderRow[];
   new: FolderRow[];
-  folders: { movie: string; tv: string; anime: string; new: string };
+  folders: { movie: string; tv: string; anime: string; mixed?: string; new: string };
   new_rule_id: number | null;
   warnings: string[];
   libraries: {
     id: number;
-    category: "movie" | "tv" | "anime";
+    category: "movie" | "tv" | "anime" | "mixed";
     path: string;
     organize_in_place: boolean;
     deletions_allowed: boolean;

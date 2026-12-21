@@ -6,7 +6,7 @@ import { useSaySo } from "./SaySo";
 
 /** Duplicates view header: find duplicates, then delete the approved copies (SPEC §8.4,
  *  §8.5). Destructive actions say what will happen and to how many files (UI_SPEC §5). */
-export default function DuplicatesBar({ dryRun }: { dryRun: boolean }) {
+export default function DuplicatesBar() {
   const qc = useQueryClient();
   const live = useQuery({ queryKey: [...keys.duplicates, "live"], queryFn: () => api<DupList>("/duplicates?limit=1") });
   const approved = useQuery({
@@ -23,7 +23,6 @@ export default function DuplicatesBar({ dryRun }: { dryRun: boolean }) {
   const scan = useMutation({ mutationFn: () => post<{ groups: number }>("/duplicates/scan"), onSuccess: refresh });
   const saySo = useSaySo();
   const run = useMutation({
-    // Preview mode on: the preview dialog lists each copy going to quarantine (Phase 8).
     mutationFn: () => saySo<ExecuteResult>("/duplicates/execute", {}),
     onSuccess: () => { setConfirm(false); refresh(); },
   });
@@ -44,19 +43,17 @@ export default function DuplicatesBar({ dryRun }: { dryRun: boolean }) {
         </button>
         {files > 0 && !confirm && (
           <button type="button" className="btn-primary" onClick={() => setConfirm(true)}>
-            {dryRun ? `Preview removing ${files} approved ${files === 1 ? "copy" : "copies"}` : `Remove ${files} approved ${files === 1 ? "copy" : "copies"}`}
+            {`Remove ${files} approved ${files === 1 ? "copy" : "copies"}`}
           </button>
         )}
       </div>
       {confirm && (
         <div className="confirm" role="alertdialog" aria-label="Delete approved copies">
           <span>
-            {dryRun
-              ? `Preview mode is on: mediaMaster checks the ${files} approved ${files === 1 ? "copy" : "copies"} (${formatSize(bytes)}) and lists exactly what would happen. Nothing changes until you apply it.`
-              : `Remove ${files} ${files === 1 ? "file" : "files"} (${formatSize(bytes)}) from ${groups.length} ${groups.length === 1 ? "group" : "groups"}? Each file is checked again first; a group whose files changed is skipped. Subtitles the kept copy lacks move to it. Removed copies go to quarantine, so History can restore them (unless quarantine is off in Settings).`}
+            {`Remove ${files} ${files === 1 ? "file" : "files"} (${formatSize(bytes)}) from ${groups.length} ${groups.length === 1 ? "group" : "groups"}? Each file is checked again first; a group whose files changed is skipped. Subtitles the kept copy lacks move to it. Removed copies go to quarantine, so History can restore them (unless quarantine is off in Settings).`}
           </span>
-          <button type="button" className={dryRun ? "btn-primary" : "btn-danger"} disabled={run.isPending} onClick={() => run.mutate()}>
-            {run.isPending ? "Working…" : dryRun ? "Check and list" : `Remove ${files} ${files === 1 ? "file" : "files"}`}
+          <button type="button" className="btn-danger" disabled={run.isPending} onClick={() => run.mutate()}>
+            {run.isPending ? "Working…" : `Remove ${files} ${files === 1 ? "file" : "files"}`}
           </button>
           <button type="button" className="btn" onClick={() => setConfirm(false)}>Cancel</button>
         </div>
@@ -65,11 +62,6 @@ export default function DuplicatesBar({ dryRun }: { dryRun: boolean }) {
         <div className="note" role="status">
           {`Removed ${r.deleted} ${r.deleted === 1 ? "file" : "files"}${r.freed ? `, ${formatSize(r.freed)} freed` : ""}. History can restore copies that went to quarantine.`}
           {r.stale > 0 && ` ${r.stale} ${r.stale === 1 ? "group was" : "groups were"} skipped because files changed; find duplicates again.`}
-          {r.dry_run && r.results.some((x) => x.would_delete.length > 0) && (
-            <ul className="small">
-              {r.results.flatMap((x) => x.would_delete).slice(0, 50).map((p) => <li key={p}>{p}</li>)}
-            </ul>
-          )}
           {r.results.filter((x) => x.reason && x.status === "stale").slice(0, 10).map((x) => (
             <p key={x.group_id} className="small">{x.reason}</p>
           ))}

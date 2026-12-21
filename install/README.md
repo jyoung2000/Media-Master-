@@ -6,8 +6,8 @@ starts the container `mediamaster` with `J:\` as `/data`. The log is `logs\docke
 `logs\docker-test.result` holds the verdict.
 
 After the install: open http://localhost:8642, create your account, and choose
-Movies = `/data/Movies`, TV = `/data/TV`, Anime = `/data/Anime`. Preview mode is on, so the
-app only shows where files would go until you click Sort.
+Movies = `/data/Movies`, TV = `/data/TV`, Anime = `/data/Anime`. Optionally add a Mixed folder in Settings.
+Click Sort to organize ready files. Typed confirmation starts at 50 files by default.
 
 - Start, stop or remove it in Docker Desktop (Containers > mediamaster), or
   `docker compose -f install\docker-compose.yml up -d` / `down`.

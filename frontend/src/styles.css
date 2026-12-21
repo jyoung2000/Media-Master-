@@ -70,7 +70,6 @@ button:disabled { opacity: 0.5; cursor: default; }
 .search { flex: 0 1 240px; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; border: 1px solid var(--control); border-radius: 8px; background: var(--surface); color: var(--muted); }
 .search:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
 .search input { flex: 1; min-width: 0; border: 0; outline: 0; font: inherit; color: var(--text); background: transparent; }
-.preview-pill { padding: 6px 12px; border-radius: 999px; background: var(--needs-bg); color: var(--needs-fg); font-size: 12.5px; font-weight: 600; }
 .btn, .btn-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-weight: 600; text-decoration: none; }
 .btn { border: 1px solid var(--control); background: var(--surface); color: var(--text); }
 .btn-primary { border: 0; background: var(--accent); color: var(--on-accent); }
@@ -317,13 +316,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .lang-flag { color: var(--mm-muted); }
 .lang-detected { color: var(--mm-text, inherit); font-style: italic; }
 
-/* --- Phase 8: preview mode switch, preview dialog, History (UI_SPEC v2 §2, §8) --- */
-.preview-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-.switch-label { font-weight: 600; font-size: 13px; }
-.hdr-switch { width: 60px; min-height: 44px; padding: 0; border: 1px solid var(--input); border-radius: 999px; background: var(--surface); color: var(--muted); font-weight: 600; }
-.hdr-switch.on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.switch-confirm { flex-basis: 100%; }
-.switch-confirm .btn, .switch-confirm .btn-danger { min-height: 44px; } /* one row: the same height (UI_SPEC v4 §5) */
+/* Header navigation and History */
 .header-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .header-links [aria-current="page"] { background: var(--selected); border-color: var(--ring); }
 
@@ -929,3 +922,8 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
   .dup2-head.dup2-left { display: none; }
   .dup2-cell.dup2-right { border-bottom: 2px solid var(--border); margin-bottom: 8px; }
 }
+
+dialog.bulk-confirm { margin: auto; width: min(26rem, 94vw); color: inherit; }
+dialog.bulk-confirm::backdrop { background: rgb(0 0 0 / 60%); }
+.bulk-confirm label { display: block; margin: 1rem 0; }
+.bulk-confirm input { display: block; width: 100%; margin-top: .5rem; padding: .6rem; }

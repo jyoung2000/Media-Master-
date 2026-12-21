@@ -35,6 +35,7 @@ export interface ShareLink {
   expired: boolean;
   src_path: string;
   url: string;
+  discord_url?: string | null;
   thumb: string | null;
   meta: ShareMeta | null;
   options: { quality?: string; allow_download?: boolean };
@@ -128,6 +129,15 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
         {!s.permanent && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
         <button type="button" className="btn danger" disabled={busy} onClick={() => { if (window.confirm("Delete this link? Anyone who has it can no longer open it.")) void act(() => api(`/shares/${s.token}`, { method: "DELETE" })); }}>Delete</button>
       </div>
+      {ready && s.discord_url && (
+        <>
+          <div className="share-link-row">
+            <input readOnly value={s.discord_url} aria-label="Discord video link" onFocus={(e) => e.currentTarget.select()} />
+            <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.discord_url!).then((ok) => setNote(ok ? "Video link copied." : "Copy it from the box."))}>Copy for Discord</button>
+          </div>
+          <p className="muted small">Direct MP4 of the entire share. Anyone with the link can save it. Discord needs a public HTTPS address and may limit large embeds.</p>
+        </>
+      )}
       {!compact && ready && s.kind === "video" && (
         <div className="share-meta">
           {s.meta?.matched ? (

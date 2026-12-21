@@ -50,11 +50,19 @@ def check_name(raw: str) -> str:
     return name
 
 
-def _clash(folder: Path, name: str, skip: Path | None) -> str | None:
+def _clash(folder: Path, name: str, skip: Path | None, cache: dict | None = None) -> str | None:
     """The existing name that clashes with `name` (case-insensitively), other than `skip`."""
     low = name.casefold()
     try:
-        names = os.listdir(folder)
+        if cache is None:
+            names = os.listdir(folder)
+        else:
+            if folder not in cache:
+                by_name = {}
+                for entry in os.listdir(folder):
+                    by_name.setdefault(entry.casefold(), []).append(entry)
+                cache[folder] = by_name
+            names = cache[folder].get(low, ())
     except OSError:
         return None
     for n in names:
@@ -83,7 +91,7 @@ class Plan:
 
 
 def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: bool = False,
-             check_running=None) -> Plan:
+             check_running=None, locks=None, allowed=None, names=None) -> Plan:
     """What renaming this file to `new_name` would do. Changes nothing. Raises RenameError for the
     refusals that stop the whole plan (name rules, extension, a clash, a lock, a running job)."""
     name = check_name(new_name)
@@ -92,8 +100,9 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
     dst = folder / name
     if src.name == name:
         raise RenameError("That is already the name.")
-    _inside_folders(db, src, dst)
-    if is_locked(str(src), db) is not None:
+    _inside_folders(db, src, dst, allowed=allowed)
+    locked = locks.check if locks is not None else lambda p: is_locked(p, db)
+    if locked(str(src)) is not None:
         raise RenameError("Locked: unlock it first.", 409)
     if check_running is not None:
         title = check_running(str(src))
@@ -102,7 +111,7 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
     if src.suffix.lower() != dst.suffix.lower() and not confirm_extension:
         raise RenameError(f"Change the extension from {src.suffix or 'no extension'} to "
                           f"{dst.suffix or 'no extension'}? The file may stop playing.", 409)
-    clash = _clash(folder, name, src)
+    clash = _clash(folder, name, src, names)
     if clash is not None:
         raise RenameError(f"There is already a file called {clash}.", 409)
     plan = Plan(new_name=name)
@@ -111,7 +120,7 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
         sp = Path(sc.path)
         sdst = folder / _sidecar_name(src.stem, dst.stem, sp.name)
         if sdst != sp:
-            if is_locked(str(sp), db) is not None:  # the pair goes together: a locked sidecar holds the video back
+            if locked(str(sp)) is not None:  # the pair goes together: a locked sidecar holds the video back
                 raise RenameError(f"Locked: {sp.name} is locked, so nothing was renamed. Unlock it first.", 409)
             if os.path.lexists(sdst):  # refused here, not after the video has moved (P3-M5)
                 raise RenameError(f"There is already a file called {sdst.name}.", 409)
@@ -121,12 +130,13 @@ def plan_one(db: Session, m: MediaFile, new_name: str, *, confirm_extension: boo
     return plan
 
 
-def _inside_folders(db: Session, src: Path, dst: Path | None = None) -> None:
+def _inside_folders(db: Session, src: Path, dst: Path | None = None, *, allowed=None) -> None:
     """The real path of the source (and target) must be inside a folder of the library (P3-I3): a folder
     replaced by a symlink to a place outside the folders must not be renamed through it."""
     from mediamaster.organize import libraries
 
-    allowed = libraries.allowed_roots(db)
+    if allowed is None:
+        allowed = libraries.allowed_roots(db)
     for p in (src, dst):
         if p is not None and not libraries.is_allowed(p, allowed):
             raise RenameError("This file is outside your folders.")

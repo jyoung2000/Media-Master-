@@ -9,7 +9,7 @@ import "../styles_history_settings.css"; // the cards' rows and radio buttons (S
 const SourcesCards = lazy(() => import("../components/SourcesCards"));
 
 /** First-run wizard (UI_SPEC §1; was SPEC §11.1): account → folders → sources → preview run. */
-const STEPS = ["Account", "Folders", "Sources", "Preview run"];
+const STEPS = ["Account", "Folders", "Sources", "First scan"];
 
 export default function Setup() {
   const [params, setParams] = useSearchParams();
@@ -124,8 +124,8 @@ function AccountStep({ onDone }: { onDone: () => void }) {
 
 const LATER: Record<number, { title: string; body: string }> = {
   4: {
-    title: "Preview run",
-    body: "mediaMaster now looks through your folders and shows where each file would go, without changing any file. Preview mode stays on until you turn it off in Settings › Advanced.",
+    title: "First scan",
+    body: "mediaMaster scans your folders and matches files. Use Sort in Files to organize them. You can change bulk confirmation in Settings under Advanced.",
   },
 };
 

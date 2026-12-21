@@ -208,6 +208,37 @@ class _PlanInputs:
                     self.near[iid, root.category] = path
 
 
+def rename_targets(db: Session, ids: list[int]):
+    """Compute scraper-backed filenames in selection order with bounded metadata queries."""
+    cfg = naming_config(db)
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        rows = db.execute(
+            select(MediaFile, Match, Identity, ParsedNameRow, WatchRule)
+            .outerjoin(Match, Match.media_file_id == MediaFile.id)
+            .outerjoin(Identity, Identity.id == Match.identity_id)
+            .outerjoin(ParsedNameRow, ParsedNameRow.media_file_id == MediaFile.id)
+            .outerjoin(WatchRule, WatchRule.id == MediaFile.watch_rule_id)
+            .where(MediaFile.id.in_(chunk))
+        ).all()
+        indexed = {m.id: (m, mt, pn) for m, mt, _, pn, _ in rows}
+        batch = _PlanInputs(db, list({mt.identity_id for _, mt, _ in indexed.values() if mt}),
+                            [m for m, _, _ in indexed.values()])
+        for mid in chunk:
+            if mid not in indexed:
+                continue
+            m, mt, pn = indexed[mid]
+            if batch.locks.check(m.path):
+                target = Target()
+                target.error = "Locked: unlock it first."
+            elif mt is None:
+                target = Target()
+                target.error = "Not matched."
+            else:
+                target = compute_target(db, m, cfg, batch=batch, parsed_row=pn)
+            yield m, target, batch.locks
+
+
 def compute_target(db: Session, m: MediaFile, cfg: dict, *, batch: _PlanInputs | None = None,
                    parsed_row: ParsedNameRow | None = None) -> Target:
     t = Target()

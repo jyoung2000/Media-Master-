@@ -151,7 +151,7 @@ export interface ImportSection {
 
 export interface ImportQuestion {
   backup_path: string;
-  category: "movie" | "tv" | "anime";
+  category: "movie" | "tv" | "anime" | "mixed";
   options: { id: number; path: string }[];
   leave_out: string;
   question: string;

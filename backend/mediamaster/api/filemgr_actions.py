@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from mediamaster import history
 from mediamaster.activity.keys import keys_for
@@ -25,7 +25,7 @@ from mediamaster.db import new_session
 from mediamaster.filemgr import delete as DEL
 from mediamaster.filemgr import listing
 from mediamaster.filemgr import rename as RN
-from mediamaster.filemgr.locks import is_locked, set_file_lock
+from mediamaster.filemgr.locks import set_file_lock
 from mediamaster.models import CompressCandidate, MediaFile
 
 router = APIRouter(prefix="/api/v1")
@@ -58,6 +58,19 @@ class RenameBody(BaseModel):
 
 def _ids_of(db, sel: dict | None) -> list[int]:
     try:
+        if sel and "parts" in sel:
+            # Run a multi-folder selection as one job with one count and one token.
+            parts = sel["parts"]
+            if not isinstance(parts, list) or not 1 <= len(parts) <= 500:
+                raise ValueError("Select between 1 and 500 folders or groups.")
+            ids = {}
+            for part in parts:
+                if not isinstance(part, dict) or not any(part.get(k) for k in ("folder", "groups", "ids")):
+                    raise ValueError("Choose a folder, group or files.")
+                ids.update(dict.fromkeys(listing.resolve(db, part)))
+                if len(ids) > 50000:
+                    raise ValueError("Select up to 50000 files at once.")
+            return list(ids)
         return listing.resolve(db, sel or {})
     except ValueError as exc:
         raise _bad(str(exc)) from None
@@ -85,7 +98,6 @@ def _rename_body(kind: str, title: str, plan_fn, lock: bool):
     """A job body that applies the plan and marks each item done or refused."""
 
     def body(ctx):
-        from mediamaster.filemgr.locks import is_locked
         from mediamaster.history import Change
 
         with new_session() as db:
@@ -123,10 +135,17 @@ def items_rename(body: RenameBody, _: AuthDep, db: DbDep, wait: bool = Query(Tru
         except RN.RenameError as exc:
             raise _refused(exc) from None
         steps = plan.steps
+        count = db.scalar(select(func.count(MediaFile.id)).where(
+            MediaFile.path.startswith(str(Path(body.folder)) + "/", autoescape=True),
+            MediaFile.gone_at.is_(None)))
+        # Bind the count to the token so a growing folder cannot bypass confirmation.
+        bound = [*steps, history.Step("folder_count", str(Path(body.folder)), "", count)]
         if history.wants_preview(db, body.preview):
-            return history.preview_payload(steps, new_name=plan.new_name)
+            out = history.preview_payload(steps, new_name=plan.new_name, files=count)
+            out["preview_token"] = history.token_of(bound)
+            return out
         try:
-            history.check_token(db, steps, body.preview_token)
+            history.check_token(db, bound, body.preview_token)
         except history.StaleToken as exc:
             raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
         src, dst = Path(body.folder), Path(body.folder).parent / plan.new_name
@@ -187,20 +206,15 @@ class PatternBody(BaseModel):
 def items_rename_pattern(body: PatternBody, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
     """Rename identified, unlocked files to what the naming pattern gives them, in place (plan §8.2,
     C4). The planner is the tidy planner (organize/plan.py)."""
-    from mediamaster.organize.plan import compute_target, naming_config
+    from mediamaster.organize.plan import rename_targets
+    from mediamaster.organize.libraries import allowed_roots
 
     sel = {"view": "all", "folder": body.folder} if body.folder else (body.selection or {})
     ids = _ids_of(db, sel)
-    cfg = naming_config(db)
     steps, pairs, skipped = [], [], []
-    for mid in ids:
-        m = db.get(MediaFile, mid)
-        if m is None:
-            continue
-        if is_locked(m.path, db) is not None:
-            skipped.append({"path": m.path, "reason": "Locked: unlock it first."})
-            continue
-        t = compute_target(db, m, cfg)
+    allowed = allowed_roots(db)
+    names = {}
+    for m, t, locks in rename_targets(db, ids):
         if t.error or t.dst is None:
             skipped.append({"path": m.path, "reason": "Not identified yet." if t.error is None else t.error})
             continue
@@ -209,7 +223,8 @@ def items_rename_pattern(body: PatternBody, _: AuthDep, db: DbDep, wait: bool = 
             skipped.append({"path": m.path, "reason": "Already has the right name."})
             continue
         try:
-            plan = RN.plan_one(db, m, new_name, confirm_extension=True, check_running=_claim_check)
+            plan = RN.plan_one(db, m, new_name, confirm_extension=True, check_running=_claim_check,
+                               locks=locks, allowed=allowed, names=names)
         except RN.RenameError as exc:
             skipped.append({"path": m.path, "reason": str(exc)})
             continue
@@ -284,7 +299,7 @@ def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) 
 
 
 @router.post("/items/sort")
-def items_sort(body: Common, _: AuthDep, db: DbDep) -> dict:
+def items_sort(body: Common, _: AuthDep, db: DbDep, request_nfo: bool = False) -> dict:
     """Sort the selection through the existing sort plan (plan §8.5), as a sort job."""
     from mediamaster.organize import apply as A
 
@@ -292,12 +307,12 @@ def items_sort(body: Common, _: AuthDep, db: DbDep) -> dict:
     planned = A.plan_sort(db, ids)
     steps = A.sort_steps(planned)
     if history.wants_preview(db, body.preview):
-        return history.preview_payload(steps)
+        return history.preview_payload(steps, files=sum(p.reason is None for p in planned))
     try:
         history.check_token(db, steps, body.preview_token)
     except history.StaleToken as exc:
         raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
-    job = A.start_sort_job(db, planned, kind="sort", who="you")
+    job = A.start_sort_job(db, planned, kind="sort", who="you", request_nfo=request_nfo)
     return {"job": job, "job_id": job.get("id") if job else None}
 
 

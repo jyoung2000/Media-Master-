@@ -7,6 +7,18 @@ Self-hosted media organizer. `SPEC.md` is the source of truth; `session-notes.md
 - Tests: `uv run pytest`. Phase 0 check: `tools/check_phase0.sh`.
 - Container: `Dockerfile`, `docker-compose.yml` (development, fixtures only), `unraid/mediamaster.xml`.
 
+## Libraries and bulk actions
+
+**Settings → Folders → Mixed** adds an optional library alongside Movies, TV and Anime. Scan media already in Mixed to match and organize it there using the appropriate naming pattern. The separate **New files** inbox still routes incoming titles to their dedicated libraries.
+
+**Settings → Advanced → Require typed confirmation** is on by default. In Files, type SORT, RENAME, DELETE or FILTER for operations affecting 50 or more files. Search and column ordering use the current list size. Escape or Cancel leaves the action unapplied. Turning off this prompt keeps ordinary deletion warnings, locks and stale-selection checks. Older API clients can still request a plan and use its token. This UI preference does not enable unattended moves or change background jobs.
+
+## Video links for Discord
+
+Point a public HTTPS reverse proxy at the share service on port 8643. Keep the administration port 8642 private. Set the public address in the share settings. Select a video in Files, create a share, wait for Ready and choose **Copy for Discord**. Paste the direct MP4 link into chat. The regular player page also advertises the full share to Discord. For a trimmed share, only the selected clip is shared.
+
+Anyone with the link can play and save the video. Expiry and revocation stop new requests to the server. Discord controls inline playback and may limit large videos.
+
 ## Spoken language (optional)
 
 Settings › Spoken language listens to audio tracks that carry no language tag and notes the language it hears, shown as "detected" (a real tag always wins; files are never changed). It is off by default and its packages are not in the default install or image:
@@ -43,4 +55,4 @@ The library benchmark uses 10,000 synthetic rows and plans 1,000 episodes. The v
 
 ## NFO files (optional)
 
-Settings › NFO files writes a Kodi / Jellyfin / Plex `.nfo` beside each sorted file and a `tvshow.nfo` in each show folder. Off by default; nothing is written in preview mode; an existing NFO is never replaced; Undo removes the NFO it wrote unless you edited it.
+Settings › NFO files writes a Kodi / Jellyfin / Plex `.nfo` beside each sorted file and a `tvshow.nfo` in each show folder. Use the write button for previously sorted files. Existing NFO files are preserved. Undo removes generated NFOs unless you edited them.

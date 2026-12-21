@@ -40,8 +40,6 @@ export default function SuspiciousFiles() {
     onError: (e: Error) => setError(e.message),
   });
 
-  // Remove follows preview mode: while it is on, the shared preview dialog lists the move first and
-  // nothing changes until "Apply" (SPEC §17.1). Closing the dialog resolves with null.
   const remove = useMutation({
     mutationFn: (row: SuspiciousRow) =>
       saySo<{ moved: number; refused: { path: string; reason: string }[] }>("/suspicious/remove", { ids: [row.id] }),

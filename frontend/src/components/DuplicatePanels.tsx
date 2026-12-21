@@ -9,7 +9,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
  *  Left, the copy kept (the better one, ranked by the duplicate scan or chosen by you); right, the
  *  worse copies, each with a checkbox, so "Select all" in that panel picks every duplicate at once.
  *  Approving only marks copies; nothing is removed until "Remove approved copies", which goes through
- *  the shared preview dialog while preview mode is on. */
+ *  a checked move to quarantine. */
 
 const PAGE = 50;
 
@@ -137,7 +137,7 @@ export default function DuplicatePanels() {
 
   return (
     <section className="dup2" aria-label="Duplicates side by side">
-      <DuplicatesBar dryRun={!!q.data?.dry_run} />
+      <DuplicatesBar />
       <div className="dup2-tools">
         <label className="small">
           Show{" "}
@@ -216,8 +216,8 @@ export default function DuplicatePanels() {
         >
           <p>
             {confirm.files} {confirm.files === 1 ? "copy" : "copies"} ({formatSize(confirm.bytes)}) in {confirm.groups} {confirm.groups === 1 ? "group" : "groups"} will
-            be marked for removal. No file changes now: choose Remove approved copies afterwards
-            {q.data?.dry_run ? "; preview mode is on, so that lists exactly what would happen first" : ", and removed copies go to quarantine so History can restore them"}.
+            be marked for removal. To move the approved copies to quarantine, choose Remove approved copies.
+            You can restore them from History.
           </p>
         </ConfirmDialog>
       )}

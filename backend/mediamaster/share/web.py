@@ -19,7 +19,7 @@ import threading
 import time
 from email.utils import formatdate
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
@@ -86,7 +86,8 @@ def file_response(request: Request, path: Path, media_type: str, download_name: 
     size = st.st_size
     headers = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=3600",
+        "Cache-Control": "no-cache, must-revalidate",
+        "Content-Disposition": "inline",
         "Last-Modified": formatdate(st.st_mtime, usegmt=True),
         "ETag": f'"{int(st.st_mtime)}-{size}"',
     }
@@ -421,6 +422,8 @@ def share_json(s: dict) -> dict:
                              "file_uid")},
         "permanent": s["expires_at"] is None,
         "url": urls(s)["page"],
+        "discord_url": (urls(s)["video"] if s["kind"] == "video" and s["status"] == "ready"
+                        and not expired else None),
         "thumb": thumb,
         "expired": expired,
         "meta": meta_summary(m, f"/api/v1/shares/{t}/poster") if m else None,
@@ -647,8 +650,15 @@ def put_share_settings(body: ShareSettings, _: AuthDep, db_: DbDep) -> dict:
     from mediamaster.settings_store import set_setting
 
     v = body.base_url.strip().rstrip("/")
-    if v and not re.match(r"^https?://[^\s/]+(/[^\s]*)?$", v):
-        raise HTTPException(400, "Enter an address that starts with http:// or https://")
+    if v:
+        try:
+            url = urlsplit(v)
+            valid = (url.scheme in ("http", "https") and url.hostname and url.username is None
+                     and url.port != 0 and not re.search(r"[\s?#\\]", v))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise HTTPException(400, "Enter an HTTP or HTTPS address without credentials, query or fragment.")
     set_setting(db_, "share_base_url", v)
     db_.commit()
     config.forget()

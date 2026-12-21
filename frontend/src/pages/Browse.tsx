@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, keys, post, type Capabilities, type FileDetail, type Libraries } from "../lib/api";
+import { useBulkConfirm } from "../components/BulkConfirm";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
@@ -34,7 +35,7 @@ type Dialog =
 
 /** The Files screen (UI_SPEC v4 §2): the sidebar, the list and the pane, with the one menu. Its state is
  * the URL (view, folder, filters, order, search) plus the selection. Every action runs through the
- * menu (lib/api, SaySo for previews) and becomes a job in the activity bar. */
+ * menu (lib/api, SaySo for checked writes) and becomes a job in the activity bar. */
 export default function Browse() {
   const [sp, setSp] = useSearchParams();
   const f = useMemo(() => readQuery(sp), [sp]);
@@ -42,6 +43,7 @@ export default function Browse() {
   const location = useLocation();
   const qc = useQueryClient();
   const run = useSaySo();
+  const confirmBulk = useBulkConfirm();
 
   const [selection, setSel] = useState<Sel>(EMPTY);
   // Duplicates: two panels (kept copy | worse copies) by default; the plain file list stays one click away.
@@ -81,7 +83,7 @@ export default function Browse() {
     const roots = new Set<string>();
     const d = libsQ.data;
     if (d) {
-      for (const cat of ["tv", "movie", "anime", "new"] as const) {
+      for (const cat of ["tv", "movie", "anime", "mixed", "new"] as const) {
         const folders = d[cat] ?? [];
         // New files are watch rules: they have no library folder id, so the library filter skips them.
         ids[cat] = cat === "new" ? "" : folders.map((x) => x.id).join(",");
@@ -101,10 +103,16 @@ export default function Browse() {
   // A menu does not survive a change of place (UI_SPEC v4 §2.6).
   useEffect(() => setMenu(null), [location.pathname, location.search]);
 
-  const setParam = useCallback((k: string, v: string) => {
+  const setParam = useCallback(async (k: string, v: string) => {
+    if ((sp.get(k) ?? "") === v) return true;
+    if (k !== "view" && !await confirmBulk("FILTER", list.total)) return false;
     const next = new URLSearchParams(sp);
     if (v) next.set(k, v);
     else next.delete(k);
+    if (k === "library" && v) {
+      next.delete("folder");
+      next.set("view", "all");
+    }
     if (k === "kind" && v === "image") {
       next.set("view", "compress");
       next.delete("folder");
@@ -113,9 +121,11 @@ export default function Browse() {
       next.delete("folder");
     }
     setSp(next, { replace: k === "q" });
-  }, [sp, setSp]);
+    return true;
+  }, [sp, setSp, list.total, confirmBulk]);
   const go = (to: string) => navigate(to);
-  const clearFilters = () => {
+  const clearFilters = async () => {
+    if (!await confirmBulk("FILTER", list.total)) return;
     const next = new URLSearchParams(sp);
     for (const k of ["status", "kind", "library", "locked", "compress", "q"]) next.delete(k);
     if (f.view === "compress") next.set("kind", "video");
@@ -137,12 +147,7 @@ export default function Browse() {
     run: run as Handlers["run"],
     go,
     rename: (row) => startRename(row),
-    // Preview mode on: the preview dialog is the one question (UI_SPEC v4 §5), so no confirm first.
-    remove: (target) => {
-      void api<{ dry_run?: boolean }>("/settings").then(
-        (st) => (st.dry_run !== false ? doDeleteRows(target) : confirmDelete(target)),
-        () => confirmDelete(target));
-    },
+    remove: (target) => confirmDelete(target),
     watch: (row) => setWatch(row),
     share: (row) => setDialog({ kind: "share", row }),
     restoreTo: (rows) => setDialog({ kind: "restore-to", rows }),
@@ -208,7 +213,7 @@ export default function Browse() {
       ? { folder: row.path, name, lock }
       : { id: row.id, name, lock, confirm_extension: confirmExtension };
     run(`/items/rename?wait=false`, body)
-      .then(() => say(`Renamed to ${name}.`))
+      .then((r) => r !== null && say(`Renaming to ${name}.`))
       .catch((e: unknown) => {
         // A change of extension is asked first (plan §8.2): the server's question, then the same rename confirmed.
         if (e instanceof ApiError && e.status === 409 && e.message.startsWith("Change the extension") && !confirmExtension) {
@@ -245,8 +250,10 @@ export default function Browse() {
     if (!rows.length) return;
     const bodies = bodiesOf({ f, sel: onlyRows, rows, total: list.total, libs }) ?? [];
     setDialog(null);
-    Promise.all(bodies.map((selection) => run(`/items/delete?wait=false`, { selection })))
-      .then(() => say("Moving to quarantine: started. You can restore them from Quarantine."))
+    if (!bodies.length) return;
+    const selection = bodies.length === 1 ? bodies[0] : { parts: bodies };
+    run("/items/delete?wait=false", { selection })
+      .then((r) => r !== null && say("Moving to quarantine: started. You can restore them from Quarantine."))
       .catch(fail);
   };
   const doDelete = () => {
@@ -281,6 +288,9 @@ export default function Browse() {
         kind={f.kind}
         locked={f.locked}
         onMenu={onSide}
+        onLibrary={async (ids) => {
+          if (await confirmBulk("FILTER", list.total)) navigate("/?library=" + ids);
+        }}
         onScan={(path) => handlers.scan(path)}
         open={sideOpen}
       />
@@ -329,9 +339,10 @@ export default function Browse() {
             });
           }}
           onClearFilters={clearFilters}
-          onScan={() => { const d = libsQ.data; for (const f of [...(d?.movie ?? []), ...(d?.tv ?? []), ...(d?.anime ?? [])]) handlers.scan(f.path); }}
+          onScan={() => { const d = libsQ.data; for (const f of [...(d?.movie ?? []), ...(d?.tv ?? []), ...(d?.anime ?? []), ...(d?.mixed ?? [])]) handlers.scan(f.path); }}
           onSetParam={setParam}
-          onOrder={(column, direction) => {
+          onOrder={async (column, direction) => {
+            if (!await confirmBulk("SORT", list.total)) return;
             const next = new URLSearchParams(sp);
             next.set("order", column);
             next.set("dir", direction);

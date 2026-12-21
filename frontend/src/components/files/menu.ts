@@ -4,7 +4,7 @@ import { filtersOf, mediaIdOf, type FilesQuery, type Row } from "./model";
 import type { Sel } from "./selection";
 import type { SideTarget } from "./Sidebar";
 import type { EncoderView } from "../../lib/encoder";
-import { post, type PublicSettings } from "../../lib/api";
+import type { PublicSettings } from "../../lib/api";
 import { compressVideoDetail } from "../compress/askText";
 
 /** What the menu acts on: the selection, or a sidebar folder / library heading / Quarantine (UI_SPEC v4 §2.6). */
@@ -71,7 +71,7 @@ export interface Handlers {
 }
 
 const LOCKED = "Locked: unlock it first";
-const LIB_NAME: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", new: "New files" };
+const LIB_NAME: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", mixed: "Mixed", new: "New files" };
 const MATCHABLE = new Set(["ready", "sorted", "needs_you"]);
 
 /** The selection as the server's resolver takes it (plan §8.5): explicit ids for files and pictures, a
@@ -154,10 +154,13 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   const scanFolders = rows.filter((r) => r.kind === "folder").map((r) => r.path);
   const scanTargets = scanFolders.length ? scanFolders : [folderPath ? folderPath.replace(/\/[^/]+$/, "") : ""].filter(Boolean);
   const items: MenuEntry[] = [];
-  // A plain run: one request per body, the preview dialog when preview mode is on (SaySo).
+  // Combine selected folders before counting and committing changes.
   const runEach = (path: string, label: string, shape: (b: Record<string, unknown>) => Record<string, unknown> = (b) => ({ selection: b })) => {
     const list = bodies ?? [];
-    return Promise.all(list.map((b) => h.run(path, shape(b)))).then((rs) => { if (rs.every((r) => r !== null)) h.done(`${label}: started.`); }).catch(h.fail);
+    const requests = list.length > 1 && /^\/items\/(sort|rename_pattern)\b/.test(path)
+      ? [{ selection: { parts: list.map((b) => shape(b).selection) } }]
+      : list.map(shape);
+    return Promise.all(requests.map((b) => h.run(path, b))).then((rs) => { if (rs.every((r) => r !== null)) h.done(`${label}: started.`); }).catch(h.fail);
   };
   const act = (id: string, label: string, path: string, reason?: string, shortcut?: string, shape?: (b: Record<string, unknown>) => Record<string, unknown>) => ({
     id, label, shortcut, ...off(reason), onSelect: () => runEach(path, label, shape),
@@ -173,13 +176,13 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
     onSelect: () => (hasGroup ? void runEach("/items/scan?wait=false", "Scanning") : scanTargets.forEach((p) => h.scan(p))) });
   const sortWhy = noSel ? "Choose files or a folder first." : lockedWhy;
   if (file) {
-    items.push(act("sort", "Sort this file", "/items/sort?wait=false", sortWhy));
+    items.push(act("sort", "Sort this file", "/items/sort?wait=false&request_nfo=true", sortWhy));
   } else {
     items.push({
       id: "sort", label: readyRows ? `Sort the ${readyRows} ready files` : "Sort the ready files", ...off(sortWhy),
       onSelect: () => askRun({ title: "Sort the ready files?", verb: "Sort", noun: "ready files",
         detail: "Each ready file moves to its place in your library. Undo puts it back.", confirm: "Sort", bodies: (bodies ?? []).map((b) => readyOf(b).selection) },
-        "/items/sort?wait=false", "Sorting", readyOf),
+        "/items/sort?wait=false&request_nfo=true", "Sorting", readyOf),
     });
   }
   if (file) {
@@ -287,8 +290,8 @@ function filterEntries(t: Target, h: Handlers): MenuEntry[] {
     opt("c-done", "Compress: compressed", "compress", "compressed"),
     opt("c-skip", "Compress: skipped", "compress", "skipped"),
     { id: "sep-f4", sep: true },
-    ...(["tv", "movie", "anime"] as const).map((c) => ({
-      id: `lib-${c}`, label: `Library: ${LIB_NAME[c]}`, onSelect: () => h.go(`/?library=${encodeURIComponent(libraryIds[c] ?? "")}`),
+    ...(["tv", "movie", "anime", "mixed"] as const).map((c) => ({
+      id: `lib-${c}`, label: `Library: ${LIB_NAME[c]}`, onSelect: () => h.setFilter("library", libraryIds[c] ?? ""),
       disabled: !libraryIds[c], reason: "No folder of this library yet",
     })),
     { id: "sep-f5", sep: true },
@@ -358,8 +361,6 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
   const compressed = rows.some((r) => r.why === "compressed_original");
   const recorded = rows.every((r) => r.recorded !== false);
   const canWatch = !!one?.opId && /\.(mp4|mkv|m4v|webm|mov|avi|mpg|mpeg|wmv|mp3|m4a|wav|ogg|flac|opus)$/i.test(one.name);
-  // Force delete (removes for good): always a question first, whatever preview mode is; then the server's
-  // preview of exactly these files, and the delete with that preview's token.
   const forceDelete = () => {
     const op_ids = rows.map((r) => r.opId).filter((x): x is number => x != null);
     const paths = rows.filter((r) => r.opId == null).map((r) => r.path);
@@ -370,13 +371,8 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
       confirm: "Delete permanently", danger: true, bodies: null,
       go: () => {
         const body = { op_ids, paths };
-        post<{ preview_token: string; count: number }>("/quarantine/delete?preview=true", body)
-          .then((prev) => {
-            if (prev.count === 0) throw new Error("None of these files can be deleted now.");
-            return post<{ deleted: number; failed: number; refused: number }>(
-              `/quarantine/delete?preview=false&preview_token=${encodeURIComponent(prev.preview_token)}`, body);
-          })
-          .then((r) => h.done(`Deleted ${r.deleted} ${r.deleted === 1 ? "file" : "files"} permanently`
+        h.run<{ deleted: number; failed: number; refused: number }>("/quarantine/delete", body)
+          .then((r) => r !== null && h.done(`Deleted ${r.deleted} ${r.deleted === 1 ? "file" : "files"} permanently`
             + (r.failed + r.refused ? `; ${r.failed + r.refused} left in quarantine.` : ".")))
           .catch((e: unknown) => h.fail(e));
       },
@@ -415,7 +411,7 @@ function libraryEntries(t: Target, h: Handlers): MenuEntry[] {
       onSelect: () => h.ask({
         title: "Sort all the ready files of this library?", verb: "Sort", noun: "files in this library",
         detail: "Every ready file moves to its place in your library. Undo puts each one back.", confirm: "Sort", bodies: [body.selection as Record<string, unknown>],
-        go: () => { h.run("/items/sort?wait=false", body).then((r) => r !== null && h.done("Sort all: started.")).catch(h.fail); },
+        go: () => { h.run("/items/sort?wait=false&request_nfo=true", body).then((r) => r !== null && h.done("Sort all: started.")).catch(h.fail); },
       }),
     },
     { id: "check", label: "Check what can be made smaller", disabled: !!noFolder, reason: noFolder, onSelect: () => h.run("/items/check_compress", body).catch(h.fail) },

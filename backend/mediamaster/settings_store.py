@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from mediamaster.models import Setting, utcnow
 
 DEFAULTS: dict[str, Any] = {
+    "bulk_confirm": True,
     "dry_run": True,  # SPEC §13.4
     "hardlink_fallback": "fail",  # SPEC §4.6: copy | fail
     "anime_layout": "seasons",  # SPEC §4.9: seasons | entries

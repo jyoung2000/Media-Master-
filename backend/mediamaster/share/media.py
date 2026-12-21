@@ -393,9 +393,9 @@ async def do_video(s: dict, info: dict, out: Path, logp: Path) -> dict:
         and sub is None
     )
     if copyable:
-        is_mp4 = src.suffix.lower() in (".mp4", ".m4v", ".mov") and "mp4" in fmt.get("format_name", "")
-        audio_ok = a is None or (a.get("codec_name") in ("aac", "mp3") and a is auds[0])
-        if is_mp4 and audio_ok:
+        is_mp4 = src.suffix.lower() in (".mp4", ".m4v") and "mp4" in fmt.get("format_name", "")
+        audio_ok = a is None or (a.get("codec_name") == "aac" and a is auds[0])
+        if is_mp4 and audio_ok and len(info["streams"]) == 1 + int(a is not None):
             return {"mode": "direct", "width": dw, "height": dh, "duration": dur, "size": src.stat().st_size}
         tmp, dst = out / "video.part.mp4", out / "video.mp4"
         args = ["-i", str(src), "-map", f"0:{v['index']}"]
@@ -403,7 +403,7 @@ async def do_video(s: dict, info: dict, out: Path, logp: Path) -> dict:
             args += ["-map", f"0:{a['index']}"]
         args += ["-c:v", "copy"]
         if a:
-            args += ["-c:a", "copy"] if a.get("codec_name") in ("aac", "mp3") else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+            args += ["-c:a", "copy"] if a.get("codec_name") == "aac" else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
         args += ["-sn", "-dn", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", str(tmp)]
         try:
             await ffmpeg(token, args, dur, logp, (0.0, 0.92))

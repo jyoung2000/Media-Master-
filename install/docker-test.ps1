@@ -8,7 +8,7 @@
 #      (D:\mediaMaster\.docker-test), thumbnails, playback, undo, a restart.
 #   4. Live check (information only): the metadata services that need no key, from this PC.
 #   5. Install: only when every test passed. Starts the container "mediamaster" with J:\ as
-#      /data and preview mode on (nothing moves until you say so), then opens the web page.
+#      /data with manual sorting, then opens the web page.
 #
 # Everything is written to install\logs\docker-test.log. The last line of
 # install\logs\docker-test.result says PASS or FAIL.
@@ -295,5 +295,5 @@ Start-Process 'http://localhost:8642' | Out-Null
 Log ''
 Log 'Next: in the page that just opened, create your account, then choose the folders' 'Yellow'
 Log '      Movies = /data/Movies, TV = /data/TV, Anime = /data/Anime (Browse lists them).' 'Yellow'
-Log '      Preview mode is on: the app only shows where files would go until you click Sort.' 'Yellow'
+Log '      Click Sort to organize ready files. Large actions ask for typed confirmation by default.' 'Yellow'
 Finish 'Installed: http://localhost:8642'

@@ -1,6 +1,6 @@
 import { Outlet } from "react-router-dom";
 import { Brand } from "./Brand";
-import { HeaderLinks, PreviewSwitch } from "./PreviewSwitch";
+import { HeaderLinks } from "./HeaderLinks";
 import { SubHeader } from "./SubHeader";
 import { ActivityBar } from "./ActivityBar";
 
@@ -11,7 +11,6 @@ export function Shell() {
     <div className="app shell">
       <header className="app-header">
         <Brand />
-        <PreviewSwitch />
         <HeaderLinks />
       </header>
       <SubHeader />

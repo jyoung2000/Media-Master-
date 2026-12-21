@@ -27,6 +27,7 @@ export function ConfirmDialog(props: {
     // A destructive question starts on the safe answer.
     (danger ? noRef.current : okRef.current)?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog.bulk-confirm[open]")) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         cancelFn.current();

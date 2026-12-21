@@ -75,9 +75,9 @@ def nfo_status(_: AuthDep, db: DbDep) -> dict:
 
 
 @router.post("/nfo/run")
-def nfo_run(_: AuthDep, db: DbDep, async_: bool = Query(False, alias="async")):
-    """Write NFO files for files sorted before NFO writing was turned on. In preview mode
-    nothing is written and the answer lists what would be. A real run is an nfo job (Phase 10):
+def nfo_run(_: AuthDep, db: DbDep, apply: bool = False, async_: bool = Query(False, alias="async")):
+    """Write NFO files for files sorted before NFO writing was turned on. Use apply=true for an explicit
+    write independent of the legacy dry_run default. A real run is an nfo job (Phase 10):
     this answers when it has ended, with the old fields and `job`; `?async=true` answers with the
     job at once."""
     from mediamaster.activity.runner import runner
@@ -85,7 +85,7 @@ def nfo_run(_: AuthDep, db: DbDep, async_: bool = Query(False, alias="async")):
 
     if not get_setting(db, nfo.SETTING):
         raise HTTPException(status.HTTP_409_CONFLICT, "Turn on NFO files first.")
-    if get_setting(db, "dry_run"):
+    if not apply and get_setting(db, "dry_run"):
         res = nfo.write_for_files(db, nfo.sorted_file_ids(db))
         res["dry_run"] = True
         return res
