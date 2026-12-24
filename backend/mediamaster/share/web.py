@@ -219,6 +219,13 @@ def episode_thumb(request: Request, token: str, index: int):
     return file_response(request, series.asset(_series(token), index, thumb=True), "image/jpeg")
 
 
+def _card_details(meta: dict) -> str:
+    # Catalog runtime can differ from a clip or a repaired share.
+    parts = [metadata.rating_text(meta), str(meta.get("year") or ""),
+             ", ".join((meta.get("genres") or [])[:3])]
+    return " · ".join(filter(None, parts))[:250]
+
+
 def render_share(request: Request, s: dict, *, video_link: bool = False):
     token = s["token"]
     ua = request.headers.get("user-agent", "")
@@ -280,7 +287,7 @@ def render_share(request: Request, s: dict, *, video_link: bool = False):
         if plot:
             ctx["desc"] = plot if len(plot) <= 300 else plot[:297].rsplit(" ", 1)[0] + "…"
         if discord:
-            ctx["desc"] = " \u2014 ".join(filter(None, (ctx["info_line"], ctx["desc"])))
+            ctx["desc"] = _card_details(meta) or s["title"]
         if meta.get("card"):
             ctx.update(og_image=u["card"], og_w=meta["card_w"], og_h=meta["card_h"], og_image_type="image/jpeg")
 
@@ -401,7 +408,7 @@ def oembed(token: str):
         raise HTTPException(404)
     data = {"version": "1.0", "type": "link", "title": s["title"], "provider_name": config.SITE_NAME,
             "provider_url": config.PUBLIC_BASE_URL}
-    line, url = metadata.info_line(m), metadata.link_url(m)
+    line, url = _card_details(m), metadata.link_url(m)
     if line:
         data["author_name"] = line
     if url:

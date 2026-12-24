@@ -15,6 +15,7 @@ import json
 import logging
 import threading
 import time
+from fractions import Fraction
 from pathlib import Path
 
 from . import cachefs, config, db, discord, locate, metadata
@@ -277,7 +278,10 @@ async def image_dims(path: Path) -> tuple[int, int]:
 
 def _tail(log_path: Path, lines: int = 4) -> str:
     try:
-        data = log_path.read_bytes()[-4000:].decode(errors="replace")
+        with log_path.open("rb") as log_file:
+            size = log_file.seek(0, 2)
+            log_file.seek(max(0, size - 4000))
+            data = log_file.read().decode(errors="replace")
     except OSError:
         return ""
     keep = [l for l in data.splitlines() if l.strip() and not l.startswith("$ ")]
@@ -331,10 +335,53 @@ def _clip(opts: dict, dur: float) -> tuple[float, float, bool]:
     return start, (stop - start) if stop else 0.0, bool(start or end)
 
 
+def validate_video(source: dict, output: dict, expected: float, *, clipped: bool = False) -> dict:
+    """Reject a failed video track even when intact audio masks the damage."""
+    video = video_stream(output)
+    if not video or not video.get("width") or not video.get("height"):
+        raise JobError("The prepared file has no playable video track.")
+    source_duration = duration({}, source)
+    video_duration = duration({}, video)
+    target = expected if clipped else source_duration or expected
+    if target and video_duration and video_duration < target - max(2, target * .015):
+        raise JobError("The video track ended early. Check the source file for damage.")
+
+    # Matroska often has no frame count. Only use its rate as a conservative
+    # fallback when the average and nominal frame rates agree. Allow VFR.
+    def number(value) -> float:
+        try:
+            return float(Fraction(str(value)))
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return 0.0
+
+    count = number(video.get("nb_frames"))
+    original = number(source.get("nb_frames")) if not clipped else 0
+    avg, nominal = number(source.get("avg_frame_rate")), number(source.get("r_frame_rate"))
+    if count and original >= 60 and count < original * .95:
+        raise JobError("Video frames went missing during preparation. Check the source file for damage.")
+    if not original and count and target >= 20 and avg > 0 and abs(avg - nominal) < .01 * avg:
+        if count < target * avg * .5:
+            raise JobError("The prepared video lost too many frames. Check the source file for damage.")
+    return video
+
+
+async def _publish_video(tmp: Path, dst: Path, source: dict, audio: bool, expected: float,
+                         clipped: bool, mode: str) -> dict:
+    info = await probe(tmp)
+    video = validate_video(source, info, expected, clipped=clipped)
+    if audio and not streams(info, "audio"):
+        raise JobError("The prepared video lost its audio track.")
+    w, h = display_dims(video)
+    result = {"mode": mode, "duration": duration(info, video) or expected, "width": w,
+              "height": h, "size": tmp.stat().st_size}
+    tmp.replace(dst)
+    return result
+
+
 def _transcode_args(src_in: Path, v: dict, a: dict | None, sub: dict | None, sub_rel: int | None,
                     start: float, out_dur: float, clip: bool, tw: int, th: int,
                     cap: int, crf: int, hw: str, dst: Path) -> list[str]:
-    args: list[str] = []
+    args: list[str] = ["-xerror"]
     if start > 0:
         args += ["-ss", f"{start:.3f}"]
     if hw == "vaapi":
@@ -410,7 +457,7 @@ async def do_video(s: dict, info: dict, out: Path, logp: Path, *, src: Path | No
         if is_mp4 and audio_ok and len(info["streams"]) == 1 + int(a is not None):
             return {"mode": "direct", "width": dw, "height": dh, "duration": dur, "size": src.stat().st_size}
         tmp, dst = out / "video.part.mp4", out / "video.mp4"
-        args = ["-i", str(src), "-map", f"0:{v['index']}"]
+        args = ["-xerror", "-i", str(src), "-map", f"0:{v['index']}"]
         if a:
             args += ["-map", f"0:{a['index']}"]
         args += ["-c:v", "copy"]
@@ -419,12 +466,13 @@ async def do_video(s: dict, info: dict, out: Path, logp: Path, *, src: Path | No
         args += ["-sn", "-dn", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", str(tmp)]
         try:
             await ffmpeg(token, args, dur, logp, span)
-            tmp.replace(dst)
-            return {"mode": "remux", "duration": dur, "size": dst.stat().st_size}
+            return await _publish_video(tmp, dst, v, a is not None, dur, False, "remux")
         except JobError as e:
             if not alive(token):
                 raise
             log.warning("remux failed for %s, transcoding instead: %s", token, e)
+        finally:
+            cachefs.discard(tmp)
 
     tw, th = fit(dw, dh, short_max)
     src_in, sub_rel = src, None
@@ -443,13 +491,13 @@ async def do_video(s: dict, info: dict, out: Path, logp: Path, *, src: Path | No
         try:
             args = _transcode_args(src_in, v, a, sub, sub_rel, start, out_dur, clip, tw, th, cap, crf, hw, tmp)
             await ffmpeg(token, args, out_dur, logp, span)
-            break
+            return await _publish_video(tmp, dst, v, a is not None, out_dur, clip, "transcode")
         except JobError as e:
             if i == len(encoders) - 1 or not alive(token):
                 raise
             log.warning("VAAPI encode failed for %s, falling back to libx264: %s", token, e)
-    tmp.replace(dst)
-    return {"mode": "transcode", "duration": out_dur, "size": dst.stat().st_size}
+        finally:
+            cachefs.discard(tmp)
 
 
 # ---------------------------------------------------------------- audio
@@ -594,7 +642,7 @@ async def process(token: str) -> None:
 
     if kind != "image":
         served = src if r["mode"] == "direct" else out / "video.mp4"
-        if r["mode"] != "direct":
+        if kind == "audio":
             vi = await probe(served)
             vs = video_stream(vi)
             if vs:
@@ -643,7 +691,7 @@ async def attach_metadata(s: dict, src: Path, out: Path, r: dict) -> dict | None
         try:
             dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), config.THEME_COLOR)
             if dims:
-                m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=2)
+                m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=config.CARD_VERSION)
         except Exception as e:  # noqa: BLE001
             log.warning("info card failed for %s: %s", token, e)
     if m.get("matched") and opts.get("auto_title"):
@@ -684,7 +732,7 @@ async def rebuild_card(s: dict) -> None:
             return
         dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), config.THEME_COLOR)
         if dims:
-            m.update(card=True, frame_card=2, card_w=dims[0], card_h=dims[1], at=int(time.time()))
+            m.update(card=True, frame_card=config.CARD_VERSION, card_w=dims[0], card_h=dims[1], at=int(time.time()))
             db.update(s["token"], meta=m)
             cachefs.discard(out / discord.INDEX)
     except Exception as exc:
@@ -700,7 +748,7 @@ async def worker(n: int) -> None:
                 s = db.get_live(token)
                 if s and s["status"] == "ready":
                     m = s.get("meta") or {}
-                    if ((m.get("matched") and m.get("frame_card") != 2) or
+                    if ((m.get("matched") and m.get("frame_card") != config.CARD_VERSION) or
                             not (cache_dir(token) / config.VIDEO_THUMB).is_file()):
                         await rebuild_card(s)
                     await discord.prepare_safely(s)

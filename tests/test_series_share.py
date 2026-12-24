@@ -121,6 +121,73 @@ def test_folder_playlist_range_expiry_retry_and_revoke(mm, pub, data_folder, tmp
     assert not media.cache_dir(token).exists() and src.is_file()
 
 
+@pytest.mark.parametrize("kind,label", [("movie", "MOVIE"), ("episode", "TV")])
+def test_card_has_only_requested_details_and_leaves_play_button_clear(kind, label, monkeypatch, tmp_path):
+    from PIL import Image, ImageDraw
+    from mediamaster.share import card, config
+
+    Image.new("RGB", (300, 450), "#b74b30").save(tmp_path / "meta_poster.jpg")
+    Image.new("RGB", (1280, 720), "white").save(tmp_path / "frame.jpg")
+    drawn = []
+    paint = ImageDraw.ImageDraw.text
+
+    def capture(draw, xy, text, *args, **kwargs):
+        box = draw.textbbox(xy, text, font=kwargs["font"], anchor=kwargs.get("anchor"))
+        drawn.append((text, box))
+        return paint(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
+    m = {"type": kind, "title": "Beyond the Mountains", "year": 2026, "rating": 8.4,
+         "genres": ["Adventure", "Drama"], "rating_source": "IMDb", "runtime": 132,
+         "plot": "Secret plot", "certification": "PG-13", "show_plot": "Another description"}
+    if kind == "episode":
+        m["show"] = "Horizon"
+    card.render(m, tmp_path, tmp_path / "frame.jpg", config.THEME_COLOR)
+    text = " ".join(s for s, _ in drawn)
+    for item in [label, "Beyond the Mountains", "2026", "8.4", "IMDb", "Adventure", "Drama"]:
+        assert item in text
+    assert not any(s in text for s in ("PG-13", "plot", "description", "2h"))
+    for _, (x, y, right, bottom) in drawn:
+        assert 0 < x < right < 1280 and 0 < y < bottom < 720
+        assert bottom <= 288 or y >= 432 or x >= 712 or right <= 568
+    with Image.open(tmp_path / "card.jpg") as im:
+        r, g, b = im.getpixel((502, 89))
+        assert g > r + 65 and g > b + 30
+        assert im.getpixel((160, 350))[0] > 150  # poster
+        assert im.getpixel((640, 360))[1] > im.getpixel((640, 33))[1]
+
+
+def test_reject_video_with_full_audio_but_sparse_or_truncated_picture():
+    source = {"avg_frame_rate": "30/1", "r_frame_rate": "30/1"}
+    video = {"codec_type": "video", "width": 1920, "height": 832, "duration": "8184.1",
+             "nb_frames": "13840"}
+    output = {"format": {"duration": "8186.496"}, "streams": [video, {"codec_type": "audio"}]}
+    with pytest.raises(media.JobError, match="frames"):
+        media.validate_video(source, output, 8186.533)
+    video.update(duration="145", nb_frames="4350")
+    with pytest.raises(media.JobError, match="ended early"):
+        media.validate_video(source, output, 8186.533)
+    assert media.validate_video(source, output, 145, clipped=True) is video
+    video.update(nb_frames="350")
+    assert media.validate_video({**source, "avg_frame_rate": "70/29"}, output, 145) is video
+    with pytest.raises(media.JobError, match="frames"):
+        media.validate_video({"nb_frames": "4350"}, output, 145)
+
+
+@needs_ffmpeg
+def test_short_picture_never_replaces_previous_good_video(tmp_path):
+    import asyncio
+
+    dst, tmp = tmp_path / "video.mp4", tmp_path / "video.part.mp4"
+    dst.write_bytes(b"last known good rendition")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=d=1:s=160x90:r=24",
+                    "-f", "lavfi", "-i", "anullsrc=d=12", "-c:v", "libx264", "-c:a", "aac", str(tmp)],
+                   check=True)
+    with pytest.raises(media.JobError, match="ended early"):
+        asyncio.run(media._publish_video(tmp, dst, {}, True, 12, False, "transcode"))
+    assert dst.read_bytes() == b"last known good rendition"
+
+
 def test_upgrade_adds_card_to_legacy_portrait_share(tmp_path, monkeypatch):
     import asyncio
     from PIL import Image

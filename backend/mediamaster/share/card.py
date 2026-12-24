@@ -1,14 +1,14 @@
 """Render the 'info card' used as the embed preview image (og:image).
 
 Slightly blurred video frame (fallback to a still or backdrop) on the right, poster on the left,
-then title, facts, rating and plot. Only the background is fitted to 16:9.
+then a compact title, genre tags and rating. Only the background is fitted to 16:9.
 """
 import re
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from . import config, metadata
+from . import config
 
 FONT_SETS = [
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -25,11 +25,6 @@ def _font(size: int, bold: bool = False, text: str = "") -> ImageFont.FreeTypeFo
         except OSError:
             continue
     return ImageFont.load_default(size)
-
-
-def _hex(c: str, alpha: int = 255) -> tuple[int, int, int, int]:
-    c = c.lstrip("#")
-    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), alpha
 
 
 def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: int, max_lines: int) -> list[str]:
@@ -95,117 +90,105 @@ def video_frame(out: Path) -> None:
     tmp.replace(out / config.VIDEO_THUMB)
 
 
-def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int] | None:
-    W, H = config.THUMB_SIZE
+def _title_lines(draw, title: str, width: int):
+    # Leave the centre of the artwork clear for the client's play control.
+    for size in range(88, 43, -4):
+        font = _font(size, True, title)
+        lines = title.split("\n")
+        if len(lines) == 1 or any(draw.textlength(line, font=font) > width for line in lines):
+            lines = _wrap(draw, title.replace("\n", " · "), font, width, 2)
+        if len(lines) == 2 and size > 64:
+            continue
+        if not any(line.endswith("…") for line in lines):
+            break
+    return font, lines
 
+
+def _genre_tags(draw, genres: list, x: int, y: int, width: int) -> None:
+    labels = list(dict.fromkeys(str(g).strip() for g in genres if g and str(g).strip()))[:3]
+    if not labels:
+        return
+    for size in (36, 34, 32):
+        font = _font(size, False, " ".join(labels))
+        lengths = [round(draw.textlength(g, font=font)) + 38 for g in labels]
+        if sum(lengths) + 14 * (len(labels) - 1) <= width:
+            break
+    right = x + width
+    for label, length in zip(labels, lengths):
+        if x + length > right:
+            if right - x < 150:
+                break
+            label = _wrap(draw, label, font, right - x - 38, 1)[0]
+            length = round(draw.textlength(label, font=font)) + 38
+        draw.rounded_rectangle((x, y, x + length, y + 62), radius=16,
+                               fill="#102e26", outline="#437662", width=2)
+        draw.text((x + length // 2, y + 30), label, font=font, anchor="mm", fill="#e2fff0")
+        x += length + 14
+
+
+def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int]:
+    W, H = config.THUMB_SIZE
     bg_src = next((p for p in (frame, out / "meta_still.jpg", out / "meta_backdrop.jpg") if p and p.is_file()), None)
-    canvas = Image.new("RGB", (W, H), (12, 13, 18))
+    shade = Image.new("RGB", (W, H), (3, 21, 17))
+    canvas = shade.copy()
     if bg_src:
         with Image.open(bg_src) as source:
             bg = source.convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
-            canvas.paste(bg.filter(ImageFilter.GaussianBlur(3.2)))
-    # dark gradient: solid on the left where text sits, fading to show the backdrop on the right
-    grad = Image.linear_gradient("L").rotate(90, expand=True).resize((W, H))
-    grad = grad.point(lambda v: int(218 - v * 0.43))
-    shade = Image.new("RGB", (W, H), (10, 11, 15))
-    canvas = Image.composite(shade, canvas, grad)
-    bottom = Image.linear_gradient("L").resize((W, H)).point(lambda v: int(max(0, v - 120) * 1.1))
-    canvas = Image.composite(shade, canvas, bottom)
+        # Reveal more of the frame around the play button. The top and bottom
+        # stay dark enough for white type even over a bright sky.
+        mask = Image.linear_gradient("L").resize((W, H)).point(
+            lambda v: round(94 + min(1, abs(v - 126) / 44) * 100))
+        canvas = Image.composite(shade, bg.filter(ImageFilter.GaussianBlur(1.35)), mask)
 
-    draw = ImageDraw.Draw(canvas)
-    pad = int(H * 0.08)
-    x = pad
+    pad, x = 56, 72
     poster = out / "meta_poster.jpg"
     if poster.is_file():
-        ph = H - 2 * pad
-        pw = int(ph * 2 / 3)
-        im = ImageOps.fit(Image.open(poster).convert("RGB"), (pw, ph), Image.LANCZOS)
-        radius = max(6, int(ph * 0.025))
-        mask = Image.new("L", (pw, ph), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, pw - 1, ph - 1), radius, fill=255)
-        shadow = Image.new("L", (W, H), 0)
-        ImageDraw.Draw(shadow).rounded_rectangle((x + 6, pad + 10, x + pw + 6, pad + ph + 10), radius, fill=170)
-        shadow = shadow.filter(ImageFilter.GaussianBlur(14))
-        canvas = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), canvas, shadow)
-        canvas.paste(im, (x, pad), mask)
-        draw = ImageDraw.Draw(canvas)
-        x += pw + int(pad * 0.9)
-    tw = W - x - pad
+        # Place the text column at the 38.2% division of the frame.
+        x = round(W * .382)
+        pw = x - pad * 2
+        ph = pw * 3 // 2
+        top = (H - ph) // 2
+        with Image.open(poster) as source:
+            cover = ImageOps.fit(source.convert("RGB"), (pw, ph), Image.Resampling.LANCZOS)
+        mask = Image.new("L", (pw, ph))
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, pw - 1, ph - 1), 23, fill=255)
+        shadow = Image.new("L", (W, H))
+        shadow.paste(mask, (pad, top + 9))
+        canvas = Image.composite(Image.new("RGB", (W, H), (1, 9, 7)), canvas,
+                                 shadow.filter(ImageFilter.GaussianBlur(18)))
+        canvas.paste(cover, (pad, top), mask)
 
-    is_ep = m["type"] == "episode"
-    eyebrow = (m.get("show") or "") if is_ep else "MOVIE"
-    title = m.get("title") or (m.get("show") if is_ep else "") or ""
-    facts = [metadata.episode_tag(m) if is_ep else None,
-             str(m["year"]) if m.get("year") else None,
-             metadata.fmt_runtime(m.get("runtime")),
-             m.get("certification"),
-             ", ".join((m.get("genres") or [])[:3]) or None]
-    facts_line = "  ·  ".join(f for f in facts if f)
-    plot = m.get("plot") or m.get("show_plot") or ""
+    draw = ImageDraw.Draw(canvas)
+    width = W - x - pad
+    is_tv = m.get("type") in ("episode", "tv", "series")
+    badge = "TV" if is_tv else "MOVIE"
+    badge_font = _font(36, True)
+    badge_w = round(draw.textlength(badge, font=badge_font)) + 48
+    draw.rounded_rectangle((x, 62, x + badge_w, 122), 14, fill=theme)
+    draw.text((x + badge_w // 2, 91), badge, font=badge_font, fill="#042317", anchor="mm")
+    if m.get("year"):
+        draw.text((x + badge_w + 26, 91), str(m["year"]), font=_font(44, True), fill="#ebfaf3", anchor="lm")
 
-    accent = _hex(theme)
-    ops: list = []
-
-    class _Rec:  # lay text out first, then centre the whole block vertically
-        @staticmethod
-        def text(xy, txt, font, fill):
-            ops.append((xy, txt, font, fill))
-
-    rec = _Rec()
-    y = pad + int(H * 0.01)
-    if eyebrow:
-        f = _font(int(H * 0.042), True, eyebrow)
-        for line in _wrap(draw, eyebrow, f, tw, 1):
-            rec.text((x, y), line, font=f, fill=accent)
-            y += int(H * 0.06)
-
-    size = int(H * 0.088)
-    f = _font(size, True, title)
-    lines = _wrap(draw, title, f, tw, 2)
-    if len(lines) == 2 and draw.textlength(lines[1], font=f) > tw * 0.98:
-        size = int(size * 0.82)
-        f = _font(size, True, title)
-        lines = _wrap(draw, title, f, tw, 2)
-    for line in lines:
-        rec.text((x, y), line, font=f, fill=(255, 255, 255))
-        y += int(size * 1.15)
-    y += int(H * 0.012)
-
-    if facts_line:
-        f = _font(int(H * 0.038), False, facts_line)
-        for line in _wrap(draw, facts_line, f, tw, 1):
-            rec.text((x, y), line, font=f, fill=(196, 199, 210))
-            y += int(H * 0.06)
+    title = " ".join((m.get("title") or "").split())
+    show = " ".join((m.get("show") or "").split())
+    if is_tv and show and show != title:
+        title = "\n".join(filter(None, (show, title)))
+    font, lines = _title_lines(draw, title, width)
+    for i, line in enumerate(lines):
+        draw.text((x - 3, 150 + i * (font.size + 6)), line, font=font, fill="white",
+                  anchor="lt", stroke_width=2, stroke_fill="#081c16")
 
     if m.get("rating") is not None:
-        big = _font(int(H * 0.06), True)
-        small = _font(int(H * 0.036))
-        star = "★"
-        rec.text((x, y), star, font=big, fill=(245, 197, 24))
-        sx = x + draw.textlength(star + " ", font=big)
-        val = f"{m['rating']:.1f}"
-        rec.text((sx, y), val, font=big, fill=(255, 255, 255))
-        sx += draw.textlength(val, font=big) + int(H * 0.012)
-        label = "/10" + (f"  {m['rating_source']}" if m.get("rating_source") else "")
-        if m.get("rating_scope") == "series":
-            label += " (series)"
-        rec.text((sx, y + int(H * 0.02)), label, font=small, fill=(170, 174, 188))
-        y += int(H * 0.09)
-    y += int(H * 0.01)
-
-    if plot:
-        size = int(H * 0.034)
-        f = _font(size, False, plot)
-        line_h = int(size * 1.42)
-        max_lines = max(0, min(6, (H - pad - y) // line_h))
-        for line in _wrap(draw, plot, f, tw, max_lines):
-            rec.text((x, y), line, font=f, fill=(214, 216, 224))
-            y += line_h
-
-    shift = max(0, (H - pad - y) // 2)
-    for (ox, oy), txt, font, fill in ops:
-        draw.text((ox, oy + shift), txt, font=font, fill=fill)
-
+        rating = f"{m['rating']:.1f}"
+        number = _font(64, True)
+        draw.text((x, 483), "★", font=number, fill="#ffda63", anchor="lm")
+        sx = x + round(draw.textlength("★", font=number)) + 16
+        draw.text((sx, 483), rating, font=number, fill="#ffffff", anchor="lm")
+        sx += round(draw.textlength(rating, font=number)) + 10
+        source = m.get("rating_source")
+        draw.text((sx, 488), "/10" + (f"  {source}" if source else ""),
+                  font=_font(40, True), fill="#e0f5ed", anchor="lm")
+    _genre_tags(draw, m.get("genres") or [], x, 553 if m.get("rating") is not None else 475, width)
     tmp = out / "card.part.jpg"
     canvas.save(tmp, "JPEG", quality=91, optimize=True)
     tmp.replace(out / "card.jpg")

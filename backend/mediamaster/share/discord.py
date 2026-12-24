@@ -46,7 +46,7 @@ def needs_preparation(s: dict) -> bool:
     return (not available(s) or not (out / config.VIDEO_THUMB).is_file()
             or (use_poster_track(s) and not (out / INDEX).is_file())
             or bool(m.get("matched") and config.INFO_CARD and s["options"].get("card", True)
-                    and m.get("frame_card") != 2))
+                    and m.get("frame_card") != config.CARD_VERSION))
 
 
 def output_size(s: dict) -> tuple[int, int]:
@@ -74,7 +74,7 @@ def _encode_args(s: dict, src: Path, dst: Path, hw: bool, factor: float) -> list
     if video < 64000:
         raise media.JobError("Video is too long to fit Discord's inline player.")
     w, h = output_size(s)
-    args = ["-loglevel", "error"]
+    args = ["-loglevel", "error", "-xerror"]
     if hw:
         args += ["-hwaccel", "vaapi", "-hwaccel_device", config.VAAPI_DEVICE, "-hwaccel_output_format", "vaapi"]
     args += ["-i", str(src), "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"]
@@ -105,8 +105,8 @@ async def _encode(s: dict, src: Path, dst: Path, log_path: Path) -> None:
                     factor *= MAX_BYTES / size * 0.90
                     raise media.JobError("Discord rendition exceeded the file-size budget.")
                 check = await media.probe(tmp)
-                video = media.video_stream(check)
-                if (not video or video["codec_name"] != "h264" or media.display_dims(video) != output_size(s)
+                video = media.validate_video(media.video_stream(info) or {}, check, expected)
+                if (video["codec_name"] != "h264" or media.display_dims(video) != output_size(s)
                         or (has_audio and not media.streams(check, "audio"))
                         or abs(media.duration(check, video) - expected) > 1):
                     raise media.JobError("Discord rendition did not preserve the full share.")

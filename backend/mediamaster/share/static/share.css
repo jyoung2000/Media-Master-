@@ -1,5 +1,5 @@
 :root {
-  --accent: #7c5cff;
+  --accent: #54eda1;
   --bg: #0e0f13;
   --panel: #171920;
   --line: #262a35;
@@ -29,7 +29,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
   padding: .55rem 1rem; border-radius: 8px; border: 1px solid var(--accent);
-  background: var(--accent); color: #fff; font: inherit; font-weight: 600;
+  background: var(--accent); color: #042317; font: inherit; font-weight: 600;
   cursor: pointer; text-decoration: none; white-space: nowrap;
 }
 .btn:hover { filter: brightness(1.1); }
@@ -55,7 +55,7 @@ body.share { min-height: 100vh; display: flex; flex-direction: column; }
 .share-foot { text-align: center; color: var(--muted); font-size: .8rem; padding: 18px; line-height: 1.6; position: relative; }
 .page-backdrop {
   position: fixed; inset: 0; z-index: -1; background-size: cover; background-position: center 30%;
-  opacity: .22; filter: blur(28px) saturate(1.2); transform: scale(1.1);
+  opacity: .22; filter: blur(12px) saturate(1.08); transform: scale(1.1);
 }
 .share-wrap { position: relative; }
 .details { display: flex; gap: 24px; margin-top: 22px; align-items: flex-start; }

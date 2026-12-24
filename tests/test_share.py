@@ -175,6 +175,8 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
     assert pub.head(direct, headers=bot_headers).headers["content-type"].startswith("text/html")
     head = card.text.split("</head>")[0]
     assert f"/c/{token}.jpg" in head and f"/t/{token}.jpg" not in head
+    assert "A film made for a test." not in head
+    assert 'name="theme-color" content="#54eda1"' in head
     assert "7.5/10" in head and "Test Movie (2001)" in head and f"/oembed/{token}.json" in head
     assert f'property="og:url" content="{s["discord_url"]}"' in head
     assert f'property="og:video" content="{s["discord_url"].replace(direct, stream)}"' in head

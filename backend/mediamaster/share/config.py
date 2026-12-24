@@ -14,12 +14,13 @@ import time
 from pathlib import Path
 
 SITE_NAME = "mediaMaster"
-THEME_COLOR = "#7c5cff"
+THEME_COLOR = "#54eda1"
 X264_PRESET = os.environ.get("MEDIAMASTER_SHARE_X264_PRESET", "veryfast")
 VAAPI_DEVICE = os.environ.get("MEDIAMASTER_SHARE_VAAPI_DEVICE", "/dev/dri/renderD128")
 MAX_JOBS = 1
 PREVIEW_SECONDS = 8
 INFO_CARD = True
+CARD_VERSION = 3
 VIDEO_THUMB = "frame-16x9.jpg"
 THUMB_SIZE = (1280, 720)
 INSPECTION_SIZE = (800, 450)
