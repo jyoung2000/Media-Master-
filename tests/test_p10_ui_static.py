@@ -29,6 +29,13 @@ def all_sources() -> list[pathlib.Path]:
 # --- the header ------------------------------------------------------------------------------
 
 
+def test_logo_links_to_unfiltered_all_files():
+    assert "<Brand />" in read("components/Shell.tsx")
+    brand = read("components/Brand.tsx")
+    assert '<Link className="brand" to="/?view=all"' in brand
+    assert 'title="All files"' in brand
+
+
 def test_header_links_are_inline_and_include_shared_links():
     src = read("components/HeaderLinks.tsx")
     assert "PreviewSwitch" not in read("components/Shell.tsx")

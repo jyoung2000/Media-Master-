@@ -61,7 +61,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .app-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .app-header .nav-link { min-height: 44px; display: inline-flex; align-items: center; } /* the tabs are 44 px high (UI_SPEC v4 §5) */
 .app-header .header-links { margin-left: auto; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: inherit; text-decoration: none; }
+.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 .spacer { flex: 1; }
 .progress-block { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .progress-text { font-size: 13px; }
