@@ -165,7 +165,7 @@ def public_root(request: Request):
     return message(request, config.SITE_NAME, "Nothing to see here. Open a share link.")
 
 
-@pub.get("/s/{token}", response_class=HTMLResponse)
+@pub.api_route("/s/{token}", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def share_page(request: Request, token: str):
     s = live(token)
     if not s:
@@ -176,11 +176,20 @@ def share_page(request: Request, token: str):
                        "The link itself still works: try again later.", 503, refresh=True)
     ua = request.headers.get("user-agent", "")
     ready = s["status"] == "ready"
-    if ready and not BOT_RE.search(ua):
+    if ready and request.method == "GET" and not BOT_RE.search(ua):
         db.add_view(token)
 
     u = urls(s)
+    # A watch link can be posted before the encode is complete. A fresh link
+    # lets the client retry without making a second share or copying the video.
+    retry = request.query_params.get("discord", "")
+    if not re.fullmatch(r"[0-9]{1,16}", retry):
+        retry = ""
+    if retry:
+        u["page"] += "?discord=" + retry
+    discord = bool(retry) or "discord" in ua.lower()
     ctx = {
+        "discord": discord,
         "site": config.SITE_NAME, "theme": config.THEME_COLOR, "s": s, "u": u, "ready": ready,
         "desc": describe(s) if ready else "Processing…", "pct": int((s["progress"] or 0) * 100),
         "download": bool(s["options"].get("allow_download")),
@@ -188,7 +197,9 @@ def share_page(request: Request, token: str):
         "og_image": u["thumb"], "og_w": s["thumb_w"], "og_h": s["thumb_h"], "og_image_type": "image/jpeg",
     }
     if ready and s["kind"] in ("video", "audio"):
-        full = any(b in ua.lower() for b in config.FULL_VIDEO_BOTS)
+        # Generic unfurlers and Discord's media proxy may use different UAs.
+        full = discord or (s["kind"] == "video" and
+                           not any(b in ua.lower() for b in config.SHORT_PREVIEW_BOTS))
         if full or s["preview"] in (None, "video"):
             ctx["og_video"] = u["video"]
         else:
@@ -217,12 +228,12 @@ def share_page(request: Request, token: str):
 
     resp = templates.TemplateResponse(request, "share.html", ctx)
     resp.headers["Vary"] = "User-Agent"
-    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["Cache-Control"] = "no-cache" if ready else "no-store"
     resp.headers["X-Robots-Tag"] = "noindex"
     return resp
 
 
-@pub.get("/e/{token}", response_class=HTMLResponse)
+@pub.api_route("/e/{token}", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def embed_page(request: Request, token: str):
     s = ready_share(token, ("video", "audio"))
     return templates.TemplateResponse(request, "embed.html", {"s": s, "site": config.SITE_NAME})
@@ -270,9 +281,9 @@ def meta_image(request: Request, token: str, name: str):
     return file_response(request, media.cache_dir(token) / f"meta_{name}.jpg", "image/jpeg")
 
 
-@pub.get("/oembed/{token}.json")
+@pub.api_route("/oembed/{token}.json", methods=["GET", "HEAD"])
 def oembed(token: str):
-    """Discord reads oEmbed for the author line: the rating/year/genres, linked to IMDb."""
+    """Optional author metadata for clients supporting oEmbed."""
     s = db.get_live(token)
     m = (s or {}).get("meta") or {}
     if not m.get("matched"):
@@ -320,6 +331,10 @@ def make_public_app() -> FastAPI:
     @app.middleware("http")
     async def headers(request: Request, call_next):
         resp = await call_next(request)
+        if "discordbot" in request.headers.get("user-agent", "").lower():
+            # Share tokens grant access. Log only the route pattern, never the URL.
+            route = getattr(request.scope.get("route"), "path", "other")
+            log.info("Discordbot %s %s %s", request.method, route, resp.status_code)
         resp.headers.setdefault("Content-Security-Policy", _PUBLIC_CSP)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")

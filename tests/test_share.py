@@ -162,6 +162,8 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
     bot = pub.get(f"/s/{token}", headers={"User-Agent": "Discordbot/2.0"}).text
     assert 'property="og:video"' in bot and 'property="og:image"' in bot and f"/c/{token}.jpg" in bot
     assert pub.get(f"/c/{token}.jpg").status_code == 200
+    assert 'application/json+oembed' in page.text and 'application/json+oembed' not in bot
+    assert pub.head(f"/oembed/{token}.json").status_code == 200
     v = pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-99"})
     assert v.status_code == 206 and len(v.content) == 100
 
@@ -314,7 +316,20 @@ def test_online_info_goes_through_the_source_scheduler(share_env, monkeypatch, t
 
 
 @needs_ffmpeg
-def test_discord_full_video(mm, pub, data_folder, monkeypatch):
+def test_pending_video_has_no_discord_link(mm, pub, data_folder, monkeypatch):
+    from mediamaster.share import media
+
+    monkeypatch.setattr(media, "enqueue", lambda token: None)
+    fid, _ = add_row(make_video(data_folder / "pending.mp4"))
+    share = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()
+    assert share["status"] == "queued" and share["discord_url"] is None
+    page = pub.get(f"/s/{share['token']}", headers={"User-Agent": "Discordbot/2.0"})
+    assert page.headers["cache-control"] == "no-store"
+    assert 'property="og:video"' not in page.text
+
+
+@needs_ffmpeg
+def test_discord_full_video(mm, pub, data_folder, monkeypatch, caplog):
     from mediamaster.share import config, media
 
     monkeypatch.setattr(config, "PREVIEW_SECONDS", 1)
@@ -325,9 +340,26 @@ def test_discord_full_video(mm, pub, data_folder, monkeypatch):
     assert mm.put("/api/v1/shares-settings", json={"base_url": host}).is_success
     token = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()["token"]
     path = f"/v/{token}.mp4"
-    assert wait_status(mm, token)["discord_url"] == host + path
-    page = pub.get(f"/s/{token}", headers={"User-Agent": "Discordbot/2.0"}).text
-    assert f'property="og:video" content="{host}{path}"' in page
+    share = wait_status(mm, token)
+    assert share["discord_url"] == host + path
+    watch = f"/s/{token}"
+    assert pub.head(watch, headers={"User-Agent": "Mozilla/5.0"}).status_code == 200
+    assert pub.head(f"/e/{token}").status_code == 200
+    assert wait_status(mm, token)["views"] == share["views"]
+    tag = f'property="og:video" content="{host}{path}"'
+    ua = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
+    with caplog.at_level("INFO", logger="mediamaster.share"):
+        page = pub.get(watch, headers={"User-Agent": ua}).text
+    assert "Discordbot GET /s/{token} 200" in caplog.messages
+    assert tag in page and "twitter:player" not in page
+    for agent in ("Mozilla/5.0", ""):
+        assert tag in pub.get(watch, headers={"User-Agent": agent}).text
+    apple = {"User-Agent": "Applebot"}
+    assert f"/p/{token}.mp4" in pub.get(watch, headers=apple).text
+    retry = watch + "?discord=123"
+    fresh = pub.get(retry, headers=apple).text
+    assert tag in fresh and f'property="og:url" content="{host}{retry}"' in fresh
+    assert "?discord=" not in pub.get(watch + "?discord=invalid", headers=apple).text
     head = pub.head(path)
     assert head.headers["content-type"] == "video/mp4"
     size = int(head.headers["content-length"])
@@ -342,3 +374,5 @@ def test_discord_full_video(mm, pub, data_folder, monkeypatch):
     assert abs(float(duration) - 12) < 0.5
     assert mm.delete(f"/api/v1/shares/{token}").is_success
     assert pub.get(path).status_code == 404
+    assert pub.head(watch).status_code == 404
+    assert pub.get(retry).status_code == 404

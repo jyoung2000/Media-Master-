@@ -22,7 +22,8 @@ PREVIEW_SECONDS = 8
 INFO_CARD = True
 TMDB_LANGUAGE = "en-US"
 DEFAULT_EXPIRY_HOURS = 0  # 0 = never: a link made in mediaMaster is permanent unless asked otherwise
-FULL_VIDEO_BOTS = ["discord"]
+# Apple Messages prefers a small preview. Other video embeds use the full share.
+SHORT_PREVIEW_BOTS = ("imessage", "applebot", "facebookexternalhit")
 # mediaMaster's own event loop: the source scheduler (every network request) runs on it.
 MAIN_LOOP = None
 

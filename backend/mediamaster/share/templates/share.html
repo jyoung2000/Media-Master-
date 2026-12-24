@@ -27,13 +27,15 @@
 <meta property="og:video:type" content="video/mp4">
 <meta property="og:video:width" content="{{ vw }}">
 <meta property="og:video:height" content="{{ vh }}">
-<meta property="og:video:duration" content="{{ s.duration | int }}">
+<meta property="video:duration" content="{{ s.duration | int }}">
+{% if not discord %}
 <meta name="twitter:card" content="player">
 <meta name="twitter:player" content="{{ u.embed }}">
 <meta name="twitter:player:width" content="{{ vw }}">
 <meta name="twitter:player:height" content="{{ vh }}">
 <meta name="twitter:player:stream" content="{{ og_video }}">
 <meta name="twitter:player:stream:content_type" content="video/mp4">
+{% endif %}
 {% else %}
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
@@ -42,7 +44,7 @@
 <meta property="og:type" content="website">
 <meta http-equiv="refresh" content="10">
 {% endif %}
-{% if meta %}<link rel="alternate" type="application/json+oembed" href="{{ u.oembed }}" title="{{ s.title }}">{% endif %}
+{% if meta and not discord %}<link rel="alternate" type="application/json+oembed" href="{{ u.oembed }}" title="{{ s.title }}">{% endif %}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/share.css">
 <style>:root { --accent: {{ theme }}; }</style>

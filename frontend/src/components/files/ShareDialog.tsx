@@ -3,10 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, post } from "../../lib/api";
 import "../../styles_share.css";
 
-/** Share links (jShare built in). A link opens a player page with the movie/show info and plays
- * inline in Discord and iMessage. Links name the file by its identity, so compressing, sorting,
- * moving or renaming it in mediaMaster never breaks one. */
-
+/** The watch page and its direct MP4 share one token, expiry and revocation. */
 export interface ShareMeta {
   matched: boolean;
   type: string | null;
@@ -94,6 +91,15 @@ function trackLabel(t: Track, i: number): string {
 export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: () => void; compact?: boolean }) {
   const [note, setNote] = useState<string | null>(null);
   const [metaId, setMetaId] = useState("");
+  const [retryUrl, setRetryUrl] = useState("");
+  useEffect(() => setRetryUrl(""), [s.url]);
+  const retryDiscord = async () => {
+    const url = new URL(s.url);
+    url.searchParams.set("discord", String(Date.now()));
+    const link = url.href;
+    setRetryUrl(link);
+    setNote(await copyText(link) ? "Fresh player link copied. Paste it in a new message." : "Copy the fresh link from the box.");
+  };
   const [busy, setBusy] = useState(false);
   const ready = s.status === "ready" && !s.expired;
   const act = async (fn: () => Promise<unknown>, done?: string) => {
@@ -121,9 +127,14 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
       {(s.status === "queued" || s.status === "processing") && (
         <div className="progress-bar" aria-hidden="true"><div style={{ width: `${Math.round((s.progress || 0) * 100)}%` }} /></div>
       )}
+      {s.kind === "video" && !ready && !s.expired && (s.status === "queued" || s.status === "processing") && (
+        <p className="muted small">Wait for Ready before sharing. Discord may cache an unfinished page.</p>
+      )}
       <div className="share-link-row">
-        <input readOnly value={s.url} aria-label="Share link" onFocus={(e) => e.currentTarget.select()} />
-        <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.url).then((ok) => setNote(ok ? (ready ? "Link copied." : "Link copied. It plays once it shows Ready.") : "Copy it from the box."))}>Copy</button>
+        {(s.kind !== "video" || ready) && <>
+          <input readOnly value={s.url} aria-label="Share link" onFocus={(e) => e.currentTarget.select()} />
+          <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.url).then((ok) => setNote(ok ? (ready ? "Link copied." : "Link copied. It plays once it shows Ready.") : "Copy it from the box."))}>Copy</button>
+        </>}
         <a className="btn" href={s.url} target="_blank" rel="noopener noreferrer">Open</a>
         {s.status === "error" && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => post(`/shares/${s.token}/retry`))}>Try again</button>}
         {!s.permanent && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
@@ -135,7 +146,12 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
             <input readOnly value={s.discord_url} aria-label="Discord video link" onFocus={(e) => e.currentTarget.select()} />
             <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.discord_url!).then((ok) => setNote(ok ? "Video link copied." : "Copy it from the box."))}>Copy for Discord</button>
           </div>
-          <p className="muted small">Direct MP4 of the entire share. Anyone with the link can save it. Discord needs a public HTTPS address and may limit large embeds.</p>
+          <p className="muted small">The MP4 contains the entire share. Anyone with the link can save it. Discord needs public HTTPS and may limit large videos.</p>
+          <div className="share-link-row">
+            <button type="button" className="btn" disabled={busy} onClick={() => void retryDiscord()}>Copy fresh Discord page link</button>
+            {retryUrl && <input readOnly value={retryUrl} aria-label="Fresh Discord page link" onFocus={(e) => e.currentTarget.select()} />}
+          </div>
+          <p className="muted small">Use a fresh page link if Discord cached an empty preview. The expiry stays the same.</p>
         </>
       )}
       {!compact && ready && s.kind === "video" && (
@@ -181,7 +197,7 @@ export function ShareAddress({ data, onSaved }: { data: ShareList; onSaved: () =
           Links start with <code>{data.public_url}</code>{" "}
           <button type="button" className="linkish" onClick={() => setEdit(true)}>Change</button>
           {!data.base_url && <span className="mm-warn-inline"> Set your public address (for example a Cloudflare tunnel) so people outside your home can open links.</span>}
-          {data.base_url && !data.https && <span className="mm-warn-inline"> Use an https address so Discord plays videos inline.</span>}
+          {data.base_url && !data.https && <span className="mm-warn-inline"> Set a public HTTPS address for Discord embeds.</span>}
           {!data.listening && data.port > 0 && <span className="error"> The share server is not running on port {data.port}.</span>}
         </p>
       ) : (
@@ -253,6 +269,11 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
       });
       refresh();
       if (tab) { tab.opener = null; tab.location.href = s.url; }
+      if (!watch && s.kind === "video") {
+        setMsg(null);
+        onDone(s.status === "ready" ? "Video ready. Choose a link to copy." : "Video share created. Copy it when it shows Ready.");
+        return;
+      }
       const ok = watch ? true : await copyText(s.url);
       setMsg(watch ? "Opened in a new tab. It plays as soon as it is ready."
         : `${s.reused ? "This file already had this link" : "Link made"}${ok ? " and copied" : ""}: ${s.url}`);
@@ -269,7 +290,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
       <div className="dialog share-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>
         <h2 id={titleId}>Share “{name}”</h2>
         <p className="muted small">
-          Anyone with the link can watch it in their browser, with the movie or show info. It plays inline in Discord and iMessage.
+          Anyone with the link can watch it in their browser, with the movie or show info. For Discord, wait for Ready and choose Copy for Discord.
           A permanent link keeps working after the file is compressed, sorted, moved or renamed.
         </p>
         {list.data && <ShareAddress data={list.data} onSaved={refresh} />}
@@ -332,7 +353,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
           <button type="button" className="btn" onClick={onClose}>Close</button>
           <button type="button" className="btn" disabled={busy || !p} onClick={() => void create(true)}>Watch in a new tab</button>
           <button type="button" className="btn-primary" disabled={busy || !p} onClick={() => void create(false)}>
-            {busy ? "Making the link…" : expiry === 0 ? "Copy permanent link" : "Copy link"}
+            {busy ? "Making the link…" : isVideo ? "Prepare video link" : expiry === 0 ? "Copy permanent link" : "Copy link"}
           </button>
         </div>
       </div>
