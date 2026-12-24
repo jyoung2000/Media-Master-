@@ -1,15 +1,14 @@
 """Render the 'info card' used as the embed preview image (og:image).
 
 Slightly blurred video frame (fallback to a still or backdrop) on the right, poster on the left,
-then title, facts, rating and plot. Sized to the video's aspect ratio so Discord's
-player doesn't letterbox it.
+then title, facts, rating and plot. Only the background is fitted to 16:9.
 """
 import re
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from . import metadata
+from . import config, metadata
 
 FONT_SETS = [
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -64,23 +63,47 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: int, max_lines: int
     return lines
 
 
-def _cover(im: Image.Image, w: int, h: int) -> Image.Image:
-    return ImageOps.fit(im.convert("RGB"), (w, h), Image.LANCZOS, centering=(0.5, 0.35))
+def video_frame(out: Path) -> None:
+    """Fill a 16:9 thumbnail from the visible picture, including hard-matted video."""
+    with Image.open(out / "thumb.jpg") as source:
+        rgb = source.convert("RGB")
+    width, height = rgb.size
+    # Sampling the middle 80% of each row/column ignores noisy corners. Require
+    # a near-black margin on BOTH opposite edges before trimming either side.
+    small = rgb.convert("L").resize((320, 180), Image.Resampling.BOX)
+
+    def inset(axis: int) -> int:
+        image = small if axis == 0 else small.transpose(Image.Transpose.TRANSPOSE)
+        w, h = image.size
+        inner = image.crop((0, h // 10, w, h - h // 10))
+        mask = inner.point(lambda v: 255 if v > 27 else 0)
+        active = mask.resize((w, 1), Image.Resampling.BOX).point(lambda v: 255 if v >= 10 else 0)
+        bounds = active.getbbox()
+        if not bounds:
+            return 0
+        left, right = bounds[0], w - bounds[2]
+        if min(left, right) < 2 or abs(left - right) > max(4, w * .025):
+            return 0
+        # Trim one more sample for the transition between matte and picture.
+        return min(min(left, right) + 1, w // 3)
+
+    dx, dy = round(inset(0) * width / 320), round(inset(1) * height / 180)
+    if width - 2 * dx > 0 and height - 2 * dy > 0:
+        rgb = rgb.crop((dx, dy, width - dx, height - dy))
+    tmp = out / "frame-16x9.part.jpg"
+    rgb.resize(config.THUMB_SIZE, Image.Resampling.LANCZOS).save(tmp, "JPEG", quality=91)
+    tmp.replace(out / config.VIDEO_THUMB)
 
 
-def render(m: dict, out: Path, frame: Path | None, vw: int, vh: int, theme: str) -> tuple[int, int] | None:
-    ar = (vw / vh) if vw and vh else 16 / 9
-    if ar < 1.2:  # portrait/square video: keep the real frame as the preview
-        return None
-    ar = min(ar, 2.4)
-    W = 1280
-    H = int(round(W / ar / 2)) * 2
+def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int] | None:
+    W, H = config.THUMB_SIZE
 
     bg_src = next((p for p in (frame, out / "meta_still.jpg", out / "meta_backdrop.jpg") if p and p.is_file()), None)
     canvas = Image.new("RGB", (W, H), (12, 13, 18))
     if bg_src:
         with Image.open(bg_src) as source:
-            canvas.paste(_cover(source, W, H).filter(ImageFilter.GaussianBlur(3.2)))
+            bg = source.convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
+            canvas.paste(bg.filter(ImageFilter.GaussianBlur(3.2)))
     # dark gradient: solid on the left where text sits, fading to show the backdrop on the right
     grad = Image.linear_gradient("L").rotate(90, expand=True).resize((W, H))
     grad = grad.point(lambda v: int(218 - v * 0.43))

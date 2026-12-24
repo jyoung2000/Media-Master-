@@ -52,11 +52,13 @@
 <style>:root { --accent: {{ theme }}; }</style>
 </head>
 <body class="share">
-{% if meta and (meta.backdrop or meta.still) %}
+{% if ready and s.kind == 'video' %}
+<div class="page-backdrop" style="background-image: url('/t/{{ s.token }}.jpg')"></div>
+{% elif meta and (meta.backdrop or meta.still) %}
 <div class="page-backdrop" style="background-image: url('/m/{{ s.token }}/{{ 'backdrop' if meta.backdrop else 'still' }}.jpg')"></div>
 {% endif %}
 <main class="share-wrap">
-  <div class="stage">
+  <div class="stage{% if ready and s.kind == 'video' %} video-stage{% endif %}">
     {% if not ready %}
       <div class="processing">
         {% if s.status == 'error' %}
@@ -70,9 +72,9 @@
     {% elif s.kind == 'image' %}
       <img class="media" src="{{ inline_image }}" alt="{{ s.title }}" width="{{ s.width }}" height="{{ s.height }}">
     {% else %}
-      <video class="media" controls playsinline preload="metadata"
-             poster="{{ u.card if meta and meta.card else u.thumb }}" src="/stream/{{ s.token }}.mp4"
-             style="aspect-ratio: {{ s.width or 16 }} / {{ s.height or 9 }}"></video>
+      <video class="media show-poster" controls playsinline preload="metadata"
+             poster="{{ '/c/' ~ s.token ~ '.jpg?v=' ~ meta.at if meta and meta.card else '/t/' ~ s.token ~ '.jpg' }}"
+             src="/stream/{{ s.token }}.mp4" onplaying="this.classList.remove('show-poster')"></video>
     {% endif %}
   </div>
   {% if meta %}

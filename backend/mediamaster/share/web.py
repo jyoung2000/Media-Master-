@@ -229,6 +229,9 @@ def render_share(request: Request, s: dict, *, video_link: bool = False):
         retry = ""
     if retry:
         u["page"] += f"?{key}={retry}"
+        # The unfurler can cache the nested video independently of the page.
+        if key == "watch":
+            u["inline"] += f"?watch={retry}"
     discord = bool(retry) or "discord" in ua.lower()
     ctx = {
         "discord": discord,
@@ -245,7 +248,7 @@ def render_share(request: Request, s: dict, *, video_link: bool = False):
             # Apple preview must never become Discord's playback URL.
             if inline.available(s):
                 ctx["og_video"] = u["inline"]
-                ctx["vw"], ctx["vh"] = inline.output_size(s)
+                ctx["vw"], ctx["vh"] = config.INSPECTION_SIZE if inline.use_poster_track(s) else inline.output_size(s)
         elif s["preview"] == "preview" and (short or (s["kind"] == "audio" and not discord)):
             ctx["og_video"] = u["preview"]
             if s["kind"] == "video":
@@ -795,7 +798,7 @@ def share_thumb(token: str, request: Request, _: AuthDep) -> Response:
             raise HTTPException(404)
         return file_response(request, series.asset(s, idx, thumb=True), "image/jpeg")
     d = media.cache_dir(token)
-    p = d / "card.jpg" if (s.get("meta") or {}).get("card") and (d / "card.jpg").is_file() else d / "thumb.jpg"
+    p = d / "card.jpg" if (s.get("meta") or {}).get("card") and (d / "card.jpg").is_file() else media.thumb_path(s)
     return file_response(request, p, "image/jpeg")
 
 

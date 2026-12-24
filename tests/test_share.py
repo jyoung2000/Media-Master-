@@ -180,7 +180,19 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
     assert f'property="og:video" content="{s["discord_url"].replace(direct, stream)}"' in head
     raw = pub.get(direct)
     assert raw.headers["content-type"] == "video/mp4" and "no-store" in raw.headers["cache-control"]
-    assert pub.get(stream, headers=bot_headers).content == raw.content
+    assert pub.get(stream).content == raw.content
+    track = pub.get(stream, headers=bot_headers)
+    info = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
+                                    "-of", "csv=p=0", "-"], input=track.content)
+    assert info.strip() == b"800,450"
+    assert 'property="og:image:height" content="720"' in head
+    assert 'property="og:video:width" content="800"' in head
+    for form in (f"/s/{token}", f"/s/{token}?watch=42", direct, direct + "?watch=42"):
+        body = pub.get(form, headers=bot_headers).text
+        assert f"/c/{token}.jpg" in body and f"/play/{token}.mp4" in body
+        assert (f"/play/{token}.mp4?watch=42" in body) == ("?watch" in form)
+        assert 'property="og:video:height" content="450"' in body and "7.5/10" in body
+    assert f'poster="/c/{token}.jpg' in page.text and 'class="stage video-stage"' in page.text
     assert pub.head(stream, headers=bot_headers).headers["content-type"] == "video/mp4"
     for endpoint in (direct, stream):
         chunk = pub.get(endpoint, headers={**bot_headers, "Range": "bytes=-256"})

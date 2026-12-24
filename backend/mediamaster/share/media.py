@@ -139,8 +139,14 @@ def preview_path(share: dict) -> Path | None:
     return None
 
 
+def video_thumb(out: Path) -> Path:
+    wide = out / config.VIDEO_THUMB
+    return wide if wide.is_file() else out / "thumb.jpg"
+
+
 def thumb_path(share: dict) -> Path:
-    return cache_dir(share["token"]) / "thumb.jpg"
+    out = cache_dir(share["token"])
+    return video_thumb(out) if share["kind"] == "video" else out / "thumb.jpg"
 
 
 def alive(token: str) -> bool:
@@ -505,8 +511,13 @@ async def do_image(s: dict, info: dict, out: Path, logp: Path) -> dict:
 # ---------------------------------------------------------------- poster + preview
 
 async def make_thumb(token: str, served: Path, at: float, out: Path, logp: Path) -> None:
+    from . import card
+
+    cachefs.discard(out / config.VIDEO_THUMB)
     await ffmpeg(token, ["-ss", f"{at:.3f}", "-i", str(served), "-frames:v", "1",
                          "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(out / "thumb.jpg")], 0, logp)
+    if (out / "thumb.jpg").is_file():
+        await asyncio.to_thread(card.video_frame, out)
 
 
 async def make_preview(token: str, kind: str, served: Path, size: int, out_dur: float,
@@ -609,7 +620,7 @@ async def process(token: str) -> None:
 
     if not alive(token):
         return
-    r["thumb_w"], r["thumb_h"] = await image_dims(out / "thumb.jpg")
+    r["thumb_w"], r["thumb_h"] = await image_dims(video_thumb(out) if kind == "video" else out / "thumb.jpg")
     db.update(token, status="ready", progress=1, error=None, **r)
     log.info("share %s ready (%s)", token, r["mode"])
 
@@ -627,13 +638,12 @@ async def attach_metadata(s: dict, src: Path, out: Path, r: dict) -> dict | None
         return None
     m["at"] = int(time.time())  # cache-buster for the card URL after a re-match
     if m.get("matched") and config.INFO_CARD and opts.get("card", True):
-        from . import card  # Pillow is loaded only when a card is drawn (mediaMaster keeps it out of idle)
+        from . import card
 
         try:
-            dims = await asyncio.to_thread(card.render, m, out, out / "thumb.jpg",
-                                           r.get("width") or 0, r.get("height") or 0, config.THEME_COLOR)
+            dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), config.THEME_COLOR)
             if dims:
-                m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=True)
+                m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=2)
         except Exception as e:  # noqa: BLE001
             log.warning("info card failed for %s: %s", token, e)
     if m.get("matched") and opts.get("auto_title"):
@@ -665,12 +675,16 @@ async def rebuild_card(s: dict) -> None:
     from . import card
 
     out = cache_dir(s["token"])
-    m = s["meta"]
+    m = s["meta"] or {}
     try:
-        dims = await asyncio.to_thread(card.render, m, out, out / "thumb.jpg",
-                                       s["width"], s["height"], config.THEME_COLOR)
+        if not (out / config.VIDEO_THUMB).is_file():
+            await asyncio.to_thread(card.video_frame, out)
+            db.update(s["token"], thumb_w=config.THUMB_SIZE[0], thumb_h=config.THUMB_SIZE[1])
+        if not (m.get("matched") and config.INFO_CARD and s["options"].get("card", True)):
+            return
+        dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), config.THEME_COLOR)
         if dims:
-            m.update(frame_card=True, card_w=dims[0], card_h=dims[1], at=int(time.time()))
+            m.update(card=True, frame_card=2, card_w=dims[0], card_h=dims[1], at=int(time.time()))
             db.update(s["token"], meta=m)
             cachefs.discard(out / discord.INDEX)
     except Exception as exc:
@@ -686,7 +700,8 @@ async def worker(n: int) -> None:
                 s = db.get_live(token)
                 if s and s["status"] == "ready":
                     m = s.get("meta") or {}
-                    if m.get("card") and not m.get("frame_card"):
+                    if ((m.get("matched") and m.get("frame_card") != 2) or
+                            not (cache_dir(token) / config.VIDEO_THUMB).is_file()):
                         await rebuild_card(s)
                     await discord.prepare_safely(s)
                     from mediamaster.events import bus

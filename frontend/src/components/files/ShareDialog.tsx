@@ -99,7 +99,9 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
   const [note, setNote] = useState<string | null>(null);
   const [metaId, setMetaId] = useState("");
   const [retry, setRetry] = useState<number | null>(null);
-  const link = s.discord_url ? s.discord_url + (retry ? "?watch=" + retry : "") : s.url;
+  const suffix = retry ? "?watch=" + retry : "";
+  const watchLink = s.url + suffix;
+  const link = s.discord_url ? s.discord_url + suffix : watchLink;
   const [busy, setBusy] = useState(false);
   const ready = s.status === "ready" && !s.expired;
   const preparing = ready && s.kind === "video" && !s.discord_url && !s.discord_error;
@@ -137,9 +139,10 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
         {!s.expired && (s.kind !== "video" || (ready && !preparing)) && <>
           <input readOnly value={link} aria-label={s.kind === "video" ? "Watch link" : "Share link"} onFocus={(e) => e.currentTarget.select()} />
           <button type="button" className="btn" disabled={busy} onClick={() => void copyText(link).then((ok) => setNote(ok ? "Link copied." : "Copy it from the box."))}>Copy</button>
+          {s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => void copyText(watchLink).then(ok => setNote(ok ? "Watch link copied." : watchLink))}>Copy watch link</button>}
           {s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => { setRetry(Date.now()); setNote("Fresh link ready. Copy it into a new message."); }}>Refresh link</button>}
         </>}
-        {!s.expired && <a className="btn" href={s.url} target="_blank" rel="noopener noreferrer">Open</a>}
+        {!s.expired && <a className="btn" href={watchLink} target="_blank" rel="noopener noreferrer">Open</a>}
         {!s.expired && (s.status === "error" || (ready && !!s.options.failed)) && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => post(`/shares/${s.token}/retry`))}>Try again</button>}
         {!s.permanent && !s.expired && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
         <button type="button" className="btn danger" disabled={busy} onClick={() => { if (window.confirm("Remove this shared link? Access ends for everyone with the link. Your files stay in place.")) void act(() => api(`/shares/${s.token}`, { method: "DELETE" })); }}>Remove</button>
@@ -147,7 +150,7 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
       {ready && s.kind === "video" && (!compact || preparing || s.discord_error) && (
         <p className="muted small">
           {s.discord_error || (preparing ? "Preparing full-length Discord playback. You can open the browser player now."
-            : "Paste the link alone in Discord. Large videos use a smaller full-length copy. If an old card shows eight seconds, refresh the link and post it again.")}
+            : "Copy gives you the MP4. Copy watch link opens the browser player. Both include the same Discord card. Refresh link if a previous post shows an old thumbnail.")}
         </p>
       )}
       {!compact && ready && s.kind === "video" && (

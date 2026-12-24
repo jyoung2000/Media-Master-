@@ -60,6 +60,7 @@
     el("position").textContent = label(i);
     el("now").textContent = item.title;
     el("notice").textContent = "";
+    video.classList.toggle("show-poster", !!item.thumb);
     video.poster = item.thumb ? base + "/" + i + ".jpg" : "";
     video.src = base + "/" + i + ".mp4";
     if (play) video.play().catch(() => {
@@ -125,6 +126,7 @@
   }
   season.addEventListener("change", () => { renderList(); el("episodes").scrollTop = 0; });
   video.addEventListener("ended", () => { if (auto.checked) advance(); });
+  video.addEventListener("playing", () => video.classList.remove("show-poster"));
   video.addEventListener("play", () => { waiting = false; el("notice").textContent = ""; });
   video.addEventListener("error", () => {
     if (video.hasAttribute("src")) el("notice").textContent = "This video is unavailable. Try another episode.";

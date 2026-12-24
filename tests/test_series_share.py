@@ -13,6 +13,30 @@ from test_share import make_video, mm, needs_ffmpeg, pub, share_env, wait_status
 API = "/api/v1/shares"
 
 
+@pytest.mark.parametrize("size,box", [
+    ((640, 360), (80, 0, 559, 359)),
+    ((640, 360), (0, 45, 639, 314)),
+    ((320, 480), (0, 0, 319, 479)),
+    ((720, 300), (0, 0, 719, 299)),
+])
+def test_video_background_fills_the_entire_thumbnail(tmp_path, size, box):
+    from PIL import Image, ImageDraw
+    from mediamaster.share import card, config
+
+    frame = Image.new("RGB", size, (8, 8, 8))
+    ImageDraw.Draw(frame).rectangle(box, fill=(35, 160, 220))
+    frame.save(tmp_path / "thumb.jpg")
+    card.video_frame(tmp_path)
+    with Image.open(tmp_path / config.VIDEO_THUMB) as cover:
+        assert cover.size == (1280, 720)
+        assert cover.getextrema()[2][0] > 180  # even the four edges are picture
+    assert card.render({"type": "movie", "title": "Example"}, tmp_path, tmp_path / config.VIDEO_THUMB,
+                       config.THEME_COLOR) == (1280, 720)
+    with Image.open(tmp_path / "card.jpg") as result:
+        assert result.size == (1280, 720)
+        assert result.getpixel((1279, 350))[2] > 75
+
+
 def test_series_auth_and_boundaries(share_env, client, data_folder):
     data_folder.mkdir(exist_ok=True)
     assert client.post(API + "/series", json={"path": str(data_folder)}).status_code == 401
@@ -94,6 +118,25 @@ def test_folder_playlist_range_expiry_retry_and_revoke(mm, pub, data_folder, tmp
     assert mm.delete(f"{API}/{token}").is_success
     assert all(pub.get(url).status_code == 404 for url in checks)
     assert not media.cache_dir(token).exists() and src.is_file()
+
+
+def test_upgrade_adds_card_to_legacy_portrait_share(tmp_path, monkeypatch):
+    import asyncio
+    from PIL import Image
+    from mediamaster.share import config
+
+    monkeypatch.setattr(media, "cache_dir", lambda _: tmp_path)
+    monkeypatch.setattr(config, "INFO_CARD", True)
+    saved = {}
+    monkeypatch.setattr(db, "update", lambda token, **kwargs: saved.update(kwargs))
+    Image.new("RGB", (320, 480), "steelblue").save(tmp_path / "thumb.jpg")
+    old = {"token": "old", "kind": "video", "options": {}, "size": 100,
+           "meta": {"matched": True, "title": "Portrait", "type": "movie"}}
+    assert discord.needs_preparation(old)
+    asyncio.run(media.rebuild_card(old))
+    assert saved["meta"]["card"] and (tmp_path / "card.jpg").is_file()
+    assert (saved["thumb_w"], saved["thumb_h"]) == (1280, 720)
+    assert discord.use_poster_track(old)
 
 
 @needs_ffmpeg

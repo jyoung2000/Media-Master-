@@ -109,7 +109,7 @@ def asset(s: dict, index: int, thumb: bool = False) -> Path:
         raise HTTPException(404)
     out = media.cache_dir(s["token"]) / str(index)
     if thumb:
-        return out / "thumb.jpg"
+        return media.video_thumb(out)
     if items[index]["mode"] == "direct":
         try:
             return _source(s, items[index])

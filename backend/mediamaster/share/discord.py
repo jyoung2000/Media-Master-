@@ -17,7 +17,7 @@ log = logging.getLogger("mediamaster.share")
 MAX_BYTES = 490 * 1024 * 1024
 PROBE_THRESHOLD = 32 * 1024 * 1024
 failed: set[str] = set()
-INDEX = "discord-card-v2.mp4"
+INDEX = "discord-card-v3.mp4"
 
 
 def oversized(s: dict) -> bool:
@@ -26,7 +26,7 @@ def oversized(s: dict) -> bool:
 
 def invalidate(token: str) -> None:
     failed.discard(token)
-    for name in ("discord.mp4", "discord-index.mp4", INDEX):
+    for name in ("discord.mp4", "discord-index.mp4", "discord-card-v2.mp4", INDEX):
         cachefs.discard(media.cache_dir(token) / name)
 
 
@@ -34,12 +34,19 @@ def available(s: dict) -> bool:
     return not oversized(s) or playback_path(s).is_file()
 
 
+def use_poster_track(s: dict) -> bool:
+    return (s.get("size") or 0) > PROBE_THRESHOLD or bool((s.get("meta") or {}).get("card"))
+
+
 def needs_preparation(s: dict) -> bool:
-    return s["kind"] == "video" and (not available(s) or (
-        (s.get("size") or 0) > PROBE_THRESHOLD and not (media.cache_dir(s["token"]) / INDEX).is_file()
-    ) or (
-        (s.get("meta") or {}).get("card") and not s["meta"].get("frame_card")
-    ))
+    if s["kind"] != "video":
+        return False
+    out = media.cache_dir(s["token"])
+    m = s.get("meta") or {}
+    return (not available(s) or not (out / config.VIDEO_THUMB).is_file()
+            or (use_poster_track(s) and not (out / INDEX).is_file())
+            or bool(m.get("matched") and config.INFO_CARD and s["options"].get("card", True)
+                    and m.get("frame_card") != 2))
 
 
 def output_size(s: dict) -> tuple[int, int]:
@@ -119,8 +126,8 @@ async def _index_track(s: dict, dst: Path, log_path: Path) -> None:
     dur = s["duration"]
     # Discord sizes the card from this track and can extract its own thumbnail.
     # Keep the same artwork as og:image, even for a frame chosen later in the timeline.
-    poster = dst.parent / ("card.jpg" if (s.get("meta") or {}).get("card") else "thumb.jpg")
-    w, h = media.fit_long(s["width"], s["height"], 800)
+    poster = dst.parent / "card.jpg" if (s.get("meta") or {}).get("card") else media.video_thumb(dst.parent)
+    w, h = config.INSPECTION_SIZE
     try:
         source = ["-framerate", "1", "-i", str(poster)]
         args = ["-loglevel", "error", *source, "-map", "0:V:0", "-an", "-map_metadata", "-1",
@@ -138,16 +145,17 @@ async def _index_track(s: dict, dst: Path, log_path: Path) -> None:
 
 async def prepare(s: dict) -> None:
     """Run on the single share worker. Publish only validated, complete files."""
-    if s["kind"] != "video" or (s.get("size") or 0) <= min(PROBE_THRESHOLD, MAX_BYTES):
+    if s["kind"] != "video" or not (use_poster_track(s) or oversized(s)):
         return
     out = media.cache_dir(s["token"])
     dst = playback_path(s)
     if oversized(s) and not dst.is_file():
         await _encode(s, media.served_path(s), dst, out / "ffmpeg.log")
     track = out / INDEX
-    if (s.get("size") or 0) > PROBE_THRESHOLD and not track.is_file() and db.get_live(s["token"]):
+    if use_poster_track(s) and not track.is_file() and db.get_live(s["token"]):
         await _index_track(s, track, out / "ffmpeg.log")
         cachefs.discard(out / "discord-index.mp4")
+        cachefs.discard(out / "discord-card-v2.mp4")
 
 
 async def prepare_safely(s: dict) -> None:

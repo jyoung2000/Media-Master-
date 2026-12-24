@@ -47,6 +47,9 @@ body.share { min-height: 100vh; display: flex; flex-direction: column; }
   box-shadow: 0 10px 40px rgba(0, 0, 0, .45);
 }
 .media { display: block; width: 100%; height: auto; max-height: 80vh; object-fit: contain; background: #000; }
+.stage.video-stage { min-height: 0; aspect-ratio: 16 / 9; }
+.video-stage video.media { height: 100%; max-height: none; }
+.video-stage video.show-poster { object-fit: cover; }
 .share-meta { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 16px; }
 .share-meta p { margin: .25rem 0 0; }
 .share-foot { text-align: center; color: var(--muted); font-size: .8rem; padding: 18px; line-height: 1.6; position: relative; }

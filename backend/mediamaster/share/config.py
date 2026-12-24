@@ -20,6 +20,9 @@ VAAPI_DEVICE = os.environ.get("MEDIAMASTER_SHARE_VAAPI_DEVICE", "/dev/dri/render
 MAX_JOBS = 1
 PREVIEW_SECONDS = 8
 INFO_CARD = True
+VIDEO_THUMB = "frame-16x9.jpg"
+THUMB_SIZE = (1280, 720)
+INSPECTION_SIZE = (800, 450)
 TMDB_LANGUAGE = "en-US"
 DEFAULT_EXPIRY_HOURS = 0  # 0 = never: a link made in mediaMaster is permanent unless asked otherwise
 # Apple Messages prefers a small preview. Other video embeds use the full share.

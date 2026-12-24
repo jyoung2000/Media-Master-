@@ -8,9 +8,10 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; }
   video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  video.show-poster { object-fit: cover; }
 </style>
 </head>
 <body>
-<video controls playsinline preload="metadata" poster="/{{ 'c' if s.meta and s.meta.card else 't' }}/{{ s.token }}.jpg" src="/v/{{ s.token }}.mp4"></video>
+<video class="show-poster" onplaying="this.classList.remove('show-poster')" controls playsinline preload="metadata" poster="/{{ 'c' if s.meta and s.meta.card else 't' }}/{{ s.token }}.jpg" src="/v/{{ s.token }}.mp4"></video>
 </body>
 </html>
