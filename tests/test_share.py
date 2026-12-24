@@ -162,7 +162,10 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
     bot = pub.get(f"/s/{token}", headers={"User-Agent": "Discordbot/2.0"}).text
     assert 'property="og:video"' in bot and 'property="og:image"' in bot and f"/c/{token}.jpg" in bot
     assert pub.get(f"/c/{token}.jpg").status_code == 200
-    assert 'application/json+oembed' in page.text and 'application/json+oembed' not in bot
+    assert 'application/json+oembed' in page.text and 'application/json+oembed' in bot
+    assert "7.5/10" in bot.split("</head>")[0]
+    assert s["discord_message"].startswith("**Test Movie (2001)**")
+    assert s["discord_message"].endswith("\n" + s["discord_url"])
     assert pub.head(f"/oembed/{token}.json").status_code == 200
     v = pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-99"})
     assert v.status_code == 206 and len(v.content) == 100
@@ -315,6 +318,22 @@ def test_online_info_goes_through_the_source_scheduler(share_env, monkeypatch, t
             assert get_scheduler().queue_now("tmdb").cache_misses >= 2  # the lookups went through the scheduler
 
 
+def test_discord_metadata_and_untrusted_titles():
+    from mediamaster.share.web import discord_message
+
+    url = "https://share.example.com/v/test.mp4"
+    meta = {"matched": True, "type": "movie", "title": "Movie", "year": 2026,
+            "rating": 7.5, "rating_source": "IMDb", "imdb_id": "tt1234567", "genres": ["Action"]}
+    msg = discord_message({"meta": meta}, url)
+    assert msg.splitlines() == ["**Movie (2026)**", "\u2605 7.5/10 IMDb \u00b7 Action",
+                                "IMDb <https://www.imdb.com/title/tt1234567/>", url]
+    meta.update(type="episode", show="Show", episode=2, season=1, imdb_id=None, show_imdb_id="tt1234568",
+                title="**@everyone**\n<@123> https://example.org")
+    msg = discord_message({"meta": meta}, url)
+    assert "tt1234568" in msg and "Show" in msg and "@" not in msg and "example.org" not in msg
+    assert msg.splitlines()[-1] == url and len(msg.splitlines()) == 4
+
+
 @needs_ffmpeg
 def test_pending_video_has_no_discord_link(mm, pub, data_folder, monkeypatch):
     from mediamaster.share import media
@@ -322,7 +341,7 @@ def test_pending_video_has_no_discord_link(mm, pub, data_folder, monkeypatch):
     monkeypatch.setattr(media, "enqueue", lambda token: None)
     fid, _ = add_row(make_video(data_folder / "pending.mp4"))
     share = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()
-    assert share["status"] == "queued" and share["discord_url"] is None
+    assert share["status"] == "queued" and share["discord_url"] is share["discord_message"] is None
     page = pub.get(f"/s/{share['token']}", headers={"User-Agent": "Discordbot/2.0"})
     assert page.headers["cache-control"] == "no-store"
     assert 'property="og:video"' not in page.text
@@ -341,7 +360,7 @@ def test_discord_full_video(mm, pub, data_folder, monkeypatch, caplog):
     token = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()["token"]
     path = f"/v/{token}.mp4"
     share = wait_status(mm, token)
-    assert share["discord_url"] == host + path
+    assert share["discord_url"] == share["discord_message"] == host + path
     watch = f"/s/{token}"
     assert pub.head(watch, headers={"User-Agent": "Mozilla/5.0"}).status_code == 200
     assert pub.head(f"/e/{token}").status_code == 200

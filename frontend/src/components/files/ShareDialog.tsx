@@ -33,6 +33,7 @@ export interface ShareLink {
   src_path: string;
   url: string;
   discord_url?: string | null;
+  discord_message?: string | null;
   thumb: string | null;
   meta: ShareMeta | null;
   options: { quality?: string; allow_download?: boolean };
@@ -93,6 +94,7 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
   const [metaId, setMetaId] = useState("");
   const [retryUrl, setRetryUrl] = useState("");
   useEffect(() => setRetryUrl(""), [s.url]);
+  const message = s.discord_message || s.discord_url;
   const retryDiscord = async () => {
     const url = new URL(s.url);
     url.searchParams.set("discord", String(Date.now()));
@@ -140,11 +142,12 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
         {!s.permanent && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
         <button type="button" className="btn danger" disabled={busy} onClick={() => { if (window.confirm("Delete this link? Anyone who has it can no longer open it.")) void act(() => api(`/shares/${s.token}`, { method: "DELETE" })); }}>Delete</button>
       </div>
-      {ready && s.discord_url && (
+      {ready && s.discord_url && message && (
         <>
+          <textarea readOnly rows={message.split("\n").length} aria-label="Discord message" value={message} onFocus={(e) => e.currentTarget.select()} />
           <div className="share-link-row">
-            <input readOnly value={s.discord_url} aria-label="Discord video link" onFocus={(e) => e.currentTarget.select()} />
-            <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.discord_url!).then((ok) => setNote(ok ? "Video link copied." : "Copy it from the box."))}>Copy for Discord</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void copyText(message).then((ok) => setNote(ok ? "Discord message copied." : "Copy the message from the box."))}>Copy for Discord</button>
+            {message !== s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.discord_url!).then((ok) => setNote(ok ? "MP4 link copied." : "Copy the last line of the message."))}>Copy MP4 only</button>}
           </div>
           <p className="muted small">The MP4 contains the entire share. Anyone with the link can save it. Discord needs public HTTPS and may limit large videos.</p>
           <div className="share-link-row">

@@ -223,6 +223,8 @@ def share_page(request: Request, token: str):
         )
         if plot:
             ctx["desc"] = plot if len(plot) <= 300 else plot[:297].rsplit(" ", 1)[0] + "…"
+        if discord:
+            ctx["desc"] = " \u2014 ".join(filter(None, (ctx["info_line"], ctx["desc"])))
         if meta.get("card"):
             ctx.update(og_image=u["card"], og_w=meta["card_w"], og_h=meta["card_h"], og_image_type="image/jpeg")
 
@@ -425,9 +427,34 @@ def meta_summary(m: dict | None, poster_url: str | None = None) -> dict | None:
     }
 
 
+def discord_message(s: dict, video: str) -> str:
+    """Keep the MP4 as the only unfurl. A direct video has no HTML metadata."""
+    m = s.get("meta") or {}
+    if not m.get("matched"):
+        return video
+
+    def plain(value: str) -> str:
+        # Scraped text must never create mentions, links or message formatting.
+        value = " ".join(value.split())
+        value = re.sub(r"(?i)(?:\w+://|www\.|discord\.gg/)\S+", "", value)
+        return re.sub(r"[\\*_~|<>@\x60\[\]]", "", value).strip()
+
+    title = plain(metadata.display_title(m))[:180]
+    details = [metadata.rating_text(m), m.get("certification"), ", ".join(m.get("genres") or [])]
+    line = plain(" \u00b7 ".join(x for x in details if x))[:180]
+    parts = [f"**{title}**" if title else "", line]
+    imdb = m.get("imdb_id") or m.get("show_imdb_id") or ""
+    if re.fullmatch(r"tt[0-9]{7,12}", str(imdb)):
+        parts.append(f"IMDb <https://www.imdb.com/title/{imdb}/>")
+    parts.append(video)
+    return "\n".join(filter(None, parts))
+
+
 def share_json(s: dict) -> dict:
     expired = bool(s["expires_at"] and s["expires_at"] < time.time())
     m, t = s.get("meta") or {}, s["token"]
+    links = urls(s)
+    video = links["video"] if s["kind"] == "video" and s["status"] == "ready" and not expired else None
     thumb = None
     if s["status"] == "ready":
         thumb = f"/api/v1/shares/{t}/thumb?v={m.get('at', 0)}"
@@ -436,9 +463,9 @@ def share_json(s: dict) -> dict:
                              "duration", "size", "views", "created_at", "expires_at", "src_path", "options",
                              "file_uid")},
         "permanent": s["expires_at"] is None,
-        "url": urls(s)["page"],
-        "discord_url": (urls(s)["video"] if s["kind"] == "video" and s["status"] == "ready"
-                        and not expired else None),
+        "url": links["page"],
+        "discord_url": video,
+        "discord_message": discord_message(s, video) if video else None,
         "thumb": thumb,
         "expired": expired,
         "meta": meta_summary(m, f"/api/v1/shares/{t}/poster") if m else None,

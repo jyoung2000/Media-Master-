@@ -15,7 +15,7 @@ Self-hosted media organizer. `SPEC.md` is the source of truth; `session-notes.md
 
 ## Video links for Discord
 
-Point a public HTTPS reverse proxy at the share service on port 8643. Keep the administration port 8642 private. Set the public address in the share settings. In Files, open **Share** on a video, select **Prepare video link** and wait for **Ready**. Choose **Copy for Discord** and paste the direct MP4 URL into a new message. A trimmed share includes only the selected clip.
+Point a public HTTPS reverse proxy at the share service on port 8643. Keep the administration port 8642 private. Set the public address in the share settings. In Files, open **Share** on a video, select **Prepare video link** and wait for **Ready**. Choose **Copy for Discord** and paste the message into Discord. Matched titles include the available rating, genres and IMDb link above the direct MP4. Choose **Copy MP4 only** to omit the details. A trimmed share includes only the selected clip.
 
 If the player page was posted while the video was processing, Discord may have cached a page without video. Choose **Copy fresh Discord page link** and paste it in a new message. This creates a new URL for the same share with the same expiry and revocation. To check whether requests reached the public listener, look for `Discordbot` in the container's `/config/logs/mediamaster.log`. The log records the method, route pattern and HTTP status without the share token.
 
