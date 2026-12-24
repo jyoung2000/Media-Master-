@@ -50,6 +50,11 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{{ assets['share.css'] }}">
 <style>:root { --accent: {{ theme }}; --on-accent: {{ ink }}; --highlight: {% if ink == '#ffffff' %}color-mix(in srgb, {{ theme }} 43%, white){% else %}{{ theme }}{% endif %}; }</style>
+{% if ready and s.kind == 'video' %}
+<link rel="stylesheet" href="{{ assets['player.css'] }}">
+<script src="{{ assets['pgs.js'] }}" defer></script>
+<script src="{{ assets['player.js'] }}" defer></script>
+{% endif %}
 </head>
 <body class="share">
 {% if ready and s.kind == 'video' %}
@@ -72,11 +77,14 @@
     {% elif s.kind == 'image' %}
       <img class="media" src="{{ inline_image }}" alt="{{ s.title }}" width="{{ s.width }}" height="{{ s.height }}">
     {% else %}
-      <video class="media show-poster" controls playsinline preload="metadata"
+      <video class="media show-poster" controls playsinline preload="none"
              poster="{{ '/c/' ~ s.token ~ '.jpg?v=' ~ meta.at if meta and meta.card else '/t/' ~ s.token ~ '.jpg' }}"
              src="/stream/{{ s.token }}.mp4" onplaying="this.classList.remove('show-poster')"></video>
     {% endif %}
   </div>
+  {% if ready and s.kind == 'video' %}
+    {% with token=s.token %}{% include "player.html" %}{% endwith %}
+  {% endif %}
   {% if meta %}
   <section class="details">
     {% if meta.poster %}<img class="poster" src="/m/{{ s.token }}/poster.jpg" alt="Poster">{% endif %}

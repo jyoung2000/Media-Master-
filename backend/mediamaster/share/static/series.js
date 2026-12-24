@@ -51,7 +51,7 @@
     list.scrollTop = top;
     el("next").disabled = current < 0 || next() < 0;
   }
-  function select(i, play) {
+  function select(i) {
     const item = episodes[i];
     if (!item || item.status !== "ready") return;
     current = i;
@@ -62,10 +62,7 @@
     el("notice").textContent = "";
     video.classList.toggle("show-poster", !!item.thumb);
     video.poster = item.thumb ? base + "/" + i + ".jpg" : "";
-    video.src = base + "/" + i + ".mp4";
-    if (play) video.play().catch(() => {
-      if (current === i && video.paused && !video.error) el("notice").textContent = "Press play to continue.";
-    });
+    window.watchPlayer.load(base + "/" + i + ".mp4", i);
     renderList();
     const active = el("episodes").querySelector('[aria-current="true"]');
     if (active) {
@@ -102,6 +99,7 @@
       const response = await fetch(base + "/items", {cache: "no-store"});
       if (response.status === 404) {
         video.pause();
+        window.watchPlayer.stop();
         video.removeAttribute("src");
         video.load();
         el("episodes").replaceChildren();

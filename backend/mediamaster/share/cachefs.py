@@ -14,7 +14,7 @@ from pathlib import Path
 from . import config
 
 log = logging.getLogger("mediamaster.share")
-SUFFIXES = (".mp4", ".jpg", ".jpeg", ".png", ".webp", ".log", ".json", ".txt", ".part", ".tmp")
+SUFFIXES = (".sup", ".vtt", ".mp4", ".jpg", ".jpeg", ".png", ".webp", ".log", ".json", ".txt", ".part", ".tmp")
 
 
 def discard(path: Path) -> bool:

@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.models import MediaFile
 
-from . import accent, cachefs, config, db, frames, locate, media, metadata, series
+from . import accent, cachefs, config, db, frames, locate, media, metadata, series, watch
 from . import discord as inline
 
 log = logging.getLogger("mediamaster.share")
@@ -41,7 +41,7 @@ templates = Jinja2Templates(directory=BASE / "templates")
 # between builds only when the corresponding player code is unchanged.
 templates.env.globals["assets"] = {
     name: f"/static/{name}?v={hashlib.sha256((BASE / 'static' / name).read_bytes()).hexdigest()[:12]}"
-    for name in ("share.css", "series.css", "series.js")
+    for name in ("share.css", "series.css", "series.js", "player.css", "player.js", "pgs.js")
 }
 
 BOT_RE = re.compile(
@@ -215,6 +215,34 @@ def playlist(token: str):
 @pub.api_route("/series/{token}/{index}.mp4", methods=["GET", "HEAD"])
 def episode_file(request: Request, token: str, index: int):
     return file_response(request, series.asset(_series(token), index), "video/mp4")
+
+
+def watch_share(token: str) -> dict:
+    s = db.get_live(token)
+    if not s:
+        raise HTTPException(404)
+    return s
+
+
+@pub.get("/watch/{token}/{item}/options")
+def watch_options(token: str, item: str):
+    return JSONResponse(watch.options(watch_share(token), item), headers={"Cache-Control": "private, no-store"})
+
+
+@pub.api_route("/watch/{token}/{item}/quality/{quality}", methods=["GET", "HEAD"])
+def watch_video(request: Request, token: str, item: str, quality: str):
+    # Extension-based edge caches can fetch an entire MP4 before returning a late byte range.
+    path = watch.asset(watch_share(token), item, quality)
+    response = file_response(request, path, "video/mp4")
+    response.headers["Cache-Control"] = "private, no-store, no-transform"
+    return response
+
+
+@pub.api_route("/watch/{token}/{item}/{name}", methods=["GET", "HEAD"])
+def watch_track(request: Request, token: str, item: str, name: str):
+    response = file_response(request, *watch.track(watch_share(token), item, name))
+    response.headers["Cache-Control"] = "private, no-store, no-transform"
+    return response
 
 
 @pub.api_route("/series/{token}/{index}.jpg", methods=["GET", "HEAD"])

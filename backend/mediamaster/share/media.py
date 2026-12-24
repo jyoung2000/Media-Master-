@@ -208,11 +208,22 @@ def attached_pic(info: dict) -> dict | None:
     return None
 
 
+def english(stream: dict) -> bool:
+    tags = stream.get("tags", {})
+    lang = (tags.get("language") or "und").lower().split("-")[0]
+    return lang in ("eng", "en", "english") or (
+        lang == "und" and "english" in (tags.get("title") or "").lower())
+
+
 def pick(candidates: list[dict], index: int | None) -> dict | None:
     if index is not None:
         for s in candidates:
             if s["index"] == index:
                 return s
+    main = [s for s in candidates if not s.get("disposition", {}).get("comment")
+            and not any(x in (s.get("tags", {}).get("title") or "").lower()
+                        for x in ("commentary", "descriptive"))]
+    candidates = [s for s in main if english(s)] or main or candidates
     for s in candidates:
         if s.get("disposition", {}).get("default"):
             return s
@@ -558,14 +569,15 @@ async def do_image(s: dict, info: dict, out: Path, logp: Path) -> dict:
 
 # ---------------------------------------------------------------- poster + preview
 
-async def make_thumb(token: str, served: Path, at: float, out: Path, logp: Path) -> None:
+async def make_thumb(token: str, served: Path, at: float, out: Path, logp: Path,
+                     label: str = "", color: str = "#ffffff") -> None:
     from . import card
 
     cachefs.discard(out / config.VIDEO_THUMB)
     await ffmpeg(token, ["-ss", f"{at:.3f}", "-i", str(served), "-frames:v", "1",
                          "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(out / "thumb.jpg")], 0, logp)
     if (out / "thumb.jpg").is_file():
-        await asyncio.to_thread(card.video_frame, out)
+        await asyncio.to_thread(card.video_frame, out, label, color)
 
 
 async def make_preview(token: str, kind: str, served: Path, size: int, out_dur: float,
@@ -630,6 +642,8 @@ async def process(token: str) -> None:
         db.update(token, kind=kind)
 
     if kind == "video":
+        cachefs.discard(out / "saver.mp4")
+        cachefs.discard(out / "tracks.json")
         discord.invalidate(token)
     if kind == "image":
         r = await do_image(s, info, out, logp)
@@ -675,6 +689,9 @@ async def process(token: str) -> None:
         db.update(token, progress=0.98)
         r["meta"] = await attach_metadata(s, src, out, r)
     if kind == "video" and alive(token):
+        if not (r.get("meta") or {}).get("card") and (out / "thumb.jpg").is_file():
+            from . import card
+            await asyncio.to_thread(card.video_frame, out, card.resolution(r["width"], r["height"]), accent.color(s))
         await discord.prepare_safely({**s, **r})
 
     if not alive(token):
@@ -701,6 +718,7 @@ async def attach_metadata(s: dict, src: Path, out: Path, r: dict) -> dict | None
 
         try:
             color = accent.color(s, m)
+            m["quality_label"] = card.resolution(r.get("width"), r.get("height"))
             dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), color)
             if dims:
                 m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=config.CARD_VERSION,
@@ -744,6 +762,7 @@ async def rebuild_card(s: dict) -> None:
         if not (m.get("matched") and config.INFO_CARD and s["options"].get("card", True)):
             return
         color = accent.color(s, m)
+        m["quality_label"] = card.resolution(s.get("width"), s.get("height"))
         dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), color)
         if dims:
             version = time.time_ns() // 1_000_000
@@ -760,7 +779,10 @@ async def worker(n: int) -> None:
         job = await QUEUE.get()
         token = job[0] if isinstance(job, tuple) else job
         try:
-            if isinstance(job, tuple):
+            if isinstance(job, tuple) and job[1].startswith("watch:"):
+                from . import watch
+                await watch.prepare(token, job[1].split(":")[1])
+            elif isinstance(job, tuple):
                 s = db.get_live(token)
                 if s and s["status"] == "ready":
                     if accent.stale(s) or not (cache_dir(token) / config.VIDEO_THUMB).is_file():

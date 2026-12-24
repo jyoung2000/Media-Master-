@@ -1,0 +1,16 @@
+.video-stage {position:relative}
+.video-stage:fullscreen video {width:100%;height:100%;max-height:none;object-fit:contain}
+.video-stage canvas {position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.watch-tools:not([hidden]) {display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin:12px 0;position:relative}
+.watch-tools label {display:grid;gap:4px;flex:1 1 7rem;min-width:0;font:600 .77rem system-ui;color:#bdcbd5}
+.watch-tools select,.watch-tools button {border:1px solid #ffffff32;border-radius:9px;background:#141c24;color:white;width:100%;min-width:0;max-width:100%;font:500 .9rem system-ui;padding:8px;min-height:40px;text-overflow:ellipsis;cursor:pointer}
+.watch-tools select:focus-visible,.watch-tools button:focus-visible {outline:2px solid var(--highlight)}
+.watch-tools select:disabled {color:#a5b2be;cursor:auto}
+.watch-tools button {width:auto;background:var(--accent);color:var(--on-accent);align-self:end;font-weight:700}
+.watch-tools [hidden] {display:none}
+#watch-status:not(:empty) {flex-basis:100%;font:normal .82rem system-ui;color:#c5d3dd}
+@media(max-width:520px){
+  .watch-tools:not([hidden]) {gap:6px}
+  .watch-tools label {flex:1 1 25%}
+  .watch-tools select {font-size:.8rem;padding:6px 2px}
+}

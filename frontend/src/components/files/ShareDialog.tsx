@@ -63,6 +63,13 @@ export interface ShareSettings {
 }
 
 interface Track { index: number; codec: string | null; lang: string | null; title: string | null; channels?: number; bitmap?: boolean; forced?: boolean; default?: boolean }
+function preferredAudio(audio: Track[]) {
+  const main = audio.filter(t => !/commentary|descriptive/i.test(t.title || ""));
+  const english = main.filter(t => /^(en|eng|english)(-|$)/i.test(t.lang || "") ||
+    ((!t.lang || t.lang === "und") && /english/i.test(t.title || "")));
+  const pool = english.length ? english : main.length ? main : audio;
+  return (pool.find(t => t.default) || pool[0]).index;
+}
 interface Probe { kind: "video" | "audio" | "image" | "series"; name: string; title: string; size: number; duration?: number; width?: number; height?: number; vcodec?: string | null; hdr?: boolean; audio: Track[]; subs: Track[] }
 
 export const shareKeys = { all: ["shares"] as const, file: (id: string) => ["shares", "file", id] as const };
@@ -272,16 +279,14 @@ export function ShareDialog({ folder = false, fileId, path, name, onClose, onDon
   useEffect(() => {
     const file = probe.data;
     if (!file || folder) return;
-    const def = file.audio.findIndex((t) => t.default);
-    setAudio(file.audio.length > 1 ? String(file.audio[Math.max(0, def)].index) : "");
+    setAudio(file.audio.length > 1 ? String(preferredAudio(file.audio)) : "");
   }, [probe.data, folder]);
 
   const refresh = () => { qc.invalidateQueries({ queryKey: shareKeys.all }); };
   const autoKey = String(fileId ?? path);
   const defaultAudioIndex = (item = p): number | null => {
     if (!item || item.audio.length < 2) return null;
-    const def = item.audio.findIndex((t) => t.default);
-    return item.audio[Math.max(0, def)].index;
+    return preferredAudio(item.audio);
   };
 
   // Start on open, including when the dialog closes before probing finishes.

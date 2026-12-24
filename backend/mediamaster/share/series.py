@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from mediamaster.config import get_settings
 from mediamaster.organize import libraries
 
-from . import cachefs, config, db, media
+from . import accent, cachefs, card, config, db, media
 
 log = logging.getLogger("mediamaster.share")
 
@@ -139,10 +139,12 @@ async def prepare(s: dict) -> None:
             work.mkdir(exist_ok=True)
             r = await media.do_video(s, info, work, work / "ffmpeg.log", src=src, span=(i / n, (i + .95) / n))
             served = src if r["mode"] == "direct" else work / "video.mp4"
-            item.update(status="ready", mode=r["mode"], duration=r.get("duration"))
+            item.update(status="ready", mode=r["mode"], duration=r.get("duration"),
+                        width=r.get("width"), height=r.get("height"), served_size=r.get("size"))
             try:
                 await media.make_thumb(token, served, min((r.get("duration") or 0) * .15, 90),
-                                       work, work / "ffmpeg.log")
+                                       work, work / "ffmpeg.log", card.resolution(item["width"], item["height"]),
+                                       accent.color(s))
                 item["thumb"] = (work / "thumb.jpg").is_file()
             except (media.JobError, OSError):
                 pass  # A missing poster should never block playback.

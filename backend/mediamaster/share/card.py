@@ -87,10 +87,18 @@ def picture(source: Image.Image, size=config.THUMB_SIZE) -> Image.Image:
     return rgb.resize(size, Image.Resampling.LANCZOS)
 
 
-def video_frame(out: Path) -> None:
+def video_frame(out: Path, label: str = "", color: str = "#ffffff") -> None:
     tmp = out / "frame-16x9.part.jpg"
     with Image.open(out / "thumb.jpg") as source:
-        picture(source).save(tmp, "JPEG", quality=91)
+        frame = picture(source)
+        if label:
+            draw = ImageDraw.Draw(frame)
+            face = _font(36, True)
+            x = frame.width - 44
+            width = round(draw.textlength(label, font=face)) + 40
+            draw.rounded_rectangle((x-width, 38, x, 102), 14, fill="#0b181c", outline=color, width=3)
+            draw.text((x-width//2, 69), label, font=face, fill="#f5fcff", anchor="mm")
+        frame.save(tmp, "JPEG", quality=91)
     tmp.replace(out / config.VIDEO_THUMB)
 
 
@@ -133,6 +141,13 @@ def _genre_tags(draw, genres: list, x: int, y: int, width: int, theme: str) -> N
                                fill=_tint(theme, .14), outline=_tint(theme, .45), width=2)
         draw.text((x + length // 2, y + 30), label, font=font, anchor="mm", fill="#f6f9ff")
         x += length + 14
+
+
+def resolution(width: int | None, height: int | None) -> str:
+    """Display actual delivered pixels, including cinema crops and portrait video."""
+    if not width or not height:
+        return ""
+    return f"{min(width, height)}p"
 
 
 def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int]:
@@ -190,8 +205,20 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
     badge_w = round(draw.textlength(badge, font=badge_font)) + 48
     draw.rounded_rectangle((x, 62, x + badge_w, 122), 14, fill=theme)
     draw.text((x + badge_w // 2, 91), badge, font=badge_font, fill=accent.ink(theme), anchor="mm")
+    end = x + badge_w
     if m.get("year"):
-        draw.text((x + badge_w + 26, 91), str(m["year"]), font=_font(44, True), fill="#ebfaf3", anchor="lm")
+        year = str(m["year"])
+        year_font = _font(44, True)
+        draw.text((end + 26, 91), year, font=year_font, fill="#ebfaf3", anchor="lm")
+        end += 26 + round(draw.textlength(year, font=year_font))
+    quality = m.get("quality_label")
+    if quality:
+        # Align with the year on the same baseline, leaving the scene to the right open.
+        face = _font(32, True)
+        left = end + 26
+        right = left + round(draw.textlength(quality, font=face)) + 38
+        draw.rounded_rectangle((left, 64, right, 120), 13, fill="#0b181c", outline=theme, width=3)
+        draw.text(((left + right) // 2, 91), quality, font=face, fill="#f5fcff", anchor="mm")
 
     for i, line in enumerate(lines):
         draw.text((x - 3, 150 + i * (font.size + 6)), line, font=font, fill="white",
