@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from mediamaster.config import get_settings
 from mediamaster.organize import libraries
 
-from . import accent, cachefs, card, config, db, media
+from . import cachefs, card, config, db, media
 
 log = logging.getLogger("mediamaster.share")
 
@@ -143,8 +143,7 @@ async def prepare(s: dict) -> None:
                         width=r.get("width"), height=r.get("height"), served_size=r.get("size"))
             try:
                 await media.make_thumb(token, served, min((r.get("duration") or 0) * .15, 90),
-                                       work, work / "ffmpeg.log", card.resolution(item["width"], item["height"]),
-                                       accent.color(s))
+                                       work, work / "ffmpeg.log", card.resolution(item["width"], item["height"]))
                 item["thumb"] = (work / "thumb.jpg").is_file()
             except (media.JobError, OSError):
                 pass  # A missing poster should never block playback.

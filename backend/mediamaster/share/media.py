@@ -570,14 +570,14 @@ async def do_image(s: dict, info: dict, out: Path, logp: Path) -> dict:
 # ---------------------------------------------------------------- poster + preview
 
 async def make_thumb(token: str, served: Path, at: float, out: Path, logp: Path,
-                     label: str = "", color: str = "#ffffff") -> None:
+                     label: str = "") -> None:
     from . import card
 
     cachefs.discard(out / config.VIDEO_THUMB)
     await ffmpeg(token, ["-ss", f"{at:.3f}", "-i", str(served), "-frames:v", "1",
                          "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(out / "thumb.jpg")], 0, logp)
     if (out / "thumb.jpg").is_file():
-        await asyncio.to_thread(card.video_frame, out, label, color)
+        await asyncio.to_thread(card.video_frame, out, label)
 
 
 async def make_preview(token: str, kind: str, served: Path, size: int, out_dur: float,
@@ -691,7 +691,7 @@ async def process(token: str) -> None:
     if kind == "video" and alive(token):
         if not (r.get("meta") or {}).get("card") and (out / "thumb.jpg").is_file():
             from . import card
-            await asyncio.to_thread(card.video_frame, out, card.resolution(r["width"], r["height"]), accent.color(s))
+            await asyncio.to_thread(card.video_frame, out, card.resolution(r["width"], r["height"]))
         await discord.prepare_safely({**s, **r})
 
     if not alive(token):

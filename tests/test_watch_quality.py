@@ -15,7 +15,11 @@ def test_quality_above_poster_leaves_title_row_alone(tmp_path):
         row = before.crop((480, 0, 1280, 144))
     card.render(dict(meta, quality_label="1080p"), tmp_path, None, "#54eda1")
     with Image.open(tmp_path / "card.jpg") as after:
-        assert after.crop((56, 24, 260, 84)).convert("L").getextrema()[1] > 220
+        # Neutral white type with a black edge, independent of the movie accent.
+        badge = after.crop((56, 26, 195, 82))
+        assert badge.convert("L").getextrema()[1] > 220
+        assert max(badge.getpixel((1, 28))) < 25
+        assert max(badge.getpixel((54, 1))) < 25
         assert after.getpixel((120, 108))[0] > 180
         assert not ImageChops.difference(row, after.crop((480, 0, 1280, 144))).getbbox()
 

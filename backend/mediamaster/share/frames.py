@@ -115,7 +115,7 @@ def _compose(s: dict, out: Path, seconds: float | None) -> tuple[float, Path]:
     bg = out / config.VIDEO_THUMB
     meta = s.get("meta") or {}
     if not meta.get("card"):
-        card.video_frame(out, card.resolution(s.get("width"), s.get("height")), accent.color(s))
+        card.video_frame(out, card.resolution(s.get("width"), s.get("height")))
         return at, bg
     poster = media.cache_dir(s["token"]) / "meta_poster.jpg"
     if poster.is_file():

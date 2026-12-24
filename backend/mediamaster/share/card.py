@@ -87,20 +87,26 @@ def picture(source: Image.Image, size=config.THUMB_SIZE) -> Image.Image:
     return rgb.resize(size, Image.Resampling.LANCZOS)
 
 
-def _quality_badge(draw, label: str, color: str, left: int, top: int) -> int:
-    face = _font(34, True)
-    right = left + round(draw.textlength(label, font=face)) + 40
-    draw.rounded_rectangle((left, top, right, top + 56), 13, fill="#0b181c", outline=color, width=3)
-    draw.text(((left + right) // 2, top + 27), label, font=face, fill="#f5fcff", anchor="mm")
-    return right
+def _quality_badge(draw, label: str, left: int, top: int) -> int:
+    # The container ships regular and bold faces. Thin regular strokes by a
+    # fraction of a pixel before downsampling so the digits stay smooth.
+    scale = 3
+    face = _font(34 * scale)
+    width = round(draw.textlength(label, font=face) / scale) + 36
+    mask = Image.new("L", (width * scale, 56 * scale))
+    ImageDraw.Draw(mask).text((mask.width // 2, 27 * scale), label, font=face, fill=255, anchor="mm")
+    mask = mask.filter(ImageFilter.MinFilter(3)).resize((width, 56), Image.Resampling.LANCZOS)
+    draw.rounded_rectangle((left, top, left + width, top + 56), 12, fill="black")
+    draw.bitmap((left, top), mask, fill="white")
+    return left + width
 
 
-def video_frame(out: Path, label: str = "", color: str = "#ffffff") -> None:
+def video_frame(out: Path, label: str = "") -> None:
     tmp = out / "frame-16x9.part.jpg"
     with Image.open(out / "thumb.jpg") as source:
         frame = picture(source)
         if label:
-            _quality_badge(ImageDraw.Draw(frame), label, color, 56, 26)
+            _quality_badge(ImageDraw.Draw(frame), label, 56, 26)
         frame.save(tmp, "JPEG", quality=91)
     tmp.replace(out / config.VIDEO_THUMB)
 
@@ -209,9 +215,9 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
     badge_x = x
     if quality:
         if has_poster:
-            _quality_badge(draw, quality, theme, pad, top - 73)
+            _quality_badge(draw, quality, pad, top - 73)
         else:
-            badge_x = _quality_badge(draw, quality, theme, x, 64) + 26
+            badge_x = _quality_badge(draw, quality, x, 64) + 26
     badge = "TV" if is_tv else "MOVIE"
     badge_font = _font(36, True)
     badge_w = round(draw.textlength(badge, font=badge_font)) + 48
