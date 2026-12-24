@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.models import MediaFile
 
-from . import cachefs, config, db, frames, locate, media, metadata, series
+from . import accent, cachefs, config, db, frames, locate, media, metadata, series
 from . import discord as inline
 
 log = logging.getLogger("mediamaster.share")
@@ -184,8 +184,10 @@ def share_page(request: Request, token: str):
     if s["kind"] == "series":
         if request.method == "GET" and not BOT_RE.search(request.headers.get("user-agent", "")):
             db.add_view(token)
+        color = accent.color(s)
         response = templates.TemplateResponse(request, "series.html", {
             "title": s["title"], "token": token, "site": config.SITE_NAME,
+            "theme": color, "ink": accent.ink(color),
             "playlist": series.public_list(s), "url": urls(s)["page"],
             "cover": s["options"].get("cover"), "base": config.PUBLIC_BASE_URL,
         })
@@ -248,9 +250,10 @@ def render_share(request: Request, s: dict, *, video_link: bool = False):
         if key == "watch":
             u["inline"] += f"?watch={retry}"
     discord = bool(retry) or "discord" in ua.lower()
+    color = accent.color(s)
     ctx = {
         "discord": discord,
-        "site": config.SITE_NAME, "theme": config.THEME_COLOR, "s": s, "u": u, "ready": ready,
+        "site": config.SITE_NAME, "theme": color, "ink": accent.ink(color), "s": s, "u": u, "ready": ready,
         "desc": describe(s) if ready else "Processing…", "pct": int((s["progress"] or 0) * 100),
         "download": bool(s["options"].get("allow_download")),
         "og_video": None, "vw": s["width"], "vh": s["height"],
@@ -549,6 +552,8 @@ def share_json(s: dict) -> dict:
     expired = bool(s["expires_at"] and s["expires_at"] < time.time())
     m, t = s.get("meta") or {}, s["token"]
     links = urls(s)
+    category = accent.category(s)
+    color = accent.colors()[category]
     video = links["video"] if s["kind"] == "video" and s["status"] == "ready" and not expired else None
     discord_error = None
     if video and not inline.available(s):
@@ -564,6 +569,8 @@ def share_json(s: dict) -> dict:
                              "duration", "size", "views", "created_at", "expires_at", "src_path", "options",
                              "file_uid")},
         "permanent": s["expires_at"] is None,
+        "accent": color, "category": category, "accent_ink": accent.ink(color),
+        "accent_revision": m.get("accent_revision"),
         "url": links["page"],
         "discord_url": video,
         "discord_error": discord_error,
@@ -609,7 +616,8 @@ class SharePatch(BaseModel):
 
 
 class ShareSettings(BaseModel):
-    base_url: str = Field("", max_length=300)
+    base_url: str | None = Field(None, max_length=300)
+    accents: dict[str, str] | None = None
 
 
 def _expiry(hours: float | None) -> float | None:
@@ -729,6 +737,8 @@ def create_share(body: ShareIn, _: AuthDep, db_: DbDep) -> dict:
         "metadata": body.metadata and kind == "video", "meta_id": (body.meta_id or "").strip() or None,
         "card": body.card, "auto_title": not (body.title or "").strip(),
     }
+    if kind == "video":
+        opts["classified_as"] = accent.classification(db_, p)
     title = (body.title or "").strip()[:200] or pretty_title(p)
     expires_at = _expiry(body.expires_hours)
     if body.reuse and expires_at is None:
@@ -870,7 +880,8 @@ def _settings_json(db_) -> dict:
     from mediamaster.settings_store import get_setting
 
     saved = str(get_setting(db_, "share_base_url") or "")
-    return {"base_url": saved, "public_url": config.PUBLIC_BASE_URL, "port": get_settings().share_port,
+    return {"accents": accent.palette(db_), "default_accents": accent.DEFAULTS,
+            "base_url": saved, "public_url": config.PUBLIC_BASE_URL, "port": get_settings().share_port,
             "listening": public_running(), "https": config.PUBLIC_BASE_URL.startswith("https://")}
 
 
@@ -883,7 +894,7 @@ def get_share_settings(_: AuthDep, db_: DbDep) -> dict:
 def put_share_settings(body: ShareSettings, _: AuthDep, db_: DbDep) -> dict:
     from mediamaster.settings_store import set_setting
 
-    v = body.base_url.strip().rstrip("/")
+    v = (body.base_url or "").strip().rstrip("/")
     if v:
         try:
             url = urlsplit(v)
@@ -893,7 +904,26 @@ def put_share_settings(body: ShareSettings, _: AuthDep, db_: DbDep) -> dict:
             valid = False
         if not valid:
             raise HTTPException(400, "Enter an HTTP or HTTPS address without credentials, query or fragment.")
-    set_setting(db_, "share_base_url", v)
+    changed = set()
+    if body.accents is not None:
+        colors = accent.palette(db_)
+        for key, value in body.accents.items():
+            if key not in accent.DEFAULTS or not accent.HEX.fullmatch(value):
+                raise HTTPException(422, "Use a six-digit hex color for Movies, TV, Anime or Other.")
+            if colors[key] != value.lower():
+                colors[key] = value.lower()
+                changed.add(key)
+        if changed:
+            set_setting(db_, accent.KEY, colors)
+    if body.base_url is not None:
+        set_setting(db_, "share_base_url", v)
     db_.commit()
     config.forget()
+    if changed:
+        for s in db.all_shares():
+            if (s["status"] == "ready" and (not s["expires_at"] or s["expires_at"] > time.time())
+                    and accent.category(s) in changed and accent.stale(s)):
+                media.enqueue((s["token"], "discord"))
+        from mediamaster.events import bus
+        bus.publish("shares", {})
     return _settings_json(db_)

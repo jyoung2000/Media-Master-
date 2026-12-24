@@ -6,7 +6,7 @@ import { formatSize, relativeTime } from "../../lib/format";
 import { folderRow, type Row } from "./model";
 import "../../styles_sidebar.css";
 
-const LIB_LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", mixed: "Mixed", new: "New files" };
+const LIB_LABEL: Record<string, string> = { tv: "TV", movie: "Movies", anime: "Anime", mixed: "Mixed", other: "Other", new: "New files" };
 
 /** The last two parts of a folder's path; the full path is the hover text (UI_SPEC v4 §2.3). */
 export function shortPath(path: string): string {
@@ -75,7 +75,7 @@ export function Sidebar(props: {
     views.push({ id: "compress-image", label: "Pictures to optimize", count: pictures.data?.total, href: "/?view=compress&kind=image", active: view === "compress" && kind === "image" });
   }
 
-  const cats = (["tv", "movie", "anime", "mixed", "new"] as const).filter((c) => (libs.data?.[c] ?? []).length > 0);
+  const cats = (["tv", "movie", "anime", "mixed", "other", "new"] as const).filter((c) => (libs.data?.[c] ?? []).length > 0);
   const total = find("all", "");
   const q = find("quarantine", "");
   const unchecked = cats.some((c) => (libs.data?.[c] ?? []).some((f) => !find("folder", f.key)?.checked_at));

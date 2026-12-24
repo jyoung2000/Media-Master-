@@ -101,7 +101,7 @@ def filesystem_warnings(paths: dict[str, str]) -> list[str]:
     return []
 
 
-LABELS = {"movie": "Movies", "tv": "TV", "anime": "Anime", "mixed": "Mixed", "new": "New files"}
+LABELS = {"movie": "Movies", "tv": "TV", "anime": "Anime", "mixed": "Mixed", "other": "Other", "new": "New files"}
 
 
 def roots(db: Session) -> list[LibraryRoot]:
@@ -150,9 +150,9 @@ def sync_library_rule(db: Session, root: LibraryRoot) -> WatchRule | None:
     rule.category_hint = "auto"
     rule.recursive = True
     rule.action_mode = "move"
-    rule.target_library_id = root.id
+    rule.target_library_id = None if root.category == "other" else root.id
     rule.stability_seconds = 60
-    rule.rescan_minutes = LIBRARY_RESCAN_MINUTES
+    rule.rescan_minutes = 10 if root.category == "other" else LIBRARY_RESCAN_MINUTES
     rule.enabled = True
     db.flush()
     return rule

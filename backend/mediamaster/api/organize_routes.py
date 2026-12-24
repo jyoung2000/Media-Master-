@@ -92,6 +92,7 @@ class FoldersBody(BaseModel):
     tv: Any = ""
     anime: Any = ""
     mixed: Any = None
+    other: Any = None
     new: Any = ""
 
 
@@ -100,7 +101,7 @@ def _folders_view(db) -> dict:
 
     data = folders_mod.view(db)
     locks = LockSnapshot(db)
-    for category in ("movie", "tv", "anime", "mixed", "new"):
+    for category in ("movie", "tv", "anime", "mixed", "other", "new"):
         for folder in data[category]:
             if owner := locks.check_folder(folder["path"]):
                 folder["locked_by"] = owner

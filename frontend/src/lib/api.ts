@@ -31,7 +31,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export interface FolderCount {
-  key: "new" | "movie" | "tv" | "anime" | "mixed";
+  key: "new" | "movie" | "tv" | "anime" | "mixed" | "other";
   label: string;
   path: string;
   total: number;
@@ -433,13 +433,14 @@ export interface Libraries {
   tv: FolderRow[];
   anime: FolderRow[];
   mixed?: FolderRow[];
+  other?: FolderRow[];
   new: FolderRow[];
-  folders: { movie: string; tv: string; anime: string; mixed?: string; new: string };
+  folders: { movie: string; tv: string; anime: string; mixed?: string; other?: string; new: string };
   new_rule_id: number | null;
   warnings: string[];
   libraries: {
     id: number;
-    category: "movie" | "tv" | "anime" | "mixed";
+    category: "movie" | "tv" | "anime" | "mixed" | "other";
     path: string;
     organize_in_place: boolean;
     deletions_allowed: boolean;

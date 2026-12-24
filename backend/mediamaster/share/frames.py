@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
-from . import card, config, db, discord, media
+from . import accent, card, config, db, discord, media
 
 # Bound both scrub requests and automatic sampling on low-power NAS hardware.
 _decoders = threading.BoundedSemaphore(2)
@@ -119,7 +119,7 @@ def _compose(s: dict, out: Path, seconds: float | None) -> tuple[float, Path]:
     poster = media.cache_dir(s["token"]) / "meta_poster.jpg"
     if poster.is_file():
         shutil.copyfile(poster, out / poster.name)
-    card.render(meta, out, bg, config.THEME_COLOR)
+    card.render(meta, out, bg, accent.color(s))
     return at, out / "card.jpg"
 
 

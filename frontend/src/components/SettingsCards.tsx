@@ -179,7 +179,7 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
   });
   if (!form) return <section className="mm-card"><p className="mm-muted">Loading…</p></section>;
   const lib = (id: number, l: { organize_in_place: boolean; deletions_allowed: boolean }) => libForm[id] ?? l;
-  const label = { movie: "Movies", tv: "TV", anime: "Anime", mixed: "Mixed" } as const;
+  const label = { movie: "Movies", tv: "TV", anime: "Anime", mixed: "Mixed", other: "Other" } as const;
   return (
     <section className="mm-card" aria-labelledby="h-advanced">
       <div>

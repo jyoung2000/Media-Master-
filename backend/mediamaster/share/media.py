@@ -18,7 +18,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
-from . import cachefs, config, db, discord, locate, metadata
+from . import accent, cachefs, config, db, discord, locate, metadata
 
 log = logging.getLogger("mediamaster.share")
 
@@ -700,9 +700,11 @@ async def attach_metadata(s: dict, src: Path, out: Path, r: dict) -> dict | None
         from . import card
 
         try:
-            dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), config.THEME_COLOR)
+            color = accent.color(s, m)
+            dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), color)
             if dims:
-                m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=config.CARD_VERSION)
+                m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=config.CARD_VERSION,
+                         frame_accent=color)
         except Exception as e:  # noqa: BLE001
             log.warning("info card failed for %s: %s", token, e)
     if m.get("matched") and opts.get("auto_title"):
@@ -741,9 +743,12 @@ async def rebuild_card(s: dict) -> None:
             db.update(s["token"], thumb_w=config.THUMB_SIZE[0], thumb_h=config.THUMB_SIZE[1])
         if not (m.get("matched") and config.INFO_CARD and s["options"].get("card", True)):
             return
-        dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), config.THEME_COLOR)
+        color = accent.color(s, m)
+        dims = await asyncio.to_thread(card.render, m, out, video_thumb(out), color)
         if dims:
-            m.update(card=True, frame_card=config.CARD_VERSION, card_w=dims[0], card_h=dims[1], at=int(time.time()))
+            version = time.time_ns() // 1_000_000
+            m.update(card=True, frame_card=config.CARD_VERSION, card_w=dims[0], card_h=dims[1],
+                     at=version, frame_accent=color, accent_revision=version)
             db.update(s["token"], meta=m)
             cachefs.discard(out / discord.INDEX)
     except Exception as exc:
@@ -758,9 +763,7 @@ async def worker(n: int) -> None:
             if isinstance(job, tuple):
                 s = db.get_live(token)
                 if s and s["status"] == "ready":
-                    m = s.get("meta") or {}
-                    if ((m.get("matched") and m.get("frame_card") != config.CARD_VERSION) or
-                            not (cache_dir(token) / config.VIDEO_THUMB).is_file()):
+                    if accent.stale(s) or not (cache_dir(token) / config.VIDEO_THUMB).is_file():
                         await rebuild_card(s)
                     await discord.prepare_safely(s)
                     from mediamaster.events import bus

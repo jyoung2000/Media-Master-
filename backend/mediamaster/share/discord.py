@@ -9,7 +9,7 @@ import logging
 import math
 from pathlib import Path
 
-from . import cachefs, config, db, media
+from . import accent, cachefs, config, db, media
 
 log = logging.getLogger("mediamaster.share")
 # The proxy has a file-size limit. Separately, the metadata crawler may try
@@ -43,11 +43,9 @@ def needs_preparation(s: dict) -> bool:
     if s["kind"] != "video":
         return False
     out = media.cache_dir(s["token"])
-    m = s.get("meta") or {}
     return (not available(s) or not (out / config.VIDEO_THUMB).is_file()
             or (use_poster_track(s) and not (out / INDEX).is_file())
-            or bool(m.get("matched") and config.INFO_CARD and s["options"].get("card", True)
-                    and m.get("frame_card") != config.CARD_VERSION))
+            or accent.stale(s))
 
 
 def output_size(s: dict) -> tuple[int, int]:

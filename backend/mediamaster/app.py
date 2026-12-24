@@ -148,7 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _app.state.speech_worker = speech
 
         def _scanned(_rid) -> None:
-            processor.kick()
+            processor.kick(_rid)
             speech.kick()
 
         watch.on_scanned = _scanned

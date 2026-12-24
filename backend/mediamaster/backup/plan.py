@@ -63,8 +63,8 @@ class _Ask:
 ASK = _Ask()
 ROLE_OF = {False: "video", True: "sidecar"}
 NAMING_NOTE = "The next tidy may rename the files again"
-LABEL = {"movie": "Movie", "tv": "TV", "anime": "Anime", "mixed": "Mixed"}
-CAT_NAME = {"movie": "movies", "tv": "tv", "anime": "anime", "mixed": "mixed"}
+LABEL = {"movie": "Movie", "tv": "TV", "anime": "Anime", "mixed": "Mixed", "other": "Other"}
+CAT_NAME = {"movie": "movies", "tv": "tv", "anime": "anime", "mixed": "mixed", "other": "other"}
 OUTCOMES = ("already", "move", "match", "not_found", "in_quarantine", "ambiguous", "refused_target",
             "refused_locked", "refused_busy", "refused_fs", "not_in_backup", "unchecked", "stale")
 

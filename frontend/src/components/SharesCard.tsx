@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { Link } from "react-router-dom";
 import { ShareAddress, type ShareSettings } from "./files/ShareDialog";
+import { ShareColorsEditor } from "./ShareColorsEditor";
 import "../styles_share.css";
 
 /** Configure the public listener here. Management lives in the Shared Links tab. */
@@ -22,6 +23,7 @@ export function SharesCard() {
       </div>
       {q.isError && <p className="error" role="alert">{(q.error as Error).message}</p>}
       {q.data && <ShareAddress data={q.data} onSaved={refresh} />}
+      {q.data?.accents && <ShareColorsEditor data={q.data} onSaved={refresh} />}
       <Link to="/shares">Manage shared links →</Link>
     </section>
   );

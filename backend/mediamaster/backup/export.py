@@ -205,7 +205,7 @@ def _record(db: Session, mid: int, roots: list[LibraryRoot]) -> dict[str, Any] |
     if root is None:
         return "It is not inside a library folder."
     rel = unicodedata.normalize("NFC", os.path.relpath(row.path, root.path))
-    category = row.category if row.category in F.FILE_CATEGORIES else ("new" if root.category == "mixed" else root.category)
+    category = row.category if row.category in F.FILE_CATEGORIES else ("new" if root.category in ("mixed", "other") else root.category)
     lock = is_locked(row.path, db)
     inherited = lock is not None and lock.kind == "folder" and lock.by_folder is not None
     return {

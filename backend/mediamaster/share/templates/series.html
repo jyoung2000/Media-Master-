@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="{{ theme }}">
 <title>{{ title }} · {{ site }}</title>
 <meta property="og:type" content="website">
 <meta property="og:title" content="{{ title }}">
@@ -13,6 +14,7 @@
 {% if cover is not none %}<meta property="og:image" content="{{ base }}/series/{{ token }}/{{ cover }}.jpg">{% endif %}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{{ assets['series.css'] }}">
+<style>:root { --accent: {{ theme }}; --on-accent: {{ ink }}; --highlight: {% if ink == '#ffffff' %}color-mix(in srgb, {{ theme }} 43%, white){% else %}{{ theme }}{% endif %}; }</style>
 <script id="playlist" type="application/json">{{ playlist|tojson }}</script>
 <script src="{{ assets['series.js'] }}" defer></script>
 </head>

@@ -562,6 +562,21 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
     reason = _check_one(plan, m, allowed, running=True)
     if reason is not None:
         raise ApplyError(reason)
+    home = libraries.containing_root(db, plan.src)
+    if home and home.category == "other":
+        from mediamaster.organize.plan import compute_target, naming_config
+
+        current = compute_target(db, m, naming_config(db))
+        if current.error or current.dst != dst or current.action != "move" or plan.action != "move":
+            raise ApplyError("The match or destination changed. Rescan Other.")
+        if sidecars is None:
+            sidecars = _sidecar_moves(plan, allowed)
+        destination = libraries.containing_root(db, str(dst))
+        if (not destination or destination.category not in ("movie", "tv", "anime")
+                or src.resolve() != src or dst.resolve() != dst
+                or any(not sp.resolve().is_relative_to(home.path)
+                       or not dp.resolve().is_relative_to(destination.path) for sp, dp in sidecars)):
+            raise ApplyError("Other needs a safe destination in Movies, TV or Anime.")
     # A locked sidecar holds its video back, before anything is journaled (P3-I8): the pair moves together.
     for sp, _dp in (sidecars if sidecars is not None else _sidecar_moves(plan, allowed)):
         if is_locked(str(sp)) is not None or is_locked(str(_dp)) is not None:

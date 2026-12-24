@@ -18,7 +18,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
-from mediamaster.models import WatchRule
+from mediamaster.models import LibraryRoot, WatchRule
+from mediamaster.settings_store import get_setting
 from mediamaster.pipeline.scan import ScanBusy, ScanStats, is_scanning, scan_rule
 
 log = logging.getLogger(__name__)
@@ -43,12 +44,21 @@ class WatchService:
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
-        if not self._timers:
-            return
         with self._sf() as db:
-            ids = list(db.scalars(select(WatchRule.id).where(WatchRule.enabled.is_(True))))
+            ids = self._scheduled(db)
         for rid in ids:
             self._spawn(rid)
+
+    def _scheduled(self, db: Session) -> list[int]:
+        rules = select(WatchRule.id).where(WatchRule.enabled.is_(True))
+        if not self._timers:
+            # A dedicated Other timer can be enabled independently. Keep all
+            # other startup scans and scheduled jobs off on manual servers.
+            if get_setting(db, "other_auto_scan") is not True:
+                return []
+            rules = rules.join(LibraryRoot, WatchRule.library_id == LibraryRoot.id).where(
+                LibraryRoot.category == "other", LibraryRoot.organize_in_place.is_(True))
+        return list(db.scalars(rules))
 
     async def stop(self) -> None:
         tasks = [*self._tasks.values(), *self._manual]
@@ -85,11 +95,8 @@ class WatchService:
         t = self._tasks.pop(rule_id, None)
         if t is not None:
             t.cancel()
-        if not self._timers:
-            return
         with self._sf() as db:
-            rule = db.get(WatchRule, rule_id)
-            enabled = rule is not None and rule.enabled
+            enabled = rule_id in self._scheduled(db)
         if enabled:
             self._spawn(rule_id)
 
@@ -125,7 +132,8 @@ class WatchService:
                 log.exception("scan of watch rule %s failed: %s", rule_id, exc)
                 raise
             bus.publish("scan", {"rule_id": rule_id, "status": "finished", **stats.to_dict()})
-            if self.on_scanned is not None:
+            if self.on_scanned is not None and (
+                    self._timers or who != "automatic" or stats.new or stats.changed or stats.classified):
                 self.on_scanned(rule_id)
             log.info("scan of watch rule %s: %s", rule_id, stats.to_dict())
             return stats.to_dict()

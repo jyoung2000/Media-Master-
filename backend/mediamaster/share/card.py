@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from . import config
+from . import accent, config
 
 FONT_SETS = [
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -108,7 +108,12 @@ def _title_lines(draw, title: str, width: int):
     return font, lines
 
 
-def _genre_tags(draw, genres: list, x: int, y: int, width: int) -> None:
+def _tint(theme: str, amount: float) -> tuple[int, ...]:
+    return tuple(round(base + (channel - base) * amount)
+                 for base, channel in zip((10, 18, 23), bytes.fromhex(theme[1:])))
+
+
+def _genre_tags(draw, genres: list, x: int, y: int, width: int, theme: str) -> None:
     labels = list(dict.fromkeys(str(g).strip() for g in genres if g and str(g).strip()))[:3]
     if not labels:
         return
@@ -125,8 +130,8 @@ def _genre_tags(draw, genres: list, x: int, y: int, width: int) -> None:
             label = _wrap(draw, label, font, right - x - 38, 1)[0]
             length = round(draw.textlength(label, font=font)) + 38
         draw.rounded_rectangle((x, y, x + length, y + 62), radius=16,
-                               fill="#102e26", outline="#437662", width=2)
-        draw.text((x + length // 2, y + 30), label, font=font, anchor="mm", fill="#e2fff0")
+                               fill=_tint(theme, .14), outline=_tint(theme, .45), width=2)
+        draw.text((x + length // 2, y + 30), label, font=font, anchor="mm", fill="#f6f9ff")
         x += length + 14
 
 
@@ -184,7 +189,7 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
     badge_font = _font(36, True)
     badge_w = round(draw.textlength(badge, font=badge_font)) + 48
     draw.rounded_rectangle((x, 62, x + badge_w, 122), 14, fill=theme)
-    draw.text((x + badge_w // 2, 91), badge, font=badge_font, fill="#042317", anchor="mm")
+    draw.text((x + badge_w // 2, 91), badge, font=badge_font, fill=accent.ink(theme), anchor="mm")
     if m.get("year"):
         draw.text((x + badge_w + 26, 91), str(m["year"]), font=_font(44, True), fill="#ebfaf3", anchor="lm")
 
@@ -202,7 +207,7 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
         source = m.get("rating_source")
         draw.text((sx, 488), "/10" + (f"  {source}" if source else ""),
                   font=_font(40, True), fill="#e0f5ed", anchor="lm")
-    _genre_tags(draw, m.get("genres") or [], x, 553 if m.get("rating") is not None else 475, width)
+    _genre_tags(draw, m.get("genres") or [], x, 553 if m.get("rating") is not None else 475, width, theme)
     tmp = out / "card.part.jpg"
     canvas.save(tmp, "JPEG", quality=91, optimize=True)
     tmp.replace(out / "card.jpg")

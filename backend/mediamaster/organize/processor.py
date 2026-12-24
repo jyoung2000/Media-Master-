@@ -62,6 +62,24 @@ def _incremental_duplicates(db: Session) -> int:
     return scan(db, file_ids=ids)["groups"]
 
 
+def _scope_ids(db: Session, scan_rules: set[int] | None):
+    """A background Other scan must never release plans in other libraries."""
+    if not scan_rules:
+        return None
+    from sqlalchemy import select
+    from mediamaster.models import LibraryRoot, MediaFile, WatchRule
+
+    sources = db.execute(select(WatchRule.id, LibraryRoot.category, LibraryRoot.organize_in_place)
+                         .outerjoin(LibraryRoot, WatchRule.library_id == LibraryRoot.id)
+                         .where(WatchRule.id.in_(scan_rules))).all()
+    if any(category != "other" for _, category, _ in sources):
+        return None
+    allowed = [rid for rid, _, enabled in sources if enabled]
+    return list(db.scalars(select(MediaFile.id).where(MediaFile.watch_rule_id.in_(allowed),
+                                                     MediaFile.state == "planned",
+                                                     MediaFile.gone_at.is_(None))))
+
+
 class Processor:
     def __init__(self, session_factory: Callable[[], Session], scheduler_getter: Callable) -> None:
         self._sf = session_factory
@@ -70,11 +88,12 @@ class Processor:
         self._task: asyncio.Task | None = None
         self._again = False
         self.last: dict = {}
+        self._pending_scope: set[int | None] = set()
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
-    def kick(self) -> None:
+    def kick(self, rule_id: int | None = None) -> None:
         """Thread-safe: ask for one more pass."""
         loop = self._loop
         if loop is None or loop.is_closed():
@@ -84,11 +103,12 @@ class Processor:
         except RuntimeError:
             running = None
         if running is loop:
-            self._start()
+            self._start(rule_id)
         else:
-            loop.call_soon_threadsafe(self._start)
+            loop.call_soon_threadsafe(self._start, rule_id)
 
-    def _start(self) -> None:
+    def _start(self, rule_id: int | None = None) -> None:
+        self._pending_scope.add(rule_id)
         if self._task is not None and not self._task.done():
             self._again = True
             return
@@ -98,7 +118,11 @@ class Processor:
         while True:
             self._again = False
             try:
-                await self.run_once()
+                scope, self._pending_scope = self._pending_scope, set()
+                if scope and None not in scope:
+                    await self.run_once(scan_rules=scope)
+                else:
+                    await self.run_once()
             except Exception:  # noqa: BLE001 - logged; the next kick tries again
                 log.exception("organize pass failed")
             if not self._again:
@@ -126,7 +150,7 @@ class Processor:
         done = await asyncio.to_thread(runner.wait, job["id"])
         return done.get("result") or {}
 
-    async def run_once(self) -> dict:
+    async def run_once(self, *, scan_rules: set[int] | None = None) -> dict:
         ident = await self._identify()
 
         def _plan_and_apply() -> dict:
@@ -139,7 +163,7 @@ class Processor:
                     from mediamaster.activity.runner import runner
                     from mediamaster.organize.apply import plan_sort, start_sort_job
 
-                    to_sort = plan_sort(db, include_held=False)
+                    to_sort = plan_sort(db, file_ids=_scope_ids(db, scan_rules), include_held=False)
                     if to_sort:
                         job = start_sort_job(db, to_sort, kind="sort_auto", who="automatic", trigger="watcher")
                         applied = runner.wait(job["id"]).get("result") or {}

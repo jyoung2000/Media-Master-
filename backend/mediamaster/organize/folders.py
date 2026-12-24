@@ -22,7 +22,7 @@ from mediamaster.organize.libraries import FolderError
 from mediamaster.pipeline.media_types import VIDEO_EXTENSIONS
 
 REQUIRED = ("movie", "tv", "anime")
-CATEGORIES = (*REQUIRED, "mixed")
+CATEGORIES = (*REQUIRED, "mixed", "other")
 NEW_IGNORE = ["sample", "trailer", "extras", "featurettes"]
 
 
@@ -139,7 +139,7 @@ def check(db: Session, wanted: dict[str, list[dict]]) -> dict[str, list[tuple[st
     others: list[tuple[str, str]] = []
     chosen_paths = {p for _c, p in flat}
     for r in db.scalars(select(LibraryRoot).where(LibraryRoot.origin == "routing")):
-        if r.path not in chosen_paths or any(c == "mixed" and p == r.path for c, p in flat):
+        if r.path not in chosen_paths or any(c in ("mixed", "other") and p == r.path for c, p in flat):
             others.append((f"routing folder of {_labels(r.category)}", r.path))
     for w in db.scalars(select(WatchRule).where(WatchRule.library_id.is_(None))):
         if w.path not in chosen_paths:
@@ -179,9 +179,12 @@ def save(db: Session, body: dict, busy_title) -> list[int]:
     that uses a folder (None when none does). Raises FolderError (400) or Refused409."""
     wanted = {cat: _wanted(body.get(cat), cat) for cat in (*CATEGORIES, "new")}
     # Older clients only send the three dedicated categories and the inbox.
-    if "mixed" not in body:
-        wanted["mixed"] = [{"path": e.path, "id": e.id, "new_titles": e.new_titles}
-                           for e in _entries_of_db(db)["mixed"]]
+    for key in ("mixed", "other"):
+        if key not in body:
+            wanted[key] = [{"path": e.path, "id": e.id, "new_titles": e.new_titles}
+                           for e in _entries_of_db(db)[key]]
+    if any(w.get("new_titles") for w in wanted["other"]):
+        raise FolderError("Other is a source for matched files, not a destination.")
     resolved = check(db, wanted)
     # Never wait for the runner mutex while holding SQLite's write lock.
     # A finishing scan needs that write lock before it can release the mutex.
@@ -213,7 +216,7 @@ def save(db: Session, body: dict, busy_title) -> list[int]:
                     raise Refused409(f"In use by a running job: {title}.")
             if row in spare:
                 spare.remove(row)
-            assignments.append((row, path, i == pick))
+            assignments.append((row, path, cat != "other" and i == pick))
             if row.id is not None:
                 keep.add(row.id)
         for row in rows:

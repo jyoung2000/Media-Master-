@@ -13,11 +13,19 @@ Self-hosted media organizer. `SPEC.md` is the source of truth; `session-notes.md
 
 **Settings → Advanced → Require typed confirmation** is on by default. In Files, type SORT, RENAME, DELETE or FILTER for operations affecting 50 or more files. Search and column ordering use the current list size. Escape or Cancel leaves the action unapplied. Turning off this prompt keeps ordinary deletion warnings, locks and stale-selection checks. Older API clients can still request a plan and use its token. This UI preference does not enable unattended moves or change background jobs.
 
+## Sorting out of Other
+
+Add **Other** under Settings → Folders as a source for files that belong in Movies, TV or Anime. When automatic sorting is enabled, verified matches are renamed using your naming patterns and moved with their companion files. A series stays with its existing episodes. Review holds, duplicates and locked files stay in place. Moving a completed download changes its path and may interrupt seeding. The separate **Mixed** option keeps titles together.
+
+Other checks for new files every ten minutes when scheduled scans are enabled. A server with global timers off can enable just this source with the persisted `other_auto_scan` setting. Turning off organizing for the folder stops automatic moves.
+
 ## Shared Links
 
 In **Files**, right-click a video and choose **Share**. You can close the dialog immediately. Open **Shared Links** to track preparation, search by title or path, sort by views or expiry, copy, retry or remove links. Views include watch-page opens and initial video requests, so they are estimates rather than unique viewers. **Remove matching** applies to the current filter across every page. **Remove all** asks for confirmation and revokes only the links shown when you opened the confirmation. Neither action removes library files.
 
 For a show, right-click its folder and choose **Share series**. Choose the title, quality and expiry, then **Create and copy series link**. This takes a snapshot of video files inside the folder and its season subfolders, excluding hidden files and symlinks. A library root cannot be shared as a series. New episodes require a fresh link. A moved or replaced direct-play file will need a fresh link too. Each episode is prepared in order with original video passthrough when compatible. The page uses one player, a season selector and optional autoplay. The first episode can play while the others prepare. Removing the link or letting it expire revokes the playlist, thumbnails and episode requests together.
+
+Under **Settings → Share links → Share accent colors**, choose a color and select **Save colors**. Reset one color with **Reset**, or use **Reset to defaults** and save. Movies use green, TV uses blue, Anime uses red, and unclassified media uses purple. A movie or TV match takes precedence over its folder, except for anime. Recoloring keeps the chosen background and video intact.
 
 ## Video links for Discord
 

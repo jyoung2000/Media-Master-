@@ -8,11 +8,12 @@ import { ConfirmDialog } from "./ConfirmDialog";
  * question, and "New titles go here" (one radio per Movies, TV and Anime list). Saved through
  * PUT /libraries; the server's validation words name both folders and show beside the list. */
 
-type Cat = "movie" | "tv" | "anime" | "mixed" | "new";
+type Cat = "movie" | "tv" | "anime" | "mixed" | "other" | "new";
 const CATS: { key: Cat; label: string; one: string; need: string; help: string }[] = [
   { key: "movie", label: "Movies", one: "Movies folder", need: "at least one", help: "Sorted movies go to these folders. Movies already in another of your Movies folders stay where they are." },
   { key: "tv", label: "TV", one: "TV folder", need: "at least one", help: "Sorted shows go to these folders, as Series › Season folders." },
   { key: "anime", label: "Anime", one: "Anime folder", need: "at least one", help: "Sorted anime goes to these folders, as Series › Season folders." },
+  { key: "other", label: "Other", one: "Other folder", need: "optional", help: "Matched titles move into Movies, TV or Anime with clean names. This changes download paths. Uncertain matches stay for review." },
   { key: "mixed", label: "Mixed", one: "Mixed folder", need: "optional", help: "Keep movies, TV and anime together. Each file uses its matched naming pattern and stays in this library." },
   { key: "new", label: "New files", one: "New files folder", need: "optional", help: "Where downloads arrive. mediaMaster watches these folders and sorts what it finds." },
 ];
@@ -29,10 +30,10 @@ const toLists = (d: Libraries): Lists => {
   const one = (rows: FolderRow[] | undefined, cat: Cat): Row[] => {
     const list = rows ?? [];
     // One folder per category takes the new titles; the first when the server marks none.
-    const pick = cat === "new" ? -1 : Math.max(0, list.findIndex((r) => r.new_titles));
+    const pick = cat === "new" || cat === "other" ? -1 : Math.max(0, list.findIndex((r) => r.new_titles));
     return list.map((r, i) => ({ key: r.key, id: r.id, path: r.path, new_titles: i === pick }));
   };
-  return { movie: one(d.movie, "movie"), tv: one(d.tv, "tv"), anime: one(d.anime, "anime"), mixed: one(d.mixed, "mixed"), new: one(d.new, "new") };
+  return { movie: one(d.movie, "movie"), tv: one(d.tv, "tv"), anime: one(d.anime, "anime"), mixed: one(d.mixed, "mixed"), other: one(d.other, "other"), new: one(d.new, "new") };
 };
 
 const same = (a: Lists, b: Lists) => (Object.keys(a) as Cat[]).every((c) =>
@@ -55,6 +56,7 @@ export default function FoldersCard({ reg }: { reg?: CardReg }) {
       movie: lists.movie.map((r) => ({ id: r.id, key: r.key, path: r.path.trim(), new_titles: r.new_titles })),
       tv: lists.tv.map((r) => ({ id: r.id, key: r.key, path: r.path.trim(), new_titles: r.new_titles })),
       anime: lists.anime.map((r) => ({ id: r.id, key: r.key, path: r.path.trim(), new_titles: r.new_titles })),
+      other: lists.other.map((r) => ({ id: r.id, key: r.key, path: r.path.trim() })),
       mixed: lists.mixed.map((r) => ({ id: r.id, key: r.key, path: r.path.trim() })),
       new: lists.new.map((r) => ({ id: r.id, key: r.key, path: r.path.trim() })),
     };
@@ -117,7 +119,7 @@ export default function FoldersCard({ reg }: { reg?: CardReg }) {
                       Remove
                     </button>
                   </div>
-                  {c.key !== "new" && c.key !== "mixed" && (
+                  {c.key !== "new" && c.key !== "mixed" && c.key !== "other" && (
                     <label className="hs-radio">
                       <input type="radio" name={`newtitles-${c.key}`} checked={r.new_titles} onChange={() => chooseNew(c.key, i)} />
                       New titles go here
@@ -131,7 +133,7 @@ export default function FoldersCard({ reg }: { reg?: CardReg }) {
                 </div>
               );
             })}
-            {c.key !== "new" && c.key !== "mixed" && lists[c.key].length > 0 && (
+            {c.key !== "new" && c.key !== "mixed" && c.key !== "other" && lists[c.key].length > 0 && (
               <p className="mm-help">{NEW_TITLE_HELP[c.key]}</p>
             )}
             <div className="mm-key-row">

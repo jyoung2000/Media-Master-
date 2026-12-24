@@ -257,14 +257,20 @@ def compute_target(db: Session, m: MediaFile, cfg: dict, *, batch: _PlanInputs |
     rule = db.get(WatchRule, m.watch_rule_id) if m.watch_rule_id else None
     category = ident.category if ident.category in ("movie", "tv", "anime") else m.category
     available = batch.roots if batch else libraries.roots(db)
+    home = next((r for r in available if r.category == "other" and Path(m.path).is_relative_to(r.path)), None)
+    if home and (not home.organize_in_place or category not in ("movie", "tv", "anime")):
+        t.error, t.error_state = "Other needs an enabled source and a confirmed category.", "needs_review"
+        return t
     root = None
-    if rule is not None and rule.target_library_id is not None:
+    if home is None and rule is not None and rule.target_library_id is not None:
         root = libraries.root_for(db, category, target_id=rule.target_library_id, available=available)
         if root is not None and root.id != rule.target_library_id:
             root = None  # the watch rule's own target wins; otherwise routing decides
     if root is None and cfg.get("routing"):
         root, _r = routing.pick_root(db, cfg["routing"], category,
                                      routing.facts_for(ident, parsed, media, langs))
+    if home and root is not None and root.category != category:
+        root = None
     if root is None:
         # A title that already has a folder in one of the category's folders goes there (plan §7, P3-I7):
         # the folder of its applied file, looked up by identity, so that a series is not split.
@@ -301,7 +307,7 @@ def compute_target(db: Session, m: MediaFile, cfg: dict, *, batch: _PlanInputs |
         return t
     t.dst = Path(root.path, *parts)
     in_place = rule is not None and rule.library_id is not None
-    t.action = "move" if in_place else (rule.action_mode if rule else "move")
+    t.action = "move" if home or in_place else (rule.action_mode if rule else "move")
     return t
 
 

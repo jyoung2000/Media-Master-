@@ -49,7 +49,7 @@
 {% if meta %}<link rel="alternate" type="application/json+oembed" href="{{ u.oembed }}" title="{{ s.title }}">{% endif %}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{{ assets['share.css'] }}">
-<style>:root { --accent: {{ theme }}; }</style>
+<style>:root { --accent: {{ theme }}; --on-accent: {{ ink }}; --highlight: {% if ink == '#ffffff' %}color-mix(in srgb, {{ theme }} 43%, white){% else %}{{ theme }}{% endif %}; }</style>
 </head>
 <body class="share">
 {% if ready and s.kind == 'video' %}

@@ -17,7 +17,13 @@ export interface ShareMeta {
   poster: string | null;
 }
 
+export type ShareColors = Record<"movie" | "tv" | "anime" | "other", string>;
+
 export interface ShareLink {
+  category: keyof ShareColors;
+  accent: string;
+  accent_ink: string;
+  accent_revision?: number;
   token: string;
   kind: "video" | "audio" | "image" | "series";
   title: string;
@@ -47,6 +53,8 @@ export interface ShareList extends ShareSettings {
 }
 
 export interface ShareSettings {
+  accents: ShareColors;
+  default_accents: ShareColors;
   base_url: string;
   public_url: string;
   port: number;
@@ -101,7 +109,7 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
   const [metaId, setMetaId] = useState("");
   const [retry, setRetry] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
-  const version = retry ?? s.options.background_version;
+  const version = Math.max(retry ?? 0, s.options.background_version ?? 0, s.accent_revision ?? 0);
   const suffix = version ? "?watch=" + version : "";
   const watchLink = s.url + suffix;
   const link = s.discord_url ? s.discord_url + suffix : watchLink;
@@ -115,7 +123,8 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
     finally { setBusy(false); }
   };
   return (
-    <li className={`share-item${compact ? " compact" : ""}`}>
+    <li className={`share-item${compact ? " compact" : ""}`} data-category={s.category}
+      style={{ "--share-color": s.accent, "--share-ink": s.accent_ink } as React.CSSProperties}>
       <div className="share-head">
         {s.thumb ? <img loading="lazy" className="share-thumb" src={s.thumb} alt="" /> : <div className="share-thumb empty" aria-hidden="true" />}
         <div className="share-txt">

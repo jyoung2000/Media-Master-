@@ -201,7 +201,7 @@ function FolderPane({ row, onActions }: { row: Row; onActions: (e: React.MouseEv
 
 export function findFolderKey(libs: Libraries | undefined, path: string): string | undefined {
   if (!libs) return undefined;
-  for (const cat of ["movie", "tv", "anime", "mixed", "new"] as const) {
+  for (const cat of ["movie", "tv", "anime", "mixed", "other", "new"] as const) {
     const hit = (libs[cat] ?? []).find((f) => f.path === path);
     if (hit) return hit.key;
   }
