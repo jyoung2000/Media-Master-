@@ -18,7 +18,7 @@ export function SharesCard() {
       <div>
         <h2 id="h-shares">Share links</h2>
         <p className="mm-muted">
-          Anyone with a link can watch in a browser. For a Discord video, wait for Ready and choose Copy for Discord. Make one with Share… in a file&apos;s menu. A permanent link keeps working after the file
+          Anyone with a link can watch in a browser. For a Discord video, wait for Ready and choose Copy. Make one with Share… in a file&apos;s menu. A permanent link keeps working after the file
           is compressed, sorted, moved or renamed.
         </p>
       </div>

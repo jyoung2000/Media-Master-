@@ -33,7 +33,7 @@ export interface ShareLink {
   src_path: string;
   url: string;
   discord_url?: string | null;
-  discord_message?: string | null;
+  discord_error?: string | null;
   thumb: string | null;
   meta: ShareMeta | null;
   options: { quality?: string; allow_download?: boolean };
@@ -92,18 +92,11 @@ function trackLabel(t: Track, i: number): string {
 export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: () => void; compact?: boolean }) {
   const [note, setNote] = useState<string | null>(null);
   const [metaId, setMetaId] = useState("");
-  const [retryUrl, setRetryUrl] = useState("");
-  useEffect(() => setRetryUrl(""), [s.url]);
-  const message = s.discord_message || s.discord_url;
-  const retryDiscord = async () => {
-    const url = new URL(s.url);
-    url.searchParams.set("discord", String(Date.now()));
-    const link = url.href;
-    setRetryUrl(link);
-    setNote(await copyText(link) ? "Fresh player link copied. Paste it in a new message." : "Copy the fresh link from the box.");
-  };
+  const [retry, setRetry] = useState<number | null>(null);
+  const link = s.discord_url ? s.discord_url + (retry ? "?watch=" + retry : "") : s.url;
   const [busy, setBusy] = useState(false);
   const ready = s.status === "ready" && !s.expired;
+  const preparing = ready && s.kind === "video" && !s.discord_url && !s.discord_error;
   const act = async (fn: () => Promise<unknown>, done?: string) => {
     setBusy(true); setNote(null);
     try { await fn(); if (done) setNote(done); onChanged(); }
@@ -133,29 +126,21 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
         <p className="muted small">Wait for Ready before sharing. Discord may cache an unfinished page.</p>
       )}
       <div className="share-link-row">
-        {(s.kind !== "video" || ready) && <>
-          <input readOnly value={s.url} aria-label="Share link" onFocus={(e) => e.currentTarget.select()} />
-          <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.url).then((ok) => setNote(ok ? (ready ? "Link copied." : "Link copied. It plays once it shows Ready.") : "Copy it from the box."))}>Copy</button>
+        {(s.kind !== "video" || (ready && !preparing)) && <>
+          <input readOnly value={link} aria-label={s.kind === "video" ? "Watch link" : "Share link"} onFocus={(e) => e.currentTarget.select()} />
+          <button type="button" className="btn" disabled={busy} onClick={() => void copyText(link).then((ok) => setNote(ok ? "Link copied." : "Copy it from the box."))}>Copy</button>
+          {s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => { setRetry(Date.now()); setNote("Fresh link ready. Copy it into a new message."); }}>Refresh link</button>}
         </>}
         <a className="btn" href={s.url} target="_blank" rel="noopener noreferrer">Open</a>
         {s.status === "error" && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => post(`/shares/${s.token}/retry`))}>Try again</button>}
         {!s.permanent && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
         <button type="button" className="btn danger" disabled={busy} onClick={() => { if (window.confirm("Delete this link? Anyone who has it can no longer open it.")) void act(() => api(`/shares/${s.token}`, { method: "DELETE" })); }}>Delete</button>
       </div>
-      {ready && s.discord_url && message && (
-        <>
-          <textarea readOnly rows={message.split("\n").length} aria-label="Discord message" value={message} onFocus={(e) => e.currentTarget.select()} />
-          <div className="share-link-row">
-            <button type="button" className="btn" disabled={busy} onClick={() => void copyText(message).then((ok) => setNote(ok ? "Discord message copied." : "Copy the message from the box."))}>Copy for Discord</button>
-            {message !== s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => void copyText(s.discord_url!).then((ok) => setNote(ok ? "MP4 link copied." : "Copy the last line of the message."))}>Copy MP4 only</button>}
-          </div>
-          <p className="muted small">The MP4 contains the entire share. Anyone with the link can save it. Discord needs public HTTPS and may limit large videos.</p>
-          <div className="share-link-row">
-            <button type="button" className="btn" disabled={busy} onClick={() => void retryDiscord()}>Copy fresh Discord page link</button>
-            {retryUrl && <input readOnly value={retryUrl} aria-label="Fresh Discord page link" onFocus={(e) => e.currentTarget.select()} />}
-          </div>
-          <p className="muted small">Use a fresh page link if Discord cached an empty preview. The expiry stays the same.</p>
-        </>
+      {ready && s.kind === "video" && (
+        <p className="muted small">
+          {s.discord_error || (preparing ? "Preparing full-length Discord playback. You can open the browser player now."
+            : "Paste the link alone in Discord. Large videos use a smaller full-length copy. If an old card shows eight seconds, refresh the link and post it again.")}
+        </p>
       )}
       {!compact && ready && s.kind === "video" && (
         <div className="share-meta">
@@ -241,6 +226,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
   const [title, setTitle] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const autoStarted = useRef<string | null>(null);
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
@@ -255,6 +241,39 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
   }, [p]);
 
   const refresh = () => { qc.invalidateQueries({ queryKey: shareKeys.all }); };
+  const autoKey = String(fileId ?? path);
+  const activeShare = mine.some((s) => !s.expired && (s.status === "queued" || s.status === "processing" || s.status === "ready"));
+  const defaultAudioIndex = (): number | null => {
+    if (!p || p.audio.length < 2) return null;
+    const def = p.audio.findIndex((t) => t.default);
+    return p.audio[Math.max(0, def)].index;
+  };
+
+  // Opening Share… starts preparing the video immediately, without waiting for
+  // another click. The server reuses an existing equivalent link, and a ref
+  // keeps React StrictMode and re-renders from sending duplicate requests.
+  useEffect(() => {
+    if (!p || p.kind !== "video" || !list.data) return;
+    if (autoStarted.current === autoKey) return;
+    autoStarted.current = autoKey;
+    if (activeShare) return;
+    setBusy(true); setMsg("Preparing the video link…");
+    void post<ShareLink>("/shares", {
+      ...(fileId != null ? { file_id: fileId } : { path }),
+      expires_hours: 0, quality: "1080", title: null,
+      audio_index: defaultAudioIndex(), sub_index: null,
+      allow_download: false, metadata: true, reuse: true,
+    }).then((s) => {
+      refresh();
+      setMsg(s.status === "ready" ? "Video link is ready." : "Preparing the video link…");
+    }).catch((e) => { setMsg((e as Error).message); }).finally(() => setBusy(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p, list.data, activeShare, autoKey]);
+
+  useEffect(() => {
+    const ready = (list.data?.shares ?? []).some((s) => !s.expired && s.status === "ready");
+    if (ready) setMsg((m) => (m === "Preparing the video link…" ? null : m));
+  }, [list.data]);
 
   const create = async (watch: boolean) => {
     // Open the tab inside the click so the browser allows it, then send it to the link.
@@ -266,7 +285,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
         ...(fileId != null ? { file_id: fileId } : { path }),
         expires_hours: expiry, quality,
         title: title?.trim() || null,
-        audio_index: audio === "" ? null : Number(audio),
+        audio_index: audio === "" ? defaultAudioIndex() : Number(audio),
         sub_index: sub === "" ? null : Number(sub),
         allow_download: download, metadata: info, reuse: true,
       });
@@ -274,7 +293,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
       if (tab) { tab.opener = null; tab.location.href = s.url; }
       if (!watch && s.kind === "video") {
         setMsg(null);
-        onDone(s.status === "ready" ? "Video ready. Choose a link to copy." : "Video share created. Copy it when it shows Ready.");
+        onDone(s.status === "ready" ? "Video ready. Copy the link below." : "Video share created. Copy it when it shows Ready.");
         return;
       }
       const ok = watch ? true : await copyText(s.url);
@@ -293,8 +312,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
       <div className="dialog share-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>
         <h2 id={titleId}>Share “{name}”</h2>
         <p className="muted small">
-          Anyone with the link can watch it in their browser, with the movie or show info. For Discord, wait for Ready and choose Copy for Discord.
-          A permanent link keeps working after the file is compressed, sorted, moved or renamed.
+          Anyone with the link can watch it in their browser, with the movie or show info. A video link starts preparing automatically when this opens; wait for Ready, then copy the watch link for Discord. A permanent link keeps working after the file is compressed, sorted, moved or renamed.
         </p>
         {list.data && <ShareAddress data={list.data} onSaved={refresh} />}
 
@@ -356,7 +374,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
           <button type="button" className="btn" onClick={onClose}>Close</button>
           <button type="button" className="btn" disabled={busy || !p} onClick={() => void create(true)}>Watch in a new tab</button>
           <button type="button" className="btn-primary" disabled={busy || !p} onClick={() => void create(false)}>
-            {busy ? "Making the link…" : isVideo ? "Prepare video link" : expiry === 0 ? "Copy permanent link" : "Copy link"}
+            {busy ? (isVideo && autoStarted.current === autoKey ? "Preparing the video link…" : "Making the link…") : isVideo ? "Prepare another video link" : expiry === 0 ? "Copy permanent link" : "Copy link"}
           </button>
         </div>
       </div>

@@ -15,9 +15,11 @@ Self-hosted media organizer. `SPEC.md` is the source of truth; `session-notes.md
 
 ## Video links for Discord
 
-Point a public HTTPS reverse proxy at the share service on port 8643. Keep the administration port 8642 private. Set the public address in the share settings. In Files, open **Share** on a video, select **Prepare video link** and wait for **Ready**. Choose **Copy for Discord** and paste the message into Discord. Matched titles include the available rating, genres and IMDb link above the direct MP4. Choose **Copy MP4 only** to omit the details. A trimmed share includes only the selected clip.
+Point a public HTTPS reverse proxy at the share service on port 8643. Keep the administration port 8642 private. Set the public address in the share settings. In Files, open **Share** on a video and wait for **Ready**. Choose **Copy** and paste just the MP4 URL. Matched videos include the available movie or episode details and rating in the Discord card. **Open** uses the original browser player. A trimmed share includes only the selected clip.
 
-If the player page was posted while the video was processing, Discord may have cached a page without video. Choose **Copy fresh Discord page link** and paste it in a new message. This creates a new URL for the same share with the same expiry and revocation. To check whether requests reached the public listener, look for `Discordbot` in the container's `/config/logs/mediamaster.log`. The log records the method, route pattern and HTTP status without the share token.
+MediaMaster keeps the original share and prepares a full-duration H.264/AAC copy for Discord when the share exceeds 490 MiB. This is a conservative target for Discord's media proxy. The copy may use a lower resolution or bitrate. A small keyframe track lets the link crawler inspect large files quickly. Player requests use the full timeline with byte ranges. If encoding fails, the browser link remains available. Apple Messages still has its separate short clip.
+
+If a previous card shows eight seconds, choose **Refresh link**, copy the updated URL and paste it into a new message. The token and expiry stay the same. Forward the User-Agent and Range headers and respect Cache-Control on the public listener. Check /config/logs/mediamaster.log for Discordbot requests. The request log records route patterns without the share token.
 
 Anyone with the link can play and save the video. Expiry and revocation stop new requests to the server. Discord controls inline playback and may limit large videos.
 

@@ -1,0 +1,155 @@
+"""Full-length Discord playback and a small video track for link inspection.
+
+Both derivatives come from the prepared share, never the untrimmed source.
+The browser and download URLs keep their original video and quality.
+"""
+from __future__ import annotations
+
+import logging
+import math
+from pathlib import Path
+
+from . import cachefs, config, db, media
+
+log = logging.getLogger("mediamaster.share")
+# The proxy has a file-size limit. Separately, the metadata crawler may try
+# to download the entire file within a few seconds before posting the card.
+MAX_BYTES = 490 * 1024 * 1024
+PROBE_THRESHOLD = 32 * 1024 * 1024
+failed: set[str] = set()
+
+
+def oversized(s: dict) -> bool:
+    return s["kind"] == "video" and (s.get("size") or 0) > MAX_BYTES
+
+
+def invalidate(token: str) -> None:
+    failed.discard(token)
+    for name in ("discord.mp4", "discord-index.mp4"):
+        cachefs.discard(media.cache_dir(token) / name)
+
+
+def available(s: dict) -> bool:
+    return not oversized(s) or playback_path(s).is_file()
+
+
+def needs_preparation(s: dict) -> bool:
+    return s["kind"] == "video" and (not available(s) or (
+        (s.get("size") or 0) > PROBE_THRESHOLD and not (media.cache_dir(s["token"]) / "discord-index.mp4").is_file()
+    ))
+
+
+def output_size(s: dict) -> tuple[int, int]:
+    w, h = s["width"], s["height"]
+    if not oversized(s):
+        return w, h
+    rate = MAX_BYTES * 8 / max(1, s.get("duration") or 0)
+    longest = 1920 if rate >= 4_000_000 else 1280 if rate >= 1_500_000 else 960 if rate >= 900_000 else 768
+    return media.fit_long(w, h, longest)
+
+
+def playback_path(s: dict) -> Path:
+    if oversized(s):
+        return media.cache_dir(s["token"]) / "discord.mp4"
+    return media.served_path(s)
+
+
+def _encode_args(s: dict, src: Path, dst: Path, hw: bool, factor: float) -> list[str]:
+    dur = s.get("duration") or 0
+    if not math.isfinite(dur) or dur <= 0:
+        raise media.JobError("Missing video duration for Discord.")
+    budget = int(MAX_BYTES * 8 * factor / dur)
+    audio = 128000 if budget >= 1200000 else 80000 if budget >= 450000 else 48000
+    video = min(8_000_000, budget - audio)
+    if video < 64000:
+        raise media.JobError("Video is too long to fit Discord's inline player.")
+    w, h = output_size(s)
+    args = ["-loglevel", "error"]
+    if hw:
+        args += ["-hwaccel", "vaapi", "-hwaccel_device", config.VAAPI_DEVICE, "-hwaccel_output_format", "vaapi"]
+    args += ["-i", str(src), "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"]
+    if hw:
+        args += ["-vf", f"scale_vaapi=w={w}:h={h}:format=nv12,setsar=1", "-c:v", "h264_vaapi", "-rc_mode", "VBR"]
+    else:
+        args += ["-vf", f"scale={w}:{h}:flags=fast_bilinear,setsar=1,format=yuv420p",
+                 "-c:v", "libx264", "-preset", config.X264_PRESET]
+    return args + ["-b:v", str(video), "-maxrate", str(int(video * 1.3)), "-bufsize", str(video * 2),
+                   "-g", "96", "-fps_mode", "vfr", "-c:a", "aac", "-b:a", str(audio), "-ac", "2",
+                   "-movflags", "+faststart", "-f", "mp4", str(dst)]
+
+
+async def _encode(s: dict, src: Path, dst: Path, log_path: Path) -> None:
+    tmp = dst.with_suffix(".part.mp4")
+    info = await media.probe(src)
+    has_audio = bool(media.streams(info, "audio"))
+    expected = s["duration"]
+    factor = 0.90
+    hardware = config.HWACCEL == "vaapi"
+    try:
+        for attempt in range(2):
+            args = _encode_args(s, src, tmp, hardware, factor)
+            try:
+                await media.ffmpeg(s["token"], args, 0, log_path)
+                size = tmp.stat().st_size
+                if size > MAX_BYTES:
+                    factor *= MAX_BYTES / size * 0.90
+                    raise media.JobError("Discord rendition exceeded the file-size budget.")
+                check = await media.probe(tmp)
+                video = media.video_stream(check)
+                if (not video or video["codec_name"] != "h264" or media.display_dims(video) != output_size(s)
+                        or (has_audio and not media.streams(check, "audio"))
+                        or abs(media.duration(check, video) - expected) > 1):
+                    raise media.JobError("Discord rendition did not preserve the full share.")
+                tmp.replace(dst)
+                return
+            except media.JobError:
+                if attempt or not db.get_live(s["token"]):
+                    raise
+                hardware = False
+    finally:
+        cachefs.discard(tmp)
+
+
+async def _index_track(s: dict, src: Path, dst: Path, log_path: Path) -> None:
+    """Low-bandwidth, full-timeline keyframes for Discordbot's non-range metadata GET."""
+    tmp = dst.with_suffix(".part.mp4")
+    dur = s["duration"]
+    w, h = media.fit_long(s["width"], s["height"], 192)
+    try:
+        # Sample real keyframes without decoding every inter-frame. Preserve
+        # timestamps across long GOPs, including the final partial interval.
+        args = ["-loglevel", "error", "-skip_frame", "nokey", "-i", str(src), "-map", "0:V:0",
+                "-an", "-map_metadata", "-1", "-map_chapters", "-1", "-vf",
+                f"scale={w}:{h}:flags=fast_bilinear,setsar=1,tpad=stop_mode=clone:stop_duration=60,fps=1",
+                "-t", str(dur), "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(tmp)]
+        await media.ffmpeg(s["token"], args, 0, log_path)
+        check = await media.probe(tmp)
+        if not media.video_stream(check) or abs(media.duration(check) - dur) > 1:
+            raise media.JobError("Incomplete Discord metadata track.")
+        tmp.replace(dst)
+    finally:
+        cachefs.discard(tmp)
+
+
+async def prepare(s: dict) -> None:
+    """Run on the single share worker. Publish only validated, complete files."""
+    if s["kind"] != "video" or (s.get("size") or 0) <= min(PROBE_THRESHOLD, MAX_BYTES):
+        return
+    out = media.cache_dir(s["token"])
+    dst = playback_path(s)
+    if oversized(s) and not dst.is_file():
+        await _encode(s, media.served_path(s), dst, out / "ffmpeg.log")
+    track = out / "discord-index.mp4"
+    if (s.get("size") or 0) > PROBE_THRESHOLD and not track.is_file() and db.get_live(s["token"]):
+        await _index_track(s, dst, track, out / "ffmpeg.log")
+
+
+async def prepare_safely(s: dict) -> None:
+    """An inline encoding failure must never take the watch page offline."""
+    try:
+        await prepare(s)
+    except Exception as exc:
+        log.warning("Discord preparation failed (%s). Browser playback remains available.", type(exc).__name__)
+        if oversized(s) and not available(s) and db.get_live(s["token"]):
+            failed.add(s["token"])

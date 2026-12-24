@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cachefs, config, db, locate, metadata
+from . import cachefs, config, db, discord, locate, metadata
 
 log = logging.getLogger("mediamaster.share")
 
@@ -67,6 +67,11 @@ def start() -> None:
             for t in db.pending_tokens():
                 db.update(t, status="queued", progress=0)
                 QUEUE.put_nowait(t)
+            # Existing shares stay playable while the worker builds missing
+            # Discord renditions. Never re-run the original encode or scrape.
+            for s in db.all_shares():
+                if s["status"] == "ready" and discord.needs_preparation(s):
+                    QUEUE.put_nowait((s["token"], "discord"))
         except Exception:  # noqa: BLE001
             log.exception("could not re-queue unfinished shares")
         ready.set()
@@ -519,6 +524,18 @@ async def make_preview(token: str, kind: str, served: Path, size: int, out_dur: 
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-maxrate", "1200k", "-bufsize", "2400k",
                 "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", str(dst)]
     await ffmpeg(token, args, 0, logp)
+    if kind == "video":
+        # A damaged or sparse video timeline can have no frame at the chosen
+        # seek point; ffmpeg still writes an audio-only MP4. Try the opening
+        # frames once before advertising it as a playable embed preview.
+        if not video_stream(await probe(dst)):
+            log.warning("preview clip for %s has no video at %.1fs; retrying from the start", token, at)
+            retry = list(args)
+            retry[retry.index("-ss") + 1] = "0.000"
+            await ffmpeg(token, retry, 0, logp)
+            if not video_stream(await probe(dst)):
+                cachefs.discard(dst)
+                return None
     if dst.stat().st_size > PREVIEW_MAX_BYTES:
         cachefs.discard(dst)
         return None
@@ -548,6 +565,8 @@ async def process(token: str) -> None:
         kind = "audio"  # e.g. an .mp4 that only holds audio
         db.update(token, kind=kind)
 
+    if kind == "video":
+        discord.invalidate(token)
     if kind == "image":
         r = await do_image(s, info, out, logp)
     elif kind == "audio":
@@ -577,6 +596,8 @@ async def process(token: str) -> None:
             log.warning("preview clip failed for %s: %s", token, e)
             r["preview"] = None
 
+    if kind == "video" and alive(token):
+        await discord.prepare_safely({**s, **r})
     if kind == "video" and s["options"].get("metadata", True) and alive(token):
         db.update(token, progress=0.98)
         r["meta"] = await attach_metadata(s, src, out, r)
@@ -634,9 +655,17 @@ async def refresh_metadata(token: str, meta_id: str | None, enabled: bool = True
 
 async def worker(n: int) -> None:
     while True:
-        token = await QUEUE.get()
+        job = await QUEUE.get()
+        token = job[0] if isinstance(job, tuple) else job
         try:
-            await process(token)
+            if isinstance(job, tuple):
+                s = db.get_live(token)
+                if s and s["status"] == "ready":
+                    await discord.prepare_safely(s)
+                    from mediamaster.events import bus
+                    bus.publish("shares", {})
+            else:
+                await process(token)
         except asyncio.CancelledError:
             raise
         except Gone:
@@ -653,6 +682,7 @@ async def worker(n: int) -> None:
 def purge(token: str) -> None:
     """Delete a share: DB row first (so the worker stops), then the process, then files."""
     db.delete(token)
+    discord.failed.discard(token)
     proc = RUNNING.get(token)
     if proc and proc.returncode is None:
         proc.kill()

@@ -160,12 +160,30 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
     assert page.status_code == 200
     assert "<video" in page.text and "Test Movie" in page.text and "A film made for a test." in page.text
     bot = pub.get(f"/s/{token}", headers={"User-Agent": "Discordbot/2.0"}).text
-    assert 'property="og:video"' in bot and 'property="og:image"' in bot and f"/c/{token}.jpg" in bot
+    assert 'property="og:video"' in bot and 'property="og:image"' in bot and f"/t/{token}.jpg" in bot
+    assert f"/c/{token}.jpg" in page.text
     assert pub.get(f"/c/{token}.jpg").status_code == 200
     assert 'application/json+oembed' in page.text and 'application/json+oembed' in bot
     assert "7.5/10" in bot.split("</head>")[0]
-    assert s["discord_message"].startswith("**Test Movie (2001)**")
-    assert s["discord_message"].endswith("\n" + s["discord_url"])
+    direct = f"/v/{token}.mp4"
+    stream = f"/play/{token}.mp4"
+    assert s["discord_message"] == s["discord_url"] and s["discord_url"].endswith(direct)
+    bot_headers = {"User-Agent": "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"}
+    card = pub.get(direct, headers=bot_headers)
+    assert card.status_code == 200 and card.headers["content-type"].startswith("text/html")
+    assert "no-store" in card.headers["cache-control"] and "User-Agent" in card.headers["vary"]
+    assert pub.head(direct, headers=bot_headers).headers["content-type"].startswith("text/html")
+    head = card.text.split("</head>")[0]
+    assert "7.5/10" in head and "Test Movie (2001)" in head and f"/oembed/{token}.json" in head
+    assert f'property="og:url" content="{s["discord_url"]}"' in head
+    assert f'property="og:video" content="{s["discord_url"].replace(direct, stream)}"' in head
+    raw = pub.get(direct)
+    assert raw.headers["content-type"] == "video/mp4" and "no-store" in raw.headers["cache-control"]
+    assert pub.get(stream, headers=bot_headers).content == raw.content
+    assert pub.head(stream, headers=bot_headers).headers["content-type"] == "video/mp4"
+    for endpoint in (direct, stream):
+        chunk = pub.get(endpoint, headers={**bot_headers, "Range": "bytes=-256"})
+        assert chunk.status_code == 206 and chunk.content == raw.content[-256:]
     assert pub.head(f"/oembed/{token}.json").status_code == 200
     v = pub.get(f"/v/{token}.mp4", headers={"Range": "bytes=0-99"})
     assert v.status_code == 206 and len(v.content) == 100
@@ -205,6 +223,8 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
 
     # 4. deleted by the user: the link is gone
     assert mm.delete(f"/api/v1/shares/{token}").json() == {"ok": True}
+    assert pub.get(stream, headers=bot_headers).status_code == 404
+    assert pub.get(direct, headers=bot_headers).status_code == 404
     assert pub.get(f"/s/{token}").status_code == 404
 
 
@@ -318,22 +338,6 @@ def test_online_info_goes_through_the_source_scheduler(share_env, monkeypatch, t
             assert get_scheduler().queue_now("tmdb").cache_misses >= 2  # the lookups went through the scheduler
 
 
-def test_discord_metadata_and_untrusted_titles():
-    from mediamaster.share.web import discord_message
-
-    url = "https://share.example.com/v/test.mp4"
-    meta = {"matched": True, "type": "movie", "title": "Movie", "year": 2026,
-            "rating": 7.5, "rating_source": "IMDb", "imdb_id": "tt1234567", "genres": ["Action"]}
-    msg = discord_message({"meta": meta}, url)
-    assert msg.splitlines() == ["**Movie (2026)**", "\u2605 7.5/10 IMDb \u00b7 Action",
-                                "IMDb <https://www.imdb.com/title/tt1234567/>", url]
-    meta.update(type="episode", show="Show", episode=2, season=1, imdb_id=None, show_imdb_id="tt1234568",
-                title="**@everyone**\n<@123> https://example.org")
-    msg = discord_message({"meta": meta}, url)
-    assert "tt1234568" in msg and "Show" in msg and "@" not in msg and "example.org" not in msg
-    assert msg.splitlines()[-1] == url and len(msg.splitlines()) == 4
-
-
 @needs_ffmpeg
 def test_pending_video_has_no_discord_link(mm, pub, data_folder, monkeypatch):
     from mediamaster.share import media
@@ -365,14 +369,15 @@ def test_discord_full_video(mm, pub, data_folder, monkeypatch, caplog):
     assert pub.head(watch, headers={"User-Agent": "Mozilla/5.0"}).status_code == 200
     assert pub.head(f"/e/{token}").status_code == 200
     assert wait_status(mm, token)["views"] == share["views"]
-    tag = f'property="og:video" content="{host}{path}"'
+    tag = f'property="og:video" content="{host}/play/{token}.mp4"'
+    assert pub.head(path, headers={"User-Agent": "Discordbot/2.0"}).headers["content-type"] == "video/mp4"
     ua = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
     with caplog.at_level("INFO", logger="mediamaster.share"):
         page = pub.get(watch, headers={"User-Agent": ua}).text
     assert "Discordbot GET /s/{token} 200" in caplog.messages
     assert tag in page and "twitter:player" not in page
     for agent in ("Mozilla/5.0", ""):
-        assert tag in pub.get(watch, headers={"User-Agent": agent}).text
+        assert tag.replace("/play/", "/stream/") in pub.get(watch, headers={"User-Agent": agent}).text
     apple = {"User-Agent": "Applebot"}
     assert f"/p/{token}.mp4" in pub.get(watch, headers=apple).text
     retry = watch + "?discord=123"
@@ -388,6 +393,14 @@ def test_discord_full_video(mm, pub, data_folder, monkeypatch, caplog):
     assert tail.status_code == 206 and len(tail.content) == 256
     video = pub.get(path).content
     assert len(video) == size and video.endswith(tail.content)
+    playback = f"/play/{token}.mp4"
+    probe = pub.get(playback, headers={"User-Agent": ua})
+    assert probe.content == video and "no-store" in probe.headers["cache-control"]
+    assert pub.get(playback).content == video
+    for agent in (ua, "Mozilla/5.0"):
+        seek = pub.get(playback, headers={"User-Agent": agent, "Range": "bytes=-256"})
+        assert seek.status_code == 206 and seek.content == tail.content
+        assert seek.headers["content-range"].endswith(f"/{size}")
     duration = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                                         "-of", "csv=p=0", "-"], input=video)
     assert abs(float(duration) - 12) < 0.5
@@ -395,3 +408,84 @@ def test_discord_full_video(mm, pub, data_folder, monkeypatch, caplog):
     assert pub.get(path).status_code == 404
     assert pub.head(watch).status_code == 404
     assert pub.get(retry).status_code == 404
+
+
+@needs_ffmpeg
+def test_large_discord_share_is_full_length_across_all_link_types(mm, pub, data_folder, monkeypatch):
+    from mediamaster.share import db, discord, media
+
+    # Force both size thresholds with a real short fixture rather than a multi-GB upload.
+    monkeypatch.setattr(discord, "MAX_BYTES", 850_000)
+    monkeypatch.setattr(discord, "PROBE_THRESHOLD", 100_000)
+    monkeypatch.setattr(media, "PREVIEW_MAX_BYTES", 500_000)
+    data_folder.mkdir(parents=True, exist_ok=True)
+    src = data_folder / "large.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=d=16:s=640x360:r=24",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "16", "-c:v", "libx264",
+                    "-crf", "17", "-c:a", "aac", "-movflags", "+faststart", str(src)], check=True)
+    fid, _ = add_row(src)
+    token = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()["token"]
+    share = wait_status(mm, token)
+    assert share["size"] > discord.MAX_BYTES and share["discord_url"].endswith(f"/v/{token}.mp4")
+    ua = {"User-Agent": "Discordbot/2.0"}
+    stream = f"/play/{token}.mp4"
+    for route in (f"/v/{token}.mp4", f"/s/{token}", f"/s/{token}?watch=123", f"/s/{token}?discord=456"):
+        head = pub.get(route, headers=ua).text.split("</head>")[0]
+        assert stream in head and f"/p/{token}.mp4" not in head
+    assert f"/p/{token}.mp4" in pub.get(f"/s/{token}", headers={"User-Agent": "Applebot"}).text
+    raw = pub.get(f"/v/{token}.mp4").content
+    assert len(raw) == share["size"] and raw == pub.get(f"/stream/{token}.mp4").content
+    inspection = pub.get(stream, headers=ua)
+    playback = pub.get(stream)
+    assert 0 < len(inspection.content) < len(playback.content) <= discord.MAX_BYTES
+    for response in (inspection, playback):
+        assert "no-store" in response.headers["cache-control"]
+        duration = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                            "-of", "csv=p=0", "-"], input=response.content)
+        assert abs(float(duration) - 16) < 0.5
+    for agent in ("Mozilla/5.0", "Discordbot/2.0"):
+        tail = pub.get(stream, headers={"User-Agent": agent, "Range": "bytes=-8192"})
+        assert tail.status_code == 206 and tail.content == playback.content[-8192:]
+    assert pub.head(stream).headers["content-length"] == str(len(playback.content))
+    # Even if preparation fails, a previous eight-second clip cannot be advertised.
+    discord.invalidate(token)
+    assert not discord.available(db.get_live(token))
+    assert pub.get(stream).status_code == 404
+    assert 'property="og:video"' not in pub.get(f"/s/{token}", headers=ua).text
+    assert pub.get(f"/v/{token}.mp4").content == raw
+    assert mm.delete(f"/api/v1/shares/{token}").is_success
+    assert pub.get(stream, headers=ua).status_code == 404
+
+
+def test_discord_bitrate_budget_keeps_full_timeline(tmp_path):
+    from mediamaster.share import discord, media
+
+    for seconds in (1500, 5800, 8200):
+        s = dict(kind="video", size=4_000_000_000, duration=seconds, width=1920, height=1080)
+        for hardware in (True, False):
+            args = discord._encode_args(s, tmp_path / "in.mp4", tmp_path / "out.mp4", hardware, 0.9)
+            rate = sum(int(args[args.index(flag) + 1]) for flag in ("-b:v", "-b:a"))
+            assert rate * seconds / 8 < discord.MAX_BYTES
+            assert "-ss" not in args and "-t" not in args and "-fs" not in args
+            assert ("h264_vaapi" if hardware else "libx264") in args
+    s["duration"] = 0
+    with pytest.raises(media.JobError, match="duration"):
+        discord._encode_args(s, tmp_path / "in.mp4", tmp_path / "out.mp4", False, 0.9)
+
+
+@needs_ffmpeg
+def test_discord_failure_keeps_browser_and_cannot_publish_a_partial_file(mm, pub, data_folder, monkeypatch):
+    from mediamaster.share import discord, media
+
+    src = make_video(data_folder / "test.mp4", seconds=3)
+    fid, _ = add_row(src)
+    monkeypatch.setattr(discord, "MAX_BYTES", 1)
+    share = mm.post("/api/v1/shares", json={"file_id": fid, "metadata": False}).json()
+    token = share["token"]
+    s = wait_status(mm, token)
+    assert not s["discord_url"] and "browser" in s["discord_error"]
+    assert not (media.cache_dir(token) / "discord.mp4").exists()
+    assert pub.get(f"/v/{token}.mp4").content == src.read_bytes()
+    assert pub.get(f"/play/{token}.mp4").status_code == 404
+    assert mm.delete(f"/api/v1/shares/{token}").is_success
+    assert token not in discord.failed

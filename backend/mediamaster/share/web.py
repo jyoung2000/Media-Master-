@@ -31,6 +31,7 @@ from mediamaster.auth import AuthDep, DbDep
 from mediamaster.models import MediaFile
 
 from . import config, db, locate, media, metadata
+from . import discord as inline
 
 log = logging.getLogger("mediamaster.share")
 BASE = Path(__file__).parent
@@ -59,6 +60,8 @@ def urls(s: dict) -> dict:
         "page": f"{b}/s/{t}",
         "embed": f"{b}/e/{t}",
         "video": f"{b}/v/{t}.mp4",
+        "stream": f"{b}/stream/{t}.mp4",
+        "inline": f"{b}/play/{t}.mp4",
         "preview": f"{b}/p/{t}.mp4",
         "thumb": f"{b}/t/{t}.jpg",
         "card": f"{b}/c/{t}.jpg?v={(s.get('meta') or {}).get('at', 0)}",
@@ -174,19 +177,26 @@ def share_page(request: Request, token: str):
         return message(request, "Not available right now",
                        "The file for this link is being moved or is not in the library at the moment. "
                        "The link itself still works: try again later.", 503, refresh=True)
+    return render_share(request, s)
+
+
+def render_share(request: Request, s: dict, *, video_link: bool = False):
+    token = s["token"]
     ua = request.headers.get("user-agent", "")
     ready = s["status"] == "ready"
     if ready and request.method == "GET" and not BOT_RE.search(ua):
         db.add_view(token)
 
     u = urls(s)
-    # A watch link can be posted before the encode is complete. A fresh link
-    # lets the client retry without making a second share or copying the video.
-    retry = request.query_params.get("discord", "")
+    if video_link:
+        u["page"] = u["video"]
+    # Preserve both published forms of the cache-busting query.
+    key = "discord" if request.query_params.get("discord") else "watch"
+    retry = request.query_params.get(key, "")
     if not re.fullmatch(r"[0-9]{1,16}", retry):
         retry = ""
     if retry:
-        u["page"] += "?discord=" + retry
+        u["page"] += f"?{key}={retry}"
     discord = bool(retry) or "discord" in ua.lower()
     ctx = {
         "discord": discord,
@@ -197,15 +207,19 @@ def share_page(request: Request, token: str):
         "og_image": u["thumb"], "og_w": s["thumb_w"], "og_h": s["thumb_h"], "og_image_type": "image/jpeg",
     }
     if ready and s["kind"] in ("video", "audio"):
-        # Generic unfurlers and Discord's media proxy may use different UAs.
-        full = discord or (s["kind"] == "video" and
-                           not any(b in ua.lower() for b in config.SHORT_PREVIEW_BOTS))
-        if full or s["preview"] in (None, "video"):
-            ctx["og_video"] = u["video"]
-        else:
+        short = any(b in ua.lower() for b in config.SHORT_PREVIEW_BOTS)
+        if discord and s["kind"] == "video":
+            # A missing rendition leaves a clickable watch card. The short
+            # Apple preview must never become Discord's playback URL.
+            if inline.available(s):
+                ctx["og_video"] = u["inline"]
+                ctx["vw"], ctx["vh"] = inline.output_size(s)
+        elif s["preview"] == "preview" and (short or (s["kind"] == "audio" and not discord)):
             ctx["og_video"] = u["preview"]
             if s["kind"] == "video":
                 ctx["vw"], ctx["vh"] = media.fit(s["width"], s["height"], 480)
+        else:
+            ctx["og_video"] = u["stream"]
     elif ready and s["kind"] == "image":
         ext = Path(s["src_path"]).suffix.lower()
         if ext in config.BROWSER_IMAGE_EXT and (s["size"] or 0) <= 8 * 1024 * 1024:
@@ -225,7 +239,7 @@ def share_page(request: Request, token: str):
             ctx["desc"] = plot if len(plot) <= 300 else plot[:297].rsplit(" ", 1)[0] + "…"
         if discord:
             ctx["desc"] = " \u2014 ".join(filter(None, (ctx["info_line"], ctx["desc"])))
-        if meta.get("card"):
+        if meta.get("card") and not discord:
             ctx.update(og_image=u["card"], og_w=meta["card_w"], og_h=meta["card_h"], og_image_type="image/jpeg")
 
     resp = templates.TemplateResponse(request, "share.html", ctx)
@@ -244,6 +258,48 @@ def embed_page(request: Request, token: str):
 @pub.api_route("/v/{token}.mp4", methods=["GET", "HEAD"])
 def video_file(request: Request, token: str):
     s = ready_share(token, ("video", "audio"))
+    if discord_probe(request) and s["kind"] == "video" and (
+        (s.get("meta") or {}).get("matched") or (s["size"] or 0) > inline.PROBE_THRESHOLD
+    ):
+        resp = render_share(request, s, video_link=True)
+    else:
+        resp = stream_response(request, s)
+    return vary_video(resp)
+
+
+def discord_probe(request: Request) -> bool:
+    return "discordbot" in request.headers.get("user-agent", "").lower() and "range" not in request.headers
+
+
+def vary_video(resp: Response) -> Response:
+    # Shared caches may key MP4s by URL alone. Never cache the two representations.
+    resp.headers["Vary"] = "User-Agent, Range"
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@pub.api_route("/play/{token}.mp4", methods=["GET", "HEAD"])
+def inline_file(request: Request, token: str):
+    s = ready_share(token, ("video",))
+    # Discordbot inspects video before it creates the card. The media player
+    # issues its own range requests. Never share cache entries between them.
+    track = media.cache_dir(token) / "discord-index.mp4"
+    try:
+        path = inline.playback_path(s)
+    except media.Gone:
+        raise HTTPException(404) from None
+    if discord_probe(request) and track.is_file() and path.is_file():
+        path = track
+    return vary_video(file_response(request, path, "video/mp4"))
+
+
+@pub.api_route("/stream/{token}.mp4", methods=["GET", "HEAD"])
+def stream_file(request: Request, token: str):
+    # Existing cards and non-Discord clients keep the source-quality stream.
+    return stream_response(request, ready_share(token, ("video", "audio")))
+
+
+def stream_response(request: Request, s: dict):
     try:
         p = media.served_path(s)
     except media.Gone:
@@ -290,7 +346,8 @@ def oembed(token: str):
     m = (s or {}).get("meta") or {}
     if not m.get("matched"):
         raise HTTPException(404)
-    data = {"version": "1.0", "type": "link", "title": s["title"], "provider_name": config.SITE_NAME}
+    data = {"version": "1.0", "type": "link", "title": s["title"], "provider_name": config.SITE_NAME,
+            "provider_url": config.PUBLIC_BASE_URL}
     line, url = metadata.info_line(m), metadata.link_url(m)
     if line:
         data["author_name"] = line
@@ -427,34 +484,16 @@ def meta_summary(m: dict | None, poster_url: str | None = None) -> dict | None:
     }
 
 
-def discord_message(s: dict, video: str) -> str:
-    """Keep the MP4 as the only unfurl. A direct video has no HTML metadata."""
-    m = s.get("meta") or {}
-    if not m.get("matched"):
-        return video
-
-    def plain(value: str) -> str:
-        # Scraped text must never create mentions, links or message formatting.
-        value = " ".join(value.split())
-        value = re.sub(r"(?i)(?:\w+://|www\.|discord\.gg/)\S+", "", value)
-        return re.sub(r"[\\*_~|<>@\x60\[\]]", "", value).strip()
-
-    title = plain(metadata.display_title(m))[:180]
-    details = [metadata.rating_text(m), m.get("certification"), ", ".join(m.get("genres") or [])]
-    line = plain(" \u00b7 ".join(x for x in details if x))[:180]
-    parts = [f"**{title}**" if title else "", line]
-    imdb = m.get("imdb_id") or m.get("show_imdb_id") or ""
-    if re.fullmatch(r"tt[0-9]{7,12}", str(imdb)):
-        parts.append(f"IMDb <https://www.imdb.com/title/{imdb}/>")
-    parts.append(video)
-    return "\n".join(filter(None, parts))
-
-
 def share_json(s: dict) -> dict:
     expired = bool(s["expires_at"] and s["expires_at"] < time.time())
     m, t = s.get("meta") or {}, s["token"]
     links = urls(s)
     video = links["video"] if s["kind"] == "video" and s["status"] == "ready" and not expired else None
+    discord_error = None
+    if video and not inline.available(s):
+        video = None
+        if t in inline.failed:
+            discord_error = "Could not prepare full playback for Discord. The browser link still works."
     thumb = None
     if s["status"] == "ready":
         thumb = f"/api/v1/shares/{t}/thumb?v={m.get('at', 0)}"
@@ -465,7 +504,8 @@ def share_json(s: dict) -> dict:
         "permanent": s["expires_at"] is None,
         "url": links["page"],
         "discord_url": video,
-        "discord_message": discord_message(s, video) if video else None,
+        "discord_error": discord_error,
+        "discord_message": video,  # Older clients also copy only the URL.
         "thumb": thumb,
         "expired": expired,
         "meta": meta_summary(m, f"/api/v1/shares/{t}/poster") if m else None,

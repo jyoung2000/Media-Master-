@@ -18,6 +18,7 @@
 <meta property="og:image:type" content="{{ og_image_type }}">
 <meta property="og:image:width" content="{{ og_w }}">
 <meta property="og:image:height" content="{{ og_h }}">
+<meta property="og:image:alt" content="{{ s.title }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% if og_video %}
 <meta property="og:type" content="video.other">
@@ -27,6 +28,7 @@
 <meta property="og:video:type" content="video/mp4">
 <meta property="og:video:width" content="{{ vw }}">
 <meta property="og:video:height" content="{{ vh }}">
+<meta property="og:video:alt" content="{{ s.title }}">
 <meta property="video:duration" content="{{ s.duration | int }}">
 {% if not discord %}
 <meta name="twitter:card" content="player">
