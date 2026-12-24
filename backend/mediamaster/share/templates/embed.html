@@ -11,6 +11,6 @@
 </style>
 </head>
 <body>
-<video controls playsinline preload="metadata" poster="/t/{{ s.token }}.jpg" src="/v/{{ s.token }}.mp4"></video>
+<video controls playsinline preload="metadata" poster="/{{ 'c' if s.meta and s.meta.card else 't' }}/{{ s.token }}.jpg" src="/v/{{ s.token }}.mp4"></video>
 </body>
 </html>

@@ -160,7 +160,7 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
     assert page.status_code == 200
     assert "<video" in page.text and "Test Movie" in page.text and "A film made for a test." in page.text
     bot = pub.get(f"/s/{token}", headers={"User-Agent": "Discordbot/2.0"}).text
-    assert 'property="og:video"' in bot and 'property="og:image"' in bot and f"/t/{token}.jpg" in bot
+    assert 'property="og:video"' in bot and 'property="og:image"' in bot and f"/c/{token}.jpg" in bot.split("</head>")[0]
     assert f"/c/{token}.jpg" in page.text
     assert pub.get(f"/c/{token}.jpg").status_code == 200
     assert 'application/json+oembed' in page.text and 'application/json+oembed' in bot
@@ -174,6 +174,7 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
     assert "no-store" in card.headers["cache-control"] and "User-Agent" in card.headers["vary"]
     assert pub.head(direct, headers=bot_headers).headers["content-type"].startswith("text/html")
     head = card.text.split("</head>")[0]
+    assert f"/c/{token}.jpg" in head and f"/t/{token}.jpg" not in head
     assert "7.5/10" in head and "Test Movie (2001)" in head and f"/oembed/{token}.json" in head
     assert f'property="og:url" content="{s["discord_url"]}"' in head
     assert f'property="og:video" content="{s["discord_url"].replace(direct, stream)}"' in head

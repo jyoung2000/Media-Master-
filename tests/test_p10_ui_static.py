@@ -29,17 +29,19 @@ def all_sources() -> list[pathlib.Path]:
 # --- the header ------------------------------------------------------------------------------
 
 
-def test_header_links_are_exactly_files_history_settings():
+def test_header_links_are_inline_and_include_shared_links():
     src = read("components/HeaderLinks.tsx")
     assert "PreviewSwitch" not in read("components/Shell.tsx")
     assert "Preview mode" not in src
     fn = src[src.index("export function HeaderLinks") :]
     links = re.findall(r'<NavLink to="([^"]+)"[^>]*>([^<]+)</NavLink>', fn)
-    assert links == [("/", "Files"), ("/history", "History"), ("/settings", "Settings")]
+    assert links == [("/", "Files"), ("/history", "History"), ("/shares", "Shared Links"), ("/settings", "Settings")]
     assert "compress" not in fn.lower(), "the header links must not name Compress"
     assert "quarantine" not in fn.lower(), "the header links must not name Quarantine"
     css = read("styles.css")
     assert ".app-header .header-links { margin-left: auto; }" in css
+    assert ".header-links { display: flex; flex-wrap: nowrap;" in css
+    assert 'path="shares" element={<SharedLinks />}' in read("App.tsx")
 
 
 def test_quarantine_is_not_repeated_in_the_shell_header_but_stays_in_sidebar():

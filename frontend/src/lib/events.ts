@@ -88,6 +88,7 @@ export function useLiveUpdates(enabled: boolean) {
       refetchAll(qc);
     });
     es.addEventListener("shares", (e) => { track(parse(e)); schedule(SHARES); });
+    es.addEventListener("share_views", (e) => { track(parse(e)); schedule(SHARES); });
     es.addEventListener("summary", (e) => { track(parse(e)); refresh(); });
     es.addEventListener("files", (e) => { track(parse(e)); refresh(); });
     es.addEventListener("scan", (e) => { track(parse(e)); refresh(); });

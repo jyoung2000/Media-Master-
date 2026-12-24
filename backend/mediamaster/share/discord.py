@@ -17,6 +17,7 @@ log = logging.getLogger("mediamaster.share")
 MAX_BYTES = 490 * 1024 * 1024
 PROBE_THRESHOLD = 32 * 1024 * 1024
 failed: set[str] = set()
+INDEX = "discord-card-v2.mp4"
 
 
 def oversized(s: dict) -> bool:
@@ -25,7 +26,7 @@ def oversized(s: dict) -> bool:
 
 def invalidate(token: str) -> None:
     failed.discard(token)
-    for name in ("discord.mp4", "discord-index.mp4"):
+    for name in ("discord.mp4", "discord-index.mp4", INDEX):
         cachefs.discard(media.cache_dir(token) / name)
 
 
@@ -35,7 +36,9 @@ def available(s: dict) -> bool:
 
 def needs_preparation(s: dict) -> bool:
     return s["kind"] == "video" and (not available(s) or (
-        (s.get("size") or 0) > PROBE_THRESHOLD and not (media.cache_dir(s["token"]) / "discord-index.mp4").is_file()
+        (s.get("size") or 0) > PROBE_THRESHOLD and not (media.cache_dir(s["token"]) / INDEX).is_file()
+    ) or (
+        (s.get("meta") or {}).get("card") and not s["meta"].get("frame_card")
     ))
 
 
@@ -110,18 +113,19 @@ async def _encode(s: dict, src: Path, dst: Path, log_path: Path) -> None:
         cachefs.discard(tmp)
 
 
-async def _index_track(s: dict, src: Path, dst: Path, log_path: Path) -> None:
-    """Low-bandwidth, full-timeline keyframes for Discordbot's non-range metadata GET."""
+async def _index_track(s: dict, dst: Path, log_path: Path) -> None:
+    """Fast-start poster track for Discordbot's non-range metadata GET."""
     tmp = dst.with_suffix(".part.mp4")
     dur = s["duration"]
-    w, h = media.fit_long(s["width"], s["height"], 192)
+    # Discord sizes the card from this track and can extract its own thumbnail.
+    # Keep the same artwork as og:image, even for a frame chosen later in the timeline.
+    poster = dst.parent / ("card.jpg" if (s.get("meta") or {}).get("card") else "thumb.jpg")
+    w, h = media.fit_long(s["width"], s["height"], 800)
     try:
-        # Sample real keyframes without decoding every inter-frame. Preserve
-        # timestamps across long GOPs, including the final partial interval.
-        args = ["-loglevel", "error", "-skip_frame", "nokey", "-i", str(src), "-map", "0:V:0",
-                "-an", "-map_metadata", "-1", "-map_chapters", "-1", "-vf",
-                f"scale={w}:{h}:flags=fast_bilinear,setsar=1,tpad=stop_mode=clone:stop_duration=60,fps=1",
-                "-t", str(dur), "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+        source = ["-framerate", "1", "-i", str(poster)]
+        args = ["-loglevel", "error", *source, "-map", "0:V:0", "-an", "-map_metadata", "-1",
+                "-map_chapters", "-1", "-vf", f"scale={w}:{h},setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1",
+                "-t", str(dur), "-c:v", "libx264", "-preset", "veryfast", "-g", "600", "-crf", "20",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(tmp)]
         await media.ffmpeg(s["token"], args, 0, log_path)
         check = await media.probe(tmp)
@@ -140,9 +144,10 @@ async def prepare(s: dict) -> None:
     dst = playback_path(s)
     if oversized(s) and not dst.is_file():
         await _encode(s, media.served_path(s), dst, out / "ffmpeg.log")
-    track = out / "discord-index.mp4"
+    track = out / INDEX
     if (s.get("size") or 0) > PROBE_THRESHOLD and not track.is_file() and db.get_live(s["token"]):
-        await _index_track(s, dst, track, out / "ffmpeg.log")
+        await _index_track(s, track, out / "ffmpeg.log")
+        cachefs.discard(out / "discord-index.mp4")
 
 
 async def prepare_safely(s: dict) -> None:

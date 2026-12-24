@@ -1,32 +1,28 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { ShareAddress, ShareItem, shareKeys, type ShareList } from "./files/ShareDialog";
+import { Link } from "react-router-dom";
+import { ShareAddress, type ShareSettings } from "./files/ShareDialog";
 import "../styles_share.css";
 
-/** Settings > Share links: the public address and every link, with Copy, Open and Delete.
- * New links are made from a file's menu (Share…). */
+/** Configure the public listener here. Management lives in the Shared Links tab. */
 export function SharesCard() {
   const qc = useQueryClient();
   const q = useQuery({
-    queryKey: shareKeys.all,
-    queryFn: () => api<ShareList>("/shares"),
+    queryKey: ["shares", "address"],
+    queryFn: () => api<ShareSettings>("/shares-settings"),
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ["shares"] });
-  const shares = q.data?.shares ?? [];
   return (
     <section className="mm-card share-card" aria-labelledby="h-shares">
       <div>
         <h2 id="h-shares">Share links</h2>
         <p className="mm-muted">
-          Anyone with a link can watch in a browser. For a Discord video, wait for Ready and choose Copy. Make one with Share… in a file&apos;s menu. A permanent link keeps working after the file
-          is compressed, sorted, moved or renamed.
+          Set the address people use to open shared videos and series.
         </p>
       </div>
       {q.isError && <p className="error" role="alert">{(q.error as Error).message}</p>}
       {q.data && <ShareAddress data={q.data} onSaved={refresh} />}
-      {q.data && (shares.length ? (
-        <ul className="share-list">{shares.map((s) => <ShareItem key={s.token} s={s} onChanged={refresh} compact />)}</ul>
-      ) : <p className="mm-muted">No links yet.</p>)}
+      <Link to="/shares">Manage shared links →</Link>
     </section>
   );
 }

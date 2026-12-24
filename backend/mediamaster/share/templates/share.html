@@ -71,7 +71,7 @@
       <img class="media" src="{{ inline_image }}" alt="{{ s.title }}" width="{{ s.width }}" height="{{ s.height }}">
     {% else %}
       <video class="media" controls playsinline preload="metadata"
-             poster="/t/{{ s.token }}.jpg" src="/v/{{ s.token }}.mp4"
+             poster="{{ u.card if meta and meta.card else u.thumb }}" src="/stream/{{ s.token }}.mp4"
              style="aspect-ratio: {{ s.width or 16 }} / {{ s.height or 9 }}"></video>
     {% endif %}
   </div>

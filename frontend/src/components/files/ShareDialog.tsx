@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, post } from "../../lib/api";
 import "../../styles_share.css";
@@ -17,7 +18,7 @@ export interface ShareMeta {
 
 export interface ShareLink {
   token: string;
-  kind: "video" | "audio" | "image";
+  kind: "video" | "audio" | "image" | "series";
   title: string;
   status: "queued" | "processing" | "ready" | "error" | "gone";
   progress: number;
@@ -36,12 +37,15 @@ export interface ShareLink {
   discord_error?: string | null;
   thumb: string | null;
   meta: ShareMeta | null;
-  options: { quality?: string; allow_download?: boolean };
+  options: { quality?: string; allow_download?: boolean; count?: number; ready?: number; failed?: number };
   reused?: boolean;
 }
 
-export interface ShareList {
+export interface ShareList extends ShareSettings {
   shares: ShareLink[];
+}
+
+export interface ShareSettings {
   base_url: string;
   public_url: string;
   port: number;
@@ -50,7 +54,7 @@ export interface ShareList {
 }
 
 interface Track { index: number; codec: string | null; lang: string | null; title: string | null; channels?: number; bitmap?: boolean; forced?: boolean; default?: boolean }
-interface Probe { kind: "video" | "audio" | "image"; name: string; title: string; size: number; duration?: number; width?: number; height?: number; vcodec?: string | null; hdr?: boolean; audio: Track[]; subs: Track[] }
+interface Probe { kind: "video" | "audio" | "image" | "series"; name: string; title: string; size: number; duration?: number; width?: number; height?: number; vcodec?: string | null; hdr?: boolean; audio: Track[]; subs: Track[] }
 
 export const shareKeys = { all: ["shares"] as const, file: (id: string) => ["shares", "file", id] as const };
 
@@ -76,7 +80,9 @@ export function expiryText(s: ShareLink): string {
 }
 
 export function statusText(s: ShareLink): string {
-  if (s.status === "ready") return s.expired ? "Expired" : "Ready";
+  if (s.expired) return "Expired";
+  if (s.status === "ready" && s.kind === "video" && !s.discord_url && !s.discord_error) return "Preparing Discord…";
+  if (s.status === "ready") return s.options.failed ? "Partially ready" : "Ready";
   if (s.status === "error") return "Could not be prepared";
   if (s.status === "gone") return "File not in the library right now";
   if (s.status === "queued") return "Waiting to be prepared";
@@ -106,15 +112,17 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
   return (
     <li className={`share-item${compact ? " compact" : ""}`}>
       <div className="share-head">
-        {s.thumb ? <img className="share-thumb" src={s.thumb} alt="" /> : <div className="share-thumb empty" aria-hidden="true" />}
+        {s.thumb ? <img loading="lazy" className="share-thumb" src={s.thumb} alt="" /> : <div className="share-thumb empty" aria-hidden="true" />}
         <div className="share-txt">
           <div className="share-title" title={s.src_path}>{s.title}</div>
           <div className="muted small">
             <span className={`share-state st-${s.status}`}>{statusText(s)}</span>
             {" · "}{expiryText(s)}{" · "}{s.views} {s.views === 1 ? "view" : "views"}
-            {s.mode ? ` · ${s.mode}` : ""}
+            {s.kind === "series" ? ` · ${s.options.ready ?? 0} of ${s.options.count} videos ready` : ` · ${s.kind}`}
+            {compact && <> · Created <time dateTime={new Date(s.created_at * 1000).toISOString()}>{new Date(s.created_at * 1000).toLocaleString()}</time></>}
           </div>
           {s.meta?.matched && <div className="small share-meta-line">{s.meta.line}</div>}
+          {!!s.options.failed && <div className="small error">{s.options.failed} unavailable</div>}
           {s.error && s.status !== "ready" && <div className="small error">{s.error}</div>}
           {compact && <div className="muted small share-path" title={s.src_path}>{s.src_path}</div>}
         </div>
@@ -126,17 +134,17 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
         <p className="muted small">Wait for Ready before sharing. Discord may cache an unfinished page.</p>
       )}
       <div className="share-link-row">
-        {(s.kind !== "video" || (ready && !preparing)) && <>
+        {!s.expired && (s.kind !== "video" || (ready && !preparing)) && <>
           <input readOnly value={link} aria-label={s.kind === "video" ? "Watch link" : "Share link"} onFocus={(e) => e.currentTarget.select()} />
           <button type="button" className="btn" disabled={busy} onClick={() => void copyText(link).then((ok) => setNote(ok ? "Link copied." : "Copy it from the box."))}>Copy</button>
           {s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => { setRetry(Date.now()); setNote("Fresh link ready. Copy it into a new message."); }}>Refresh link</button>}
         </>}
-        <a className="btn" href={s.url} target="_blank" rel="noopener noreferrer">Open</a>
-        {s.status === "error" && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => post(`/shares/${s.token}/retry`))}>Try again</button>}
-        {!s.permanent && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
-        <button type="button" className="btn danger" disabled={busy} onClick={() => { if (window.confirm("Delete this link? Anyone who has it can no longer open it.")) void act(() => api(`/shares/${s.token}`, { method: "DELETE" })); }}>Delete</button>
+        {!s.expired && <a className="btn" href={s.url} target="_blank" rel="noopener noreferrer">Open</a>}
+        {!s.expired && (s.status === "error" || (ready && !!s.options.failed)) && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => post(`/shares/${s.token}/retry`))}>Try again</button>}
+        {!s.permanent && !s.expired && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
+        <button type="button" className="btn danger" disabled={busy} onClick={() => { if (window.confirm("Remove this shared link? Access ends for everyone with the link. Your files stay in place.")) void act(() => api(`/shares/${s.token}`, { method: "DELETE" })); }}>Remove</button>
       </div>
-      {ready && s.kind === "video" && (
+      {ready && s.kind === "video" && (!compact || preparing || s.discord_error) && (
         <p className="muted small">
           {s.discord_error || (preparing ? "Preparing full-length Discord playback. You can open the browser player now."
             : "Paste the link alone in Discord. Large videos use a smaller full-length copy. If an old card shows eight seconds, refresh the link and post it again.")}
@@ -168,7 +176,7 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
 }
 
 /** The public address: where people open links. Saved in Settings; shown in the dialog and the card. */
-export function ShareAddress({ data, onSaved }: { data: ShareList; onSaved: () => void }) {
+export function ShareAddress({ data, onSaved }: { data: ShareSettings; onSaved: () => void }) {
   const [edit, setEdit] = useState(false);
   const [v, setV] = useState(data.base_url);
   const [err, setErr] = useState<string | null>(null);
@@ -202,7 +210,8 @@ export function ShareAddress({ data, onSaved }: { data: ShareList; onSaved: () =
 }
 
 /** Share dialog: opened from a file's menu (Share…). */
-export function ShareDialog({ fileId, path, name, onClose, onDone }: {
+export function ShareDialog({ folder = false, fileId, path, name, onClose, onDone }: {
+  folder?: boolean;
   fileId: number | null; path: string; name: string; onClose: () => void; onDone: (text: string) => void;
 }) {
   const qc = useQueryClient();
@@ -210,13 +219,12 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
   const box = useRef<HTMLDivElement>(null);
   const q = fileId != null ? `file_id=${fileId}` : `path=${encodeURIComponent(path)}`;
   const key = shareKeys.file(fileId != null ? String(fileId) : path);
-  const probe = useQuery({ queryKey: ["share-probe", q], queryFn: () => api<Probe>(`/shares/probe?${q}`), retry: false });
-  const list = useQuery({
-    queryKey: key,
-    queryFn: () => api<ShareList>(fileId != null ? `/shares?file_id=${fileId}` : "/shares"),
-  });
-  const p = probe.data;
-  const mine = (list.data?.shares ?? []).filter((s) => fileId != null || s.src_path === path);
+  const probeOptions = { queryKey: ["share-probe", q], queryFn: () => api<Probe>(`/shares/probe?${q}`), retry: false };
+  const listOptions = { queryKey: key, queryFn: () => api<ShareList>(`/shares?${q}`) };
+  const probe = useQuery({ ...probeOptions, enabled: !folder });
+  const list = useQuery(listOptions);
+  const p: Probe | undefined = folder ? { kind: "series", name, title: name, size: 0, audio: [], subs: [] } : probe.data;
+  const mine = list.data?.shares ?? [];
   const [expiry, setExpiry] = useState(0);
   const [quality, setQuality] = useState("1080");
   const [audio, setAudio] = useState<string>("");
@@ -235,40 +243,40 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
     return () => { document.removeEventListener("keydown", onKey); opener?.focus?.(); };
   }, [onClose]);
   useEffect(() => {
-    if (!p) return;
-    const def = p.audio.findIndex((t) => t.default);
-    setAudio(p.audio.length > 1 ? String(p.audio[Math.max(0, def)].index) : "");
-  }, [p]);
+    const file = probe.data;
+    if (!file || folder) return;
+    const def = file.audio.findIndex((t) => t.default);
+    setAudio(file.audio.length > 1 ? String(file.audio[Math.max(0, def)].index) : "");
+  }, [probe.data, folder]);
 
   const refresh = () => { qc.invalidateQueries({ queryKey: shareKeys.all }); };
   const autoKey = String(fileId ?? path);
-  const activeShare = mine.some((s) => !s.expired && (s.status === "queued" || s.status === "processing" || s.status === "ready"));
-  const defaultAudioIndex = (): number | null => {
-    if (!p || p.audio.length < 2) return null;
-    const def = p.audio.findIndex((t) => t.default);
-    return p.audio[Math.max(0, def)].index;
+  const defaultAudioIndex = (item = p): number | null => {
+    if (!item || item.audio.length < 2) return null;
+    const def = item.audio.findIndex((t) => t.default);
+    return item.audio[Math.max(0, def)].index;
   };
 
-  // Opening Share… starts preparing the video immediately, without waiting for
-  // another click. The server reuses an existing equivalent link, and a ref
-  // keeps React StrictMode and re-renders from sending duplicate requests.
+  // Start on open, including when the dialog closes before probing finishes.
+  // The same query promises populate the form. Folder links always require an explicit click.
   useEffect(() => {
-    if (!p || p.kind !== "video" || !list.data) return;
-    if (autoStarted.current === autoKey) return;
+    if (folder || autoStarted.current === autoKey) return;
     autoStarted.current = autoKey;
-    if (activeShare) return;
-    setBusy(true); setMsg("Preparing the video link…");
-    void post<ShareLink>("/shares", {
-      ...(fileId != null ? { file_id: fileId } : { path }),
-      expires_hours: 0, quality: "1080", title: null,
-      audio_index: defaultAudioIndex(), sub_index: null,
-      allow_download: false, metadata: true, reuse: true,
-    }).then((s) => {
+    setBusy(true);
+    void Promise.all([qc.fetchQuery(probeOptions), qc.fetchQuery(listOptions)]).then(async ([item, existing]) => {
+      if (item.kind !== "video" || existing.shares.some(s =>
+        !s.expired && ["queued", "processing", "ready"].includes(s.status))) return;
+      setMsg("Preparing the video link…");
+      const s = await post<ShareLink>("/shares", {
+        ...(fileId != null ? { file_id: fileId } : { path }),
+        expires_hours: 0, quality: "1080", title: null, audio_index: defaultAudioIndex(item),
+        sub_index: null, allow_download: false, metadata: true, reuse: true,
+      });
       refresh();
-      setMsg(s.status === "ready" ? "Video link is ready." : "Preparing the video link…");
+      setMsg(s.status === "ready" ? null : "Preparing the video link…");
     }).catch((e) => { setMsg((e as Error).message); }).finally(() => setBusy(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p, list.data, activeShare, autoKey]);
+  }, [folder, autoKey]);
 
   useEffect(() => {
     const ready = (list.data?.shares ?? []).some((s) => !s.expired && s.status === "ready");
@@ -281,13 +289,15 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
     if (tab) { try { tab.document.title = "Opening…"; tab.document.body.textContent = "Preparing your link…"; } catch { /* cross-origin */ } }
     setBusy(true); setMsg(null);
     try {
-      const s = await post<ShareLink>("/shares", {
+      const s = await post<ShareLink>(folder ? "/shares/series" : "/shares", folder ? {
+        path, expires_hours: expiry, quality, title: title?.trim() || name,
+      } : {
         ...(fileId != null ? { file_id: fileId } : { path }),
         expires_hours: expiry, quality,
         title: title?.trim() || null,
         audio_index: audio === "" ? defaultAudioIndex() : Number(audio),
         sub_index: sub === "" ? null : Number(sub),
-        allow_download: download, metadata: info, reuse: true,
+        allow_download: download, metadata: info, reuse: watch || !mine.length,
       });
       refresh();
       if (tab) { tab.opener = null; tab.location.href = s.url; }
@@ -310,27 +320,32 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
   return (
     <div className="dialog-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="dialog share-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>
-        <h2 id={titleId}>Share “{name}”</h2>
+        <div className="share-top">
+          <h2 id={titleId}>{folder ? "Share series" : "Share"} “{name}”</h2>
+          <button type="button" className="btn share-close" aria-label="Close share dialog" onClick={onClose}>×</button>
+        </div>
         <p className="muted small">
-          Anyone with the link can watch it in their browser, with the movie or show info. A video link starts preparing automatically when this opens; wait for Ready, then copy the watch link for Discord. A permanent link keeps working after the file is compressed, sorted, moved or renamed.
+          {folder ? "Share the current videos in this folder and its subfolders as one playlist. Anyone with the link can watch them in order. New files stay private."
+            : "Video links start preparing automatically. Wait for Ready before posting to Discord."}
+          {" "}You can close this window. Track progress in <Link to="/shares">Shared Links</Link>.
         </p>
         {list.data && <ShareAddress data={list.data} onSaved={refresh} />}
 
         {mine.length > 0 && (
-          <section aria-label="Links to this file">
-            <h3 className="share-h3">Links to this file</h3>
+          <section aria-label="Existing links">
+            <h3 className="share-h3">Existing links</h3>
             <ul className="share-list">{mine.map((s) => <ShareItem key={s.token} s={s} onChanged={refresh} />)}</ul>
           </section>
         )}
 
         <section aria-label="New link" className="share-form">
           <h3 className="share-h3">{mine.length ? "Another link" : "New link"}</h3>
-          {probe.isPending && <p className="muted small">Reading the file…</p>}
-          {probe.isError && <p className="error small" role="alert">{(probe.error as Error).message}</p>}
+          {!folder && probe.isPending && <p className="muted small">Reading the file…</p>}
+          {!folder && probe.isError && <p className="error small" role="alert">{(probe.error as Error).message}</p>}
           {p && (
             <>
               <p className="muted small">
-                {p.kind === "video" ? `${p.width}×${p.height}${p.vcodec ? ` · ${p.vcodec}` : ""}${p.hdr ? " · HDR" : ""}` : p.kind === "audio" ? "Audio" : "Picture"}
+                {folder ? "Series · Autoplay between episodes" : p.kind === "video" ? `${p.width}×${p.height}${p.vcodec ? ` · ${p.vcodec}` : ""}${p.hdr ? " · HDR" : ""}` : p.kind === "audio" ? "Audio" : "Picture"}
                 {p.duration ? ` · ${Math.floor(p.duration / 60)} min` : ""}
               </p>
               <label>Title <input value={title ?? p.title} maxLength={200} onChange={(e) => setTitle(e.target.value)} /></label>
@@ -340,7 +355,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
                     {EXPIRY.map(([h, l]) => <option key={h} value={h}>{l}</option>)}
                   </select>
                 </label>
-                {isVideo && (
+                {(isVideo || folder) && (
                   <label>Quality
                     <select value={quality} onChange={(e) => setQuality(e.target.value)}>
                       {QUALITY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -364,7 +379,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
                 )}
               </div>
               {isVideo && <label className="check"><input type="checkbox" checked={info} onChange={(e) => setInfo(e.target.checked)} /> Show the movie or show info (poster, rating, plot)</label>}
-              <label className="check"><input type="checkbox" checked={download} onChange={(e) => setDownload(e.target.checked)} /> Let people download the original file</label>
+              {!folder && <label className="check"><input type="checkbox" checked={download} onChange={(e) => setDownload(e.target.checked)} /> Let people download the original file</label>}
             </>
           )}
         </section>
@@ -374,7 +389,7 @@ export function ShareDialog({ fileId, path, name, onClose, onDone }: {
           <button type="button" className="btn" onClick={onClose}>Close</button>
           <button type="button" className="btn" disabled={busy || !p} onClick={() => void create(true)}>Watch in a new tab</button>
           <button type="button" className="btn-primary" disabled={busy || !p} onClick={() => void create(false)}>
-            {busy ? (isVideo && autoStarted.current === autoKey ? "Preparing the video link…" : "Making the link…") : isVideo ? "Prepare another video link" : expiry === 0 ? "Copy permanent link" : "Copy link"}
+            {busy ? (isVideo && autoStarted.current === autoKey ? "Preparing the video link…" : "Making the link…") : folder ? "Create and copy series link" : isVideo ? "Prepare another video link" : expiry === 0 ? "Copy permanent link" : "Copy link"}
           </button>
         </div>
       </div>

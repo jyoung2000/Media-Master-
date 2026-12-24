@@ -225,10 +225,10 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   // 2. The file-browser basics
   items.push({ id: "sep2", sep: true });
   items.push({ id: "watch", label: "Watch", ...off(!file ? (folder ? "Watch works on one file" : "Watch one file at a time") : undefined), onSelect: () => row && h.watch(row) });
-  const shareable = rows.length === 1 && row != null && ((row.kind === "file" && row.id != null) || row.kind === "image");
+  const shareable = rows.length === 1 && row != null && ((row.kind === "file" && row.id != null) || row.kind === "image" || (folder && !libraryFolder));
   items.push({
-    id: "share", label: "Share…",
-    ...off(!shareable ? (folder ? "Share works on one file; open the folder and pick a file" : rows.length > 1 ? "Share one file at a time" : "Choose a file to share") : undefined),
+    id: "share", label: folder ? "Share series…" : "Share…",
+    ...off(!shareable ? (folder ? "Choose a series below the library root" : rows.length > 1 ? "Share one file or series at a time" : "Choose a file or folder") : undefined),
     onSelect: () => row && h.share(row),
   });
   const lockLabel = anyLocked && rows.every((r) => r.locked) ? "Unlock" : "Lock";

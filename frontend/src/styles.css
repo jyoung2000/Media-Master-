@@ -317,7 +317,31 @@ button:disabled { opacity: 0.5; cursor: default; }
 .lang-detected { color: var(--mm-text, inherit); font-style: italic; }
 
 /* Header navigation and History */
-.header-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.header-links { display: flex; flex-wrap: nowrap; gap: 8px; max-width: 100%; }
+.app-header .header-links .nav-link { flex: 1 0 auto; justify-content: center; white-space: nowrap; }
+.subheader-list .fig { gap: 4px; }
+@media (max-width: 700px) {
+  .shell .app-header { padding: 10px 12px; row-gap: 8px; }
+  .app-header .header-links { flex-basis: 100%; gap: 4px; overflow-x: auto; }
+  .app-header .header-links .nav-link {
+    font-size: clamp(12px, 3.6vw, 14px);
+    min-width: 44px;
+    padding-inline: clamp(4px, 1.5vw, 10px);
+  }
+  .app-header .nav-link:focus-visible { outline-offset: -3px; }
+}
+@media (max-width: 1000px) {
+  .shell .subheader { min-width: 0; padding: 6px 12px; }
+  .shell .subheader-list { flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+  .subheader-list li { flex: 1 0 0; }
+  .subheader-list .fig {
+    width: 100%; flex-direction: column; gap: 1px; justify-content: center;
+    white-space: nowrap; font-size: clamp(11px, 3vw, 13px); padding: 3px 1px; min-height: 44px;
+  }
+  .subheader-list .fig-size { font-size: 11px; font-weight: 400; color: var(--muted); }
+  .subheader-list .unchecked { font-size: 0; }
+  .subheader-list .unchecked::after { content: "—"; font-size: 11px; }
+}
 .header-links [aria-current="page"] { background: var(--selected); border-color: var(--ring); }
 
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgb(10 14 20 / 0.45); }
@@ -564,7 +588,7 @@ button, .btn, .btn-primary, .chip, .fig, .side-item, .ctx-item, .more-btn, .col-
 .shell .app-header { position: sticky; top: 0; z-index: 20; }
 .shell-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .subheader { padding: 8px 20px; background: var(--ground); border-bottom: 1px solid var(--border); }
-.subheader-list { display: flex; flex-wrap: wrap; gap: 6px 8px; list-style: none; margin: 0; padding: 0; }
+.subheader-list { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px 8px; list-style: none; margin: 0; padding: 0; }
 .subheader-list li { display: flex; }
 .fig {
   min-height: 36px;

@@ -422,7 +422,7 @@ export default function Browse() {
       )}
 
       {dialog?.kind === "share" && (
-        <ShareDialog fileId={dialog.row.kind === "file" ? dialog.row.id : null} path={dialog.row.path} name={dialog.row.name}
+        <ShareDialog folder={dialog.row.kind === "folder"} fileId={dialog.row.kind === "file" ? dialog.row.id : null} path={dialog.row.path} name={dialog.row.name}
           onClose={() => setDialog(null)} onDone={say} />
       )}
 

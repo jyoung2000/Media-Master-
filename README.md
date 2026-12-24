@@ -13,11 +13,17 @@ Self-hosted media organizer. `SPEC.md` is the source of truth; `session-notes.md
 
 **Settings → Advanced → Require typed confirmation** is on by default. In Files, type SORT, RENAME, DELETE or FILTER for operations affecting 50 or more files. Search and column ordering use the current list size. Escape or Cancel leaves the action unapplied. Turning off this prompt keeps ordinary deletion warnings, locks and stale-selection checks. Older API clients can still request a plan and use its token. This UI preference does not enable unattended moves or change background jobs.
 
+## Shared Links
+
+In **Files**, right-click a video and choose **Share**. You can close the dialog immediately. Open **Shared Links** to track preparation, search by title or path, sort by views or expiry, copy, retry or remove links. Views include watch-page opens and initial video requests, so they are estimates rather than unique viewers. **Remove matching** applies to the current filter across every page. **Remove all** asks for confirmation and revokes only the links shown when you opened the confirmation. Neither action removes library files.
+
+For a show, right-click its folder and choose **Share series**. Choose the title, quality and expiry, then **Create and copy series link**. This takes a snapshot of video files inside the folder and its season subfolders, excluding hidden files and symlinks. A library root cannot be shared as a series. New episodes require a fresh link. A moved or replaced direct-play file will need a fresh link too. Each episode is prepared in order with original video passthrough when compatible. The page uses one player, a season selector and optional autoplay. The first episode can play while the others prepare. Removing the link or letting it expire revokes the playlist, thumbnails and episode requests together.
+
 ## Video links for Discord
 
 Point a public HTTPS reverse proxy at the share service on port 8643. Keep the administration port 8642 private. Set the public address in the share settings. In Files, open **Share** on a video and wait for **Ready**. Choose **Copy** and paste just the MP4 URL. Matched videos include the available movie or episode details and rating in the Discord card. **Open** uses the original browser player. A trimmed share includes only the selected clip.
 
-MediaMaster keeps the original share and prepares a full-duration H.264/AAC copy for Discord when the share exceeds 490 MiB. This is a conservative target for Discord's media proxy. The copy may use a lower resolution or bitrate. A small keyframe track lets the link crawler inspect large files quickly. Player requests use the full timeline with byte ranges. If encoding fails, the browser link remains available. Apple Messages still has its separate short clip.
+MediaMaster keeps the original share and prepares a full-duration H.264/AAC copy for Discord when the share exceeds 490 MiB. This is a conservative target for Discord's media proxy. The copy may use a lower resolution or bitrate. A lightweight poster track lets the link crawler inspect large files quickly. The thumbnail places available artwork, rating, facts and synopsis over a slightly blurred frame from the shared video. Player requests use the full timeline with byte ranges. If encoding fails, the browser link remains available. Apple Messages still has its separate short clip.
 
 If a previous card shows eight seconds, choose **Refresh link**, copy the updated URL and paste it into a new message. The token and expiry stay the same. Forward the User-Agent and Range headers and respect Cache-Control on the public listener. Check /config/logs/mediamaster.log for Discordbot requests. The request log records route patterns without the share token.
 

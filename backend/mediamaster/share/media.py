@@ -29,7 +29,7 @@ QUEUE: asyncio.Queue = asyncio.Queue()
 LOOP: asyncio.AbstractEventLoop | None = None
 
 
-def enqueue(token: str) -> None:
+def enqueue(token: str | tuple[str, str]) -> None:
     """Queue a share for preparing, from the event loop or from any thread."""
     loop = LOOP
     if loop is None or loop.is_closed():
@@ -372,9 +372,10 @@ def _transcode_args(src_in: Path, v: dict, a: dict | None, sub: dict | None, sub
     return args
 
 
-async def do_video(s: dict, info: dict, out: Path, logp: Path) -> dict:
+async def do_video(s: dict, info: dict, out: Path, logp: Path, *, src: Path | None = None,
+                   span: tuple[float, float] = (0.0, 0.92)) -> dict:
     token, o = s["token"], s["options"]
-    src = source_path(s)
+    src = src or source_path(s)
     v = video_stream(info)
     if not v:
         raise JobError("No video stream found in this file")
@@ -411,7 +412,7 @@ async def do_video(s: dict, info: dict, out: Path, logp: Path) -> dict:
             args += ["-c:a", "copy"] if a.get("codec_name") == "aac" else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
         args += ["-sn", "-dn", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", str(tmp)]
         try:
-            await ffmpeg(token, args, dur, logp, (0.0, 0.92))
+            await ffmpeg(token, args, dur, logp, span)
             tmp.replace(dst)
             return {"mode": "remux", "duration": dur, "size": dst.stat().st_size}
         except JobError as e:
@@ -435,7 +436,7 @@ async def do_video(s: dict, info: dict, out: Path, logp: Path) -> dict:
     for i, hw in enumerate(encoders):
         try:
             args = _transcode_args(src_in, v, a, sub, sub_rel, start, out_dur, clip, tw, th, cap, crf, hw, tmp)
-            await ffmpeg(token, args, out_dur, logp, (0.0, 0.92))
+            await ffmpeg(token, args, out_dur, logp, span)
             break
         except JobError as e:
             if i == len(encoders) - 1 or not alive(token):
@@ -545,8 +546,12 @@ async def make_preview(token: str, kind: str, served: Path, size: int, out_dur: 
 # ---------------------------------------------------------------- job
 
 async def process(token: str) -> None:
-    s = db.get(token)
+    s = db.get_live(token)
     if not s:
+        return
+    if s["kind"] == "series":
+        from . import series
+        await series.prepare(s)
         return
     out = cache_dir(token)
     out.mkdir(parents=True, exist_ok=True)
@@ -596,11 +601,11 @@ async def process(token: str) -> None:
             log.warning("preview clip failed for %s: %s", token, e)
             r["preview"] = None
 
-    if kind == "video" and alive(token):
-        await discord.prepare_safely({**s, **r})
     if kind == "video" and s["options"].get("metadata", True) and alive(token):
         db.update(token, progress=0.98)
         r["meta"] = await attach_metadata(s, src, out, r)
+    if kind == "video" and alive(token):
+        await discord.prepare_safely({**s, **r})
 
     if not alive(token):
         return
@@ -628,7 +633,7 @@ async def attach_metadata(s: dict, src: Path, out: Path, r: dict) -> dict | None
             dims = await asyncio.to_thread(card.render, m, out, out / "thumb.jpg",
                                            r.get("width") or 0, r.get("height") or 0, config.THEME_COLOR)
             if dims:
-                m["card"], m["card_w"], m["card_h"] = True, dims[0], dims[1]
+                m.update(card=True, card_w=dims[0], card_h=dims[1], frame_card=True)
         except Exception as e:  # noqa: BLE001
             log.warning("info card failed for %s: %s", token, e)
     if m.get("matched") and opts.get("auto_title"):
@@ -650,7 +655,26 @@ async def refresh_metadata(token: str, meta_id: str | None, enabled: bool = True
     r = {"width": s["width"], "height": s["height"]}
     m = await attach_metadata(s, source_path(s), out, r) if enabled else None
     db.update(token, meta=m, **({"title": r["title"]} if "title" in r else {}))
+    cachefs.discard(out / discord.INDEX)
+    enqueue((token, "discord"))
     return db.get(token)
+
+
+async def rebuild_card(s: dict) -> None:
+    """Upgrade old thumbnails without re-encoding the movie or calling a provider."""
+    from . import card
+
+    out = cache_dir(s["token"])
+    m = s["meta"]
+    try:
+        dims = await asyncio.to_thread(card.render, m, out, out / "thumb.jpg",
+                                       s["width"], s["height"], config.THEME_COLOR)
+        if dims:
+            m.update(frame_card=True, card_w=dims[0], card_h=dims[1], at=int(time.time()))
+            db.update(s["token"], meta=m)
+            cachefs.discard(out / discord.INDEX)
+    except Exception as exc:
+        log.warning("Thumbnail refresh failed (%s)", type(exc).__name__)
 
 
 async def worker(n: int) -> None:
@@ -661,6 +685,9 @@ async def worker(n: int) -> None:
             if isinstance(job, tuple):
                 s = db.get_live(token)
                 if s and s["status"] == "ready":
+                    m = s.get("meta") or {}
+                    if m.get("card") and not m.get("frame_card"):
+                        await rebuild_card(s)
                     await discord.prepare_safely(s)
                     from mediamaster.events import bus
                     bus.publish("shares", {})
@@ -682,10 +709,17 @@ async def worker(n: int) -> None:
 def purge(token: str) -> None:
     """Delete a share: DB row first (so the worker stops), then the process, then files."""
     db.delete(token)
+    clear_cache(token)
+
+
+def clear_cache(token: str) -> None:
     discord.failed.discard(token)
     proc = RUNNING.get(token)
     if proc and proc.returncode is None:
-        proc.kill()
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
     cachefs.discard_tree(cache_dir(token))
 
 
@@ -693,7 +727,7 @@ def refresh(s: dict) -> dict:
     """Bring a share up to date with its file: follow a move, and prepare it again when the file
     changed (compressed) or came back. Cheap (a database read and a stat); called on page views
     and by the janitor. Returns the share as it is now."""
-    if s["status"] in ("queued", "processing") or s["token"] in RUNNING:
+    if s["kind"] == "series" or s["status"] in ("queued", "processing") or s["token"] in RUNNING:
         return s
     p = locate.current(s)
     if p is None:

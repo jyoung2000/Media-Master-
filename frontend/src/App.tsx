@@ -9,8 +9,9 @@ import { BulkConfirmProvider } from "./components/BulkConfirm";
 import { SaySoProvider } from "./components/SaySo";
 import { Shell } from "./components/Shell";
 
-// UI_SPEC v4 §1: three tabs, Files (/), History (/history) and Settings (/settings), inside one
+// All signed-in tabs, including Shared Links, live inside one
 // shell (header, sub-header, activity bar). Each tab is a lazy chunk.
+const SharedLinks = lazy(() => import("./pages/SharedLinks"));
 const Browse = lazy(() => import("./pages/Browse"));
 const History = lazy(() => import("./pages/History"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -61,6 +62,7 @@ export default function App() {
           <Route element={<Shell />}>
             <Route index element={<Browse />} />
             <Route path="history" element={<History />} />
+            <Route path="shares" element={<SharedLinks />} />
             <Route path="settings" element={<Settings />} />
             <Route path="settings/:section" element={<Settings />} />
             {/* The earlier destinations (UI_SPEC v4 §1). */}

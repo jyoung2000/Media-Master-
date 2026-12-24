@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>{{ title }} · {{ site }}</title>
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:site_name" content="{{ site }}">
+<meta property="og:url" content="{{ url }}">
+<meta property="og:description" content="{{ playlist.episodes|length }} videos · Watch the series in order">
+{% if cover is not none %}<meta property="og:image" content="{{ base }}/series/{{ token }}/{{ cover }}.jpg">{% endif %}
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/series.css">
+<script id="playlist" type="application/json">{{ playlist|tojson }}</script>
+<script src="/static/series.js" defer></script>
+</head>
+<body data-base="/series/{{ token }}">
+<header><img src="/static/favicon.svg" width="26" height="26" alt="">{{ site }}</header>
+<main>
+  <div class="heading"><p>Shared series</p><h1>{{ title }}</h1></div>
+  <section class="watch" aria-label="Player">
+    <video id="video" controls playsinline preload="metadata" aria-label="Episode player"></video>
+    <div class="controls">
+      <div>
+        <p id="position"></p>
+        <h2 id="now">Preparing episodes…</h2>
+      </div>
+      <button type="button" id="next" disabled>Next episode <span aria-hidden="true">→</span></button>
+    </div>
+    <p role="status" id="notice"></p>
+    <noscript>Enable JavaScript to choose and play episodes.</noscript>
+  </section>
+  <aside aria-label="Playlist">
+    <div class="toolbar">
+      <h2>Episodes <span id="total">{{ playlist.episodes|length }}</span></h2>
+      <label>Autoplay <input id="auto" type="checkbox" role="switch" checked></label>
+    </div>
+    <select id="season" aria-label="Season" hidden></select>
+    <ol id="episodes"></ol>
+  </aside>
+</main>
+</body>
+</html>

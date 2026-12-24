@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.models import MediaFile
 
-from . import config, db, locate, media, metadata
+from . import cachefs, config, db, locate, media, metadata, series
 from . import discord as inline
 
 log = logging.getLogger("mediamaster.share")
@@ -173,11 +173,43 @@ def share_page(request: Request, token: str):
     s = live(token)
     if not s:
         return message(request, "Link not found", "This share has expired or was removed.")
+    if s["kind"] == "series":
+        if request.method == "GET" and not BOT_RE.search(request.headers.get("user-agent", "")):
+            db.add_view(token)
+        response = templates.TemplateResponse(request, "series.html", {
+            "title": s["title"], "token": token, "site": config.SITE_NAME,
+            "playlist": series.public_list(s), "url": urls(s)["page"],
+            "cover": s["options"].get("cover"), "base": config.PUBLIC_BASE_URL,
+        })
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     if s["status"] == "gone":
         return message(request, "Not available right now",
                        "The file for this link is being moved or is not in the library at the moment. "
                        "The link itself still works: try again later.", 503, refresh=True)
     return render_share(request, s)
+
+
+def _series(token: str) -> dict:
+    s = db.get_live(token)
+    if not s or s["kind"] != "series":
+        raise HTTPException(404)
+    return s
+
+
+@pub.get("/series/{token}/items")
+def playlist(token: str):
+    return JSONResponse(series.public_list(_series(token)), headers={"Cache-Control": "private, no-store"})
+
+
+@pub.api_route("/series/{token}/{index}.mp4", methods=["GET", "HEAD"])
+def episode_file(request: Request, token: str, index: int):
+    return file_response(request, series.asset(_series(token), index), "video/mp4")
+
+
+@pub.api_route("/series/{token}/{index}.jpg", methods=["GET", "HEAD"])
+def episode_thumb(request: Request, token: str, index: int):
+    return file_response(request, series.asset(_series(token), index, thumb=True), "image/jpeg")
 
 
 def render_share(request: Request, s: dict, *, video_link: bool = False):
@@ -239,7 +271,7 @@ def render_share(request: Request, s: dict, *, video_link: bool = False):
             ctx["desc"] = plot if len(plot) <= 300 else plot[:297].rsplit(" ", 1)[0] + "…"
         if discord:
             ctx["desc"] = " \u2014 ".join(filter(None, (ctx["info_line"], ctx["desc"])))
-        if meta.get("card") and not discord:
+        if meta.get("card"):
             ctx.update(og_image=u["card"], og_w=meta["card_w"], og_h=meta["card_h"], og_image_type="image/jpeg")
 
     resp = templates.TemplateResponse(request, "share.html", ctx)
@@ -264,7 +296,16 @@ def video_file(request: Request, token: str):
         resp = render_share(request, s, video_link=True)
     else:
         resp = stream_response(request, s)
+        count_start(request, resp, token)
     return vary_video(resp)
+
+
+def count_start(request: Request, resp: Response, token: str) -> None:
+    # Count successful initial loads, excluding seeks, HEAD, crawlers and our own watch page.
+    if (request.method == "GET" and (resp.status_code == 200 or
+            resp.headers.get("content-range", "").startswith("bytes 0-"))
+            and not BOT_RE.search(request.headers.get("user-agent", ""))):
+        db.add_view(token)
 
 
 def discord_probe(request: Request) -> bool:
@@ -283,14 +324,16 @@ def inline_file(request: Request, token: str):
     s = ready_share(token, ("video",))
     # Discordbot inspects video before it creates the card. The media player
     # issues its own range requests. Never share cache entries between them.
-    track = media.cache_dir(token) / "discord-index.mp4"
+    track = media.cache_dir(token) / inline.INDEX
     try:
         path = inline.playback_path(s)
     except media.Gone:
         raise HTTPException(404) from None
     if discord_probe(request) and track.is_file() and path.is_file():
         path = track
-    return vary_video(file_response(request, path, "video/mp4"))
+    resp = file_response(request, path, "video/mp4")
+    count_start(request, resp, token)
+    return vary_video(resp)
 
 
 @pub.api_route("/stream/{token}.mp4", methods=["GET", "HEAD"])
@@ -495,7 +538,7 @@ def share_json(s: dict) -> dict:
         if t in inline.failed:
             discord_error = "Could not prepare full playback for Discord. The browser link still works."
     thumb = None
-    if s["status"] == "ready":
+    if s["options"].get("cover") is not None or (s["status"] == "ready" and s["kind"] != "series"):
         thumb = f"/api/v1/shares/{t}/thumb?v={m.get('at', 0)}"
     return {
         **{k: s[k] for k in ("token", "kind", "title", "status", "progress", "error", "mode", "width", "height",
@@ -510,6 +553,13 @@ def share_json(s: dict) -> dict:
         "expired": expired,
         "meta": meta_summary(m, f"/api/v1/shares/{t}/poster") if m else None,
     }
+
+
+class SeriesIn(BaseModel):
+    path: str
+    title: str | None = Field(None, max_length=200)
+    quality: str | None = None
+    expires_hours: float | None = None
 
 
 class ShareIn(BaseModel):
@@ -581,12 +631,33 @@ def _require_share(token: str) -> dict:
 
 
 @router.get("/shares")
-def list_shares(_: AuthDep, db_: DbDep, file_id: int | None = None) -> dict:
-    rows = db.all_shares()
+def list_shares(_: AuthDep, db_: DbDep, file_id: int | None = None, path: str | None = None) -> dict:
     if file_id is not None:
         m = db_.get(MediaFile, file_id)
-        rows = [s for s in rows if m is not None and (s["file_uid"] == m.uid or s["src_path"] == m.path)]
+        rows = db.all_shares(m.path, m.uid) if m else []
+    else:
+        rows = db.all_shares(path)
     return {"shares": [share_json(s) for s in rows], **_settings_json(db_)}
+
+
+@router.post("/shares/series")
+def create_series(body: SeriesIn, _: AuthDep, db_: DbDep) -> dict:
+    root = series.folder(db_, body.path)
+    items = series.snapshot(root)
+    token = secrets.token_urlsafe(12)
+    opts = {"count": len(items), "ready": 0, "failed": 0,
+            "quality": body.quality if body.quality in config.QUALITIES else config.DEFAULT_QUALITY}
+    out = media.cache_dir(token)
+    out.mkdir(parents=True)
+    try:
+        series.save(token, items)
+        s = db.create(token, "series", str(root), (body.title or "").strip() or root.name,
+                      _expiry(body.expires_hours), opts)
+    except Exception:
+        cachefs.discard_tree(out)
+        raise
+    media.enqueue(token)
+    return share_json(s)
 
 
 @router.get("/shares/probe")
@@ -643,7 +714,7 @@ def create_share(body: ShareIn, _: AuthDep, db_: DbDep) -> dict:
     expires_at = _expiry(body.expires_hours)
     if body.reuse and expires_at is None:
         same = ("quality", "start", "end", "audio_index", "sub_index")
-        for old in (db.for_uid(uid) if uid else []) + [s for s in db.all_shares() if s["src_path"] == str(p)]:
+        for old in db.all_shares(str(p), uid):
             if (old["expires_at"] is None and old["status"] != "error"
                     and all(old["options"].get(k) == opts[k] for k in same)):
                 if body.allow_download and not old["options"].get("allow_download"):
@@ -671,7 +742,11 @@ def patch_share(token: str, body: SharePatch, _: AuthDep) -> dict:
 
 @router.post("/shares/{token}/retry")
 def retry_share(token: str, _: AuthDep) -> dict:
-    _require_share(token)
+    s = _require_share(token)
+    if s["kind"] == "series":
+        if s["status"] != "error" and (s["status"] != "ready" or not s["options"].get("failed")):
+            raise HTTPException(409, "No failed episodes to retry.")
+        series.retry(token)
     db.update(token, status="queued", progress=0, error=None)
     media.enqueue(token)
     return share_json(db.get(token))
@@ -692,6 +767,18 @@ async def rematch_share(token: str, body: MetaIn, _: AuthDep) -> dict:
     return share_json(s)
 
 
+class RevokeLinks(BaseModel):
+    tokens: list[str] = Field(min_length=1)
+
+
+@router.post("/shares/revoke")
+def revoke_shares(body: RevokeLinks, _: AuthDep) -> dict:
+    removed = db.revoke(body.tokens)
+    for token in removed:
+        media.clear_cache(token)
+    return {"removed": len(removed)}
+
+
 @router.delete("/shares/{token}")
 def delete_share(token: str, _: AuthDep) -> dict:
     _require_share(token)
@@ -702,6 +789,11 @@ def delete_share(token: str, _: AuthDep) -> dict:
 @router.get("/shares/{token}/thumb")
 def share_thumb(token: str, request: Request, _: AuthDep) -> Response:
     s = _require_share(token)
+    if s["kind"] == "series":
+        idx = s["options"].get("cover")
+        if idx is None:
+            raise HTTPException(404)
+        return file_response(request, series.asset(s, idx, thumb=True), "image/jpeg")
     d = media.cache_dir(token)
     p = d / "card.jpg" if (s.get("meta") or {}).get("card") and (d / "card.jpg").is_file() else d / "thumb.jpg"
     return file_response(request, p, "image/jpeg")

@@ -1,6 +1,6 @@
 """Render the 'info card' used as the embed preview image (og:image).
 
-Backdrop (fanart / episode still / video frame) on the right, poster on the left,
+Slightly blurred video frame (fallback to a still or backdrop) on the right, poster on the left,
 then title, facts, rating and plot. Sized to the video's aspect ratio so Discord's
 player doesn't letterbox it.
 """
@@ -34,6 +34,8 @@ def _hex(c: str, alpha: int = 255) -> tuple[int, int, int, int]:
 
 
 def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: int, max_lines: int) -> list[str]:
+    if max_lines <= 0:
+        return []
     words, lines, cur = text.split(), [], ""
     for w in words:
         trial = f"{cur} {w}".strip()
@@ -53,6 +55,12 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: int, max_lines: int
         while last and draw.textlength(last + "…", font=font) > width:
             last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]
         lines[-1] = last.rstrip(",.;:") + "…"
+    for i, line in enumerate(lines):
+        if draw.textlength(line, font=font) > width:
+            line = line[:120]
+            while line and draw.textlength(line + "…", font=font) > width:
+                line = line[:-1]
+            lines[i] = line + "…"
     return lines
 
 
@@ -68,16 +76,14 @@ def render(m: dict, out: Path, frame: Path | None, vw: int, vh: int, theme: str)
     W = 1280
     H = int(round(W / ar / 2)) * 2
 
-    bg_src = next((p for p in (out / "meta_backdrop.jpg", out / "meta_still.jpg", frame) if p and p.is_file()), None)
-    if m["type"] == "episode" and (out / "meta_still.jpg").is_file():
-        bg_src = out / "meta_still.jpg"
+    bg_src = next((p for p in (frame, out / "meta_still.jpg", out / "meta_backdrop.jpg") if p and p.is_file()), None)
     canvas = Image.new("RGB", (W, H), (12, 13, 18))
     if bg_src:
-        bg = _cover(Image.open(bg_src), W, H).filter(ImageFilter.GaussianBlur(1.2))
-        canvas.paste(bg)
+        with Image.open(bg_src) as source:
+            canvas.paste(_cover(source, W, H).filter(ImageFilter.GaussianBlur(3.2)))
     # dark gradient: solid on the left where text sits, fading to show the backdrop on the right
     grad = Image.linear_gradient("L").rotate(90, expand=True).resize((W, H))
-    grad = grad.point(lambda v: int(250 - v * 0.62))
+    grad = grad.point(lambda v: int(218 - v * 0.43))
     shade = Image.new("RGB", (W, H), (10, 11, 15))
     canvas = Image.composite(shade, canvas, grad)
     bottom = Image.linear_gradient("L").resize((W, H)).point(lambda v: int(max(0, v - 120) * 1.1))
@@ -177,5 +183,7 @@ def render(m: dict, out: Path, frame: Path | None, vw: int, vh: int, theme: str)
     for (ox, oy), txt, font, fill in ops:
         draw.text((ox, oy + shift), txt, font=font, fill=fill)
 
-    canvas.save(out / "card.jpg", "JPEG", quality=88, optimize=True)
+    tmp = out / "card.part.jpg"
+    canvas.save(tmp, "JPEG", quality=91, optimize=True)
+    tmp.replace(out / "card.jpg")
     return W, H

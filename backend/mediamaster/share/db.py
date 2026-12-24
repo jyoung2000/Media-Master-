@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import time
 
-from sqlalchemy import select
+from sqlalchemy import delete as sql_delete, select, update as sql_update
 
 from mediamaster.db import new_session
 from mediamaster.events import bus
@@ -53,9 +53,15 @@ def get_live(token: str) -> dict | None:
     return s
 
 
-def all_shares() -> list[dict]:
+def all_shares(path: str | None = None, uid: str | None = None) -> list[dict]:
+    stmt = select(Share).order_by(Share.created_at.desc())
+    if path is not None:
+        matches = Share.src_path == path
+        if uid:
+            matches |= Share.file_uid == uid
+        stmt = stmt.where(matches)
     with new_session() as db:
-        return [_row(r) for r in db.scalars(select(Share).order_by(Share.created_at.desc()))]
+        return [_row(r) for r in db.scalars(stmt)]
 
 
 def for_uid(uid: str) -> list[dict]:
@@ -85,10 +91,10 @@ def update(token: str, **fields) -> None:
 
 def add_view(token: str) -> None:
     with new_session() as db:
-        r = db.get(Share, token)
-        if r is not None:
-            r.views = (r.views or 0) + 1
-            db.commit()
+        result = db.execute(sql_update(Share).where(Share.token == token).values(views=Share.views + 1))
+        db.commit()
+    if result.rowcount:
+        bus.publish("share_views", {})
 
 
 def delete(token: str) -> None:
@@ -98,6 +104,19 @@ def delete(token: str) -> None:
             db.delete(r)
             db.commit()
             bus.publish("shares", {})
+
+
+def revoke(tokens: list[str]) -> list[str]:
+    """Revoke the displayed selection in one commit. Only return stored cache keys."""
+    with new_session() as db:
+        removed = []
+        for i in range(0, len(tokens), 500):
+            stmt = sql_delete(Share).where(Share.token.in_(tokens[i:i + 500])).returning(Share.token)
+            removed.extend(db.scalars(stmt))
+        db.commit()
+    if removed:
+        bus.publish("shares", {})
+    return removed
 
 
 def expired_tokens() -> list[str]:
