@@ -3,12 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 
 from mediamaster.events import EventBus, QUEUE_SIZE, format_sse
 
 
 def _frames_text(frames) -> list[str]:
     return [f.split("\n", 1)[0] for f in frames]
+
+
+def test_shutdown_closes_idle_and_busy_event_streams():
+    async def scenario():
+        bus = EventBus()
+        bus.bind_loop(asyncio.get_running_loop())
+        idle, busy = bus.stream(60), bus.stream(60)
+        for stream in (idle, busy):
+            await anext(stream)
+            await anext(stream)
+        pending = asyncio.create_task(anext(idle, None))
+        await asyncio.sleep(0)
+        bus.close_streams()
+        assert await asyncio.wait_for(pending, 1) is None
+        assert await anext(busy, None) is None
+        assert await anext(bus.stream(60), None) is None
+        assert bus.subscriber_count == 0
+        bus.bind_loop(asyncio.get_running_loop())
+        async with aclosing(bus.stream(60)) as reopened:
+            assert (await anext(reopened)).startswith("retry:")
+
+    asyncio.run(scenario())
 
 
 def test_seq_epoch_and_resync():

@@ -192,6 +192,7 @@ def test_permanent_link_survives_sort_move_and_compress(mm, pub, tmp_path, data_
         assert f"/c/{token}.jpg" in body and f"/play/{token}.mp4" in body
         assert (f"/play/{token}.mp4?watch=42" in body) == ("?watch" in form)
         assert 'property="og:video:height" content="450"' in body and "7.5/10" in body
+    assert "/static/share.css?v=" in page.text
     assert f'poster="/c/{token}.jpg' in page.text and 'class="stage video-stage"' in page.text
     assert pub.head(stream, headers=bot_headers).headers["content-type"] == "video/mp4"
     for endpoint in (direct, stream):

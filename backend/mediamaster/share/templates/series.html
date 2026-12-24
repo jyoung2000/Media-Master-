@@ -12,9 +12,9 @@
 <meta property="og:description" content="{{ playlist.episodes|length }} videos · Watch the series in order">
 {% if cover is not none %}<meta property="og:image" content="{{ base }}/series/{{ token }}/{{ cover }}.jpg">{% endif %}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/series.css">
+<link rel="stylesheet" href="{{ assets['series.css'] }}">
 <script id="playlist" type="application/json">{{ playlist|tojson }}</script>
-<script src="/static/series.js" defer></script>
+<script src="{{ assets['series.js'] }}" defer></script>
 </head>
 <body data-base="/series/{{ token }}">
 <header><img src="/static/favicon.svg" width="26" height="26" alt="">{{ site }}</header>

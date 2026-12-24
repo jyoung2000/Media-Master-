@@ -48,7 +48,7 @@
 {% endif %}
 {% if meta %}<link rel="alternate" type="application/json+oembed" href="{{ u.oembed }}" title="{{ s.title }}">{% endif %}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/share.css">
+<link rel="stylesheet" href="{{ assets['share.css'] }}">
 <style>:root { --accent: {{ theme }}; }</style>
 </head>
 <body class="share">

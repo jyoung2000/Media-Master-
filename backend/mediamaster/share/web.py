@@ -11,6 +11,7 @@ path), change, retry, re-match, delete, and the public address setting.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import mimetypes
 import re
@@ -36,6 +37,12 @@ from . import discord as inline
 log = logging.getLogger("mediamaster.share")
 BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=BASE / "templates")
+# Browser and CDN caches outlive container updates. Keep these URLs stable
+# between builds only when the corresponding player code is unchanged.
+templates.env.globals["assets"] = {
+    name: f"/static/{name}?v={hashlib.sha256((BASE / 'static' / name).read_bytes()).hexdigest()[:12]}"
+    for name in ("share.css", "series.css", "series.js")
+}
 
 BOT_RE = re.compile(
     r"bot|crawl|spider|facebookexternalhit|slack|whatsapp|telegram|discord|skype|preview|embed|"

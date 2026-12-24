@@ -21,13 +21,14 @@ class _Subscriber:
     __slots__ = ("queue", "overflow")
 
     def __init__(self) -> None:
-        self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(QUEUE_SIZE)
+        self.queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue(QUEUE_SIZE)
         self.overflow = False
 
 
 class EventBus:
     def __init__(self) -> None:
         self._subscribers: set[_Subscriber] = set()
+        self._closing = False
         self._loop: asyncio.AbstractEventLoop | None = None
         # Every event carries seq (process-wide, increasing) and epoch (random, per process), so a
         # client can tell that it missed events (a gap) or restarted (a new epoch).
@@ -37,6 +38,14 @@ class EventBus:
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+        self._closing = False
+
+    def close_streams(self) -> None:
+        """Wake idle subscribers on the server loop before it drains HTTP requests."""
+        self._closing = True
+        for sub in self._subscribers:
+            if sub.queue.empty():
+                sub.queue.put_nowait(None)
 
     @property
     def subscriber_count(self) -> int:
@@ -74,12 +83,14 @@ class EventBus:
 
     async def stream(self, heartbeat_seconds: float) -> AsyncIterator[str]:
         """Yield SSE-formatted frames: a heartbeat at once, then events and heartbeats."""
+        if self._closing:
+            return
         sub = _Subscriber()
         self._subscribers.add(sub)
         try:
             yield "retry: 5000\n\n"
             yield format_sse("heartbeat", {"ts": _now()})  # heartbeats carry no seq
-            while True:
+            while not self._closing:
                 if sub.overflow:
                     # Events were lost: drop what is queued and say so (the client refetches GET /activity).
                     sub.overflow = False
@@ -91,7 +102,10 @@ class EventBus:
                     yield format_sse("resync", {"seq": self.seq, "epoch": self.epoch})
                     continue
                 try:
-                    event, data = await asyncio.wait_for(sub.queue.get(), timeout=heartbeat_seconds)
+                    item = await asyncio.wait_for(sub.queue.get(), timeout=heartbeat_seconds)
+                    if item is None or self._closing:
+                        return
+                    event, data = item
                 except TimeoutError:
                     event, data = "heartbeat", {"ts": _now()}
                 yield format_sse(event, data)

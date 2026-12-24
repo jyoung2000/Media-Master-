@@ -96,6 +96,7 @@ def test_folder_playlist_range_expiry_retry_and_revoke(mm, pub, data_folder, tmp
     assert mm.get(API, params={"path": str(src)}).json()["shares"] == []
     html = pub.get(page, headers={"User-Agent": "Mozilla/5.0"}).text
     assert "&lt;Example&gt;" in html and "Autoplay" in html and "series.js" in html
+    assert "/static/series.css?v=" in html and "/static/series.js?v=" in html
     info = pub.get(route + "/items").json()
     assert str(data_folder) not in html + json.dumps(info) and "extra.txt" not in html
     assert [e["title"] for e in info["episodes"]] == ["Episode 2", "Episode 10", "broken", "Episode 01"]

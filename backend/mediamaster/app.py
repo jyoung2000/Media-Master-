@@ -269,9 +269,17 @@ def _mount_frontend(app: FastAPI, dist: Path) -> None:
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
+class _AdminServer(uvicorn.Server):
+    async def shutdown(self, sockets=None) -> None:
+        # Uvicorn waits for open responses before entering lifespan cleanup.
+        # A dashboard's event stream would otherwise keep Docker waiting forever.
+        bus.close_streams()
+        await super().shutdown(sockets=sockets)
+
+
 def main() -> None:
     settings = get_settings()
-    uvicorn.run(
+    config = uvicorn.Config(
         "mediamaster.app:create_app",
         factory=True,
         host=settings.host,
@@ -281,6 +289,7 @@ def main() -> None:
         forwarded_allow_ips="127.0.0.1",
         log_level=settings.log_level.lower(),
     )
+    _AdminServer(config).run()
 
 
 if __name__ == "__main__":
