@@ -651,7 +651,18 @@ async def process(token: str) -> None:
         dur = r.get("duration") or 0
         at = min(dur * 0.15, 120) if dur > config.PREVIEW_SECONDS + 2 else 0
         if kind == "video":
-            await make_thumb(token, served, at, out, logp)
+            from . import frames
+
+            opts = s["options"]
+            manual = opts.get("background_at") if opts.get("background_auto") is False else None
+            try:
+                chosen, data = await asyncio.to_thread(frames.select, served, dur, manual)
+                if not alive(token):
+                    return
+                await asyncio.to_thread(frames.write, out, data)
+                r["options"] = dict(opts, background_at=chosen, background_auto=manual is None)
+            except (OSError, JobError):
+                await make_thumb(token, served, at, out, logp)
         db.update(token, progress=0.96)
         try:
             r["preview"] = await make_preview(token, kind, served, r["size"], dur,

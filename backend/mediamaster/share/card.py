@@ -6,7 +6,7 @@ then a compact title, genre tags and rating. Only the background is fitted to 16
 import re
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from . import config
 
@@ -58,10 +58,9 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: int, max_lines: int
     return lines
 
 
-def video_frame(out: Path) -> None:
+def picture(source: Image.Image, size=config.THUMB_SIZE) -> Image.Image:
     """Fill a 16:9 thumbnail from the visible picture, including hard-matted video."""
-    with Image.open(out / "thumb.jpg") as source:
-        rgb = source.convert("RGB")
+    rgb = source.convert("RGB")
     width, height = rgb.size
     # Sampling the middle 80% of each row/column ignores noisy corners. Require
     # a near-black margin on BOTH opposite edges before trimming either side.
@@ -85,8 +84,13 @@ def video_frame(out: Path) -> None:
     dx, dy = round(inset(0) * width / 320), round(inset(1) * height / 180)
     if width - 2 * dx > 0 and height - 2 * dy > 0:
         rgb = rgb.crop((dx, dy, width - dx, height - dy))
+    return rgb.resize(size, Image.Resampling.LANCZOS)
+
+
+def video_frame(out: Path) -> None:
     tmp = out / "frame-16x9.part.jpg"
-    rgb.resize(config.THUMB_SIZE, Image.Resampling.LANCZOS).save(tmp, "JPEG", quality=91)
+    with Image.open(out / "thumb.jpg") as source:
+        picture(source).save(tmp, "JPEG", quality=91)
     tmp.replace(out / config.VIDEO_THUMB)
 
 
@@ -131,20 +135,37 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
     bg_src = next((p for p in (frame, out / "meta_still.jpg", out / "meta_backdrop.jpg") if p and p.is_file()), None)
     shade = Image.new("RGB", (W, H), (3, 21, 17))
     canvas = shade.copy()
+    poster = out / "meta_poster.jpg"
+    pad = 56
+    x = round(W * .382) if poster.is_file() else 72
+    width = W - x - pad
+    is_tv = m.get("type") in ("episode", "tv", "series")
+    title = " ".join((m.get("title") or "").split())
+    show = " ".join((m.get("show") or "").split())
+    if is_tv and show and show != title:
+        title = "\n".join(filter(None, (show, title)))
+    font, lines = _title_lines(ImageDraw.Draw(canvas), title, width)
     if bg_src:
         with Image.open(bg_src) as source:
             bg = source.convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
-        # Reveal more of the frame around the play button. The top and bottom
-        # stay dark enough for white type even over a bright sky.
-        mask = Image.linear_gradient("L").resize((W, H)).point(
-            lambda v: round(94 + min(1, abs(v - 126) / 44) * 100))
-        canvas = Image.composite(shade, bg.filter(ImageFilter.GaussianBlur(1.35)), mask)
+        # Shade only behind the actual text. Keep the open right side sharp
+        # so a face beyond the end of a short title remains visible.
+        mask = Image.new("L", (W, H), 0)
+        pen = ImageDraw.Draw(mask)
+        pen.rectangle((0, 0, x + 386, 164), fill=255)
+        for i, line in enumerate(lines):
+            top = 150 + i * (font.size + 6)
+            pen.rectangle((0, top - 64, x + round(pen.textlength(line, font=font)) + 48,
+                           top + font.size + 42), fill=255)
+        if m.get("rating") is not None:
+            pen.rectangle((0, 399, x + 494, 566), fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(50))
+        base = Image.composite(bg.filter(ImageFilter.GaussianBlur(1.15)), bg, mask)
+        fade = Image.linear_gradient("L").resize((W, H)).point(lambda v: round(max(0, v - 173) * 1.8))
+        shade_mask = ImageChops.lighter(fade, mask.point(lambda v: 32 + round(v * .68)))
+        canvas = Image.composite(shade, base, shade_mask)
 
-    pad, x = 56, 72
-    poster = out / "meta_poster.jpg"
     if poster.is_file():
-        # Place the text column at the 38.2% division of the frame.
-        x = round(W * .382)
         pw = x - pad * 2
         ph = pw * 3 // 2
         top = (H - ph) // 2
@@ -159,8 +180,6 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
         canvas.paste(cover, (pad, top), mask)
 
     draw = ImageDraw.Draw(canvas)
-    width = W - x - pad
-    is_tv = m.get("type") in ("episode", "tv", "series")
     badge = "TV" if is_tv else "MOVIE"
     badge_font = _font(36, True)
     badge_w = round(draw.textlength(badge, font=badge_font)) + 48
@@ -169,11 +188,6 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
     if m.get("year"):
         draw.text((x + badge_w + 26, 91), str(m["year"]), font=_font(44, True), fill="#ebfaf3", anchor="lm")
 
-    title = " ".join((m.get("title") or "").split())
-    show = " ".join((m.get("show") or "").split())
-    if is_tv and show and show != title:
-        title = "\n".join(filter(None, (show, title)))
-    font, lines = _title_lines(draw, title, width)
     for i, line in enumerate(lines):
         draw.text((x - 3, 150 + i * (font.size + 6)), line, font=font, fill="white",
                   anchor="lt", stroke_width=2, stroke_fill="#081c16")

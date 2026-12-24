@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, post } from "../../lib/api";
+import { BackgroundPicker } from "./BackgroundPicker";
 import "../../styles_share.css";
 
 /** The watch page and its direct MP4 share one token, expiry and revocation. */
@@ -37,7 +38,7 @@ export interface ShareLink {
   discord_error?: string | null;
   thumb: string | null;
   meta: ShareMeta | null;
-  options: { quality?: string; allow_download?: boolean; count?: number; ready?: number; failed?: number };
+  options: { background_at?: number; background_auto?: boolean; background_version?: number; quality?: string; allow_download?: boolean; count?: number; ready?: number; failed?: number };
   reused?: boolean;
 }
 
@@ -99,7 +100,9 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
   const [note, setNote] = useState<string | null>(null);
   const [metaId, setMetaId] = useState("");
   const [retry, setRetry] = useState<number | null>(null);
-  const suffix = retry ? "?watch=" + retry : "";
+  const [picking, setPicking] = useState(false);
+  const version = retry ?? s.options.background_version;
+  const suffix = version ? "?watch=" + version : "";
   const watchLink = s.url + suffix;
   const link = s.discord_url ? s.discord_url + suffix : watchLink;
   const [busy, setBusy] = useState(false);
@@ -142,11 +145,23 @@ export function ShareItem({ s, onChanged, compact }: { s: ShareLink; onChanged: 
           {s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => void copyText(watchLink).then(ok => setNote(ok ? "Watch link copied." : watchLink))}>Copy watch link</button>}
           {s.discord_url && <button type="button" className="btn" disabled={busy} onClick={() => { setRetry(Date.now()); setNote("Fresh link ready. Copy it into a new message."); }}>Refresh link</button>}
         </>}
+        {ready && s.kind === "video" && !!s.duration && (
+          <button type="button" className="btn" aria-expanded={picking} disabled={busy}
+            onClick={() => { setPicking(!picking); setNote(null); }}>Background</button>
+        )}
         {!s.expired && <a className="btn" href={watchLink} target="_blank" rel="noopener noreferrer">Open</a>}
         {!s.expired && (s.status === "error" || (ready && !!s.options.failed)) && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => post(`/shares/${s.token}/retry`))}>Try again</button>}
         {!s.permanent && !s.expired && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api(`/shares/${s.token}`, { method: "PATCH", body: JSON.stringify({ expires_hours: 0 }) }), "This link never expires now.")}>Make permanent</button>}
         <button type="button" className="btn danger" disabled={busy} onClick={() => { if (window.confirm("Remove this shared link? Access ends for everyone with the link. Your files stay in place.")) void act(() => api(`/shares/${s.token}`, { method: "DELETE" })); }}>Remove</button>
       </div>
+      {picking && ready && (
+        <BackgroundPicker share={s} onCancel={() => setPicking(false)} onSaved={revision => {
+          setPicking(false);
+          setRetry(revision);
+          setNote("Background saved. Copy a fresh link to update the Discord card.");
+          onChanged();
+        }} />
+      )}
       {ready && s.kind === "video" && (!compact || preparing || s.discord_error) && (
         <p className="muted small">
           {s.discord_error || (preparing ? "Preparing full-length Discord playback. You can open the browser player now."

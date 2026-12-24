@@ -35,7 +35,8 @@ def available(s: dict) -> bool:
 
 
 def use_poster_track(s: dict) -> bool:
-    return (s.get("size") or 0) > PROBE_THRESHOLD or bool((s.get("meta") or {}).get("card"))
+    return ((s.get("size") or 0) > PROBE_THRESHOLD or bool((s.get("meta") or {}).get("card"))
+            or bool((s.get("options") or {}).get("background_version")))
 
 
 def needs_preparation(s: dict) -> bool:

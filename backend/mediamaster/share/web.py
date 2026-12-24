@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.models import MediaFile
 
-from . import cachefs, config, db, locate, media, metadata, series
+from . import cachefs, config, db, frames, locate, media, metadata, series
 from . import discord as inline
 
 log = logging.getLogger("mediamaster.share")
@@ -63,6 +63,7 @@ def fmt_dur(sec: float | None) -> str:
 def urls(s: dict) -> dict:
     b, t = config.PUBLIC_BASE_URL, s["token"]
     ext = Path(s["src_path"]).suffix.lower()
+    revision = (s.get("options") or {}).get("background_version")
     return {
         "page": f"{b}/s/{t}",
         "embed": f"{b}/e/{t}",
@@ -70,7 +71,7 @@ def urls(s: dict) -> dict:
         "stream": f"{b}/stream/{t}.mp4",
         "inline": f"{b}/play/{t}.mp4",
         "preview": f"{b}/p/{t}.mp4",
-        "thumb": f"{b}/t/{t}.jpg",
+        "thumb": f"{b}/t/{t}.jpg" + (f"?v={revision}" if revision else ""),
         "card": f"{b}/c/{t}.jpg?v={(s.get('meta') or {}).get('at', 0)}",
         "oembed": f"{b}/oembed/{t}.json",
         "image": f"{b}/i/{t}{ext}",
@@ -308,7 +309,7 @@ def embed_page(request: Request, token: str):
 def video_file(request: Request, token: str):
     s = ready_share(token, ("video", "audio"))
     if discord_probe(request) and s["kind"] == "video" and (
-        (s.get("meta") or {}).get("matched") or (s["size"] or 0) > inline.PROBE_THRESHOLD
+        (s.get("meta") or {}).get("matched") or inline.use_poster_track(s)
     ):
         resp = render_share(request, s, video_link=True)
     else:
@@ -556,7 +557,8 @@ def share_json(s: dict) -> dict:
             discord_error = "Could not prepare full playback for Discord. The browser link still works."
     thumb = None
     if s["options"].get("cover") is not None or (s["status"] == "ready" and s["kind"] != "series"):
-        thumb = f"/api/v1/shares/{t}/thumb?v={m.get('at', 0)}"
+        revision = m.get("at") or s["options"].get("background_version", 0)
+        thumb = f"/api/v1/shares/{t}/thumb?v={revision}"
     return {
         **{k: s[k] for k in ("token", "kind", "title", "status", "progress", "error", "mode", "width", "height",
                              "duration", "size", "views", "created_at", "expires_at", "src_path", "options",
@@ -801,6 +803,47 @@ def delete_share(token: str, _: AuthDep) -> dict:
     _require_share(token)
     media.purge(token)
     return {"ok": True}
+
+
+class BackgroundIn(BaseModel):
+    seconds: float | None = Field(ge=0, allow_inf_nan=False)
+
+
+def _background_share(token: str) -> dict:
+    s = db.get_live(token)
+    if not s:
+        raise HTTPException(404, "This link is no longer available.")
+    if s["kind"] != "video" or s["status"] != "ready" or not s.get("duration"):
+        raise HTTPException(409, "Wait for a video share to be ready.")
+    return s
+
+
+@router.get("/shares/{token}/backgrounds")
+def background_choices(token: str, _: AuthDep):
+    try:
+        return JSONResponse(frames.suggest(_background_share(token)), headers={"Cache-Control": "private, no-store"})
+    except (media.Gone, media.JobError, OSError) as exc:
+        raise HTTPException(409, "Could not find background shots for this video.") from exc
+
+
+@router.get("/shares/{token}/background")
+def background_preview(token: str, seconds: float, _: AuthDep):
+    try:
+        data = frames.preview(_background_share(token), seconds)
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    except (media.Gone, media.JobError, OSError) as exc:
+        raise HTTPException(422, "Choose a frame inside this shared video.") from exc
+
+
+@router.post("/shares/{token}/background")
+async def change_background(token: str, body: BackgroundIn, _: AuthDep):
+    try:
+        await frames.apply(_background_share(token), body.seconds)
+    except media.JobError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (media.Gone, OSError) as exc:
+        raise HTTPException(409, "The video or its artwork is not available.") from exc
+    return share_json(_require_share(token))
 
 
 @router.get("/shares/{token}/thumb")

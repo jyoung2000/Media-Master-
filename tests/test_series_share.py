@@ -41,6 +41,91 @@ def test_series_auth_and_boundaries(share_env, client, data_folder):
     data_folder.mkdir(exist_ok=True)
     assert client.post(API + "/series", json={"path": str(data_folder)}).status_code == 401
     assert client.post(API + "/revoke", json={"tokens": ["x"]}).status_code == 401
+    assert client.get(API + "/x/backgrounds").status_code == 401
+    assert client.get(API + "/x/background?seconds=1").status_code == 401
+    assert client.post(API + "/x/background", json={"seconds": 1}).status_code == 401
+
+
+def test_frame_score_favours_visible_detail_over_hidden_or_blurry_shots():
+    from PIL import Image, ImageDraw, ImageFilter
+    from mediamaster.share.frames import _quality
+
+    def shot(left):
+        image = Image.new("L", (240, 135), color=100)
+        for x in range(left, left + 44, 4):
+            ImageDraw.Draw(image).rectangle((x, 25, x + 1, 84), fill=228)
+        return image
+
+    visible = shot(176)
+    assert _quality(visible) > _quality(shot(20))
+    assert _quality(visible) > _quality(visible.filter(ImageFilter.GaussianBlur(3)))
+    assert _quality(visible) > _quality(Image.new("L", visible.size, 10))
+
+
+@needs_ffmpeg
+def test_choose_background_preview_save_restore_and_revoke(mm, pub, data_folder, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+
+    monkeypatch.setattr(discord, "PROBE_THRESHOLD", 1)
+    src = make_video(data_folder / "Example.2004.mp4", seconds=5, size="640x360")
+    src.with_suffix(".nfo").write_text("<movie><title>Example</title><rating>8</rating></movie>")
+    original = src.read_bytes()
+    token = mm.post(API, json={"path": str(src)}).json()["token"]
+    first = wait_status(mm, token)
+    url = f"{API}/{token}/background"
+    card = f"/c/{token}.jpg"
+    current = pub.get(card).content
+    assert first["options"]["background_auto"]
+    choices = mm.get(url + "s").json()
+    assert len(choices["frames"]) == 3
+    assert all(item["image"].startswith("data:image/jpeg;base64,") for item in choices["frames"])
+    assert choices["recommended"] == first["options"]["background_at"]
+    for invalid in ("nan", -1, 6):
+        assert mm.get(url, params={"seconds": invalid}).status_code == 422
+        assert mm.post(url, json={"seconds": invalid}).status_code in (409, 422)
+    preview = mm.get(url, params={"seconds": 2.25})
+    assert preview.status_code == 200
+    with Image.open(BytesIO(preview.content)) as picture:
+        assert picture.size == (1280, 720)
+    assert pub.get(card).content == current
+    assert mm.get(API).json()["shares"][0]["thumb"] == first["thumb"]
+    result = mm.post(url, json={"seconds": 2.25})
+    assert result.status_code == 200, result.text
+    saved = result.json()
+    assert saved["options"]["background_at"] == 2.25
+    assert not saved["options"]["background_auto"]
+    assert saved["thumb"] != first["thumb"]
+    assert pub.get(card).content == preview.content == mm.get(saved["thumb"]).content
+    assert (media.cache_dir(token) / discord.INDEX).stat().st_size > 0
+    assert saved["views"] == first["views"]
+    restored = mm.post(url, json={"seconds": None}).json()
+    assert restored["options"]["background_auto"]
+    assert restored["options"]["background_at"] == choices["recommended"]
+    assert pub.get(card).content == current
+    assert src.read_bytes() == original
+    assert pub.get(f"/v/{token}.mp4").content == original
+    mm.delete(f"{API}/{token}")
+    assert mm.get(url + "s").status_code == 404
+    assert mm.post(url, json={"seconds": 2}).status_code == 404
+
+
+@needs_ffmpeg
+def test_custom_art_for_unmatched_small_clip_is_scoped_to_the_share(mm, pub, data_folder):
+    src = make_video(data_folder / "Unmatched.mp4", seconds=6)
+    token = mm.post(API, json={"path": str(src), "metadata": False, "start": "1", "end": "4"}).json()["token"]
+    clip = wait_status(mm, token)
+    assert 2.5 < clip["duration"] < 3.5
+    url = f"{API}/{token}/background"
+    assert mm.get(url, params={"seconds": 4.5}).status_code == 422
+    preview = mm.get(url, params={"seconds": 1.5}).content
+    result = mm.post(url, json={"seconds": 1.5}).json()
+    version = result["options"]["background_version"]
+    assert pub.get(f"/t/{token}.jpg").content == preview
+    for path in (f"/v/{token}.mp4", f"/s/{token}"):
+        head = pub.get(path, headers={"User-Agent": "Discordbot/2.0"}).text.split("</head>")[0]
+        assert f"/t/{token}.jpg?v={version}" in head and f"/play/{token}.mp4" in head
+    assert (media.cache_dir(token) / discord.INDEX).stat().st_size > 0
 
 
 def test_revoke_only_matching_displayed_tokens(mm, data_folder, monkeypatch):
