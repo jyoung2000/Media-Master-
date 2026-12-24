@@ -87,17 +87,20 @@ def picture(source: Image.Image, size=config.THUMB_SIZE) -> Image.Image:
     return rgb.resize(size, Image.Resampling.LANCZOS)
 
 
+def _quality_badge(draw, label: str, color: str, left: int, top: int) -> int:
+    face = _font(34, True)
+    right = left + round(draw.textlength(label, font=face)) + 40
+    draw.rounded_rectangle((left, top, right, top + 56), 13, fill="#0b181c", outline=color, width=3)
+    draw.text(((left + right) // 2, top + 27), label, font=face, fill="#f5fcff", anchor="mm")
+    return right
+
+
 def video_frame(out: Path, label: str = "", color: str = "#ffffff") -> None:
     tmp = out / "frame-16x9.part.jpg"
     with Image.open(out / "thumb.jpg") as source:
         frame = picture(source)
         if label:
-            draw = ImageDraw.Draw(frame)
-            face = _font(36, True)
-            x = frame.width - 44
-            width = round(draw.textlength(label, font=face)) + 40
-            draw.rounded_rectangle((x-width, 38, x, 102), 14, fill="#0b181c", outline=color, width=3)
-            draw.text((x-width//2, 69), label, font=face, fill="#f5fcff", anchor="mm")
+            _quality_badge(ImageDraw.Draw(frame), label, color, 56, 26)
         frame.save(tmp, "JPEG", quality=91)
     tmp.replace(out / config.VIDEO_THUMB)
 
@@ -157,7 +160,9 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
     canvas = shade.copy()
     poster = out / "meta_poster.jpg"
     pad = 56
-    x = round(W * .382) if poster.is_file() else 72
+    has_poster = poster.is_file()
+    quality = m.get("quality_label")
+    x = round(W * .382) if has_poster else 72
     width = W - x - pad
     is_tv = m.get("type") in ("episode", "tv", "series")
     title = " ".join((m.get("title") or "").split())
@@ -185,10 +190,11 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
         shade_mask = ImageChops.lighter(fade, mask.point(lambda v: 32 + round(v * .68)))
         canvas = Image.composite(shade, base, shade_mask)
 
-    if poster.is_file():
+    if has_poster:
         pw = x - pad * 2
         ph = pw * 3 // 2
-        top = (H - ph) // 2
+        # Reserve the badge and a gap above the poster without cropping the artwork.
+        top = H - ph - pad if quality else (H - ph) // 2
         with Image.open(poster) as source:
             cover = ImageOps.fit(source.convert("RGB"), (pw, ph), Image.Resampling.LANCZOS)
         mask = Image.new("L", (pw, ph))
@@ -200,25 +206,22 @@ def render(m: dict, out: Path, frame: Path | None, theme: str) -> tuple[int, int
         canvas.paste(cover, (pad, top), mask)
 
     draw = ImageDraw.Draw(canvas)
+    badge_x = x
+    if quality:
+        if has_poster:
+            _quality_badge(draw, quality, theme, pad, top - 73)
+        else:
+            badge_x = _quality_badge(draw, quality, theme, x, 64) + 26
     badge = "TV" if is_tv else "MOVIE"
     badge_font = _font(36, True)
     badge_w = round(draw.textlength(badge, font=badge_font)) + 48
-    draw.rounded_rectangle((x, 62, x + badge_w, 122), 14, fill=theme)
-    draw.text((x + badge_w // 2, 91), badge, font=badge_font, fill=accent.ink(theme), anchor="mm")
-    end = x + badge_w
+    draw.rounded_rectangle((badge_x, 62, badge_x + badge_w, 122), 14, fill=theme)
+    draw.text((badge_x + badge_w // 2, 91), badge, font=badge_font, fill=accent.ink(theme), anchor="mm")
+    end = badge_x + badge_w
     if m.get("year"):
         year = str(m["year"])
         year_font = _font(44, True)
         draw.text((end + 26, 91), year, font=year_font, fill="#ebfaf3", anchor="lm")
-        end += 26 + round(draw.textlength(year, font=year_font))
-    quality = m.get("quality_label")
-    if quality:
-        # Align with the year on the same baseline, leaving the scene to the right open.
-        face = _font(32, True)
-        left = end + 26
-        right = left + round(draw.textlength(quality, font=face)) + 38
-        draw.rounded_rectangle((left, 64, right, 120), 13, fill="#0b181c", outline=theme, width=3)
-        draw.text(((left + right) // 2, 91), quality, font=face, fill="#f5fcff", anchor="mm")
 
     for i, line in enumerate(lines):
         draw.text((x - 3, 150 + i * (font.size + 6)), line, font=font, fill="white",

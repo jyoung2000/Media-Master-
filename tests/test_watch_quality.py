@@ -5,6 +5,21 @@ from mediamaster.share import card, media, tracks
 from test_share import add_row, mm, needs_ffmpeg, pub, share_env, wait_status  # noqa: F401
 
 
+def test_quality_above_poster_leaves_title_row_alone(tmp_path):
+    from PIL import Image, ImageChops
+
+    Image.new("RGB", (400, 600), "#de5045").save(tmp_path / "meta_poster.jpg")
+    meta = {"type": "movie", "title": "Example", "year": 2026}
+    card.render(meta, tmp_path, None, "#54eda1")
+    with Image.open(tmp_path / "card.jpg") as before:
+        row = before.crop((480, 0, 1280, 144))
+    card.render(dict(meta, quality_label="1080p"), tmp_path, None, "#54eda1")
+    with Image.open(tmp_path / "card.jpg") as after:
+        assert after.crop((56, 24, 260, 84)).convert("L").getextrema()[1] > 220
+        assert after.getpixel((120, 108))[0] > 180
+        assert not ImageChops.difference(row, after.crop((480, 0, 1280, 144))).getbbox()
+
+
 def test_watch_language_and_cuts():
     es = dict(index=0, tags={"language": "spa"}, disposition={"default": 1})
     commentary = dict(index=1, tags={"language": "eng", "title": "Commentary"})
