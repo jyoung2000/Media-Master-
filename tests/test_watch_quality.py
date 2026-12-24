@@ -5,6 +5,17 @@ from mediamaster.share import card, media, tracks
 from test_share import add_row, mm, needs_ffmpeg, pub, share_env, wait_status  # noqa: F401
 
 
+def test_quality_backing_preserves_scene_and_softens_edges():
+    from PIL import Image, ImageDraw
+
+    scene = Image.new("RGB", (320, 120), (200, 140, 80))
+    card._quality_badge(ImageDraw.Draw(scene), "1080p", 56, 26)
+    darkened = scene.getpixel((65, 54))
+    assert all(abs(a - b) <= 1 for a, b in zip(darkened, (110, 77, 44)))
+    assert darkened[0] < scene.getpixel((56, 54))[0] < 200
+    assert scene.getpixel((50, 54)) == (200, 140, 80)
+
+
 def test_quality_above_poster_leaves_title_row_alone(tmp_path):
     from PIL import Image, ImageChops
 
@@ -15,7 +26,7 @@ def test_quality_above_poster_leaves_title_row_alone(tmp_path):
         row = before.crop((480, 0, 1280, 144))
     card.render(dict(meta, quality_label="1080p"), tmp_path, None, "#54eda1")
     with Image.open(tmp_path / "card.jpg") as after:
-        # Neutral white type with a black edge, independent of the movie accent.
+        # White type with no colored border, independent of the movie accent.
         badge = after.crop((56, 26, 195, 82))
         assert badge.convert("L").getextrema()[1] > 220
         assert max(badge.getpixel((1, 28))) < 25

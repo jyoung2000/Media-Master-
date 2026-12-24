@@ -96,7 +96,10 @@ def _quality_badge(draw, label: str, left: int, top: int) -> int:
     mask = Image.new("L", (width * scale, 56 * scale))
     ImageDraw.Draw(mask).text((mask.width // 2, 27 * scale), label, font=face, fill=255, anchor="mm")
     mask = mask.filter(ImageFilter.MinFilter(3)).resize((width, 56), Image.Resampling.LANCZOS)
-    draw.rounded_rectangle((left, top, left + width, top + 56), 12, fill="black")
+    # Blend a soft 45% black backing into the scene, keeping the letters crisp.
+    backing = Image.new("L", (width + 8, 56 + 8))
+    ImageDraw.Draw(backing).rounded_rectangle((4, 4, width + 4, 60), 12, fill=115)
+    draw.bitmap((left - 4, top - 4), backing.filter(ImageFilter.GaussianBlur(1.4)), fill="black")
     draw.bitmap((left, top), mask, fill="white")
     return left + width
 
