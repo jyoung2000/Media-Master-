@@ -1,4 +1,5 @@
 import type { MenuEntry } from "../ContextMenu";
+import type { ArrMode } from "../../lib/arr";
 import type { SaySo } from "../SaySo";
 import { filtersOf, mediaIdOf, type FilesQuery, type Row } from "./model";
 import type { Sel } from "./selection";
@@ -53,6 +54,7 @@ export interface Handlers {
   watch: (row: Row) => void;
   /** Share… (jShare built in): a link with a player page and the movie/show info. */
   share: (row: Row) => void;
+  releases: (row: Row, mode: ArrMode, itemKey?: string) => void;
   restoreTo: (rows: Row[]) => void;
   setFilter: (param: string, value: string) => void;
   clearFilters: () => void;
@@ -172,6 +174,12 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   // 1. What mediaMaster does
   // A series group row has no folder of its own: Scan goes by the selection (its files, as the server resolves them)
   const hasGroup = rows.some((r) => r.kind === "group");
+  if (row && (file || (folder && !libraryFolder) || (hasGroup && row.groupKey?.startsWith("i")))) {
+    const missing = row.mediaKind === "movie" ? "Find missing movies…" : row.mediaKind === "series"
+      ? "Find missing episodes…" : "Find missing episodes or movies…";
+    items.push({ id: "missing", label: missing, onSelect: () => h.releases(row, "missing") });
+    items.push({ id: "upgrades", label: "Find better versions…", ...off(lockedWhy), onSelect: () => h.releases(row, "upgrade") });
+  }
   items.push({ id: "scan", label: "Scan", ...off(noSel ? "Choose files or a folder first." : undefined),
     onSelect: () => (hasGroup ? void runEach("/items/scan?wait=false", "Scanning") : scanTargets.forEach((p) => h.scan(p))) });
   const sortWhy = noSel ? "Choose files or a folder first." : lockedWhy;

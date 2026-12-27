@@ -1,0 +1,246 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { api, post } from "../../lib/api";
+import { formatSize } from "../../lib/format";
+import { isMissing, managerNames, useConnections, useLibrary, type ArrMode, type Library, type LibraryItem } from "../../lib/arr";
+import type { Row } from "./model";
+import "../../styles_arr.css";
+
+export type OpenReleases = (row: Row, mode: ArrMode, itemKey?: string) => void;
+
+interface Options {
+  profiles: { id: number; name: string; upgrades: boolean }[];
+  languages: string[];
+  roots: string[];
+}
+interface Results {
+  ticket: string | null;
+  releases: { title: string; quality: string; score: number; size: number | null; indexer: string; languages: string[]; requestable: boolean }[];
+}
+
+const labels = {
+  owned: "In library", missing: "Missing", queued: "In queue", upcoming: "Not released",
+  untracked: "Missing · Add to Radarr", excluded: "Excluded", locked: "Locked",
+  local: "Local copy", unavailable: "Unavailable",
+};
+
+export function MissingItems({ row, open }: { row: Row; open: OpenReleases }) {
+  const settings = useConnections().data;
+  const connected = row.mediaKind === "movie" ? settings?.radarr : row.mediaKind === "series"
+    ? settings?.sonarr : settings?.sonarr || settings?.radarr;
+  const query = useLibrary(row, !!connected);
+  if (!connected || !query.data) return null;
+  const { service, items } = query.data;
+  const missing = items.filter(isMissing);
+  if (!missing.length) return null;
+  return (
+    <section className="arr-missing" aria-label="Missing from library">
+      <h3>{missing.length} missing {service === "sonarr" ? "from series" : "from collection"}</h3>
+      {missing.slice(0, 4).map(item =>
+        <button type="button" key={item.key} className="arr-gap" onClick={() => open(row, "missing", item.key)}>
+          <span>{item.code}</span><span>{item.title}</span><span aria-hidden="true">＋</span>
+        </button>)}
+      <button className="arr-link" type="button" onClick={() => open(row, "missing")}>
+        View {service === "sonarr" ? "series" : "collection"} in full
+      </button>
+    </section>
+  );
+}
+
+export function ReleaseDialog({ row, mode, itemKey, onClose }: {
+  row: Row; mode: ArrMode; itemKey?: string; onClose: () => void;
+}) {
+  const box = useRef<HTMLDialogElement>(null);
+  const query = useLibrary(row);
+  const [choice, choose] = useState<string | null | undefined>(itemKey);
+  const [filter, setFilter] = useState<"all" | "missing" | "owned">(mode === "upgrade" ? "owned" : "all");
+  const [writing, setWriting] = useState(false);
+  useEffect(() => {
+    const el = box.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  const data = query.data;
+  const items = data?.items ?? [];
+  const gaps = items.filter(isMissing);
+  const owned = items.filter(i => i.state === "owned");
+  const selected = items.filter(i => i.selected);
+  const item = choice === undefined && mode === "upgrade" && row.kind === "file" && selected.length === 1
+    ? selected[0] : items.find(i => i.key === choice);
+  const visible = filter === "missing" ? gaps : filter === "owned" ? owned : items;
+  const title = !item ? mode === "upgrade" ? "Find better versions" : !data ? "Find missing titles" : data.service === "sonarr" ? "Series episodes" : "Movie collection"
+    : item.state === "owned" ? "Find a better version" : item.state === "untracked" ? "Add to Radarr"
+    : item.state === "missing" ? "Request a download" : labels[item.state];
+  return (
+    <dialog ref={box} className="arr-dialog" aria-labelledby="arr-title"
+      onCancel={e => { e.preventDefault(); if (!writing) onClose(); }}>
+      <div className="arr-header">
+        <div><h2 id="arr-title">{title}</h2>
+          <div className="muted">{data ? managerNames[data.service] + " · " + data.title : row.name}</div>
+        </div>
+        <button type="button" className="btn" disabled={writing} onClick={onClose}>Close</button>
+      </div>
+      {query.isPending && <p role="status">Checking the library…</p>}
+      {query.error && <p role="alert" className="error">{query.error.message}</p>}
+      {!data && query.error && <div className="arr-tools">
+        <Link to="/settings#downloads" onClick={onClose}>Sonarr and Radarr settings</Link>
+        <button className="btn" onClick={() => query.refetch()}>Try again</button>
+      </div>}
+      {data && item && <>
+        <button type="button" className="arr-link" disabled={writing} onClick={() => { choose(null); setFilter("all"); }}>← All titles</button>
+        <RequestForm key={item.key + (item.state === "untracked" ? "-add" : "")} data={data} item={item} setWriting={setWriting} />
+      </>}
+      {data && !item && <>
+        <div className="arr-tools">
+          <label>Show
+            <select value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
+              <option value="all">All ({items.length})</option>
+              <option value="missing">Missing ({gaps.length})</option>
+              <option value="owned">Available to check ({owned.length})</option>
+            </select>
+          </label>
+          <button className="btn" onClick={() => query.refetch()} disabled={query.isFetching}>
+            {query.isFetching ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
+        <p className="muted">
+          {gaps.length ? "Choose a greyed-out title to request it." : "No missing released titles found."}
+          {" "}Choose an existing file to check for upgrades.
+        </p>
+        {items.some(i => i.state === "local") &&
+          <p className="muted">Import local copies into {managerNames[data.service]} to compare their quality.</p>}
+        {!visible.length && <p role="status">No titles in this view.</p>}
+        <div className="arr-list">
+          {visible.map(i => <button type="button" key={i.key} disabled={!isMissing(i) && i.state !== "owned"}
+            className={"arr-item" + (isMissing(i) ? " arr-absent" : "")} onClick={() => choose(i.key)}>
+            <span className="arr-code">{i.code}</span><strong>{i.title}</strong>
+            <span className="arr-status">{i.state === "owned" && i.quality || labels[i.state]}</span>
+          </button>)}
+        </div>
+      </>}
+    </dialog>
+  );
+}
+
+function RequestForm({ data, item, setWriting }: {
+  data: Library; item: LibraryItem; setWriting: (value: boolean) => void;
+}) {
+  const qc = useQueryClient();
+  const service = data.service;
+  const name = managerNames[service];
+  const adding = item.state === "untracked";
+  const upgrading = item.state === "owned";
+  const options = useQuery({
+    queryKey: ["arr", "options", service, adding], retry: false,
+    queryFn: () => api<Options>("/arr/options/" + service + "?roots=" + adding),
+  });
+  const [profile, setProfile] = useState(item.profile_id);
+  const [root, setRoot] = useState("");
+  const [audio, setAudio] = useState("English");
+  const [subtitles, setSubtitles] = useState("English");
+  const [index, setIndex] = useState(0);
+  const target = { identity_id: data.identity_id, key: item.key, profile_id: profile };
+  const search = useMutation({
+    mutationFn: () => post<Results>("/arr/search", { ...target, state: item.state, audio,
+      subtitles: audio === "English" ? null : subtitles || null }),
+    onSuccess: () => setIndex(0),
+  });
+  const submit = useMutation({
+    mutationFn: () => adding ? post("/arr/add-movie", { ...target, root })
+      : post("/arr/request", { ticket: search.data?.ticket, index }),
+    onMutate: () => setWriting(true),
+    onSuccess: () => {
+      if (adding) return qc.invalidateQueries({ queryKey: ["arr", "library"] });
+      qc.setQueriesData<Library>({ queryKey: ["arr", "library"] }, old => old && ({
+        ...old, items: old.items.map(i => i.key === item.key ? { ...i, state: "queued" as const } : i),
+      }));
+      return qc.invalidateQueries({ queryKey: ["arr", "library"], refetchType: "none" });
+    },
+    onSettled: () => setWriting(false),
+  });
+  const presets = options.data?.profiles ?? [];
+  const languages = options.data?.languages ?? [];
+  const preset = presets.find(p => p.id === profile);
+  const busy = search.isPending || submit.isPending;
+  const reset = () => { search.reset(); submit.reset(); };
+  const ready = !!preset && (adding ? !!root : languages.includes(audio)
+    && (audio === "English" || !subtitles || languages.includes(subtitles)));
+  const releases = search.data?.releases;
+  return (
+    <div className="arr-form">
+      <h3>{item.code} · {item.title}</h3>
+      {submit.isSuccess ? <p className="arr-success" role="status">{adding
+        ? "Added to Radarr. Refresh the collection to check for releases."
+        : name + " accepted the request. Check its queue for progress."}</p>
+      : !isMissing(item) && !upgrading ? <p>{item.state === "local"
+        ? "Import this local file into " + name + " to compare its quality."
+        : labels[item.state] + ". Refresh the library to check again."}</p>
+      : options.isPending ? <p role="status">Loading {name} presets…</p>
+      : options.error ? <p role="alert" className="error">{options.error.message}</p>
+      : <>
+        {upgrading && <p>Current quality: <strong>{item.quality || "Unknown"}</strong></p>}
+        <div className="arr-fields">
+          <label>{name} preset
+            <select value={profile} disabled={busy} onChange={e => { setProfile(Number(e.target.value)); reset(); }}>
+              {!preset && <option value={profile}>Choose a preset</option>}
+              {presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          {adding ? <label>Radarr root folder
+            <select value={root} disabled={busy} onChange={e => { setRoot(e.target.value); reset(); }}>
+              <option value="">Choose a folder</option>
+              {options.data.roots.map(r => <option key={r}>{r}</option>)}
+            </select>
+          </label> : <>
+            <label>Audio language
+              <select value={audio} disabled={busy} onChange={e => { setAudio(e.target.value); reset(); }}>
+                {languages.map(s => <option key={s}>{s}</option>)}
+              </select>
+            </label>
+            {audio !== "English" && <label>Subtitle language
+              <select value={subtitles} disabled={busy} onChange={e => { setSubtitles(e.target.value); reset(); }}>
+                <option value="">No preference</option>
+                {languages.map(s => <option key={s}>{s}</option>)}
+              </select>
+            </label>}
+          </>}
+        </div>
+        {adding ? <>
+          <p>This adds the movie unmonitored, using the selected preset. You can then choose languages and search before requesting a download.</p>
+          {!options.data.roots.length && <p className="error">Add an accessible root folder in Radarr first.</p>}
+          <button className="btn-primary" disabled={busy || !ready} onClick={() => submit.mutate()}>
+            {busy ? "Adding…" : "Add to Radarr"}
+          </button>
+        </> : <>
+          <p className="muted">This preset filters releases for this search. The saved {name} profile stays unchanged.</p>
+          {audio !== "English" && subtitles && <p className="muted">Only listings tagged with {subtitles} subtitles will appear. Release labels can be incomplete or inaccurate.</p>}
+          {upgrading && preset && !preset.upgrades && <p role="status">Comparison only. To request an upgrade, enable upgrades in {name} under Settings → Profiles.</p>}
+          <button type="button" className="btn" disabled={busy || !ready} onClick={() => { submit.reset(); search.mutate(); }}>
+            {search.isPending ? "Searching…" : upgrading ? "Search for upgrades" : "Search releases"}
+          </button>
+          {search.error && <p role="alert" className="error">{search.error.message}</p>}
+          {releases && !releases.length && <p role="status">No {upgrading ? "better versions" : "approved releases"} match these choices.</p>}
+          {releases && releases.length > 0 && !submit.error && <>
+            <fieldset className="arr-results" disabled={busy}>
+              <legend>{search.data?.ticket ? "Choose a release" : "Better versions found"}</legend>
+              {releases.map((r, i) => <label key={i}>
+                {r.requestable && <input type="radio" name="release" checked={index === i} onChange={() => setIndex(i)} />}
+                <span><strong>{r.title}</strong>
+                  <span className="muted">{[r.quality, r.languages.join(", "), r.size ? formatSize(r.size) : "", r.indexer,
+                    "Score " + r.score].filter(Boolean).join(" · ")}</span>
+                  {!r.requestable && <span>{preset?.upgrades ? name + " has not approved this release." : "Comparison only"}</span>}
+                </span>
+              </label>)}
+            </fieldset>
+            {upgrading && search.data?.ticket && <p>{name} may replace the current file when it imports this upgrade.</p>}
+            {search.data?.ticket && releases[index]?.requestable && <button className="btn-primary" disabled={busy} onClick={() => submit.mutate()}>
+              {submit.isPending ? "Requesting…" : upgrading ? "Request upgrade" : "Request download"}
+            </button>}
+          </>}
+        </>}
+        {submit.error && <p role="alert" className="error">{submit.error.message}</p>}
+      </>}
+    </div>
+  );
+}

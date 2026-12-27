@@ -17,6 +17,8 @@ import { bodiesOf, entriesFor, type Ask, type Handlers, type LibInfo, type Targe
 import { AskDialog } from "../components/files/Ask";
 import { ChangeMatch } from "../components/files/ChangeMatch";
 import { ShareDialog } from "../components/files/ShareDialog";
+import { ReleaseDialog } from "../components/files/ReleaseDialog";
+import type { ArrMode } from "../lib/arr";
 import { EMPTY, count, selectedRows, type Sel } from "../components/files/selection";
 import { readQuery, type Row } from "../components/files/model";
 import { formatSize } from "../lib/format";
@@ -30,6 +32,7 @@ type Dialog =
   | { kind: "ask"; ask: Ask }
   | { kind: "match"; id: number }
   | { kind: "share"; row: Row }
+  | { kind: "releases"; row: Row; mode: ArrMode; itemKey?: string }
   | { kind: "scan-done" }
   | null;
 
@@ -150,6 +153,7 @@ export default function Browse() {
     remove: (target) => confirmDelete(target),
     watch: (row) => setWatch(row),
     share: (row) => setDialog({ kind: "share", row }),
+    releases: (row, mode, itemKey) => setDialog({ kind: "releases", row, mode, itemKey }),
     restoreTo: (rows) => setDialog({ kind: "restore-to", rows }),
     setFilter: (k, v) => setParam(k, v),
     clearFilters,
@@ -356,6 +360,7 @@ export default function Browse() {
         sel={sel}
         total={list.total}
         rows={paneRows}
+        onReleases={handlers.releases}
         onActions={(e, next) => openMenu({ x: 0, y: 0, from: e.currentTarget }, next)}
         onWatch={(row) => setWatch(row)}
         target={{ f, sel, rows: selectedRows(sel), total: list.total, libs, encoder }}
@@ -421,6 +426,9 @@ export default function Browse() {
         <ChangeMatch id={dialog.id} onClose={() => setDialog(null)} onDone={(text) => { setDialog(null); say(text); refresh(); }} />
       )}
 
+      {dialog?.kind === "releases" && (
+        <ReleaseDialog {...dialog} onClose={() => setDialog(null)} />
+      )}
       {dialog?.kind === "share" && (
         <ShareDialog folder={dialog.row.kind === "folder"} fileId={dialog.row.kind === "file" ? dialog.row.id : null} path={dialog.row.path} name={dialog.row.name}
           onClose={() => setDialog(null)} onDone={say} />

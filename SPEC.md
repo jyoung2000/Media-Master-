@@ -796,6 +796,13 @@ Added in 0.8 (Phase 10). The screen is `UI_SPEC.md` v4 §2. Every action is in t
 
 - **Show history** opens History filtered to the file (`GET /history?file=<uid>`).
 
+### 19.7 Optional Sonarr and Radarr connections
+
+- The authenticated administration API under `/api/v1/arr` tests and stores each manager's base URL and encrypted key. The browser receives the URL and connection state. A change of address requires the key again.
+- The details pane and Files menu compare the matched title with Sonarr episodes or a Radarr collection. A missing entry is grey and clickable. It has no file ID and cannot participate in file selections or bulk actions. Adding an untracked collection member requires an explicit choice of Radarr preset and root folder and leaves monitoring and automatic search off.
+- A search compares one episode or movie using a quality profile, audio language and optional subtitle label. An upgrade must rank higher in quality or improve the custom format score at the same quality rank. Results disallowed by the manager or upgrade settings can be shown for comparison only.
+- Confirmation consumes one short-lived search ticket. The server checks the connection, identity, file, locks, queue and preset again before sending the selected release to the manager. Download and import are managed externally and cannot be undone by Media Master.
+
 ---
 
 ## 20. Activity

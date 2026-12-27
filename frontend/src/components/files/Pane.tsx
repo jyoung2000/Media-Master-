@@ -8,6 +8,7 @@ import { count, type Sel } from "./selection";
 import { bodiesOf, type Target } from "./menu";
 import DuplicateCompare from "../DuplicateCompare";
 import { PaneCompress } from "../compress/PaneCompress";
+import { MissingItems, type OpenReleases } from "./ReleaseDialog";
 import "../../styles_pane.css";
 
 /** The match fields the server adds for UI_SPEC v4 §2.7 (`_match_extras` in organize_routes.py). */
@@ -43,6 +44,7 @@ export function Pane(props: {
   rows: Row[];
   onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void;
   onWatch: (row: Row) => void;
+  onReleases: OpenReleases;
   target: Target;
   /** Phone width: the sheet's close control (clears the selection). Optional; Escape clears it too. */
   onClose?: () => void;
@@ -67,12 +69,15 @@ export function Pane(props: {
   if (single && fileId != null) {
     return (
       <PaneFrame cls={cls} onClose={close}>
-        <FilePane key={fileId + ":" + single.changed} id={fileId} row={single} onWatch={onWatch} onActions={onActions} />
+        <FilePane key={fileId + ":" + single.changed} id={fileId} row={single} onWatch={onWatch} onActions={onActions} onReleases={props.onReleases} />
       </PaneFrame>
     );
   }
   if (single && single.kind === "folder") {
-    return <PaneFrame cls={cls} onClose={close}><FolderPane row={single} onActions={onActions} /></PaneFrame>;
+    return <PaneFrame cls={cls} onClose={close}>
+      <FolderPane row={single} onActions={onActions} />
+      <MissingItems row={single} open={props.onReleases} />
+    </PaneFrame>;
   }
   if (single?.kind === "image") {
     return (
@@ -106,6 +111,8 @@ export function Pane(props: {
   return (
     <PaneFrame cls={cls} onClose={close}>
       <SelectionPane sel={sel} n={n} rows={picked} target={target} onActions={onActions} />
+      {single?.kind === "group" && single.groupKey?.startsWith("i") &&
+        <MissingItems row={single} open={props.onReleases} />}
     </PaneFrame>
   );
 }
@@ -236,7 +243,7 @@ function Untagged({ n, first, detected }: { n?: number; first: boolean; detected
   );
 }
 
-function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWatch: (r: Row) => void; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void }) {
+function FilePane({ id, row, onWatch, onActions, onReleases }: { id: number; row: Row; onWatch: (r: Row) => void; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void; onReleases: OpenReleases }) {
   const detail = useQuery({ queryKey: [...keys.pane, id], queryFn: ({ signal }) => api<FileDetail>(`/files/${id}`, { signal }) });
   const d = detail.data;
   const langs = d?.facts.audio?.length ? langNames(d.facts.audio) : "";
@@ -264,6 +271,7 @@ function FilePane({ id, row, onWatch, onActions }: { id: number; row: Row; onWat
       )}
       <h2 className="pane-title" title={row.path}>{row.name}</h2>
       {d && <StatusChip status={d.status} />}
+      {row.mediaKind && <MissingItems row={row} open={onReleases} />}
       {d?.match && (
         <section className="matched" aria-label="Matched to">
           <h3>Matched to</h3>

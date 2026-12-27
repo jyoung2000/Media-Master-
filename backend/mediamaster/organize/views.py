@@ -431,6 +431,7 @@ def row_out(m: MediaFile, status: str, plan: PlanRow | None, mt: Match | None,
         "changed": m.mtime,  # seconds since the epoch: the Changed column (Phase 10 part 5)
         "duration": info.get("duration"),
         "title": ident.title if ident else None,
+        "media_kind": ident.kind if ident else None,
         "episode": episode_label(mt),
         "path": m.path,
     }

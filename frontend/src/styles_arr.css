@@ -1,0 +1,56 @@
+/* Library rows in this view are never part of the file manager's selection. */
+.arr-dialog {
+  color: var(--text); background: var(--surface); width: min(680px, calc(100vw - 24px));
+  max-height: min(86dvh, 850px); padding: 22px; border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: 0 20px 72px #0003; overscroll-behavior: contain;
+}
+.arr-dialog::backdrop { background: rgba(12, 18, 28, .46); }
+.arr-dialog[open], .arr-form, .arr-results { display: grid; min-width: 0; gap: 14px; }
+.arr-dialog :is(h2,h3,p), .arr-missing h3 { margin: 0; overflow-wrap: anywhere; }
+.arr-dialog h2 { font-size: 20px; }
+.arr-dialog h3 { font-size: 16px; }
+.arr-header, .arr-tools { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.arr-header > div { min-width: 0; overflow-wrap: anywhere; }
+.arr-tools { flex-wrap: wrap; }
+.arr-tools label { display: flex; align-items: center; gap: 10px; max-width: 100%; }
+.arr-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; }
+.arr-fields label { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
+.arr-dialog select {
+  min-height: 44px; border: 1px solid var(--input); border-radius: 8px; padding: 0 8px;
+  font: inherit; font-weight: 400; background: var(--surface); color: var(--text); min-width: 0;
+}
+.arr-missing { display: grid; gap: 4px; min-width: 0; }
+.arr-missing h3 { font-size: 14px; }
+.arr-list { display: grid; min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.arr-item, .arr-gap {
+  display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; gap: 10px; text-align: left;
+  align-items: center; background: var(--surface); min-height: 52px; padding: 8px 12px;
+  width: 100%; border: none; overflow-wrap: anywhere;
+}
+.arr-item + .arr-item { border-top: 1px solid var(--border); }
+.arr-item:focus-visible { outline-offset: -3px; }
+.arr-absent, .arr-gap { color: var(--muted); background: var(--ground); }
+.arr-gap { grid-template-columns: auto 1fr auto; gap: 6px; border-radius: 6px; padding: 6px; min-height: 44px; }
+.arr-code, .arr-gap span:first-child { font-variant-numeric: tabular-nums; font-size: 13px; }
+.arr-status { color: var(--muted); font-size: 13px; text-align: right; }
+.arr-absent .arr-status { border: 1px dashed var(--control); border-radius: 6px; padding: 3px 6px; }
+.arr-item:enabled:hover, .arr-gap:hover { background: var(--selected); color: var(--link); }
+.arr-item:disabled { opacity: 1; color: var(--muted); }
+.arr-link { border: 0; color: var(--link); padding: 0; background: none; justify-self: start; min-height: 36px; }
+.arr-link:hover { text-decoration: underline; }
+.arr-results { gap: 4px; margin: 0; border: 0; padding: 0; }
+.arr-results legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.arr-results label {
+  display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 8px;
+  border: 1px solid var(--border); overflow-wrap: anywhere; cursor: pointer;
+}
+.arr-results label:has(:checked) { border-color: var(--accent); background: var(--selected); }
+.arr-results label:not(:has(input)) { background: var(--ground); cursor: default; }
+.arr-results span { display: grid; min-width: 0; gap: 3px; }
+.arr-results input { accent-color: var(--accent); flex: none; }
+.arr-success { color: var(--sorted-fg); background: var(--sorted-bg); padding: 14px; border-radius: 8px; }
+@media (max-width: 520px) {
+  .arr-dialog { padding: 14px; }
+  .arr-item { grid-template-columns: 60px 1fr; gap: 4px 8px; }
+  .arr-status { grid-column: 2; justify-self: start; text-align: left; }
+}

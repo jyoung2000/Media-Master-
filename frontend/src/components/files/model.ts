@@ -77,6 +77,7 @@ export function listSearch(f: FilesQuery, offset: number, limit: number): string
 
 /** A row of the list, whatever it is (a file, a folder, a picture to optimize, a quarantined file). */
 export interface Row {
+  mediaKind?: "movie" | "series" | null;
   key: string;
   kind: "file" | "folder" | "image" | "quarantine" | "group";
   id: number | null; // media file id (files); null for folders and pictures
@@ -121,6 +122,7 @@ export interface CompressFacts {
 
 /** A server row from /browse/files or /browse/folder (organize/views.py row_out, image rows). */
 export interface ServerRow {
+  media_kind?: "movie" | "series" | null;
   id: number | null;
   candidate_id?: number;
   kind?: string;
@@ -141,6 +143,7 @@ export function fromServer(r: ServerRow): Row {
   return {
     key: image ? `c:${r.candidate_id}` : `f:${r.id}`,
     kind: image ? "image" : "file",
+    mediaKind: r.media_kind,
     id: image ? null : r.id,
     candidateId: image ? (r.candidate_id ?? null) : null,
     opId: null,

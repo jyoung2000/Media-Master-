@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { useSaveRegistry } from "../lib/saveRegistry";
 import FoldersCard from "../components/FoldersCard";
 import AccountCard from "../components/AccountCard";
+import { ArrSettings } from "../components/ArrSettings";
 import ImdbDatasetCard from "../components/ImdbDatasetCard";
 import { AboutCard, AdvancedCard, NamingCard, RulesCard } from "../components/SettingsCards";
 import { HistoryCard, QuarantineCard } from "../components/HistoryCards";
@@ -75,6 +76,7 @@ export default function Settings() {
       <RoutingCard reg={reg} />
       <RulesCard />
       <MediaServersCard reg={reg} />
+      <ArrSettings />
       <WebhookCard reg={reg} />
       <NfoCard reg={reg} />
       <SpokenLanguageCard reg={reg} />

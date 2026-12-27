@@ -13,6 +13,17 @@ Self-hosted media organizer. `SPEC.md` is the source of truth; `session-notes.md
 
 **Settings → Advanced → Require typed confirmation** is on by default. In Files, type SORT, RENAME, DELETE or FILTER for operations affecting 50 or more files. Search and column ordering use the current list size. Escape or Cancel leaves the action unapplied. Turning off this prompt keeps ordinary deletion warnings, locks and stale-selection checks. Older API clients can still request a plan and use its token. This UI preference does not enable unattended moves or change background jobs.
 
+## Sonarr and Radarr
+
+In **Settings → Sonarr and Radarr**, enter each server's base URL and API key, then choose **Test and save**. With Docker, use a hostname or IP that the Media Master container can reach. Include any reverse proxy path and leave off `/api/v3`. The connection is encrypted with the same local key as other source credentials. **Disconnect** removes the saved connection.
+
+Match the video in Media Master and keep the show in Sonarr or at least one movie from the collection in Radarr. Configure your indexers and download client there.
+
+- Select a matched file, series group or single-title folder in **Files**. Click a greyed-out entry in the details pane or right-click and choose **Find missing episodes** or **Find missing movies**. The full list also shows upcoming titles and local copies. For a movie outside Radarr, select its preset and root folder and choose **Add to Radarr**. This adds it unmonitored, with automatic search off.
+- Choose a quality preset and audio language. Non-English audio shows a subtitle selector that defaults to English. The search checks the manager's reported audio languages and looks for explicit subtitle labels in release names and custom formats. **No preference** includes releases without a subtitle label. The labels cannot guarantee the tracks inside a download.
+- Right-click an existing file and choose **Find better versions** to compare it against releases ranked higher by the preset's quality order or custom format score. The manager needs to have imported the current file. With upgrades disabled, you can still compare results. Enable upgrades in the manager's quality profile to request one.
+- Select a release and confirm **Request download** or **Request upgrade**. Only manager-approved, single-title results can be requested. The preset filters this search and leaves the assigned profile of an existing series or movie unchanged. Results expire after five minutes. Check the manager's queue for download and import progress. An upgrade may replace the original file.
+
 ## Sorting out of Other
 
 Add **Other** under Settings → Folders as a source for files that belong in Movies, TV or Anime. When automatic sorting is enabled, verified matches are renamed using your naming patterns and moved with their companion files. A series stays with its existing episodes. Review holds, duplicates and locked files stay in place. Moving a completed download changes its path and may interrupt seeding. The separate **Mixed** option keeps titles together.

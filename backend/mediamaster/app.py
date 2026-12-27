@@ -20,6 +20,7 @@ from mediamaster.api.routes import router
 from mediamaster.api.organize_routes import router as organize_router
 from mediamaster.api.duplicate_routes import router as duplicate_router
 from mediamaster.api.activity_routes import router as activity_router
+from mediamaster.api.arr_routes import Offers, router as arr_router
 from mediamaster.api.filemgr_actions import router as filemgr_actions_router
 from mediamaster.api.filemgr_routes import router as filemgr_router
 from mediamaster.api.history_routes import router as history_router
@@ -226,6 +227,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.add_middleware(SecurityHeaders)
+    app.state.arr_offers = Offers()
+    app.include_router(arr_router)
     app.include_router(anime_scraper_router)
     app.include_router(tv_router)
     app.include_router(movie_router)
