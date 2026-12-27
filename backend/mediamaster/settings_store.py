@@ -20,7 +20,8 @@ DEFAULTS: dict[str, Any] = {
     # <data>/.mediamaster-trash/<date>/ so History can restore them. On by default since
     # Phase 8 (migration 0009 switches it on for existing installs too).
     "duplicate_trash": True,
-    "duplicate_trash_days": 30,
+    "quarantine_enabled": True,  # Only an explicit opt-out can enable permanent removal.
+    "duplicate_trash_days": 7,
     "duplicate_scan_staging": False,  # §8.2: scopes are library roots, optionally staging
     "duplicate_editions": False,  # §8.1: different editions are not duplicates unless opted in
     # §8.3 keeper ranking: the order is the weight; preferences fill the codec / language steps.
@@ -51,12 +52,25 @@ ROLLBACK_DAYS = 7
 
 
 def _retention(key: str, value: Any) -> Any:
+    if key == "quarantine_enabled":
+        return value is not False
     if key == "duplicate_trash_days" or (key == "compress_keep_originals_days" and value != -1):
         return max(ROLLBACK_DAYS, int(value))
     return value
 
 
+def quarantine_enabled(db: Session) -> bool:
+    """Read the current policy even in long-lived removal jobs. Fail closed on unknown values."""
+    from sqlalchemy import select
+
+    return db.scalar(select(Setting.value).where(Setting.key == "quarantine_enabled")) != "false"
+
+
 def get_setting(db: Session, key: str) -> Any:
+    if key == "duplicate_permanent":
+        return not quarantine_enabled(db)
+    if key == "duplicate_trash":
+        return quarantine_enabled(db)
     row = db.get(Setting, key)
     if row is None:
         return DEFAULTS.get(key)

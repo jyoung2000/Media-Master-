@@ -120,6 +120,14 @@ def check_token(db: Session, steps: list[Step], token: str | None) -> None:
         raise StaleToken(PREVIEW_FIRST)
 
 
+def check_removal(db: Session, token: str | None, confirmed: bool) -> None:
+    """A saved preference alone never authorizes a permanent deletion."""
+    from mediamaster.settings_store import quarantine_enabled
+
+    if not quarantine_enabled(db) and (not confirmed or not token):
+        raise StaleToken("Quarantine is off. Review these files and confirm permanent deletion.")
+
+
 def preview_payload(steps: list[Step], **extra) -> dict:
     ok = sum(1 for s in steps if s.will == "ok")
     return {"preview": True, "ops": [s.public() for s in steps[:PREVIEW_LIMIT]],
@@ -230,6 +238,8 @@ def save_settings(db: Session, values: dict, title: str = "Updated settings") ->
     if len(ops) == 1 and title == "Updated settings":
         label = ops[0].src.partition("\t")[0].replace("_", " ")
         title = f"Updated {label}"
+        if label == "quarantine enabled":
+            title = "Turned quarantine on" if get_setting(db, "quarantine_enabled") else "Turned quarantine off"
     record(db, "settings", title, ops)
 
 
@@ -398,7 +408,7 @@ def _can_revert(now: datetime):
                 ChangeSet.status.in_(("done", "partial")),
                 or_(ChangeSet.kind != "compress",
                     _has_op(JournalOp.op == "quarantine", JournalOp.status == "done")),
-                or_(ChangeSet.kind != "duplicates",
+                or_(ChangeSet.kind.not_in(("duplicates", "remove")),
                     func.coalesce(func.json_extract(ChangeSet.counts, "$.deleted"), 0) == 0,
                     func.coalesce(func.json_extract(ChangeSet.counts, "$.quarantined"), 0) > 0))
 
@@ -428,7 +438,7 @@ def _counts(cs: ChangeSet) -> dict:
 
 def is_permanent(cs: ChangeSet) -> bool:
     n = _counts(cs)
-    return cs.kind == "duplicates" and n.get("deleted", 0) > 0 and n.get("quarantined", 0) == 0
+    return cs.kind in ("duplicates", "remove") and n.get("deleted", 0) > 0 and n.get("quarantined", 0) == 0
 
 
 def _compress_why_not(cs: ChangeSet) -> str | None:
@@ -695,12 +705,12 @@ def quarantine_summary(db: Session) -> dict:
             .where(JournalOp.op == "quarantine", JournalOp.status == "done").group_by(compressed)):
         by_kind[kind] = {"files": files, "bytes": int(size or 0)}
     return {**by_kind[False], "folders": [str(p) for p in trash_bases(db)],
-            "rollback_days": ROLLBACK_DAYS, "days": int(get_setting(db, "duplicate_trash_days") or 30),
+            "rollback_days": ROLLBACK_DAYS, "days": int(get_setting(db, "duplicate_trash_days") or ROLLBACK_DAYS),
             "on": True, "compress": by_kind[True]}
 
 
 def _purge_candidates(db: Session, now: datetime) -> list[JournalOp]:
-    days = int(get_setting(db, "duplicate_trash_days") or 30)
+    days = int(get_setting(db, "duplicate_trash_days") or ROLLBACK_DAYS)
     cutoff = now - timedelta(days=days)
     # Exclude active batches and compression originals before loading any journal rows.
     held = exists().where(ChangeSet.batch == JournalOp.batch, or_(
@@ -733,7 +743,7 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
 
 def _phase8_problem(db: Session, j: JournalOp, now: datetime) -> str | None:
     """Why a Phase 8 quarantine row may not be cleared now (the rule of `_purge_candidates`), or None."""
-    days = int(get_setting(db, "duplicate_trash_days") or 30)
+    days = int(get_setting(db, "duplicate_trash_days") or ROLLBACK_DAYS)
     when = j.created_at
     if when is not None and when.tzinfo is None:
         when = when.replace(tzinfo=now.tzinfo)

@@ -51,7 +51,7 @@ def list_items(db: Session, *, why: str | None = None, q: str | None = None, lim
     from mediamaster.filemgr.listing import basename_expr
 
     original_days = keep_days(db)
-    days = int(get_setting(db, "duplicate_trash_days") or 30)
+    days = int(get_setting(db, "duplicate_trash_days") or history.ROLLBACK_DAYS)
     needle = (q or "").strip().casefold()
     base = [JournalOp.op == "quarantine", JournalOp.status.in_(("done", "kept")), JournalOp.dst != ""]
     conds = list(base)

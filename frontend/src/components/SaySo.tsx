@@ -8,7 +8,7 @@ import { useBulkConfirm } from "./BulkConfirm";
 const guarded: Record<string, "RENAME" | "SORT" | "DELETE"> = {
   "/items/rename": "RENAME", "/items/rename_pattern": "RENAME",
   "/items/sort": "SORT", "/plans/apply": "SORT",
-  "/items/delete": "DELETE", "/duplicates/execute": "DELETE",
+  "/suspicious/remove": "DELETE", "/items/delete": "DELETE", "/duplicates/execute": "DELETE",
   "/quarantine/delete": "DELETE", "/quarantine/cleanup": "DELETE", "/compress/purge": "DELETE",
 };
 
@@ -42,6 +42,15 @@ interface Pending {
 /** A change's revert or restore (under /history): its preview says where each file is now and where it was (UI_SPEC v4 §8). */
 const isHistoryPath = (path: string) => path.startsWith("/history/");
 
+function deletesFiles(plan: PreviewResult) {
+  return plan.ops.some(op => op.op === "delete" && op.will === "ok");
+}
+
+function confirmedPath(pending: Pending) {
+  if (!deletesFiles(pending.prev)) return pending.path;
+  return pending.path + (pending.path.includes("?") ? "&" : "?") + "confirm_permanent=true";
+}
+
 function isPreview(r: unknown): r is PreviewResult {
   return !!r && typeof r === "object" && (r as { preview?: unknown }).preview === true;
 }
@@ -66,7 +75,8 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
       refresh();
       return first as T;
     }
-    if (!Array.isArray(first.refused) || !first.refused.some((r) => r.candidates?.length)) {
+    const irreversible = deletesFiles(first) && ["/items/delete", "/duplicates/execute", "/suspicious/remove"].includes(path.split("?")[0]);
+    if (!irreversible && !first.refused?.some((r) => r.candidates?.length)) {
       if (!first.preview_token) throw new Error("Could not verify the selection. Please try again.");
       if (!first.count) {
         const reason = first.ops.find((op) => op.reason)?.reason;
@@ -81,7 +91,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
       refresh();
       return result;
     }
-    // A restore with multiple matching files still needs a choice.
+    // Permanent deletion and ambiguous restores always require an explicit choice.
     setError(null);
     return new Promise<T | null>((resolve) => setPending({ path, body, prev: first, resolve: resolve as (v: unknown) => void }));
   }, [refresh, confirm]);
@@ -97,7 +107,8 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await checkedPost<unknown>(pending.path, pending.body, pending.prev.preview_token);
+      if (deletesFiles(pending.prev) && !await confirm("DELETE", pending.prev.count)) return;
+      const r = await checkedPost<unknown>(confirmedPath(pending), pending.body, pending.prev.preview_token);
       pending.resolve(r);
       setPending(null);
       refresh();
@@ -195,6 +206,7 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, on
   /** A revert or restore of a change: the words say where each file is now and where it was. */
   restore?: boolean;
 }) {
+  const deletes = deletesFiles(prev);
   const applyRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   // Focus goes back to the control that started the action.
@@ -205,8 +217,8 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, on
     };
   }, []);
   useEffect(() => {
-    (prev.count > 0 ? applyRef.current : closeRef.current)?.focus();
-  }, [prev]);
+    (prev.count > 0 && !deletes ? applyRef.current : closeRef.current)?.focus();
+  }, [prev, deletes]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -219,11 +231,12 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, on
   const n = prev.count;
   const stale = !!error && /preview again/i.test(error);
   // Phase 9 (Purge now): an original the server refuses to clear is not deleted; say where it stays.
-  const refusedLabel = refused.length > 0 && refused.every((o) => o.op === "delete") ? "Not deleted, stays in quarantine" : "Will not be done";
+  const refusedLabel = refused.length > 0 && refused.every((o) => o.op === "delete") ? "Not deleted" : "Will not be done";
   return (
     <div className="dialog-backdrop">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
-        <h2 id="preview-title">Choose files to restore · {n} {n === 1 ? "change" : "changes"}</h2>
+        <h2 id="preview-title">{deletes ? "Delete permanently?" : "Choose files to restore"} · {n} {n === 1 ? "change" : "changes"}</h2>
+        {deletes && <p role="alert"><strong>Quarantine is off. History cannot restore these files.</strong></p>}
         {restore && <p className="muted small preview-words">From where it is now, to where it was.</p>}
         <p className="muted small">
           {prev.title ? `${prev.title}. ` : ""}Nothing has changed yet. These are the exact operations mediaMaster would run.
@@ -272,8 +285,8 @@ export function PreviewDialog({ prev, busy, error, onApply, onClose, onAgain, on
           {stale ? (
             <button type="button" className="btn-primary" disabled={busy} onClick={onAgain}>Check again</button>
           ) : (
-            <button ref={applyRef} type="button" className="btn-primary" disabled={busy || n === 0} onClick={onApply}>
-              {busy ? "Working…" : `Apply these ${n} ${n === 1 ? "change" : "changes"}`}
+            <button ref={applyRef} type="button" className={deletes ? "btn-danger" : "btn-primary"} disabled={busy || n === 0} onClick={onApply}>
+              {busy ? "Working…" : deletes ? "Delete permanently" : `Apply these ${n} ${n === 1 ? "change" : "changes"}`}
             </button>
           )}
           <button ref={closeRef} type="button" className="btn" disabled={busy} onClick={onClose}>Close</button>

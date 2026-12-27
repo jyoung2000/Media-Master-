@@ -5,6 +5,7 @@ import { errorWords, quarantineSummaryKey, seedJob, useJob, type Job, type Quara
 import { formatSize, midTrim } from "../lib/format";
 import { useCard, type CardReg } from "../lib/saveRegistry";
 import { useSaySo } from "./SaySo";
+import { QuarantineSwitch } from "./QuarantineSwitch";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 /** Keep the raw digits while typing so entering e.g. 14 doesn't turn the first 1 into 7. */
@@ -36,7 +37,7 @@ export function QuarantineCard({ reg }: { reg?: CardReg }) {
   const summary = useQuery({ queryKey: quarantineSummaryKey, queryFn: () => api<QuarantineSummary>("/quarantine/summary") });
   const [edited, setEdited] = useState<{ days: number } | null>(null);
   const saved = {
-    days: settings.data?.duplicate_trash_days ?? 30,
+    days: settings.data?.duplicate_trash_days ?? 7,
   };
   const form = edited ?? saved;
   const dirty = edited !== null && edited.days !== saved.days;
@@ -78,11 +79,14 @@ export function QuarantineCard({ reg }: { reg?: CardReg }) {
     <section className="mm-card" aria-labelledby="h-quarantine" id="quarantine">
       <div>
         <h2 id="h-quarantine">Quarantine</h2>
-        <p className="mm-muted">Removed duplicates and deleted files wait here before they're gone for good.</p>
+        <QuarantineSwitch />
+        <p className="mm-muted">{settings.data?.quarantine_enabled === false
+          ? "Future deletions are permanent after confirmation. Existing quarantine files stay protected."
+          : "Deleted files and duplicates can be restored from History for 7 days. The switch saves immediately."}</p>
       </div>
       <div className="mm-key">
         <label htmlFor="trash-days" className="mm-label">Keep for (days)</label>
-        <div className="mm-help" id="trash-days-help">Keep deleted files and duplicates for 7 to 365 days.</div>
+        <div className="mm-help" id="trash-days-help">Nightly cleanup removes expired files. Longer retention keeps files available in Quarantine after History’s 7-day undo window.</div>
         <RetentionDays id="trash-days" className="mm-select hs-num" days={form.days}
           aria-describedby="trash-days-help" onDays={(days) => setEdited({ days })} />
       </div>

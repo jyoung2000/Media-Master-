@@ -1,8 +1,8 @@
 """The Security tab's routes: find suspicious files, list them, remove them.
 
 `GET /suspicious` is the tab's page. `POST /suspicious/scan` runs the check as a reader job.
-`POST /suspicious/remove` moves the chosen files to quarantine (restorable). `POST
-/suspicious/delete` remains a confirmed alias for quarantine for older clients.
+`POST /suspicious/remove` and its legacy alias quarantine by default. Opting out also
+requires a confirmation for the specific files.
 """
 
 from __future__ import annotations
@@ -46,10 +46,11 @@ def scan_suspicious(_: AuthDep, async_: bool = Query(False, alias="async")) -> d
 
 @router.post("/suspicious/remove")
 def remove_suspicious(body: ChosenBody, _: AuthDep, db: DbDep, preview: bool | None = None,
-                      preview_token: str | None = Query(None, max_length=128)) -> dict:
-    """Remove: each file moves to its library's quarantine folder, so it can be restored. In preview
-    mode it lists the moves first; the run needs that preview's token (SPEC §17.1)."""
+                      preview_token: str | None = Query(None, max_length=128), confirm_permanent: bool = False) -> dict:
+    """Remove flagged files under the same policy as library deletions."""
     try:
+        if not history.wants_preview(db, preview):
+            history.check_removal(db, preview_token, confirm_permanent)
         out = suspicious.quarantine(db, body.ids, preview=history.wants_preview(db, preview), token=preview_token)
     except history.StaleToken as exc:
         return refused_response(exc)
@@ -64,9 +65,11 @@ def remove_suspicious(body: ChosenBody, _: AuthDep, db: DbDep, preview: bool | N
 
 @router.post("/suspicious/delete")
 def delete_suspicious(body: ChosenBody, _: AuthDep, db: DbDep, preview: bool = True,
-                      preview_token: str | None = Query(None, max_length=128)) -> dict:
-    """Compatibility endpoint. Confirmed removals go to quarantine."""
+                      preview_token: str | None = Query(None, max_length=128), confirm_permanent: bool = False) -> dict:
+    """Compatibility endpoint. The same policy applies to both removal routes."""
     try:
+        if not preview:
+            history.check_removal(db, preview_token, confirm_permanent)
         out = suspicious.force_delete(db, body.ids, preview=preview, token=preview_token)
     except history.StaleToken as exc:
         return refused_response(exc)

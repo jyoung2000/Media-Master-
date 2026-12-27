@@ -221,7 +221,7 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
       id: "remove-dups", label: "Remove the approved duplicates",
       onSelect: () => h.ask({
         title: "Remove the approved duplicates?", verb: "Remove", noun: "approved duplicate groups",
-        detail: "The copies you approved go to quarantine, and the kept copy stays. Each copy is checked again just before it moves.",
+        detail: "Each copy is checked again. The kept copy stays. If quarantine is off, permanent deletion requires confirmation.",
         confirm: "Remove", danger: true, bodies: null, countDups: true,
         go: () => { h.run("/duplicates/execute?async=true", {}).then((r) => r !== null && h.done("Removing the approved duplicates: started.")).catch(h.fail); },
       }),

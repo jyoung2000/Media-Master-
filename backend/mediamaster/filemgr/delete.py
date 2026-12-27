@@ -1,8 +1,4 @@
-"""Delete to quarantine (Phase 10 part 3, plan §8.3). A menu Delete never removes a file: each file
-moves into the quarantine folder of its own library (or New files) folder, through rename_noreplace,
-journaled first with its identity. Only the retention purge, through the single deleter, removes
-files for good. One change of kind `remove`, revertible.
-"""
+"""Journal deletions and quarantine files unless a permanent removal was explicitly confirmed."""
 
 from __future__ import annotations
 
@@ -78,23 +74,24 @@ def plan_items(db: Session, ids: list[int], check_running=None) -> list[Item]:
     return out
 
 
-def steps_of(items: list[Item]) -> list[Step]:
+def steps_of(items: list[Item], *, trash: bool = True) -> list[Step]:
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     from mediamaster.duplicates import executor
 
+    op = "quarantine" if trash else "delete"
     steps: list[Step] = []
     for it in items:
         if it.reason is not None:
-            steps.append(Step("quarantine", it.media.path, "", it.media.size, "refused", it.reason))
+            steps.append(Step(op, it.media.path, "", it.media.size, "refused", it.reason))
             continue
         for m in [it.media, *it.sidecars]:
-            dst = str(executor._trash_target(Path(m.path), it.root, today))
-            steps.append(Step("quarantine", m.path, dst, m.size))
+            dst = str(executor._trash_target(Path(m.path), it.root, today)) if trash else ""
+            steps.append(Step(op, m.path, dst, m.size))
     return steps
 
 
-def run_items(ch, items: list[Item], ctx=None) -> tuple[int, list[dict]]:
-    """Move each accepted file (and its sidecars) to quarantine. Journaled before each move, the
+def run_items(ch, items: list[Item], ctx=None, *, trash: bool = True) -> tuple[int, list[dict]]:
+    """Remove each accepted file and its sidecars under the approved policy. Journaled before each move, the
     size and mtime re-checked right before it (the token does not cover them). Returns the count
     moved and the refusals found while running."""
     from mediamaster.duplicates import executor
@@ -123,24 +120,27 @@ def run_items(ch, items: list[Item], ctx=None) -> tuple[int, list[dict]]:
         try:
             dev_src = st.st_dev
             qroot = Path(it.root.path).resolve().parent
-            if os.stat(qroot).st_dev != dev_src:
+            if trash and os.stat(qroot).st_dev != dev_src:
                 refused.append({"path": m.path, "reason": "The quarantine folder is on another drive, so it was left in place."})
                 continue
         except OSError:
             pass
         for mm in [m, *it.sidecars]:
-            target = executor._trash_target(Path(mm.path), it.root, today)
-            j = ch.journal(mm.id, "quarantine", mm.path, str(target), mm.size, mm.mtime)
+            target = executor._trash_target(Path(mm.path), it.root, today) if trash else None
+            j = ch.journal(mm.id, "quarantine" if trash else "delete", mm.path,
+                           str(target or ""), mm.size, mm.mtime)
             try:
-                executor._dispose(Path(mm.path), it.root, True, today, target=target)
+                if not trash:
+                    executor.check_permanent(db, Path(mm.path), it.root, mm.size, mm.mtime)
+                executor._dispose(Path(mm.path), it.root, trash, today, target=target)
             except (OSError, executor.Refused, executor.RemovalRefused) as exc:
                 j.status, j.error = "failed", str(exc)
                 db.commit()
-                refused.append({"path": mm.path, "reason": f"It could not be moved to quarantine ({exc})."})
+                refused.append({"path": mm.path, "reason": f"It could not be removed ({exc})."})
                 break
             j.status = "done"
             mm.gone_at = utcnow()
-            mm.state_reason = "Moved to quarantine."
+            mm.state_reason = "Moved to quarantine." if trash else "Deleted permanently."
             db.commit()
             if mm is m:
                 moved += 1
@@ -151,7 +151,9 @@ def run_items(ch, items: list[Item], ctx=None) -> tuple[int, list[dict]]:
     return moved, refused
 
 
-def title_for(n: int) -> str:
+def title_for(n: int, *, trash: bool = True) -> str:
+    if not trash:
+        return f"Deleted {n} file{'s' if n != 1 else ''} permanently"
     return f"Moved {n} file{'s' if n != 1 else ''} to quarantine"
 
 

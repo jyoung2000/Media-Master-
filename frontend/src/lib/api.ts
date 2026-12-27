@@ -59,6 +59,7 @@ export interface PublicSettings {
   dry_run: boolean;
   hardlink_fallback: "copy" | "fail";
   anime_layout: "seasons" | "entries";
+  quarantine_enabled?: boolean;
   duplicate_trash?: boolean;
   duplicate_trash_days?: number;
   /** Phase 7: write NFO files beside sorted media (off by default). */

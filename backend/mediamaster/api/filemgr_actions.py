@@ -250,11 +250,15 @@ def items_rename_pattern(body: PatternBody, _: AuthDep, db: DbDep, wait: bool = 
 
 
 @router.post("/items/delete")
-def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
-    """Move the selection to quarantine (plan §8.3). Nothing is removed for good here."""
+def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True),
+                 confirm_permanent: bool = False) -> dict:
+    """Bind the quarantine policy to the checked selection before starting a job."""
+    from mediamaster.settings_store import quarantine_enabled
+
+    trash = quarantine_enabled(db)
     ids = _ids_of(db, body.selection)
     items = DEL.plan_items(db, ids, check_running=_claim_check)
-    steps = DEL.steps_of(items)
+    steps = DEL.steps_of(items, trash=trash)
     accepted = [it for it in items if it.reason is None]
     if history.wants_preview(db, body.preview):
         n_files = sum(1 + len(it.sidecars) for it in accepted)
@@ -262,15 +266,17 @@ def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) 
         return history.preview_payload(steps, files=n_files, bytes=int(size),
                                        refused=DEL.refusal_words(items))
     try:
+        history.check_removal(db, body.preview_token, confirm_permanent)
         history.check_token(db, steps, body.preview_token)
     except history.StaleToken as exc:
         raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
     if not accepted:
         raise _bad("Nothing to move: every file is refused.", status.HTTP_409_CONFLICT)
-    title = DEL.title_for(len(accepted))
+    title = DEL.title_for(len(accepted), trash=trash)
     job_items = [(it.media.id, it.media.path, it.media.size) for it in accepted]
     # The steps the user previewed: each file with its sidecars (P3-M6). A file whose sidecar set changed
     # since the preview is refused, not moved with a sidecar nobody previewed.
+    approved_ids = [it.media.id for it in accepted]
     previewed = {it.media.id: sorted(str(sc.path) for sc in it.sidecars) for it in accepted}
 
     def dbody(ctx):
@@ -278,22 +284,29 @@ def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True)) 
 
         pending = list(ctx.items())  # this job holds its own claims, so no claim check here
         with new_session() as d2:
-            fresh = DEL.plan_items(d2, [it.media.id for it in accepted])
+            fresh = DEL.plan_items(d2, approved_ids)
+            if not trash:
+                if quarantine_enabled(d2):
+                    raise history.StaleToken("Quarantine is now on. Review the files again.")
+                history.check_token(d2, DEL.steps_of(fresh, trash=False), body.preview_token)
             for it in fresh:
                 now = sorted(str(sc.path) for sc in it.sidecars)
                 if it.reason is None and now != previewed.get(it.media.id, now):
                     it.reason = "Its sidecar files changed since the preview, so it was left in place."
             ch = Change(d2, uuid.uuid4().hex, "remove", "user", title)
             ch.ensure()
-            moved, refused = DEL.run_items(ch, fresh, ctx=ctx)
-            ch.finish(DEL.title_for(moved), None)
-            ctx.set_result({"change_batch": ch.batch, "moved": moved, "refused": refused})
+            moved, refused = DEL.run_items(ch, fresh, ctx=ctx, trash=trash)
+            ch.finish(DEL.title_for(moved, trash=trash), None)
+            result = {"change_batch": ch.batch, "moved": moved if trash else 0,
+                      "deleted": 0 if trash else moved, "refused": refused}
+            ctx.set_result(result)
             why = {r["path"]: r["reason"] for r in refused}
             for item in pending:
                 if item["path"] in why:
                     ctx.done(item, "refused", why[item["path"]])
                 else:
                     ctx.done(item, "done")
+            return result
 
     return _run("delete", title, job_items, dbody, wait, [it.media.path for it in accepted])
 

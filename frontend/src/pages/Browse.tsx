@@ -1,3 +1,4 @@
+import { useQuarantine } from "../components/QuarantineSwitch";
 import { useViewOption, Glyph } from "../components/Explorer";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -46,6 +47,7 @@ export default function Browse() {
   const navigate = useNavigate();
   const location = useLocation();
   const qc = useQueryClient();
+  const quarantine = useQuarantine();
   const run = useSaySo();
   const confirmBulk = useBulkConfirm();
 
@@ -272,7 +274,7 @@ export default function Browse() {
     if (!bodies.length) return;
     const selection = bodies.length === 1 ? bodies[0] : { parts: bodies };
     run("/items/delete?wait=false", { selection })
-      .then((r) => r !== null && say("Moving to quarantine: started. You can restore them from Quarantine."))
+      .then((r) => r !== null && say("Removal started. Check History for details."))
       .catch(fail);
   };
   const doDelete = () => {
@@ -405,8 +407,8 @@ export default function Browse() {
 
       {dialog?.kind === "delete" && (
         <ConfirmDialog
-          title={`Move ${dialog.count === 1 ? "this item" : `${dialog.count || selectionCount} items`} to quarantine?`}
-          confirm="Move to quarantine"
+          title={quarantine === false ? "Review permanent deletion?" : `Move ${dialog.count === 1 ? "this item" : `${dialog.count || selectionCount} items`} to quarantine?`}
+          confirm={quarantine === false ? "Review files" : "Move to quarantine"}
           cancel="Cancel"
           danger
           busy={busy}
@@ -417,7 +419,9 @@ export default function Browse() {
             {dialog.rows.slice(0, 3).map((r) => r.name).join(", ")}
             {dialog.rows.length > 3 ? ` and ${dialog.rows.length - 3} more` : ""}.
           </p>
-          <p>You can restore them from Quarantine until they are cleared. Nothing is removed for good here.</p>
+          <p>{quarantine === false
+            ? "Quarantine is off. You’ll need to confirm permanent deletion before any files are removed."
+            : "Restore these files in History for 7 days. Nightly cleanup removes expired files."}</p>
           {!dialog.selection.all && dialog.rows.every(r => r.kind === "file") && (
             <p className="muted">Total size {formatSize(dialog.rows.reduce((s, r) => s + (r.size ?? 0), 0))}.</p>
           )}

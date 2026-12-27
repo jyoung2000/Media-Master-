@@ -228,6 +228,7 @@ class ExecuteBody(BaseModel):
 
 @router.post("/duplicates/execute")
 def execute(body: ExecuteBody, _: AuthDep, db: DbDep, preview: bool | None = None,
+            confirm_permanent: bool = False,
             preview_token: str | None = None, async_: bool = Query(False, alias="async")):
     """Carry out approved groups through the one delete executor (SPEC §8.5). In preview
     mode it answers with the exact operations (quarantine / delete / subtitle moves) and
@@ -241,6 +242,7 @@ def execute(body: ExecuteBody, _: AuthDep, db: DbDep, preview: bool | None = Non
         if history.wants_preview(db, preview):
             out = executor.execute_approved(db, body.group_ids, dry_run=True)
         else:
+            history.check_removal(db, preview_token or body.preview_token, confirm_permanent)
             job = executor.start_removal_job(db, body.group_ids, token=preview_token or body.preview_token)
             if async_:
                 return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"job": job})

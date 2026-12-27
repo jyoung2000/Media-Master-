@@ -461,8 +461,8 @@ def test_purge_keeps_files_inside_the_window_and_removes_old_ones(client, dup_li
     with new_session() as db:
         res = purge_quarantine(db, preview=False, now=utcnow() + timedelta(days=6))
     assert res["deleted"] == 0 and all(Path(q).exists() for q in qpaths) and removed == []
-    # Outside the window but younger than the day limit: kept.
-    client.patch("/api/v1/settings", json={"history_keep": 1})
+    # Set a longer retention explicitly. Ten days is past undo but inside the extended hold.
+    client.patch("/api/v1/settings", json={"history_keep": 1, "duplicate_trash_days": 30})
     with new_session() as db:
         db.add(ChangeSet(batch="newer", kind="sort", trigger="user", title="Sorted 1 file", counts="{}",
                          status="done", created_at=utcnow(), finished_at=utcnow()))

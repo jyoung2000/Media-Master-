@@ -5,7 +5,7 @@ import { formatSize, relativeTime } from "../lib/format";
 import { useSaySo } from "./SaySo";
 import { midTrim } from "../lib/format";
 
-/** Removal always moves files into recoverable quarantine. */
+/** Permanent removal requires a separate confirmation in SaySo. */
 const WORST: Record<string, string> = { high: "Likely harmful", medium: "Worth a look", low: "Odd" };
 
 function when(row: SuspiciousRow): string {
@@ -36,11 +36,11 @@ export default function SuspiciousFiles() {
 
   const remove = useMutation({
     mutationFn: (row: SuspiciousRow) =>
-      saySo<{ moved: number; refused: { path: string; reason: string }[] }>("/suspicious/remove", { ids: [row.id] }),
+      saySo<{ moved: number; deleted: number; refused: { path: string; reason: string }[] }>("/suspicious/remove", { ids: [row.id] }),
     onSuccess: (r, row) => {
       setError(null);
       if (r === null) return;
-      setNote(r.moved
+      setNote(r.deleted ? "Deleted permanently. This cannot be undone." : r.moved
         ? `Moved “${row.name}” to quarantine. You can restore it from Quarantine.`
         : (r.refused[0]?.reason ?? "It was left in place."));
       refresh();

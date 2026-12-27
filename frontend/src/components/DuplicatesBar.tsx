@@ -1,3 +1,4 @@
+import { useQuarantine } from "./QuarantineSwitch";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, post, type DupList, type ExecuteResult } from "../lib/api";
@@ -7,6 +8,7 @@ import { useSaySo } from "./SaySo";
 /** Duplicates view header: find duplicates, then delete the approved copies (SPEC §8.4,
  *  §8.5). Destructive actions say what will happen and to how many files (UI_SPEC §5). */
 export default function DuplicatesBar() {
+  const quarantine = useQuarantine();
   const qc = useQueryClient();
   const live = useQuery({ queryKey: [...keys.duplicates, "live"], queryFn: () => api<DupList>("/duplicates?limit=1") });
   const approved = useQuery({
@@ -50,7 +52,7 @@ export default function DuplicatesBar() {
       {confirm && (
         <div className="confirm" role="alertdialog" aria-label="Delete approved copies">
           <span>
-            {`Remove ${files} ${files === 1 ? "file" : "files"} (${formatSize(bytes)}) from ${groups.length} ${groups.length === 1 ? "group" : "groups"}? Each file is checked again first; a group whose files changed is skipped. Subtitles the kept copy lacks move to it. Removed copies go to quarantine, so History can restore them (unless quarantine is off in Settings).`}
+            {`Remove ${files} ${files === 1 ? "file" : "files"} (${formatSize(bytes)}) from ${groups.length} ${groups.length === 1 ? "group" : "groups"}? Each file is checked again first; a group whose files changed is skipped. Subtitles the kept copy lacks move to it. ${quarantine === false ? "Quarantine is off. Permanent deletion requires confirmation." : "Restore removed copies in History for 7 days."}`}
           </span>
           <button type="button" className="btn-danger" disabled={run.isPending} onClick={() => run.mutate()}>
             {run.isPending ? "Working…" : `Remove ${files} ${files === 1 ? "file" : "files"}`}

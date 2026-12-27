@@ -63,7 +63,7 @@ from mediamaster.pipeline.media_types import (
     VIDEO_EXTENSIONS,
     media_kind,
 )
-from mediamaster.settings_store import get_setting
+from mediamaster.settings_store import get_setting, quarantine_enabled
 
 log = logging.getLogger(__name__)
 
@@ -566,6 +566,21 @@ def _trash_target(p: Path, root: LibraryRoot, today: str) -> Path:
     return t
 
 
+def check_permanent(db: Session, path: Path, root: LibraryRoot, size: int, mtime: float) -> None:
+    """Recheck the live policy, folder boundary, lock and identity immediately before removal."""
+    if quarantine_enabled(db):
+        raise Refused("Quarantine was switched on. Review the files again.")
+    if (root is None or getattr(root, "deletions_allowed", True) is False
+            or getattr(root, "category", None) == "other"
+            or not _real_location(path).is_relative_to(Path(root.path).resolve())):
+        raise Refused("Permanent deletion is disabled for this folder.")
+    if is_locked(str(path), db) is not None:
+        raise Refused("This file is locked.")
+    st = os.lstat(path)
+    if st.st_size != size or abs(st.st_mtime - mtime) >= 1e-3:
+        raise Refused("The file changed. Review the files again.")
+
+
 def _dispose(p: Path, root: LibraryRoot, trash: bool, today: str, target: Path | None = None) -> str:
     """Remove one file (quarantine: move it to <data>/.mediamaster-trash/<date>/)."""
     from mediamaster.dataset_safety import require_media_path
@@ -704,8 +719,6 @@ def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None =
     from mediamaster.history import Step
 
     g = db.get(DuplicateGroup, group_id)
-    # Every duplicate removal goes to quarantine (restorable). The duplicate_trash setting no longer
-    # switches to permanent deletes; the 30-day purge of quarantine is the only path to removal.
     plan = GroupPlan(group=g, trash=True,
                      today=datetime.now(UTC).strftime("%Y-%m-%d"), job_id=job_id)
     if g is None:
@@ -723,6 +736,7 @@ def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None =
             plan.steps.append(Step("quarantine" if plan.trash else "delete", m.path, "", m.size,
                                    "refused", str(exc)))
         return plan
+    plan.trash = quarantine_enabled(db)
     gone = "quarantine" if plan.trash else "delete"
     for v in plan.victims:
         for s in v.sidecars:
@@ -731,8 +745,8 @@ def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None =
         dst = str(_trash_target(v.path, v.root, plan.today)) if plan.trash else ""
         plan.steps.append(Step(gone, str(v.path), dst, v.member.size))
         for s in v.sidecars:
-            if s.move_to is None:
-                sdst = str(_trash_target(s.path, v.root, plan.today)) if plan.trash else ""
+            if s.move_to is None and plan.trash:
+                sdst = str(_trash_target(s.path, v.root, plan.today))
                 plan.steps.append(Step(gone, str(s.path), sdst, _size(s.path)))
     return plan
 
@@ -753,7 +767,7 @@ def _size(p: Path) -> int | None:
 
 def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
                   probe: Callable[[str], dict] | None = None, plan: GroupPlan | None = None,
-                  trigger: str = "user") -> GroupResult:
+                  trigger: str = "user", confirmed: bool = False) -> GroupResult:
     """Run one approved group. Preconditions are checked now, not at approval time."""
     if dry_run is None:
         dry_run = bool(get_setting(db, "dry_run"))
@@ -782,11 +796,14 @@ def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
             for s in v.sidecars:
                 if s.move_to is not None:
                     res.moved.append([str(s.path), str(s.move_to)])
-                else:
+                elif plan.trash:
                     res.would_delete.append(str(s.path))
         log.info("preview mode: duplicate group %s would delete %s", g.id, res.would_delete)
         res.notes.append("Preview mode is on: nothing was deleted.")
         return res
+    if not plan.trash and not confirmed:
+        from mediamaster.history import StaleToken, PREVIEW_FIRST
+        raise StaleToken(PREVIEW_FIRST)
     return _execute(db, g, plan, res, trigger)
 
 
@@ -918,6 +935,10 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             j = ch.journal(m.media_file_id, gone_op, str(v.path), str(target or ""), m.size,
                            lst.st_mtime, hash=m.fingerprint)
             try:
+                if not trash:
+                    check_permanent(db, v.path, v.root, lst.st_size, lst.st_mtime)
+                    _check_unchanged(keeper, "The keeper")
+                    _check_unchanged(m, "The copy")
                 mode = _dispose(v.path, v.root, trash, today, target=target)
             except (OSError, Refused) as exc:
                 j.status, j.error = "failed", str(exc)
@@ -945,7 +966,9 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             res.deleted.append(str(v.path))
             res.freed += freed
             db.commit()
-            # §8.5.6 second half: the remaining sidecars go too.
+            # Remaining sidecars can be quarantined, never permanently deleted as duplicates.
+            if not trash:
+                continue
             for s in v.sidecars:
                 if s.move_to is not None or not os.path.lexists(s.path):
                     continue
@@ -1019,13 +1042,17 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
     job_id = ctx.job_id if ctx is not None else None
     plans = [plan_group(db, gid, probe, job_id) for gid in list(db.scalars(q.order_by(DuplicateGroup.id)))]
     steps = [s for p in plans for s in p.steps]
-    if not dry_run and require_token:
-        check_token(db, steps, token)
+    if not dry_run:
+        if any(not p.trash for p in plans) and not token:
+            from mediamaster.history import StaleToken, PREVIEW_FIRST
+            raise StaleToken(PREVIEW_FIRST)
+        if require_token or token is not None:
+            check_token(db, steps, token)
     results = []
     for p in plans:
         if ctx is not None:
             ctx.checkpoint()  # Stop waits for the group in progress; the groups run stay done
-        res = execute_group(db, p.group.id, dry_run=dry_run, probe=probe, plan=p, trigger=trigger)
+        res = execute_group(db, p.group.id, dry_run=dry_run, probe=probe, plan=p, trigger=trigger, confirmed=bool(token))
         results.append(res)
         if ctx is not None:
             _mark_group(ctx, p, res)
@@ -1073,6 +1100,9 @@ def start_removal_job(db: Session, group_ids: list[int] | None = None, *, token:
     gids = list(db.scalars(q.order_by(DuplicateGroup.id)))
     plans = [plan_group(db, gid) for gid in gids]
     steps = [s for p in plans for s in p.steps]
+    if any(not p.trash for p in plans) and not token:
+        from mediamaster.history import StaleToken, PREVIEW_FIRST
+        raise StaleToken(PREVIEW_FIRST)
     check_token(db, steps, token)
     items: list[tuple[int | None, str, int]] = []
     seen: set[str] = set()
@@ -1085,7 +1115,7 @@ def start_removal_job(db: Session, group_ids: list[int] | None = None, *, token:
 
     def body(ctx):
         with new_session() as sdb:
-            return execute_approved(sdb, gids, dry_run=False, trigger=trigger, ctx=ctx)
+            return execute_approved(sdb, gids, dry_run=False, trigger=trigger, ctx=ctx, token=token)
 
     return runner.start("duplicates_remove", title, who, items=items, lock_keys=keys, run=body)
 

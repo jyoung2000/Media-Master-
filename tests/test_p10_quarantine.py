@@ -62,8 +62,12 @@ def test_kept_words(client, admin, tmp_path):
     _quarantine_some(tmp_path, 1)
     item = client.get("/api/v1/quarantine").json()["items"][0]
     assert item["kept"].startswith("Eligible for cleanup on")
-    assert item["protected_until"] < item["purge_after"]
+    assert item["protected_until"] == item["purge_after"]
     assert item["purge_after"] is not None
+    # An explicit longer retention still preserves the extra days.
+    assert client.patch("/api/v1/settings", json={"duplicate_trash_days": 30}).status_code == 200
+    item = client.get("/api/v1/quarantine").json()["items"][0]
+    assert item["protected_until"] < item["purge_after"]
 
 
 def test_unrecorded_files_listed_read_only(client, admin, tmp_path):

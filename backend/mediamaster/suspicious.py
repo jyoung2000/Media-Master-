@@ -361,23 +361,25 @@ def _refusal(db: Session, r: SuspiciousFile) -> str | None:
     return None
 
 
-def _quarantine_steps(db: Session, rows: list[SuspiciousFile], today: str) -> list[history.Step]:
+def _quarantine_steps(db: Session, rows: list[SuspiciousFile], today: str, trash: bool) -> list[history.Step]:
     from mediamaster.duplicates import executor
     from mediamaster.filemgr.delete import root_of
 
     out = []
     for r in rows:
         why = _refusal(db, r)
-        dst = "" if why else str(executor._trash_target(Path(r.path), root_of(db, r.path), today))
-        out.append(history.Step("quarantine", r.path, dst, r.size, "refused" if why else "ok", why))
+        dst = "" if why or not trash else str(executor._trash_target(Path(r.path), root_of(db, r.path), today))
+        out.append(history.Step("quarantine" if trash else "delete", r.path, dst, r.size, "refused" if why else "ok", why))
     return out
 
 
 def quarantine(db: Session, ids: list[int], *, preview: bool = False, token: str | None = None) -> dict:
-    """Remove (the first button): move each chosen file to its library's quarantine folder, so it
-    can be restored from the Quarantine view. Journaled before each move. Follows preview mode
-    like every other action that changes files (SPEC §17.1): with `preview` it lists the moves and
-    changes nothing; a real run while preview mode is on needs that preview's token."""
+    """Plan and journal the removal of flagged files under the current policy."""
+    from mediamaster.settings_store import quarantine_enabled
+
+    trash = quarantine_enabled(db)
+    if not trash and not preview and not token:
+        raise history.StaleToken(CONFIRM_FIRST)
     from mediamaster.duplicates import executor
     from mediamaster.filemgr.delete import root_of
 
@@ -385,9 +387,11 @@ def quarantine(db: Session, ids: list[int], *, preview: bool = False, token: str
     if not rows:
         raise ValueError("Choose files from the suspicious list.")
     today = datetime.now(UTC).strftime("%Y-%m-%d")
-    steps = _quarantine_steps(db, rows, today)
+    steps = _quarantine_steps(db, rows, today, trash)
     if preview:
         ok = sum(1 for s in steps if s.will == "ok")
+        if not trash:
+            return history.preview_payload(steps, title="Delete suspicious files permanently?")
         return history.preview_payload(
             steps, title=f"Move {ok} suspicious file{'s' if ok != 1 else ''} to quarantine")
     history.check_token(db, steps, token)
@@ -400,35 +404,39 @@ def quarantine(db: Session, ids: list[int], *, preview: bool = False, token: str
             refused.append({"path": r.path, "reason": why})
             continue
         root = root_of(db, r.path)
-        target = executor._trash_target(Path(r.path), root, today)
+        target = executor._trash_target(Path(r.path), root, today) if trash else None
         media = db.scalar(select(MediaFile).where(MediaFile.path == r.path))
-        j = ch.journal(media.id if media else None, "quarantine", r.path, str(target), r.size,
+        j = ch.journal(media.id if media else None, "quarantine" if trash else "delete",
+                       r.path, str(target or ""), r.size,
                        r.mtime)
         try:
-            executor._dispose(Path(r.path), root, True, today, target=target)
+            if not trash:
+                executor.check_permanent(db, Path(r.path), root, r.size, r.mtime)
+            executor._dispose(Path(r.path), root, trash, today, target=target)
         except (OSError, executor.Refused, executor.RemovalRefused) as exc:
             j.status, j.error = "failed", str(exc)
             db.commit()
-            refused.append({"path": r.path, "reason": f"It could not be moved to quarantine ({exc})."})
+            refused.append({"path": r.path, "reason": f"It could not be removed ({exc})."})
             continue
         j.status = "done"
         if media is not None:
             media.gone_at = utcnow()
-            media.state_reason = "Moved to quarantine."
+            media.state_reason = "Moved to quarantine." if trash else "Deleted permanently."
         db.delete(r)
         moved += 1
         db.commit()
-    row = ch.finish(f"Moved {moved} suspicious file{'s' if moved != 1 else ''} to quarantine")
-    return {"moved": moved, "refused": refused, "change_id": row.id if row else None,
+    label = f"{moved} suspicious file{'s' if moved != 1 else ''}"
+    row = ch.finish(f"Moved {label} to quarantine" if trash else f"Deleted {label} permanently")
+    return {"moved": moved if trash else 0, "deleted": 0 if trash else moved, "refused": refused, "change_id": row.id if row else None,
             "counts": _counts(db)}
 
 
 def force_delete(db: Session, ids: list[int], *, preview: bool, token: str | None) -> dict:
-    """Legacy clients still confirm, but all removals now use recoverable quarantine."""
+    """Compatibility alias with the same deletion policy and confirmation requirements."""
     if not preview and not token:
         raise history.StaleToken(CONFIRM_FIRST)
     result = quarantine(db, ids, preview=preview, token=token)
-    return result if preview else {**result, "deleted": 0, "bytes": 0}
+    return result if preview else {**result, "bytes": 0}
 
 
 def start_scan_job(who: str = "you") -> dict:

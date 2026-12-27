@@ -1,3 +1,4 @@
+import { QuarantineSwitch } from "../components/QuarantineSwitch";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -222,6 +223,7 @@ export default function History() {
           <p className="hs-muted">A permanent record of library changes and requests.</p>
         </div>
         <div className="hs-head-actions">
+          <QuarantineSwitch />
           <button type="button" className="btn" disabled={busy || !!uploading} onClick={() => setAskExport(true)}>Export backup</button>
           <button type="button" className="btn" disabled={uploading} onClick={() => fileInput.current?.click()}>
             {uploading ? "Reading the backup…" : "Import backup"}

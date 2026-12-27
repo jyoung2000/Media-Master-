@@ -460,3 +460,26 @@ dialog.arr-dialog::backdrop { background: #101d344f; backdrop-filter: blur(4px);
   .address-path .crumb-wrap:last-child:not(:nth-child(2)) > .glyph { display: none; }
   .address-path .crumb.is-here { padding-inline: 2px; }
 }
+
+/* One shared control in History and Settings. */
+.shell .quarantine-switch {
+  display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  min-height: 44px; padding: 0 12px; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; font: inherit;
+  font-weight: 550; white-space: nowrap; cursor: pointer;
+}
+.shell .quarantine-switch:hover { background: var(--soft); }
+.shell .quarantine-switch:disabled { opacity: .65; cursor: default; }
+.shell .qs-track {
+  display: inline-flex; align-items: center; box-sizing: border-box;
+  width: 36px; height: 22px; padding: 3px; border-radius: 20px; background: var(--muted);
+}
+.shell .qs-track::after {
+  content: ""; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px #0003;
+}
+.shell .quarantine-switch[aria-checked="true"] .qs-track { background: #16864b; justify-content: flex-end; }
+.shell .quarantine-switch[aria-checked="false"]:enabled { color: var(--danger, #bc3934); }
+@media (max-width: 620px) {
+  .shell .hs-head-actions .quarantine-switch { flex: 1 1 100%; }
+}

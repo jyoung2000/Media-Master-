@@ -78,7 +78,8 @@ class PublicSettings(BaseModel):
     anime_episode_titles: bool = True
     anime_season_source: str = "tmdb"
     duplicate_trash: bool = True
-    duplicate_trash_days: int = 30
+    quarantine_enabled: bool = True
+    duplicate_trash_days: int = 7
     duplicate_scan_staging: bool = False
     duplicate_editions: bool = False
     nfo_write: bool = True
@@ -101,6 +102,7 @@ class SettingsPatch(BaseModel):
     anime_episode_titles: bool | None = None
     anime_season_source: Literal["tmdb", "tvdb"] | None = None
     duplicate_trash: bool | None = None
+    quarantine_enabled: bool | None = Field(default=None, strict=True)
     duplicate_trash_days: int | None = Field(default=None, ge=1, le=365)
     duplicate_scan_staging: bool | None = None
     duplicate_editions: bool | None = None
@@ -118,7 +120,7 @@ class SettingsPatch(BaseModel):
 
 
 SETTING_FIELDS = ("bulk_confirm", "dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
-                  "anime_season_source", "duplicate_trash", "duplicate_trash_days",
+                  "anime_season_source", "quarantine_enabled", "duplicate_trash", "duplicate_trash_days",
                   "duplicate_scan_staging", "duplicate_editions", "nfo_write",
                   "history_keep", "compress_codec", "compress_preset", "compress_min_saving",
                   "compress_window", "compress_verify_hashes", "compress_keep_originals_days",
@@ -284,6 +286,8 @@ def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSetting
     preview_was = bool(get_setting(db, "dry_run"))
     changes = {}
     for field in SETTING_FIELDS:
+        if field in ("duplicate_trash", "duplicate_permanent"):
+            continue  # Older clients must never be able to opt out via a stale setting.
         value = getattr(body, field)
         if value is not None:
             changes[field] = value.model_dump() if isinstance(value, BaseModel) else value
