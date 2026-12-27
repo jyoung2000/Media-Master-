@@ -69,7 +69,11 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
     if (!Array.isArray(first.refused) || !first.refused.some((r) => r.candidates?.length)) {
       if (!first.preview_token) throw new Error("Could not verify the selection. Please try again.");
       if (!first.count) {
-        throw new Error(first.ops.find((op) => op.reason)?.reason || "There are no eligible files to change.");
+        const reason = first.ops.find((op) => op.reason)?.reason;
+        if (isHistoryPath(path) && /locked: unlock it first/i.test(reason ?? "")) {
+          throw new Error("In Files, right-click the locked file or folder and choose Unlock. Then retry in History.");
+        }
+        throw new Error(reason || "There are no eligible files to change.");
       }
       const files = "files" in first && typeof first.files === "number" ? Math.max(first.files, first.count) : first.count;
       if (verb && !await confirm(verb, files)) return null;
@@ -114,7 +118,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await post<unknown>(pending.path, body);
+      const r = await checkedPost<unknown>(pending.path, body);
       if (isPreview(r)) setPending({ ...pending, body, prev: r });
       else close();
     } catch (e) {
@@ -129,7 +133,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await post<unknown>(pending.path, pending.body);
+      const r = await checkedPost<unknown>(pending.path, pending.body);
       if (isPreview(r)) setPending({ ...pending, prev: r });
       else close();
     } catch (e) {

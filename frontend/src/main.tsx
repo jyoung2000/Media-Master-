@@ -5,6 +5,7 @@ import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-qu
 import { ApiError, keys } from "./lib/api";
 import App from "./App";
 import "./styles.css";
+import "./styles_explorer.css";
 
 const queryClient: QueryClient = new QueryClient({
   // A 401 anywhere means the session ended: re-check who is signed in, which routes to /login.

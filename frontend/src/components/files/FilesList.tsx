@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { AddressBar, FolderIcon, Glyph, Tool, useViewOption, type useHistoryBounds } from "../Explorer";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useInfiniteQuery, useQuery, useQueries } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
 import { BULK_LIMIT } from "../BulkConfirm";
@@ -27,6 +28,11 @@ export interface ListProps {
   onMenu: (at: MenuAt, next: Sel) => void;
   onWatch: (row: Row) => void;
   onOpenFolder: (path: string) => void;
+  sidebar: boolean;
+  onSidebar: () => void;
+  details: boolean;
+  onDetails: () => void;
+  roots: string[];
   onRename: (row: Row) => void;
   renaming: { key: string; value: string; lock: boolean } | null;
   setRenaming: (r: { key: string; value: string; lock: boolean } | null) => void;
@@ -49,6 +55,19 @@ export function FilesList(p: ListProps) {
   const quarantine = f.view === "quarantine";
   const compressView = f.view === "compress";
   const grouped = GROUP_VIEWS.has(f.view) && !f.folder && !quarantine && !compressView;
+  const history = useOutletContext<ReturnType<typeof useHistoryBounds>>();
+  const navigate = useNavigate();
+  const trail = f.folder ? crumbsOf(f.folder, p.roots ?? []) : [];
+  const goUp = () => {
+    const parent = f.folder && parentFolder(f.folder, p.roots ?? []);
+    if (parent) p.onOpenFolder(parent);
+    else navigate("/?view=all");
+  };
+  const [tiles, setTiles] = useViewOption("mediaMaster.tiles", false);
+  const canTile = !grouped && !quarantine && !compressView;
+  const gallery = tiles && canTile;
+  const scopedView = f.folder && f.view !== "all" && !quarantine ? STATUS_VIEWS[f.view] : null;
+  const orders = quarantine ? ["name", "size", "changed"] : ["name", "status", "size", compressView ? "saving" : "changed"];
   const [search, setSearch] = useState(f.q);
   useEffect(() => setSearch(f.q), [f.q]);
   // Keep the list live while avoiding one server request per keystroke. The URL owns the query,
@@ -171,20 +190,28 @@ export function FilesList(p: ListProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(560);
+  // Use the scrollport width for both the columns and the header, excluding non-overlay scrollbars.
+  const [width, setWidth] = useState(0);
+  const columns = gallery ? Math.max(1, Math.floor(width / 168)) : 1;
+  const stride = gallery ? Math.round((width / columns - 24) / 1.618) + 78 : ROW_H;
+  const topOf = (i: number) => Math.floor(i / columns) * stride;
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+    setScrollTop(0);
+  }, [scopeKey, f.folder, f.why, f.order, f.dir, gallery]);
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setHeight(el.clientHeight || 560));
+    const ro = new ResizeObserver(() => {
+      setHeight(el.clientHeight || 560);
+      setWidth(el.clientWidth);
+    });
     ro.observe(el);
     setHeight(el.clientHeight || 560);
     return () => ro.disconnect();
   }, []);
-  useEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = 0;
-    setScrollTop(0);
-  }, [scopeKey, f.folder, f.why, f.order, f.dir]);
-  const first = Math.max(0, Math.floor(scrollTop / ROW_H) - 6);
-  const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + 6);
+  const first = Math.max(0, (Math.floor(scrollTop / stride) - 4) * columns);
+  const last = Math.min(rows.length, (Math.ceil((scrollTop + height) / stride) + 4) * columns);
   useEffect(() => {
     if (last >= rows.length - 8 && q.hasNextPage && !q.isFetchingNextPage) q.fetchNextPage();
   }, [last, rows.length, q.hasNextPage, q.isFetchingNextPage]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -198,14 +225,24 @@ export function FilesList(p: ListProps) {
     if (!row) return;
     const el = scroller.current;
     if (el) {
-      const top = i * ROW_H;
+      const top = topOf(i);
       if (top < el.scrollTop) el.scrollTop = top;
-      else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
+      else if (top + stride > el.scrollTop + el.clientHeight) el.scrollTop = top + stride - el.clientHeight;
     }
-    focusKey.current = row.key;
     const node = grid.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row.key)}"]`);
-    node?.focus();
+    if (node) node.focus({ preventScroll: true });
+    else {
+      // A large jump can unmount the old row before the destination exists.
+      focusKey.current = row.key;
+      setScrollTop(el?.scrollTop ?? 0);
+    }
   };
+  useLayoutEffect(() => {
+    const key = focusKey.current;
+    if (!key) return;
+    focusKey.current = null;
+    grid.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  }, [first, last, sel.cursor]);
 
   // --- selection by mouse: click, Ctrl, Shift, box (mouse and pen), touch long press ------
   const [touchMode, setTouchMode] = useState(false);
@@ -244,8 +281,9 @@ export function FilesList(p: ListProps) {
       setBox(b);
       const hit: Row[] = [];
       for (let i = 0; i < rows.length; i++) {
-        const top = i * ROW_H;
-        if (top + ROW_H > b.y1 && top < b.y2) hit.push(rows[i]);
+        const top = topOf(i);
+        const x = (i % columns) * width / columns;
+        if (top + stride > b.y1 && top < b.y2 && (!gallery || (x < b.x2 && x + width / columns > b.x1))) hit.push(rows[i]);
       }
       const next = { ...base, all: false, rows: { ...base.rows }, anchor: base.anchor, cursor: base.cursor };
       for (const h of hit) next.rows[h.key] = h;
@@ -321,13 +359,19 @@ export function FilesList(p: ListProps) {
     if ((k === "ArrowRight" || k === "ArrowLeft") && row?.kind === "group" && !mod && !e.shiftKey) {
       e.preventDefault();
       toggleGroup(row.groupKey as string, k === "ArrowRight");
-    } else if (k === "ArrowDown" || k === "ArrowUp") {
+    } else if ((k === "Backspace" || (k === "ArrowUp" && e.altKey)) && (f.folder || f.library) && !p.renaming) {
       e.preventDefault();
-      move(k === "ArrowDown" ? i + 1 : i - 1, e.shiftKey);
+      goUp();
+    } else if (gallery && !e.altKey && (k === "ArrowRight" || k === "ArrowLeft")) {
+      e.preventDefault();
+      move(k === "ArrowRight" ? i + 1 : i - 1, e.shiftKey);
+    } else if (!e.altKey && (k === "ArrowDown" || k === "ArrowUp")) {
+      e.preventDefault();
+      move(k === "ArrowDown" ? i + columns : i - columns, e.shiftKey);
     } else if (k === "Home") { e.preventDefault(); move(0, e.shiftKey); }
     else if (k === "End") { e.preventDefault(); move(rows.length - 1, e.shiftKey); }
-    else if (k === "PageDown") { e.preventDefault(); move(i + Math.floor(height / ROW_H), e.shiftKey); }
-    else if (k === "PageUp") { e.preventDefault(); move(i - Math.floor(height / ROW_H), e.shiftKey); }
+    else if (k === "PageDown") { e.preventDefault(); move(i + Math.max(1, Math.floor(height / stride)) * columns, e.shiftKey); }
+    else if (k === "PageUp") { e.preventDefault(); move(i - Math.max(1, Math.floor(height / stride)) * columns, e.shiftKey); }
     else if (k === " " && mod && row) { e.preventDefault(); setSel(click(sel, rows, row, "ctrl")); }
     else if (k === " " && row) { e.preventDefault(); setSel(click(sel, rows, row, "plain")); }
     else if ((k === "a" || k === "A") && mod) {
@@ -436,7 +480,7 @@ export function FilesList(p: ListProps) {
         <div role="gridcell" className="cell-name group-cell">
           <button type="button" className="group-chev" aria-expanded={isOpen} aria-label={`${isOpen ? "Close" : "Open"} ${row.name}`}
             onClick={(e) => { e.stopPropagation(); toggleGroup(gk); }}>
-            {isOpen ? "▾" : "▸"}
+            <Glyph name="next" size={16} />
           </button>
           <span className="group-title" title={row.name}>
             {`${row.name} · ${plural(row.files ?? 0, "file", "files")} · ${row.sortedFiles ?? 0} sorted`}
@@ -449,7 +493,7 @@ export function FilesList(p: ListProps) {
               const r = e.currentTarget.getBoundingClientRect();
               p.onMenu({ x: r.right, y: r.bottom, from: e.currentTarget }, next);
             }}>
-            ⋯
+            <Glyph name="more" size={19} />
           </button>
         </div>
       </div>
@@ -460,8 +504,27 @@ export function FilesList(p: ListProps) {
   return (
     <section className="files-list" aria-labelledby="files-title">
       <header className="list-head-block">
+        <AddressBar history={history} goUp={f.folder || f.library ? goUp : undefined}
+          search={
+            <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); void searchNow(); }}>
+              <Glyph name="search" size={16} />
+              <label className="sr-only" htmlFor="files-search">Search name or path</label>
+              <input id="files-search" type="search" value={search} placeholder="Search name or path"
+                onChange={(e) => setSearch(e.target.value)} />
+            </form>
+          }>
+          {trail.length ? trail.map((c, i) => (
+            <span key={c.path} className="crumb-wrap">
+              <Glyph name="next" size={13} />
+              {i === trail.length - 1
+                ? <span className="crumb is-here" aria-current="page" title={c.path}>{c.name}</span>
+                : <button type="button" className="crumb" onClick={() => p.onOpenFolder(c.path)}>{c.name}</button>}
+            </span>
+          )) : <span className="crumb-wrap"><Glyph name="next" size={13} />Library</span>}
+        </AddressBar>
         <div className="list-title-row">
-          <h1 id="files-title" className="list-title">{title}</h1>
+          <Tool className="sidebar-switch" name="side" label="Sidebar" pressed={p.sidebar} onClick={p.onSidebar} />
+          <h1 id="files-title" className="list-title" title={title}>{trail.at(-1)?.name ?? title}</h1>
           <span className="list-count muted" aria-live="polite">
             {q.isPending ? "Loading…" : plural(fileTotal, "file", "files")}
             {grouped && !q.isPending ? `, in ${plural(groupCount, "group", "groups")}` : ""}
@@ -470,23 +533,31 @@ export function FilesList(p: ListProps) {
           {selectedCount > 0 && (
             <span className="list-selected">
               {`${selectedCount.toLocaleString()} selected`}
-              {!quarantine && (
-                <button type="button" className="btn btn-small" onClick={(e) => p.onMenu({ x: 0, y: 0, from: e.currentTarget }, sel)}>
-                  Actions
-                </button>
-              )}
-              {quarantine && (
-                <button type="button" className="btn btn-small" onClick={(e) => p.onMenu({ x: 0, y: 0, from: e.currentTarget }, sel)}>
-                  Actions
-                </button>
-              )}
+              <button type="button" className="btn btn-small" onClick={(e) => p.onMenu({ x: 0, y: 0, from: e.currentTarget }, sel)}>
+                Actions
+              </button>
             </span>
           )}
-          <form className="list-search" role="search" onSubmit={(e) => { e.preventDefault(); void searchNow(); }}>
-              <label className="sr-only" htmlFor="files-search">Search name or path</label>
-              <input id="files-search" type="search" value={search} placeholder="Search name or path"
-                onChange={(e) => setSearch(e.target.value)} />
-            </form>
+          <div className="display-options">
+            <label className={gallery ? "sort-select explorer-tool in-gallery" : "sort-select explorer-tool"} title="Sort files">
+              <Glyph name="order" />
+              <select aria-label="Sort files" value={f.order + "-" + f.dir} onChange={(e) => {
+                const [col, dir] = e.target.value.split("-");
+                p.onOrder(col, dir === "desc" ? "desc" : "asc");
+              }}>
+                {orders.flatMap(col => ["asc", "desc"].map(dir =>
+                  <option key={col + dir} value={col + "-" + dir}>
+                    {col[0].toUpperCase() + col.slice(1)} ({dir === "desc" ? "descending" : "ascending"})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {canTile && <div className="segmented" role="group" aria-label="View mode">
+              <Tool name="list" label="List view" pressed={!tiles} onClick={() => setTiles(false)} />
+              <Tool name="tiles" label="Gallery view" pressed={tiles} onClick={() => setTiles(true)} />
+            </div>}
+            <Tool className="details-switch" name="info" label="Details pane" pressed={p.details} onClick={p.onDetails} />
+          </div>
           {quarantine && (
             // UI_SPEC v4 §2.8: the Quarantine view filters by why, and its search box searches name or path
             <label className="why-filter">
@@ -498,6 +569,12 @@ export function FilesList(p: ListProps) {
             </label>
           )}
         </div>
+        {scopedView && (
+          <div className="folder-filter">
+            <span>Showing only <strong>{scopedView}</strong></span>
+            <Link className="link-btn" to={"?view=all&folder=" + encodeURIComponent(f.folder ?? "")}>Show all in folder</Link>
+          </div>
+        )}
         {(filtered || quarantine && f.why) && (
           <ul className="chips" aria-label="Active filters">
             {chips.map((c) => (
@@ -526,8 +603,8 @@ export function FilesList(p: ListProps) {
         )}
       </header>
 
-      <div className="list-table" role="table" aria-label={title} aria-rowcount={rows.length}>
-        <div className="list-head" role="row" style={{ gridTemplateColumns: cols }}>
+      <div className={gallery ? "list-table is-gallery" : "list-table"} role="table" aria-label={title} aria-rowcount={rows.length}>
+        <div className="list-head" role="row" style={{ gridTemplateColumns: cols, width: width || undefined }}>
           <div role="columnheader" aria-sort={ariaSort("name")} className="col-name">
             <button type="button" className="col-btn" onClick={() => setOrder("name")}>Name{arrow("name")}</button>
           </div>
@@ -567,7 +644,7 @@ export function FilesList(p: ListProps) {
             aria-multiselectable="true"
             onKeyDown={onKey}
             onClick={onGridClick}
-            style={{ height: rows.length * ROW_H }}
+            style={{ height: Math.ceil(rows.length / columns) * stride }}
             onFocus={() => { if (!sel.cursor && rows[0]) setSel({ ...sel, cursor: rows[0].key }); }}
           >
             {rows.slice(first, last).map((row, j) => {
@@ -586,11 +663,17 @@ export function FilesList(p: ListProps) {
                   data-index={i}
                   tabIndex={-1}
                   className={`frow${on ? " is-selected" : ""}${sorted ? " is-sorted" : ""}${row.locked ? " is-locked" : ""}${sel.cursor === row.key ? " is-cursor" : ""}${row.groupKey ? " is-child" : ""}`}
-                  style={{ top: i * ROW_H, height: ROW_H, gridTemplateColumns: cols }}
+                  style={gallery ? {
+                    top: topOf(i), height: stride, left: (i % columns) * 100 / columns + "%", width: 100 / columns + "%", right: "auto",
+                  } : { top: i * ROW_H, height: ROW_H, gridTemplateColumns: cols }}
                   onClick={(e) => {
                     e.stopPropagation();
                     if (rowTouchOn) { setSel(click(sel, rows, row, "ctrl")); return; }
                     if (renamingHere) return;
+                    if (row.kind === "folder" && (e.nativeEvent as PointerEvent).pointerType === "touch") {
+                      p.onOpenFolder(row.path);
+                      return;
+                    }
                     clickRow(row, e);
                   }}
                   onDoubleClick={() => {
@@ -612,9 +695,9 @@ export function FilesList(p: ListProps) {
                   )}
                   <div role="gridcell" className="cell-name">
                     {row.kind === "file" && compressView === false && row.id != null && <Thumb key={row.changed} id={row.id} duration={row.duration ?? null} changed={row.changed} />}
-                    {row.kind === "image" && <span className="thumb thumb-image" aria-hidden="true">IMG</span>}
-                    {row.kind === "folder" && <span className="thumb thumb-folder" aria-hidden="true">DIR</span>}
-                    <span className="name-block">
+                    {row.kind === "image" && <span className="thumb thumb-image" aria-hidden="true"><Glyph name="compress-image" size={24} /></span>}
+                    {row.kind === "folder" && <span className="thumb thumb-folder" aria-hidden="true"><FolderIcon /></span>}
+                    <span className="name-block" data-kind={row.kind}>
                       {renamingHere ? (
                         <RenameField value={p.renaming!.value} lock={p.renaming!.lock}
                           onChange={(v) => p.setRenaming({ ...p.renaming!, value: v })}
@@ -628,6 +711,7 @@ export function FilesList(p: ListProps) {
                           </span>
                           {compressView && row.kind === "file" ? <CompressSub row={row} /> : (
                           <span className="sub muted">
+                            {gallery && row.kind === "folder" && !row.sub && plural(row.folderCount ?? 0, "file", "files")}
                             {row.locked ? (row.lockedBy ? `Locked by folder ${row.lockedBy}` : "Locked") + (row.sub ? " · " : "") : ""}
                             {row.sub}
                           </span>
@@ -638,7 +722,7 @@ export function FilesList(p: ListProps) {
                     {!renamingHere && (
                       <button type="button" className="more-btn" aria-label={`More actions for ${row.name}`}
                         onClick={(e) => { e.stopPropagation(); const next = onOf(row) ? sel : click(sel, rows, row, "plain"); setSel(next); const r = e.currentTarget.getBoundingClientRect(); p.onMenu({ x: r.right, y: r.bottom, from: e.currentTarget }, next); }}>
-                        ⋯
+                        <Glyph name="more" size={19} />
                       </button>
                     )}
                   </div>
@@ -834,9 +918,9 @@ function RenameField(props: { value: string; lock: boolean; onChange: (v: string
       <label className="rename-lock">
         <input type="checkbox" checked={props.lock} onChange={(e) => props.onLock(e.target.checked)}
           onMouseDown={(e) => e.preventDefault()} />
-        Lock it, so mediaMaster keeps this name
+        Lock name against automatic changes
       </label>
-      {!props.lock && <span className="muted rename-note">The next tidy may rename it back to the naming pattern.</span>}
+      <span className="muted rename-note">{props.lock ? "Unlock in Files before undoing." : "Auto-sort may rename unlocked files."}</span>
     </span>
   );
 }
@@ -865,3 +949,22 @@ function chipsOf(f: FilesQuery, libs: Libraries | undefined): { key: string; lab
 }
 
 export { savingText };
+
+/** The breadcrumb of an open folder: from the library folder down (its parents are not browsable). */
+export function crumbsOf(folder: string, roots: string[]): { name: string; path: string }[] {
+  const root = [...roots].sort((a, b) => b.length - a.length).find((r) => folder === r || folder.startsWith(r.replace(/\/$/, "") + "/"));
+  const base = root ? root.replace(/\/$/, "") : "";
+  const parts = folder.slice(base.length).split("/").filter(Boolean);
+  const out = base ? [{ name: base.split("/").filter(Boolean).pop() ?? base, path: base }] : [];
+  let cur = base;
+  for (const part of parts) {
+    cur = `${cur}/${part}`;
+    out.push({ name: part, path: cur });
+  }
+  return out.length ? out : [{ name: folder, path: folder }];
+}
+
+export function parentFolder(folder: string, roots: string[]): string | null {
+  const c = crumbsOf(folder, roots);
+  return c.length > 1 ? c[c.length - 2].path : null;
+}

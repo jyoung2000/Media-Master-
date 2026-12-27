@@ -38,11 +38,18 @@ export default function History() {
   const folder = params.get("folder") ?? "";
   const q = params.get("q") ?? "";
   const [search, setSearch] = useState(q);
-  const [revertibleOnly, setRevertibleOnly] = useState(false);
+  const revertibleOnly = params.get("revertible") === "true";
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const qc = useQueryClient();
   const saySo = useSaySo();
+
+  // The History tab and Undo shortcut also change filters while this screen is open.
+  useEffect(() => {
+    setSearch(q);
+    setOffset(0);
+    setSelected(null);
+  }, [kind, file, folder, q, revertibleOnly]);
 
   const list = useQuery({
     queryKey: [...keys.history, kind, file, folder, q, revertibleOnly, offset],
@@ -65,7 +72,6 @@ export default function History() {
     if (value) next.set(name, value);
     else next.delete(name);
     setParams(next, { replace: true });
-    setOffset(0);
   };
 
   const onSearch = (e: FormEvent) => {
@@ -226,7 +232,10 @@ export default function History() {
       </div>
 
       <div className="hs-banner">
-        <p>Roll back supported changes for {list.data?.rollback_days ?? 7} days after completion.</p>
+        <p><strong>{revertibleOnly ? "Available to undo" : "Undo changes"}</strong> · {list.data?.rollback_days ?? 7} days from completion</p>
+        <p className="hs-muted">{revertibleOnly
+          ? "Search by name or path, then choose Revert or Restore. Clear the filter to see all changes."
+          : "Permanent deletions and requests sent to Sonarr or Radarr cannot be undone here."}</p>
         {summary.data && summary.data.files > 0 ? (
           <p>
             In quarantine: {summary.data.files} {summary.data.files === 1 ? "file" : "files"}, {formatSize(summary.data.bytes)}
@@ -283,7 +292,7 @@ export default function History() {
           </select>
         </label>
         <label className="hs-check">
-          <input type="checkbox" className="sr-only" checked={revertibleOnly} onChange={(e) => { setOffset(0); setRevertibleOnly(e.target.checked); }} />
+          <input type="checkbox" className="sr-only" checked={revertibleOnly} onChange={(e) => { setFilter("revertible", e.target.checked ? "true" : ""); }} />
           <span className="hs-box" aria-hidden="true" />
           Can be reverted
         </label>
@@ -312,10 +321,12 @@ export default function History() {
             <div className="hs-empty">
               {filtered && kind === "compress" && !q && !file && !folder ? (
                 <p>Nothing has been compressed yet. Compressed videos and optimized images will show up here.</p>
+              ) : revertibleOnly && !q && !kind && !file && !folder ? (
+                <p>No changes are available to undo from the last 7 days.</p>
               ) : filtered ? <p>No change matches these filters.</p> : (
                 <p>Nothing has changed yet. Sorted files, renames and removed duplicates will show up here.</p>
               )}
-              {filtered && <button type="button" className="btn" onClick={() => { setSearch(""); setRevertibleOnly(false); setParams(new URLSearchParams(), { replace: true }); }}>Clear filters</button>}
+              {filtered && <button type="button" className="btn" onClick={() => setParams({}, { replace: true })}>Clear filters</button>}
             </div>
           ) : (
             <ol className="hs-rows" aria-label={`Changes, ${total} in all`}>

@@ -61,6 +61,26 @@ export function ActivityBar() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  useEffect(() => {
+    if (!jobsOpen || ask) return;
+    const outside = (event: Event) => {
+      if (!barRef.current?.contains(event.target as Node)) setJobsOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setJobsOpen(false);
+      barRef.current?.querySelector<HTMLButtonElement>('[aria-controls="jobs-list"]')?.focus();
+    };
+    document.addEventListener("keydown", escape);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [jobsOpen, ask]);
+
   const control = useMutation({
     mutationFn: ({ id, action, confirm }: { id: number; action: "pause" | "resume" | "stop"; confirm?: boolean }) =>
       post<{ job: Job }>(`/jobs/${id}/${action}`, action === "stop" ? { confirm: !!confirm } : undefined),

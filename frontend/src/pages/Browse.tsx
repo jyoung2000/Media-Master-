@@ -1,3 +1,4 @@
+import { useViewOption, Glyph } from "../components/Explorer";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -70,6 +71,20 @@ export default function Browse() {
   const [note, setNote] = useState<{ text: string; error?: boolean; fix?: { label: string; go: () => void } } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
+  const [details, setDetails] = useViewOption("mediaMaster.details", true);
+  const [sidebar, setSidebar] = useViewOption("mediaMaster.sidebar", true);
+  useEffect(() => setSideOpen(false), [location.key]);
+  useEffect(() => {
+    if (!sideOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSideOpen(false);
+        document.querySelector<HTMLButtonElement>(".views-toggle")?.focus();
+      }
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [sideOpen]);
 
   const libsQ = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
   const capsQ = useQuery({ queryKey: keys.compressCaps, queryFn: () => api<Capabilities>("/compress/capabilities") });
@@ -210,7 +225,7 @@ export default function Browse() {
       say("This is one of your library folders; change it in Settings");
       return;
     }
-    setRenaming({ key: row.key, value: row.name, lock: true, row });
+    setRenaming({ key: row.key, value: row.name, lock: false, row });
   };
   const sendRename = (row: Row, name: string, lock: boolean, confirmExtension: boolean) => {
     const body = row.kind === "folder"
@@ -284,7 +299,8 @@ export default function Browse() {
   const paneRows = list.rows;
 
   return (
-    <div className="files-screen">
+    <div className="files-screen" data-sidebar={sidebar} data-details={details}>
+      {sideOpen && <button type="button" className="side-scrim" aria-label="Close sidebar" onClick={() => setSideOpen(false)} />}
       <Sidebar
         view={f.view}
         folder={f.folder}
@@ -301,7 +317,7 @@ export default function Browse() {
       <div className="files-main">
         <button type="button" className="btn views-toggle" aria-expanded={sideOpen} aria-controls="views-and-folders"
           onClick={() => setSideOpen((v) => !v)}>
-          {sideOpen ? "Hide views and folders" : "Views and folders"}
+          <Glyph name="side" />{sideOpen ? "Hide views and folders" : "Views and folders"}
         </button>
         {note && (
           <p className={note.error ? "files-note error" : "files-note"} role={note.error ? "alert" : "status"}>
@@ -324,6 +340,9 @@ export default function Browse() {
           onMenu={(at, next) => openMenu(at, next)}
           onWatch={(row) => setWatch(row)}
           onOpenFolder={openFolder}
+          sidebar={sidebar} onSidebar={() => setSidebar(!sidebar)}
+          details={details} onDetails={() => setDetails(!details)}
+          roots={[...libs.roots]}
           onRename={startRename}
           renaming={renaming ? { key: renaming.key, value: renaming.value, lock: renaming.lock } : null}
           setRenaming={(r) => setRenaming((cur) => (r && cur ? { ...cur, ...r } : null))}

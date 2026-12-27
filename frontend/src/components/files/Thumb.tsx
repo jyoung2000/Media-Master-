@@ -1,3 +1,4 @@
+import { Glyph } from "../Explorer";
 import { useState } from "react";
 import { formatDuration } from "../../lib/format";
 
@@ -7,7 +8,7 @@ export function Thumb({ id, duration, changed }: { id: number; changed?: number 
   return (
     <span className="thumb">
       {failed ? (
-        <span className="no-preview">No preview</span>
+        <span className="no-preview" title="No preview"><Glyph name="movie" size={24} /></span>
       ) : (
         <img src={`/api/v1/files/${id}/thumb?v=${changed ?? 0}`} alt="" loading="lazy" decoding="async" width={72} height={40}
           onError={() => setFailed(true)} />

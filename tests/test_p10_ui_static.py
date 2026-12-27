@@ -41,8 +41,11 @@ def test_header_links_are_inline_and_include_shared_links():
     assert "PreviewSwitch" not in read("components/Shell.tsx")
     assert "Preview mode" not in src
     fn = src[src.index("export function HeaderLinks") :]
-    links = re.findall(r'<NavLink to="([^"]+)"[^>]*>([^<]+)</NavLink>', fn)
-    assert links == [("/", "Files"), ("/history", "History"), ("/shares", "Shared Links"), ("/settings", "Settings")]
+    links = re.findall(r'<NavLink to="([^"]+)"[^>]*><Glyph name="([^"]+)"[^>]*/>([^<]+)</NavLink>', fn)
+    assert links == [
+        ("/", "all", "Files"), ("/history", "history", "History"),
+        ("/shares", "shares", "Shared Links"), ("/settings", "settings", "Settings"),
+    ]
     assert "compress" not in fn.lower(), "the header links must not name Compress"
     assert "quarantine" not in fn.lower(), "the header links must not name Quarantine"
     css = read("styles.css")
@@ -55,7 +58,9 @@ def test_quarantine_is_not_repeated_in_the_shell_header_but_stays_in_sidebar():
     subheader = read("components/SubHeader.tsx")
     sidebar = read("components/files/Sidebar.tsx")
     assert 'key: "quarantine"' not in subheader
-    assert '<h2 className="side-h">Quarantine</h2>' in sidebar
+    assert '<h2 className="side-h">Recovery</h2>' in sidebar
+    assert 'to="/?view=quarantine"' in sidebar
+    assert '<span>Quarantine</span>' in sidebar
     assert 'formatSize(q?.bytes ?? 0)' in sidebar
 
 

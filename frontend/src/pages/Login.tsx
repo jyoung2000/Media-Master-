@@ -1,3 +1,4 @@
+import { FolderIcon } from "../components/Explorer";
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -22,9 +23,10 @@ export default function Login() {
     login.mutate();
   };
   return (
-    <div className="center">
+    <div className="center login-screen">
       <form className="card" onSubmit={submit}>
-        <h1>Sign in to mediamaster</h1>
+        <FolderIcon brand />
+        <h1>Sign in to mediaMaster</h1>
         {status.data?.default_credentials && (
           <p className="mm-note" role="status">
             This install still has its first sign-in: <strong>admin</strong> and <strong>admin</strong>.

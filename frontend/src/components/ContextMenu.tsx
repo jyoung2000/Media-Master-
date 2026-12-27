@@ -1,3 +1,4 @@
+import { Glyph, menuGlyph } from "./Explorer";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 /** One entry of a menu: an action, a submenu, or a separator (UI_SPEC v4 §2.6). A disabled entry keeps
@@ -39,10 +40,13 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
     if (!el) return;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    const left = at.x + w > window.innerWidth - 8 ? Math.max(8, window.innerWidth - w - 8) : at.x;
-    const top = at.y + h > window.innerHeight - 8 ? Math.max(8, Math.min(at.y - h, window.innerHeight - h - 8)) : at.y;
+    const anchor = at.x === 0 && at.y === 0 ? at.from?.getBoundingClientRect() : undefined;
+    const x = anchor?.left ?? at.x;
+    const y = anchor ? anchor.bottom + 4 : at.y;
+    const left = Math.max(8, Math.min(x, window.innerWidth - w - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - h - 8));
     setPos({ left, top });
-  }, [at.x, at.y, sheet]);
+  }, [at.x, at.y, at.from, sheet]);
 
   // focus the first enabled entry
   useEffect(() => {
@@ -57,7 +61,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
   // close on an outside pointer, scroll, resize
   useEffect(() => {
     const down = (e: PointerEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) onClose();
+      if (!sheet && box.current && !box.current.contains(e.target as Node)) onClose();
     };
     // A scroll inside the menu (a focus that brings a submenu into view) is not a reason to close it.
     // Opening via keyboard or click can finish scrolling the trigger into view.
@@ -77,11 +81,13 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", close);
     };
-  }, [onClose]);
+  }, [onClose, sheet]);
 
   const focusIdx = (i: number) => {
     setActive(i);
-    box.current?.querySelector<HTMLElement>(`[data-i="${i}"]`)?.focus({ preventScroll: true });
+    const target = box.current?.querySelector<HTMLElement>(`[data-i="${i}"]`);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
   };
 
   const step = (dir: 1 | -1) => {
@@ -139,6 +145,8 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
   };
 
   return (
+    <>
+    {sheet && <button type="button" tabIndex={-1} className="menu-dismiss" aria-label="Dismiss menu" onClick={close} />}
     <div
       ref={box}
       className={`ctx-menu${sheet ? " ctx-sheet" : ""}`}
@@ -167,6 +175,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
               onFocus={() => setActive(i)}
               onClick={(ev) => { ev.stopPropagation(); activate(i); }}
             >
+              <Glyph name={menuGlyph(e.id)} size={16} />
               <span className="ctx-label">{e.label}</span>
               {e.shortcut && <span className="ctx-short">{e.shortcut}</span>}
               {e.submenu && <span className="ctx-arrow" aria-hidden="true">▸</span>}
@@ -179,6 +188,7 @@ export function ContextMenu(props: { entries: MenuEntry[]; at: MenuPos; label: s
         ),
       )}
     </div>
+    </>
   );
 }
 
@@ -215,6 +225,7 @@ function SubMenu({ entries, onPick, onBack }: { entries: MenuEntry[]; onPick: (e
           <button key={e.id} type="button" role="menuitem" tabIndex={-1} aria-disabled={e.disabled ? true : undefined}
             className={`ctx-item${e.disabled ? " is-disabled" : ""}`} title={e.disabled ? e.reason : undefined}
             onClick={(ev) => { ev.stopPropagation(); if (!e.disabled) onPick(e); }}>
+            <Glyph name={menuGlyph(e.id)} size={16} />
             <span className="ctx-label">{e.label}</span>
             {e.shortcut && <span className="ctx-short">{e.shortcut}</span>}
           </button>

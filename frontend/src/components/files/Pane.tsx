@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { Overview } from "../Overview";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { api, keys, type DetectedTrack, type FileDetail, type Libraries, type SizeRow, type SizesView, type UiStatus } from "../../lib/api";
 import { formatDuration, formatSize, langNames, relativeTime } from "../../lib/format";
@@ -62,7 +64,7 @@ export function Pane(props: {
   if (n === 0) {
     return (
       <aside className="pane" aria-label="Details">
-        <p className="pane-empty muted">Select a file to see its details here.</p>
+        <Overview />
       </aside>
     );
   }
@@ -181,7 +183,8 @@ function FolderPane({ row, onActions }: { row: Row; onActions: (e: React.MouseEv
   const sr = series.data?.series ?? null;
   return (
     <>
-      <h2 className="pane-title" title={row.path}>{midTrim(row.path, 60)}</h2>
+      <h2 className="pane-title" title={row.path}>{row.name}</h2>
+      <p className="folder-location muted" title={row.path}>{midTrim(row.path, 72)}</p>
       {series.isError && <p role="alert">{series.error.message}</p>}
       {sr && (
         <section className="matched" aria-label="Matched to">
@@ -193,7 +196,7 @@ function FolderPane({ row, onActions }: { row: Row; onActions: (e: React.MouseEv
       )}
       <dl className="facts">
         <dt>Files</dt><dd>{(r?.files ?? row.folderCount ?? 0).toLocaleString()}</dd>
-        <dt>Size</dt><dd>{formatSize(r?.bytes ?? row.size ?? 0)}</dd>
+        {(r || row.size != null) && <><dt>Size</dt><dd>{formatSize(r?.bytes ?? row.size ?? 0)}</dd></>}
         {r && r.other_files > 0 && (<><dt>Other files</dt><dd>{r.other_files.toLocaleString()} · {formatSize(r.other_bytes)}</dd></>)}
         {r && <><dt>Checked</dt><dd>{r.checked_at ? relativeTime(r.checked_at) : "Not checked yet"}</dd></>}
         {row.folderSorted != null && <><dt>Sorted</dt><dd>{row.folderSorted.toLocaleString()}</dd></>}
@@ -244,6 +247,7 @@ function Untagged({ n, first, detected }: { n?: number; first: boolean; detected
 }
 
 function FilePane({ id, row, onWatch, onActions, onReleases }: { id: number; row: Row; onWatch: (r: Row) => void; onActions: (e: React.MouseEvent<HTMLButtonElement>, sel: Sel) => void; onReleases: OpenReleases }) {
+  const [missingFrames, setMissingFrames] = useState(0);
   const detail = useQuery({ queryKey: [...keys.pane, id], queryFn: ({ signal }) => api<FileDetail>(`/files/${id}`, { signal }) });
   const d = detail.data;
   const langs = d?.facts.audio?.length ? langNames(d.facts.audio) : "";
@@ -251,20 +255,21 @@ function FilePane({ id, row, onWatch, onActions, onReleases }: { id: number; row
   const m = d?.match ? (d.match as FileMatch) : null;
   return (
     <>
-      <div className="pane-player">
+      {d?.playable !== false && <div className="pane-player">
         <button type="button" className="poster" onClick={() => onWatch(row)} aria-label={`Watch ${row.name}`}>
           <img src={`/api/v1/files/${id}/thumb?v=${row.changed ?? 0}`} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />
           <span className="play" aria-hidden="true">▶</span>
         </button>
-      </div>
+      </div>}
       {detail.isPending && <p role="status">Reading media details…</p>}
       {d?.facts.readable === false && <p role="alert">The file could not be read. Check its location and permissions.</p>}
       {d?.playable === false && d.facts.readable !== false && (
         <div className="pane-stills">
-          <p className="muted">This format cannot play in the browser. The stills are at the start, a quarter, half and three quarters of the way through.</p>
+          <p className="muted">{missingFrames === 4 ? "Preview unavailable for this file." : "This format cannot play in the browser. Available stills appear below."}</p>
           <div className="stills">
             {[0, 1, 2, 3].map((n) => (
-              <img key={n} src={`/api/v1/files/${id}/frames/${n}?v=${row.changed ?? 0}`} alt={`Still ${n + 1} of 4`} />
+              <img key={n} src={`/api/v1/files/${id}/frames/${n}?v=${row.changed ?? 0}`} alt={`Still ${n + 1} of 4`}
+                onError={(event) => { event.currentTarget.hidden = true; setMissingFrames(n => n + 1); }} />
             ))}
           </div>
         </div>

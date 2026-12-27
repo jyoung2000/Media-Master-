@@ -1,23 +1,31 @@
-import { Outlet } from "react-router-dom";
+import { Glyph, Shortcuts, useHistoryBounds } from "./Explorer";
+import { Link, Outlet } from "react-router-dom";
 import { Brand } from "./Brand";
 import { HeaderLinks } from "./HeaderLinks";
 import { SubHeader } from "./SubHeader";
 import { ActivityBar } from "./ActivityBar";
 
-/** The one shell of every tab (UI_SPEC v4 §1, §2.1, §2.2): header, sub-header, activity bar, then the
- * tab's content. Routes below it render in `<Outlet />`. */
 export function Shell() {
+  const bounds = useHistoryBounds();
   return (
     <div className="app shell">
       <header className="app-header">
         <Brand />
         <HeaderLinks />
+        <div className="header-tools">
+          <Link className="undo-link" to="/history?revertible=true" title="Search changes you can undo from the last 7 days">
+            <Glyph name="undo" size={17} />Undo changes
+          </Link>
+          <Shortcuts />
+        </div>
       </header>
-      <SubHeader />
-      <ActivityBar />
       <main className="shell-main" id="main">
-        <Outlet />
+        <Outlet context={bounds} />
       </main>
+      <footer className="statusbar">
+        <SubHeader />
+        <ActivityBar />
+      </footer>
     </div>
   );
 }

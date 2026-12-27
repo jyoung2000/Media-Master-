@@ -1,4 +1,5 @@
-import type { MouseEvent as ReactMouseEvent } from "react";
+import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Glyph } from "../Explorer";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api, keys, type Libraries, type SizeRow, type SizesView, type Summary } from "../../lib/api";
@@ -38,6 +39,7 @@ export function Sidebar(props: {
 }) {
   const { view, folder, library, kind, locked, onMenu, onScan, open } = props;
   const navigate = useNavigate();
+  const [expanded, expand] = useState<Record<string, boolean>>({});
   const summary = useQuery({ queryKey: keys.summary, queryFn: () => api<Summary>("/summary") });
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
   const sizes = useQuery({ queryKey: keys.sizes, queryFn: () => api<SizesView>("/sizes") });
@@ -97,14 +99,15 @@ export function Sidebar(props: {
         {views.map((v) => (
           <li key={v.id}>
             <Link to={v.href} className={`side-item${v.active ? " is-active" : ""}`} aria-current={v.active ? "page" : undefined}>
-              <span>{v.label}</span>
+              <Glyph name={v.id} />
+              <span className="view-label">{v.label}</span>
               {v.count != null && <span className="count">{v.count.toLocaleString()}</span>}
             </Link>
           </li>
         ))}
       </ul>
 
-      <h2 className="side-h">Folders</h2>
+      <h2 className="side-h">Libraries</h2>
       {cats.length === 0 && (
         <p className="muted side-note">Add your folders in Settings first. <Link to="/settings#folders">Open Settings</Link></p>
       )}
@@ -115,6 +118,10 @@ export function Sidebar(props: {
         const ids = cat === "new" ? [] : folders.map((f) => f.id);
         return (
           <div className="lib" key={cat}>
+            <button type="button" className="disclosure" aria-label={LIB_LABEL[cat] + " folders"}
+              aria-expanded={!!expanded[cat]} onClick={() => expand((v) => ({ ...v, [cat]: !v[cat] }))}>
+              <Glyph name="next" size={14} />
+            </button>
             <button
               type="button"
               className={`lib-head${library === ids.join(",") && cat !== "new" ? " is-active" : ""}`}
@@ -122,10 +129,11 @@ export function Sidebar(props: {
               onContextMenu={(e) => onMenu({ library: { cat, label: LIB_LABEL[cat], ids, paths: folders.map((x) => x.path) } }, e)}
               aria-label={`${LIB_LABEL[cat]}, ${checked && lib ? formatSize(lib.bytes) : "not checked yet"}. Open it.`}
             >
-              <span>{LIB_LABEL[cat]}</span>
+              <Glyph name={cat} />
+              <span className="view-label">{LIB_LABEL[cat]}</span>
               <span className="count">{checked && lib ? formatSize(lib.bytes) : "Not checked yet"}</span>
             </button>
-            <ul className="side-list">
+            <ul className="side-list" hidden={!expanded[cat]}>
               {folders.map((f) => {
                 const r = find("folder", f.key);
                 const row = folderRow({ name: shortPath(f.path), path: f.path, count: r?.files ?? 0, sorted: 0 });
@@ -167,13 +175,14 @@ export function Sidebar(props: {
         </p>
       )}
 
-      <h2 className="side-h">Quarantine</h2>
+      <h2 className="side-h">Recovery</h2>
       <Link
         to="/?view=quarantine"
         className={`side-item${view === "quarantine" ? " is-active" : ""}`}
         aria-current={view === "quarantine" ? "page" : undefined}
         onContextMenu={(e) => onMenu({ quarantine: true }, e)}
       >
+        <Glyph name="trash" />
         <span>Quarantine</span>
         <span className="count">{`${(q?.files ?? 0).toLocaleString()} · ${formatSize(q?.bytes ?? 0)}`}</span>
       </Link>
