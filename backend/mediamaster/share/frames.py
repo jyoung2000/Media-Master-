@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
@@ -72,15 +73,21 @@ def choices(path: Path, duration: float) -> list[tuple[float, float, bytes]]:
     """Return chronologically spaced shots, ranked without rescanning the movie."""
     points = (.08, .18, .29, .41, .53, .62, .73, .84) if duration >= 15 else (.12, .41, .68)
     samples = []
-    for at in dict.fromkeys(round(duration * p, 2) for p in points):
-        try:
-            data = frame(path, duration, at)
-            with Image.open(io.BytesIO(data)) as image:
-                score = _quality(card.picture(image, (320, 180)))
-            samples.append((at, score, data))
-        except (media.JobError, OSError):
-            if not samples and at >= duration * .29:
-                break
+    times = list(dict.fromkeys(round(duration * p, 2) for p in points))
+    # Sample two shots at a time within the existing shared decoder limit.
+    # Read in chronological order so equal scores still pick the same shot.
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="share-frame") as pool:
+        for start in range(0, len(times), 2):
+            batch = [(at, pool.submit(frame, path, duration, at)) for at in times[start:start + 2]]
+            for at, task in batch:
+                try:
+                    data = task.result()
+                    with Image.open(io.BytesIO(data)) as image:
+                        score = _quality(card.picture(image, (320, 180)))
+                    samples.append((at, score, data))
+                except (media.JobError, OSError):
+                    if not samples and at >= duration * .29:
+                        raise media.JobError("No usable background frames could be read.") from None
     if not samples:
         raise media.JobError("No usable background frames could be read.")
     return samples

@@ -19,7 +19,13 @@ _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
 
 
+def _basename(path: str | None) -> str | None:
+    # SQLite's rtrim/replace approach builds a character set per row.
+    return path.rsplit("/", 1)[-1] if path else path
+
+
 def _on_connect(dbapi_conn, _record) -> None:
+    dbapi_conn.create_function("media_basename", 1, _basename, deterministic=True)
     cur = dbapi_conn.cursor()
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA synchronous=NORMAL")

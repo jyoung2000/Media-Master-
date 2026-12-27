@@ -42,6 +42,9 @@ export interface FolderCount {
 
 export interface Summary {
   total: number;
+  locked: number;
+  compress: number;
+  pictures: number;
   sorted: number;
   waiting: number;
   ready: number;

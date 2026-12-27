@@ -11,47 +11,78 @@ const LIST_KEYS: readonly (readonly string[])[] = [
   keys.history, keys.quarantine, keys.journal, keys.libraries,
 ];
 
-/** Everything the screens show, refetched after a resync, a gap or a changed epoch (plan §3.7). */
-function refetchAll(qc: QueryClient) {
-  for (const k of [...LIST_KEYS, keys.activity, keys.sizes, keys.compress, keys.imdbDataset, SHARES]) qc.invalidateQueries({ queryKey: k });
+type Family = readonly string[];
+type Schedule = (...families: Family[]) => void;
+const streams = new WeakMap<QueryClient, { source: EventSource; schedule: Schedule }>();
+
+/** The HTTP response and the corresponding event can arrive in either order. */
+export function refreshAfterChange(qc: QueryClient, answer: unknown) {
+  const stream = streams.get(qc);
+  const status = (answer as { job?: Job } | null)?.job?.status;
+  // A queued job has not changed the library yet. Completion (or reconnect)
+  // refreshes its rows. Without a live stream, keep the immediate fallback.
+  if (stream?.source.readyState === EventSource.OPEN && status &&
+      ["counting", "queued", "running"].includes(status)) return;
+  const families = [...LIST_KEYS, keys.settings, keys.compress];
+  if (stream) stream.schedule(...families);
+  else for (const queryKey of families) void qc.invalidateQueries({ queryKey });
 }
 
 /** One EventSource per signed-in tab (plan §3.7, UI_SPEC v4 §5). Nothing here polls: `job` and `sizes`
  * are written into the cache as they come; other events refetch the lists they touch. A changed
- * epoch, a gap in `seq` or `resync` refetches everything shown. The 250 ms timer gathers changes only while events arrive. */
+ * epoch, a gap in `seq` or `resync` refetches everything shown. Short bursts share a refresh. */
 export function useLiveUpdates(enabled: boolean) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!enabled) return;
     const es = new EventSource("/api/v1/events");
-    // A reconnect may have missed events: read the snapshot again (plan §3.7). The first open does not.
     let opened = false;
-    es.onopen = () => {
-      if (opened) refetchAll(qc);
-      opened = true;
-    };
+    let closed = false;
     let timer: number | undefined;
     let epoch: string | null = null;
     let seq: number | null = null;
-    // Coalesce by query family. A history event must never cancel a pending
-    // file refresh, and continuous activity must not postpone updates forever.
-    const pending = new Set<readonly string[]>();
-    const schedule = (...families: (readonly string[])[]) => {
-      for (const family of families) pending.add(family);
-      if (timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        for (const queryKey of pending) qc.invalidateQueries({ queryKey });
-        pending.clear();
-      }, 250);
+    let lastFlush = -Infinity;
+    const pending = new Set<Family>();
+    const running = new Set<Family>();
+    // Only one read per family at a time. A change during a slow read
+    // schedules one trailing refresh instead of cancelling that read.
+    const flush = () => {
+      timer = undefined;
+      lastFlush = performance.now();
+      for (const queryKey of pending) {
+        if (running.has(queryKey)) continue;
+        pending.delete(queryKey);
+        running.add(queryKey);
+        const active = qc.getQueryCache().findAll({ queryKey, type: "active", fetchStatus: "fetching" });
+        void Promise.allSettled(active.map(query => query.promise)).then(() => {
+          if (!closed) return qc.invalidateQueries({ queryKey }, { cancelRefetch: false });
+        }).finally(() => {
+          running.delete(queryKey);
+          if (pending.has(queryKey)) schedule(queryKey);
+        });
+      }
     };
+    const schedule: Schedule = (...families) => {
+      if (closed) return;
+      for (const family of families) pending.add(family);
+      if (timer !== undefined || families.every(family => running.has(family))) return;
+      // Fast first response, bounded request rate during scans and share progress.
+      timer = window.setTimeout(flush, Math.max(32, 160 - (performance.now() - lastFlush)));
+    };
+    streams.set(qc, { source: es, schedule });
     const refresh = () => schedule(...LIST_KEYS);
+    const refetchAll = () => schedule(...LIST_KEYS, keys.activity, keys.sizes, keys.compress,
+      keys.imdbDataset, keys.budget, keys.sources, keys.speech, keys.settings, SHARES);
+    es.onopen = () => {
+      if (opened) refetchAll();
+      opened = true;
+    };
     // A gap or a new server epoch requires fresh snapshots.
     const track = (raw: unknown): void => {
       const d = (raw ?? {}) as { seq?: unknown; epoch?: unknown };
       if (typeof d.epoch !== "string" || typeof d.seq !== "number") return;
       const gap = seq !== null && d.seq > seq + 1;
-      if ((epoch !== null && d.epoch !== epoch) || gap) refetchAll(qc);
+      if ((epoch !== null && d.epoch !== epoch) || gap) refetchAll();
       epoch = d.epoch;
       seq = d.seq;
     };
@@ -85,7 +116,7 @@ export function useLiveUpdates(enabled: boolean) {
     });
     es.addEventListener("resync", (e) => {
       track(parse(e));
-      refetchAll(qc);
+      refetchAll();
     });
     es.addEventListener("shares", (e) => { track(parse(e)); schedule(SHARES); });
     es.addEventListener("share_views", (e) => { track(parse(e)); schedule(SHARES); });
@@ -138,6 +169,9 @@ export function useLiveUpdates(enabled: boolean) {
       schedule(keys.compress, ...LIST_KEYS);
     });
     return () => {
+      closed = true;
+      streams.delete(qc);
+      pending.clear();
       window.clearTimeout(timer);
       es.close();
     };

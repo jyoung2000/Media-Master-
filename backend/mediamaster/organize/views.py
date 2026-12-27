@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import PurePosixPath
 
-from sqlalchemy import and_, case, exists, func, literal, or_, select
+from sqlalchemy import and_, case, exists, func, literal, or_, select, union
 from sqlalchemy.orm import Session, aliased
 
 from mediamaster.models import (
@@ -70,12 +70,21 @@ NOT_A_MIRROR = ~exists().where(_Mirror.dst == MediaFile.path, _Mirror.status == 
 
 
 def _under(path_col, prefix: str):
-    return func.substr(path_col, 1, len(prefix)) == prefix
+    from mediamaster.filemgr.locks import path_under
+
+    return path_under(path_col, prefix)
 
 
 def in_folder(prefix: str):
     """The file sits under ``prefix`` itself, or its sorted link / copy does."""
     return or_(_under(MediaFile.path, prefix), and_(LINKED, _under(PlanRow.dst, prefix)))
+
+
+def in_folder_fast(prefix: str):
+    """Use both path indexes for subfolders, counting linked copies only once."""
+    ids = union(select(MediaFile.id).where(_under(MediaFile.path, prefix)),
+                select(PlanRow.media_file_id).where(PlanRow.status == "applied", _under(PlanRow.dst, prefix)))
+    return MediaFile.id.in_(ids)
 
 
 def path_in(prefix: str):
@@ -102,8 +111,9 @@ def _base(view: str, q: str | None):
     if VIEWS.get(view) is not None:
         conds.append(VIEWS[view])
     if q:
-        conds.append(or_(MediaFile.path.contains(q.strip(), autoescape=True),
-                         Identity.title.contains(q.strip(), autoescape=True)))
+        titles = select(Identity.id).where(Identity.title.contains(q.strip(), autoescape=True))
+        matches = select(Match.media_file_id).where(Match.identity_id.in_(titles))
+        conds.append(or_(MediaFile.path.contains(q.strip(), autoescape=True), MediaFile.id.in_(matches)))
     return conds
 
 
@@ -117,15 +127,29 @@ def _joined(stmt):
 
 
 def summary_counts(db: Session) -> dict:
-    stmt = _joined(select(STATUS.label("s"), func.count()).where(*_base("all", None))
-                   .group_by("s"))
-    counts = dict(db.execute(stmt).all())
+    from mediamaster.filemgr import listing as L
+    from mediamaster.models import CompressCandidate
+
+    # Sidebar badges use the same visibility rules as the list. Count them
+    # with the status groups instead of fetching three one-item pages.
+    videos = exists().where(CompressCandidate.path == MediaFile.path, CompressCandidate.kind == "video",
+                            CompressCandidate.gone.is_(False)).correlate(MediaFile)
+    stmt = (select(STATUS.label("s"), func.count(), func.count().filter(L._lock_on(MediaFile.path)),
+                   func.count().filter(videos)).select_from(MediaFile)
+            .outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+            .where(*_base("all", None)).group_by("s"))
+    groups = db.execute(stmt).all()
+    counts = {status: count for status, count, _, _ in groups}
     # The music and photos in a duplicate group: counted with the duplicates, which is the one
     # view that lists them (the total stays the number of films and episodes).
-    solo_dups = db.scalar(_joined(select(func.count(MediaFile.id)))
+    solo_dups = db.scalar(select(func.count(MediaFile.id))
                           .where(DEDUPED_SOLO, MediaFile.gone_at.is_(None), NOT_A_MIRROR)) or 0
     out = {
         "total": sum(counts.values()),
+        "locked": sum(row[2] for row in groups),
+        "compress": sum(row[3] for row in groups),
+        "pictures": db.scalar(select(func.count()).where(
+            CompressCandidate.kind == "image", CompressCandidate.gone.is_(False))),
         "sorted": counts.get("sorted", 0),
         "waiting": counts.get("waiting", 0),
         "ready": counts.get("ready", 0),
@@ -161,16 +185,23 @@ def folder_counts(db: Session) -> list[dict]:
             extra.append((r.category, r.path))  # the other folders and routing-rule folders (SPEC §6.3)
     folders += extra
     out = []
-    for key, path in folders:
-        prefix = path.rstrip("/") + "/"
-        total, done = db.execute(
-            select(func.count(), func.coalesce(func.sum(case((MediaFile.state == "applied", 1), else_=0)), 0))
-            .select_from(MediaFile).outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
-            .where(MediaFile.role == "video", MediaFile.gone_at.is_(None), NOT_A_MIRROR,
-                   in_folder(prefix))).one()
-        is_extra = (key, path) in extra
-        out.append({"key": key, "label": PurePosixPath(path).name if is_extra else LABELS[key],
-                    "path": path, "total": total, "sorted": done, "extra": is_extra})
+    # Overlapping libraries and copies can count towards multiple roots. Count
+    # each root independently in a single scan, bounding SQLite's column count.
+    for start in range(0, len(folders), 64):
+        page = folders[start:start + 64]
+        columns = []
+        for _, path in page:
+            inside = in_folder(path.rstrip("/") + "/")
+            columns.extend((func.count().filter(inside),
+                            func.count().filter(inside, MediaFile.state == "applied")))
+        counts = db.execute(select(*columns).select_from(MediaFile)
+                            .outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+                            .where(MAIN_ROW, MediaFile.gone_at.is_(None), NOT_A_MIRROR)).one()
+        for i, (key, path) in enumerate(page):
+            total, done = counts[2 * i:2 * i + 2]
+            is_extra = (key, path) in extra
+            out.append({"key": key, "label": PurePosixPath(path).name if is_extra else LABELS[key],
+                        "path": path, "total": total, "sorted": done, "extra": is_extra})
     return out
 
 
@@ -266,10 +297,9 @@ def list_files(db: Session, view: str, q: str | None, limit: int, offset: int,
     if view == "compress" and (filters or {}).get("kind") == "image":
         return _image_page(db, q, limit, offset, order, direction, filters)
     stmt, _, shown = L.listing_stmt(db, view, q, folder=folder, filters=filters, group=group, order=order)
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    if total <= offset:
+    total, rows = L.video_page(db, stmt, order, direction, shown, limit, offset)
+    if not rows:
         return {"items": [], "total": total, "limit": limit, "offset": offset}
-    rows = db.execute(L.page_rows(stmt, order, direction, shown, limit, offset)).all()
     return {"items": _video_items(db, rows), "total": total, "limit": limit, "offset": offset}
 
 
@@ -353,8 +383,6 @@ def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, 
     name = func.substr(rest, 1, func.instr(rest, "/") - 1).label("name")
     from mediamaster.filemgr import listing as L
 
-    conds = _base(view, q) + [in_folder(prefix), func.instr(rest, "/") > 0]
-    conds += L.filter_conds(db, filters or {}, MediaFile.path)
     folders = []
     if offset == 0:
         from mediamaster.filemgr.locks import LockSnapshot
@@ -362,8 +390,9 @@ def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, 
         size = func.sum(MediaFile.size)
         changed = func.max(MediaFile.mtime)
         sorted_count = func.sum(case((MediaFile.state == "applied", 1), else_=0))
-        stmt = _joined(select(name, func.count(), sorted_count, size, changed)
-                       .where(*conds).group_by(name))
+        files, _, _ = L.listing_stmt(db, view, q, folder=folder, filters=filters, recursive=True)
+        stmt = (files.with_only_columns(name, func.count(), sorted_count, size, changed)
+                .where(func.instr(rest, "/") > 0).group_by(name))
         col = {"size": size, "changed": changed, "status": sorted_count}.get(order, func.lower(name))
         locks = LockSnapshot(db)
         for n, c, done, total, latest in db.execute(stmt.order_by(
@@ -379,8 +408,8 @@ def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, 
 
 
 def _root_parents(db: Session) -> list[str]:
-    paths = [r.path for r in db.scalars(select(LibraryRoot))]
-    paths += list(db.scalars(select(WatchRule.path).where(WatchRule.library_id.is_(None))))
+    paths = list(db.scalars(select(LibraryRoot.path).union_all(
+        select(WatchRule.path).where(WatchRule.library_id.is_(None)))))
     return sorted(paths, key=len, reverse=True)
 
 

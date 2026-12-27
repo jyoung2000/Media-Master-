@@ -66,8 +66,10 @@ def test_quarantine_is_not_repeated_in_the_shell_header_but_stays_in_sidebar():
 
 def test_files_search_debounces_live_url_updates():
     src = read("components/files/FilesList.tsx")
-    assert 'window.setTimeout(() => p.onSetParam("q", search), 250)' in src
-    assert "total >= BULK_LIMIT" in src and "window.setTimeout(searchNow," in src
+    assert "const needsConfirmation = total >= BULK_LIMIT" in src
+    assert "needsConfirmation ? 650 : search ? 110 : 0" in src
+    assert "window.setTimeout(() => void submit.current(), delay)" in src
+    assert "[search, f.q, needsConfirmation, q.isPending]" in src
     assert 'if (await p.onSetParam("q", search) === false) setSearch(f.q)' in src
     assert "return () => window.clearTimeout(timer)" in src
     assert 'onChange={(e) => setSearch(e.target.value)}' in src

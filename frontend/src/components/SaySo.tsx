@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ApiError, keys, post, type PreviewOp, type PreviewResult } from "../lib/api";
+import { ApiError, post, type PreviewOp, type PreviewResult } from "../lib/api";
+import { refreshAfterChange } from "../lib/events";
 import { formatSize, midTrim } from "../lib/format";
 
 import { useBulkConfirm } from "./BulkConfirm";
@@ -62,17 +63,13 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(() => {
-    for (const k of [keys.summary, keys.browse, ["file"], keys.duplicates, keys.history, keys.settings, keys.quarantine, keys.journal, keys.compress]) {
-      qc.invalidateQueries({ queryKey: k });
-    }
-  }, [qc]);
+  const refresh = useCallback((answer: unknown) => refreshAfterChange(qc, answer), [qc]);
 
   const run = useCallback<SaySo>(async <T,>(path: string, body?: unknown) => {
     const verb = guarded[path.split("?")[0]];
     const first = verb || isHistoryPath(path) ? await checkedPost<unknown>(path, body) : await post<unknown>(path, body);
     if (!isPreview(first)) {
-      refresh();
+      refresh(first);
       return first as T;
     }
     const irreversible = deletesFiles(first) && ["/items/delete", "/duplicates/execute", "/suspicious/remove"].includes(path.split("?")[0]);
@@ -88,7 +85,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
       const files = "files" in first && typeof first.files === "number" ? Math.max(first.files, first.count) : first.count;
       if (verb && !await confirm(verb, files)) return null;
       const result = await checkedPost<T>(path, body, first.preview_token);
-      refresh();
+      refresh(result);
       return result;
     }
     // Permanent deletion and ambiguous restores always require an explicit choice.
@@ -111,7 +108,7 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
       const r = await checkedPost<unknown>(confirmedPath(pending), pending.body, pending.prev.preview_token);
       pending.resolve(r);
       setPending(null);
-      refresh();
+      refresh(r);
     } catch (e) {
       // A 409 can carry the per-file reasons ("Already in the queue."): show the server's words.
       const reasons = e instanceof ApiError && Array.isArray(e.body.refused)

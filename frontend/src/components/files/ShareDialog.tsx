@@ -253,7 +253,7 @@ export function ShareDialog({ folder = false, fileId, path, name, onClose, onDon
   const box = useRef<HTMLDivElement>(null);
   const q = fileId != null ? `file_id=${fileId}` : `path=${encodeURIComponent(path)}`;
   const key = shareKeys.file(fileId != null ? String(fileId) : path);
-  const probeOptions = { queryKey: ["share-probe", q], queryFn: () => api<Probe>(`/shares/probe?${q}`), retry: false };
+  const probeOptions = { queryKey: ["share-probe", q, path], queryFn: () => api<Probe>(`/shares/probe?${q}`), retry: false };
   const listOptions = { queryKey: key, queryFn: () => api<ShareList>(`/shares?${q}`) };
   const probe = useQuery({ ...probeOptions, enabled: !folder });
   const list = useQuery(listOptions);

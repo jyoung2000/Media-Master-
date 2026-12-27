@@ -135,6 +135,9 @@ def _public(db) -> PublicSettings:
 
 class Summary(BaseModel):
     total: int
+    locked: int = 0
+    compress: int = 0
+    pictures: int = 0
     sorted: int
     waiting: int
     ready: int

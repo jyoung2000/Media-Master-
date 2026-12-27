@@ -261,6 +261,10 @@ def path_under(column, prefix: str):
     wildcards and ignores case for ASCII, so a folder `a_b` would take the rows of `aXb` (P3-I1)."""
     from sqlalchemy import func
 
+    # SQLite's binary path index can answer a whole subtree as one range.
+    # "0" immediately follows "/" and excludes siblings such as /TV2.
+    if prefix.endswith("/"):
+        return (column >= prefix) & (column < prefix[:-1] + "0")
     return func.substr(column, 1, len(prefix)) == prefix
 
 

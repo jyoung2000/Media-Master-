@@ -2,7 +2,7 @@ import { AddressBar, FolderIcon, Glyph, Tool, useViewOption, type useHistoryBoun
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useInfiniteQuery, useQuery, useQueries } from "@tanstack/react-query";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
-import { api, keys, type Libraries, type Page, type UiStatus } from "../../lib/api";
+import { api, keys, type Libraries, type Page, type PublicSettings, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
 import { BULK_LIMIT } from "../BulkConfirm";
 import { StatusChip } from "../Status";
@@ -166,14 +166,24 @@ export function FilesList(p: ListProps) {
   const groupCount = grouped ? q.data?.pages[0]?.total ?? 0 : 0;
   const folderCount = q.data?.pages[0]?.folders?.length ?? 0;
   const total = fileTotal + folderCount;
+  // A progress event can rerender the parent. Keep the deadline tied to
+  // the text, not callback identity or a changing item count.
+  const submit = useRef(searchNow);
+  useLayoutEffect(() => { submit.current = searchNow; });
+  const bulkConfirm = useQuery({
+    queryKey: keys.settings,
+    queryFn: () => api<PublicSettings>("/settings"),
+    enabled: total >= BULK_LIMIT,
+    staleTime: 30_000,
+    select: settings => settings.bulk_confirm,
+  });
+  const needsConfirmation = total >= BULK_LIMIT && bulkConfirm.data !== false;
   useEffect(() => {
     if (search === f.q || q.isPending) return;
-    // Give people time to finish typing before opening a modal on a large list.
-    const timer = total >= BULK_LIMIT
-      ? window.setTimeout(searchNow, 650)
-      : window.setTimeout(() => p.onSetParam("q", search), 250);
+    const delay = needsConfirmation ? 650 : search ? 110 : 0;
+    const timer = window.setTimeout(() => void submit.current(), delay);
     return () => window.clearTimeout(timer);
-  }, [search, f.q, p.onSetParam, total, q.isPending]);
+  }, [search, f.q, needsConfirmation, q.isPending]);
   const complete = !grouped && q.isSuccess && !q.hasNextPage;
   useEffect(() => p.onLoaded(rows, total, complete), [rows, total, complete]); // eslint-disable-line react-hooks/exhaustive-deps
 

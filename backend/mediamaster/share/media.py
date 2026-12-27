@@ -13,8 +13,11 @@ play, then builds a poster frame and a short preview clip:
 import asyncio
 import json
 import logging
+import stat
 import threading
 import time
+from collections import OrderedDict
+from concurrent.futures import Future
 from fractions import Fraction
 from pathlib import Path
 
@@ -181,13 +184,77 @@ async def _run(args: list[str], timeout: float = 120) -> tuple[int, bytes, bytes
     return proc.returncode, out, err
 
 
+# The dialog, share worker and playback checks can run on different loops.
+# Store immutable JSON only, never permissions, share URLs or mutable results.
+_ProbeKey = tuple[str, int, int, int, int, int]
+_probe_lock = threading.Lock()
+_probes: OrderedDict[_ProbeKey, tuple[float, bytes]] = OrderedDict()
+_probing: dict[_ProbeKey, Future[bytes | None]] = {}
+
+
+def _probe_key(path: Path) -> _ProbeKey | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 async def probe(path: Path) -> dict:
+    """Share a single ffprobe while the source identity is unchanged."""
+    while True:
+        key = await asyncio.to_thread(_probe_key, Path(path))
+        if key is None:
+            return json.loads(await _probe_bytes(path))
+        with _probe_lock:
+            cached = _probes.get(key)
+            if cached and cached[0] > time.monotonic():
+                _probes.move_to_end(key)
+                data = cached[1]
+            else:
+                data = None
+                pending = _probing.get(key)
+                if pending is None:
+                    pending = _probing[key] = Future()
+                    break
+        if data is None:
+            data = await asyncio.shield(asyncio.wrap_future(pending))
+        if data is not None:
+            return json.loads(data)
+        # The original caller disconnected or the source changed. Recheck it.
+
+    try:
+        data = await _probe_bytes(path)
+        result = json.loads(data)
+        unchanged = key == await asyncio.to_thread(_probe_key, Path(path))
+        if unchanged and len(data) <= 256 * 1024:
+            with _probe_lock:
+                _probes[key] = (time.monotonic() + 60, data)
+                _probes.move_to_end(key)
+                while len(_probes) > 64:
+                    _probes.popitem(last=False)
+        pending.set_result(data if unchanged else None)
+        return result
+    except asyncio.CancelledError:
+        pending.set_result(None)
+        raise
+    except Exception as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _probe_lock:
+            _probing.pop(key, None)
+
+
+async def _probe_bytes(path: Path) -> bytes:
     rc, out, err = await _run(
         ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)], 60
     )
     if rc != 0:
         raise JobError("ffprobe could not read the file: " + err.decode(errors="replace").strip()[-300:])
-    return json.loads(out or b"{}")
+    return out or b"{}"
 
 
 def streams(info: dict, ctype: str) -> list[dict]:

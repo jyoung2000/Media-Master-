@@ -13,7 +13,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import case, func, literal, or_, select, update
 from sqlalchemy.orm import Session
 
 from mediamaster.filemgr.locks import is_locked, locked_inside_by_inode, locks_under, path_under
@@ -180,17 +180,23 @@ def move_rows(db: Session, old: str, new: str) -> None:
     """Rewrite every media row and every lock at or below `old` to `new` (a folder rename, or its
     revert). `old` itself is matched as well (a file rename uses the same rule for its own row)."""
     prefix = old.rstrip("/") + "/"
-    for r in db.scalars(select(MediaFile).where(path_under(MediaFile.path, prefix))):
-        r.path = new.rstrip("/") + "/" + r.path[len(prefix):]
-        if r.unit_path and r.unit_path.startswith(prefix):
-            r.unit_path = new.rstrip("/") + "/" + r.unit_path[len(prefix):]
-    for lk in db.scalars(select(Lock).where(path_under(Lock.path, prefix))):
-        lk.path = new.rstrip("/") + "/" + lk.path[len(prefix):]
-    for r in db.scalars(select(MediaFile).where(MediaFile.path == old)):
-        r.path = new
-    for lk in db.scalars(select(Lock).where(Lock.path == old)):
-        lk.path = new
+    replacement = literal(new.rstrip("/") + "/")
+
+    def rewritten(column):
+        return replacement + func.substr(column, len(prefix) + 1)
+
+    # Keep the directory journal and both updates in the caller's transaction.
+    # Synchronize any already-loaded objects without loading the entire subtree.
     db.flush()
+    for model in (MediaFile, Lock):
+        path = model.path
+        statement = update(model).where(or_(path == old, path_under(path, prefix))).values(
+            path=case((path == old, new), else_=rewritten(path)))
+        if model is MediaFile:
+            unit = MediaFile.unit_path
+            statement = statement.values(unit_path=case(
+                ((path != old) & path_under(unit, prefix), rewritten(unit)), else_=unit))
+        db.execute(statement.execution_options(synchronize_session="fetch"))
 
 
 def apply_pair(ch, m_id: int | None, src: Path, dst: Path, size: int | None) -> None:
@@ -246,13 +252,11 @@ def apply_pair(ch, m_id: int | None, src: Path, dst: Path, size: int | None) -> 
             raise RenameError(f"The rename did not finish ({exc.strerror or exc}).") from None
         j.status = "done"
     db.commit()
-    for r in db.scalars(select(MediaFile).where(MediaFile.path == str(src))):
-        r.path = str(dst)
-        if r.unit_path == str(src):
-            r.unit_path = str(dst)
-        r.updated_at = utcnow()
-    for lk in db.scalars(select(Lock).where(Lock.path == str(src))):
-        lk.path = str(dst)
+    source, target = str(src), str(dst)
+    db.execute(update(MediaFile).where(MediaFile.path == source).values(
+        path=target, updated_at=utcnow(),
+        unit_path=case((MediaFile.unit_path == source, target), else_=MediaFile.unit_path)))
+    db.execute(update(Lock).where(Lock.path == source).values(path=target))
     db.commit()
 
 

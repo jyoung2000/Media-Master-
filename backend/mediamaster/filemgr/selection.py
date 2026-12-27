@@ -12,13 +12,13 @@ from sqlalchemy.orm import Session
 
 from mediamaster.filemgr import listing
 from mediamaster.filemgr.locks import LockSnapshot
-from mediamaster.models import MediaFile
+from mediamaster.models import MediaFile, PlanRow
 
 resolve = listing.resolve
 
 
 def summary(db: Session, selection: dict) -> dict:
-    from mediamaster.organize.views import STATUS, _joined
+    from mediamaster.organize.views import STATUS
 
     locks = LockSnapshot(db)
     files = bytes_ = locked = 0
@@ -40,8 +40,9 @@ def summary(db: Session, selection: dict) -> dict:
     else:
         ids = resolve(db, selection)
         for k in range(0, len(ids), 500):
-            stmt = _joined(select(MediaFile.path, MediaFile.size, STATUS)
-                           .where(MediaFile.id.in_(ids[k:k + 500])))
+            stmt = (select(MediaFile.path, MediaFile.size, STATUS)
+                    .outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+                    .where(MediaFile.id.in_(ids[k:k + 500])))
             for path, size, status in db.execute(stmt):
                 add(path, size, status)
     return {"files": files, "bytes": int(bytes_), "by_status": dict(by_status), "locked": locked,

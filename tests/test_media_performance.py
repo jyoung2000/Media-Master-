@@ -53,6 +53,24 @@ def test_page_queries_are_bounded_and_match_filtered_counts(client):
         assert end["items"] == [] and end["total"] == end["files"] == 50
 
 
+def test_sidebar_counts_use_the_list_filters(client, admin):
+    with new_session() as db:
+        db.add(Lock(path="/shows", kind="folder"))
+        for i, kind in enumerate(("video", "video", "image", "image")):
+            path = f"/shows/shot{i}"
+            if kind == "video":
+                db.add(MediaFile(path=path, unit_path=path, unit_kind="file", role="video",
+                                 dev=1, inode=i + 1, size=250, mtime=12, state="classified"))
+            db.add(CompressCandidate(kind=kind, path=path, size=250, mtime=12,
+                                     verdict="ready", state="ready", gone=bool(i % 2)))
+        db.commit()
+    summary = client.get("/api/v1/summary").json()
+    assert (summary["locked"], summary["compress"], summary["pictures"]) == (2, 1, 1)
+    for badge, query in [("locked", "view=all&locked=true"), ("compress", "view=compress&kind=video"),
+                         ("pictures", "view=compress&kind=image")]:
+        assert summary[badge] == client.get(f"/api/v1/browse/files?{query}").json()["total"]
+
+
 def test_quality_and_savings_follow_changed_container(client):
     with new_session() as db:
         path = "/films/movie.mkv"

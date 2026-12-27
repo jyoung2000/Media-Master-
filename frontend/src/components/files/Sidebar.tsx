@@ -43,19 +43,6 @@ export function Sidebar(props: {
   const summary = useQuery({ queryKey: keys.summary, queryFn: () => api<Summary>("/summary") });
   const libs = useQuery({ queryKey: keys.libraries, queryFn: () => api<Libraries>("/libraries") });
   const sizes = useQuery({ queryKey: keys.sizes, queryFn: () => api<SizesView>("/sizes") });
-  const lockedCount = useQuery({
-    queryKey: [...keys.browse, "count", "locked"],
-    queryFn: () => api<{ total: number }>("/browse/files?view=all&locked=true&limit=1"),
-  });
-  const pictures = useQuery({
-    queryKey: [...keys.browse, "count", "image"],
-    queryFn: () => api<{ total: number }>("/browse/files?view=compress&kind=image&limit=1"),
-  });
-  const videos = useQuery({
-    queryKey: [...keys.browse, "count", "video"],
-    queryFn: () => api<{ total: number }>("/browse/files?view=compress&kind=video&limit=1"),
-  });
-
   const lockedOn = locked === "true";
   const rows = sizes.data?.rows ?? [];
   const find = (scope: SizeRow["scope"], key: string) => rows.find((r) => r.scope === scope && r.key === key);
@@ -68,13 +55,13 @@ export function Sidebar(props: {
     { id: "duplicates", label: "Duplicates", count: s?.duplicates, href: "/?view=duplicates", active: view === "duplicates" },
     { id: "suspicious", label: "Suspicious", count: s?.suspicious, href: "/?view=suspicious", active: view === "suspicious" },
     { id: "problems", label: "Problems", count: s?.problems, href: "/?view=problems", active: view === "problems" },
-    { id: "locked", label: "Locked", count: lockedCount.data?.total, href: "/?view=all&locked=true", active: view === "all" && library === null && folder === null && lockedOn },
-    { id: "compress-video", label: "Videos to make smaller", count: videos.data?.total, href: "/?view=compress&kind=video", active: view === "compress" && kind !== "image" },
+    { id: "locked", label: "Locked", count: s?.locked, href: "/?view=all&locked=true", active: view === "all" && library === null && folder === null && lockedOn },
+    { id: "compress-video", label: "Videos to make smaller", count: s?.compress, href: "/?view=compress&kind=video", active: view === "compress" && kind !== "image" },
   ];
   // Shown when pictures can be optimized, and always while a compress view is open, so the two views
   // can be reached with the arrow keys (UI_SPEC v4 §2.3; check 9.6).
-  if ((pictures.data?.total ?? 0) > 0 || view === "compress") {
-    views.push({ id: "compress-image", label: "Pictures to optimize", count: pictures.data?.total, href: "/?view=compress&kind=image", active: view === "compress" && kind === "image" });
+  if ((s?.pictures ?? 0) > 0 || view === "compress") {
+    views.push({ id: "compress-image", label: "Pictures to optimize", count: s?.pictures, href: "/?view=compress&kind=image", active: view === "compress" && kind === "image" });
   }
 
   const cats = (["tv", "movie", "anime", "mixed", "other", "new"] as const).filter((c) => (libs.data?.[c] ?? []).length > 0);

@@ -718,7 +718,7 @@ def create_series(body: SeriesIn, _: AuthDep, db_: DbDep) -> dict:
 @router.get("/shares/probe")
 async def probe_file(_: AuthDep, db_: DbDep, file_id: int | None = None, path: str | None = None) -> dict:
     """What the Share dialog offers for this file: its kind, size, audio and subtitle tracks."""
-    p, _uid = _resolve(db_, file_id, path)
+    p, _uid = await asyncio.to_thread(_resolve, db_, file_id, path)
     kind = config.kind_of(p)
     if kind == "image":
         return {"kind": kind, "name": p.name, "title": pretty_title(p), "size": p.stat().st_size,

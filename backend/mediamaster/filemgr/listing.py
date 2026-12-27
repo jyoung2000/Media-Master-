@@ -93,7 +93,7 @@ def _comp_state_cond(state: str):
 
 def basename_expr(path=MediaFile.path):
     """The file name of MediaFile.path (SQLite: the text after the last slash)."""
-    return func.substr(path, func.length(func.rtrim(path, func.replace(path, "/", ""))) + 1)
+    return func.media_basename(path)
 
 
 def saving_expr(path):
@@ -145,17 +145,17 @@ def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = 
         prefix = folder.rstrip("/") + "/"
         shown = V.path_in(prefix)
         rest = func.substr(shown, len(prefix) + 1)
-        conds.append(V.in_folder(prefix))
+        roots = {r.rstrip("/") + "/" for r in V._root_parents(db)}
+        conds.append(V.in_folder(prefix) if prefix in roots else V.in_folder_fast(prefix))
         if not recursive:
             conds.append(func.instr(rest, "/") == 0)
     conds += filter_conds(db, filters, shown)
     # Count, sort and resolve selections with narrow rows. Only the page being
     # returned needs the full media, identity, plan, candidate and latest job.
     stmt = select(MediaFile.id)
-    if q or group or exclude_groups:
+    if group or exclude_groups:
         stmt = (stmt.outerjoin(Match, Match.media_file_id == MediaFile.id)
                 .outerjoin(Identity, Identity.id == Match.identity_id))
-    if group or exclude_groups:
         from mediamaster.models import SeriesGroup
 
         stmt = stmt.outerjoin(SeriesGroup, SeriesGroup.id == MediaFile.group_id)
@@ -165,11 +165,15 @@ def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = 
     return stmt.where(*conds), conds, shown
 
 
-def page_rows(stmt, order: str | None, direction: str, shown, limit: int, offset: int):
+def page_rows(stmt, order: str | None, direction: str, shown, limit: int, offset: int, *, with_total=False):
     key = _order_expr(order or "path", shown).label("sort_key")
+    # Count the same filtered IDs as the page in one snapshot. Only IDs
+    # and sort keys enter the window, never the full media metadata.
+    if with_total:
+        stmt = stmt.add_columns(func.count().over().label("total"))
     page = (stmt.add_columns(key).order_by(key.desc() if direction == "desc" else key, MediaFile.id)
             .limit(limit).offset(offset).subquery())
-    return (select(MediaFile, V.STATUS, PlanRow, Match, Identity, shown.label("shown_path"),
+    rows = (select(MediaFile, V.STATUS, PlanRow, Match, Identity, shown.label("shown_path"),
                    CompressCandidate, CompressJob)
             .select_from(page).join(MediaFile, MediaFile.id == page.c.id)
             .outerjoin(Match, Match.media_file_id == MediaFile.id)
@@ -179,6 +183,16 @@ def page_rows(stmt, order: str | None, direction: str, shown, limit: int, offset
                                                CompressCandidate.kind == "video", CompressCandidate.gone.is_(False)))
             .outerjoin(CompressJob, CompressJob.id == _latest_job())
             .order_by(page.c.sort_key.desc() if direction == "desc" else page.c.sort_key, page.c.id))
+    return rows.add_columns(page.c.total) if with_total else rows
+
+
+def video_page(db: Session, stmt, order, direction, shown, limit: int, offset: int):
+    rows = db.execute(page_rows(stmt, order, direction, shown, limit, offset, with_total=True)).all()
+    if rows:
+        return rows[0][-1], [row[:-1] for row in rows]
+    if offset or not limit:
+        return db.scalar(select(func.count()).select_from(stmt.subquery())) or 0, []
+    return 0, []
 
 
 def compress_out(c: CompressCandidate | None, j: CompressJob | None) -> dict | None:

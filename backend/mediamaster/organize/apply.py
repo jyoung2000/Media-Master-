@@ -194,15 +194,35 @@ def _copy_chunks(src: Path, tmp: Path, ctx) -> None:
     """The copy itself: chunks of CHUNK bytes, a checkpoint before each (Pause waits there, Stop
     raises Stopped there). The modification time and the mode are kept, as copy2 keeps them."""
     done = 0
+    copy_range = getattr(os, "copy_file_range", None)
+    buffer = None
     with open(src, "rb") as fi, open(tmp, "wb") as fo:
         while True:
             if ctx is not None:
                 ctx.checkpoint()
-            chunk = fi.read(CHUNK)
-            if not chunk:
-                break
-            fo.write(chunk)
-            done += len(chunk)
+            if copy_range is not None:
+                try:
+                    n = copy_range(fi.fileno(), fo.fileno(), CHUNK)
+                except OSError as exc:
+                    if exc.errno not in (errno.EXDEV, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP,
+                                         errno.EPERM, errno.EACCES):
+                        raise
+                    n = 0
+                if not n:
+                    if done == os.fstat(fi.fileno()).st_size:
+                        break
+                    # Cross-device and some network mounts can't offload the
+                    # copy. Continue from the current offsets, including
+                    # filesystems which report a premature EOF.
+                    copy_range = None
+            if copy_range is None:
+                if buffer is None:
+                    buffer = memoryview(bytearray(CHUNK))
+                n = fi.readinto(buffer)
+                if not n:
+                    break
+                fo.write(buffer[:n])
+            done += n
             if ctx is not None:
                 ctx.pos(done)
     shutil.copystat(src, tmp)
