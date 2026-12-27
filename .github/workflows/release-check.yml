@@ -1,0 +1,21 @@
+name: Media Master release checks
+on:
+  push:
+    branches: [main, codex/sonarr-radarr]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test the committed application in isolation
+        run: |
+          mkdir "$RUNNER_TEMP/source"
+          git archive "$GITHUB_SHA" | tar -x -C "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          bash tools/check-release.sh "$GITHUB_SHA"

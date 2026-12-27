@@ -9,6 +9,7 @@ Remembered review answers (match_rule) are applied before any search (SPEC §4.8
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import logging
 from collections.abc import Callable
@@ -125,25 +126,31 @@ def assign_groups(db: Session, batch: int = 500) -> list[int]:
                 continue
             p = parsed_from_json(pn.data)
             folder = group_folder(m.path)
-            key = f"{m.category}|{key_title(p.title)}|{p.year or ''}|{folder}"
+            # A movie subtitle distinguishes same-year installments, including in the memo.
+            title = p.title
+            if m.category == "movie" and title and p.alt_title:
+                from .normalize import movie_subtitle
+                if subtitle := movie_subtitle(p.alt_title):
+                    title = f"{title} {subtitle}"
+            key = f"{m.category}|{key_title(title)}|{p.year or ''}|{folder}"
             if (p.title_from_folder and not p.episodes and p.absolute_episode is None
                     and p.air_date is None and p.part is None):
                 # Nothing in the name ties it to the other files in the folder (IMG_1234.mp4,
                 # video.mkv): one answer must not assign unrelated files together (audit M9).
                 key += f"|file{m.id}"
-            pending.append((m, key, p, folder))
-        keys = {key for _, key, _, _ in pending}
+            pending.append((m, key, p, folder, title))
+        keys = {key for _, key, _, _, _ in pending}
         cache = {g.key: g for g in db.scalars(select(SeriesGroup).where(SeriesGroup.key.in_(keys)))}
-        for m, key, p, folder in pending:
+        for m, key, p, folder, title in pending:
             g = cache.get(key)
             if g is None:
-                g = SeriesGroup(key=key, memo_key=memo_key(m.category, p.title, p.year),
-                                category=m.category, title=p.title, year=p.year, folder=folder,
+                g = SeriesGroup(key=key, memo_key=memo_key(m.category, title, p.year),
+                                category=m.category, title=title, year=p.year, folder=folder,
                                 status="pending", candidates="[]")
                 db.add(g)
                 cache[key] = g
         db.flush()
-        for m, key, _, _ in pending:
+        for m, key, _, _, _ in pending:
             g = cache[key]
             m.group_id = g.id
             touched.add(g.id)
@@ -171,9 +178,27 @@ def load_group(db: Session, gid: int) -> tuple[SeriesGroup, GroupInput, list[Med
         ext.update(p.external_ids)
         country = country or p.country
     alt = next((c.parsed.alt_title for c in claims if c.parsed.alt_title), None)
+    if alt and g.category == "movie" and (g.title or "").casefold().endswith(" " + alt.casefold()):
+        alt = None
     parts = {c.parsed.part for c in claims}
     part = parts.pop() if len(parts) == 1 else None
-    return g, GroupInput(g.category, g.title, g.year, claims, country, ext, alt, part), files
+    return g, GroupInput(g.category, g.title, g.year, claims, country, ext, alt, part,
+                         folder_title=_folder_title(g.folder, g.title)), files
+
+
+def _folder_title(folder: str | None, title: str | None) -> str | None:
+    """The show folder's own title ("/data/TV/Adventure Time" -> "Adventure Time"), when it differs."""
+    from pathlib import PurePosixPath
+
+    from mediamaster.pipeline.parse import parse_filename
+
+    if not folder:
+        return None
+    name = PurePosixPath(folder).name
+    if re.match(r"(?i)^(season|series|s)\s*\d+$|^specials?$", name):
+        name = PurePosixPath(folder).parent.name
+    t = parse_filename(name).title
+    return t if t and key_title(t) != key_title(title) else None
 
 
 def identity_details(db: Session, ident: Identity) -> tuple[Details, list[EpisodeRef]]:
@@ -342,6 +367,11 @@ def reuse_decision(db: Session, gid: int) -> Decision | None:
     dec = Decision("matched", details, eps, ident_score, method, placements=placements)
     failed = [p for p in placements.values() if not p.ok]
     if failed and len(failed) > 0.05 * len(placements):
+        if method != "rule":
+            # An earlier answer whose episode list does not hold these files: search again, so the
+            # other sources are checked for how the seasons are numbered
+            # instead of the remembered list sending them to Needs you.
+            return None
         dec.status, dec.reason = "needs_review", failed[0].reason
     return dec
 
@@ -411,8 +441,9 @@ async def identify_pending(session_factory: Callable[[], Session],
             category, inp, status = await asyncio.to_thread(_load)
             if not inp.files or status == "needs_review" and _all_review(session_factory, gid):
                 continue
-            ident = Identifier(providers_for(category), auto_score=auto_score,
-                               auto_margin=auto_margin)
+            checkers = getattr(providers_for, "checkers", None)
+            ident = Identifier(providers_for(category), checkers=checkers(category) if checkers else None,
+                               auto_score=auto_score, auto_margin=auto_margin)
             try:
                 dec = await ident.resolve(inp)
             except SourceError as exc:

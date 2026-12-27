@@ -43,10 +43,12 @@ KINDS: dict[str, Kind] = {k.name: k for k in [
          "Pauses after the file being moved, within a few seconds. Resume continues sorting.",
          "Stops after the file being moved. Files already sorted stay sorted, and each is in History.",
          True, "paused", _MOVE, "Sorting {n} files into {where}"),
+    # A restart stops the automatic sort instead of pausing it: the next organize pass sorts what is still
+    # planned in a new job. A paused job would keep stale claims on those files.
     Kind("sort_auto", True, True, True,
          "Pauses after the file being moved. Resume continues the automatic sort.",
          "Stops after the file being moved. Files already sorted stay sorted, and each is in History.",
-         True, "paused", _MOVE, "Sorting {n} files automatically"),
+         True, "stopped", _MOVE, "Sorting {n} files automatically"),
     Kind("undo", True, True, True,
          "Pauses between steps, within a few seconds. Resume continues putting files back.",
          "Stops after the step in progress. The steps done stay done and can be reverted.",

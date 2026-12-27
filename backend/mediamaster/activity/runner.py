@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import OperationalError
 
 from mediamaster.activity import kinds as K
 from mediamaster.db import new_session
@@ -51,7 +52,6 @@ def _with_retry(fn, tries: int = 6):
     """Run a short write again when SQLite says the database is locked (a long scan transaction)."""
     import time as _time
 
-    from sqlalchemy.exc import OperationalError
 
     for n in range(tries):
         try:
@@ -677,9 +677,24 @@ class JobRunner:
         if not force and now - ctl.last_pub < PUBLISH_EVERY:
             return
         ctl.last_pub = now
+        try:
+            self._progress_write(ctl, now)
+        except OperationalError as exc:
+            if "locked" not in str(exc):
+                raise
+            # Only the progress figures are late: they are kept and written next second. A locked
+            # database should not fail an entire scan.
+            log.debug("job %s: progress not written (database busy)", ctl.job_id)
+            return
+        self._publish(ctl.job_id)
+
+    def _progress_write(self, ctl: Ctl, now: float) -> None:
         if ctl.pending:
-            pending, ctl.pending = ctl.pending, {}
+            pending = dict(ctl.pending)
             self._persist(ctl.job_id, **pending)
+            for k, v in pending.items():  # a field set again meanwhile keeps its newer value
+                if ctl.pending.get(k) is v:
+                    del ctl.pending[k]
         with new_session() as db:
             job = db.get(Job, ctl.job_id)
             if job is None:
@@ -693,7 +708,6 @@ class JobRunner:
             else:
                 job.rate_bps, job.eta_seconds = None, None
             db.commit()
-        self._publish(ctl.job_id)
 
     # --- pause, resume, stop --------------------------------------------------------------
 
@@ -868,6 +882,13 @@ class JobRunner:
 
     # --- claims ---------------------------------------------------------------------------
 
+    def claimed_paths(self) -> frozenset[str]:
+        """Every path some job claims now, copied under the lock once. For a caller inside a database
+        transaction: asking `claimed_by` per file there waits on this lock while `_finish` holds it and
+        waits on the database, a deadlock."""
+        with self._mu:
+            return frozenset(self._claims)
+
     def claimed_by(self, path: str, asking_job_id: int | None = None) -> str | None:
         """The title of another job that claims `path`, or a path below it when it is a folder."""
         real = _real(path)
@@ -924,6 +945,12 @@ class JobRunner:
             job = db.get(Job, job_id)
             p = json.loads(job.params) if job and job.params else {}
         return list(p.get("lock_keys", []))
+
+    @contextmanager
+    def folder_edit(self):
+        """Serialize the short root edit with job admission/finish, before SQLite writes."""
+        with self._mu:
+            yield
 
     def busy_title(self, key: str) -> str | None:
         """The title of a job that is running or queued and holds this folder key (plan §7: removing

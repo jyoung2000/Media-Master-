@@ -46,8 +46,23 @@ def _anidb_config() -> dict:
         return get_anidb(db)
 
 
-def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND):
+def build_provider(source: str, scheduler: Scheduler, lane: int = BACKGROUND, trial: dict | None = None):
+    """`trial`: credentials typed in Settings but not saved; only Test passes them (they are never stored)."""
     settings = get_settings()
+    if trial:
+        key = trial.get("api_key")
+        if source == "tmdb":
+            return TmdbProvider(scheduler, lambda: key, settings.tmdb_base_url, lane)
+        if source == "omdb":
+            return OmdbProvider(scheduler, lambda: key, settings.omdb_base_url, lane)
+        if source == "tvdb":
+            return TvdbProvider(scheduler, lambda: {**_tvdb_creds(), **trial}, settings.tvdb_base_url, lane)
+        if source == "moviemeter":
+            return MovieMeterProvider(scheduler, lambda: key, settings.moviemeter_base_url, lane)
+        if source == "trakt":
+            return TraktProvider(scheduler, lambda: key, settings.trakt_base_url, lane)
+        if source == "anidb":
+            return AniDBProvider(scheduler, lambda: {**_anidb_config(), **trial}, lane)
     if source == "tmdb":
         return TmdbProvider(scheduler, _tmdb_key, settings.tmdb_base_url, lane)
     if source == "anime_scraper":
@@ -98,8 +113,9 @@ _OK = {
 }
 
 
-async def run_test(source: str, scheduler: Scheduler) -> dict:
-    """One request through the scheduler (interactive lane, never waits out a pause)."""
+async def run_test(source: str, scheduler: Scheduler, trial: dict | None = None) -> dict:
+    """One request through the scheduler (interactive lane, never waits out a pause). With `trial` the
+    typed, unsaved credentials are tried instead of the saved ones."""
     sdef = SOURCES[source]
     try:
         if source == "local":
@@ -110,14 +126,19 @@ async def run_test(source: str, scheduler: Scheduler) -> dict:
             if not st["ready"]:
                 return {"ok": False, "result": "not_ready", "message": st["message"]}
             return {"ok": True, "result": "ok", "message": st["message"]}
-        if source == "anidb":
+        if source == "anidb" and not (trial or {}).get("client"):
             with new_session() as db:
                 if not get_credentials(db, "anidb").get("client"):
                     raise NoKey(source, "AniDB needs the client name you registered there.")
-        provider = build_provider(source, scheduler)
+        if trial is not None and not any(str(v).strip() for v in trial.values()):
+            raise NoKey(source, "Type the key first.")
+        provider = build_provider(source, scheduler, trial=trial)
         await provider.test()
     except SourceError as exc:
         return {"ok": False, "result": exc.code, "message": exc.message}
     except ValueError as exc:  # malformed key text etc.
         return {"ok": False, "result": "error", "message": str(exc)}
-    return {"ok": True, "result": "ok", "message": _OK.get(source, f"{sdef.name} answered.")}
+    msg = _OK.get(source, f"{sdef.name} answered.")
+    if trial is not None:
+        msg += " It is not saved yet: press Save to keep it."
+    return {"ok": True, "result": "ok", "message": msg}

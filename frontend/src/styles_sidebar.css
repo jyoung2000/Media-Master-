@@ -23,3 +23,5 @@
 .side-item.folder-item.row .folder-name { flex: 0 0 100%; min-width: 0; overflow-wrap: anywhere; }
 .side-item.folder-item.row .count,
 .side-item.folder-item.row .folder-when { min-width: 0; white-space: nowrap; }
+
+.side-scope { margin: 0 0 4px; font-size: 0.85rem; color: var(--muted, #5b6470); display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }

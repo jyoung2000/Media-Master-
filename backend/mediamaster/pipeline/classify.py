@@ -1,7 +1,9 @@
 """Category classification (SPEC §4.3). First rule that fires wins.
 
 1. Watch-rule hint other than ``auto``.
-2. Anime score >= threshold.
+2. Anime score >= threshold. A file inside the user's Anime folder adds a signal of its own
+   (``library="anime"``), so a title the local anime index knows, kept in the Anime folder, is anime
+   even when its name is tidy (``Naruto Shippuden - S01E01 - Homecoming.mp4`` has no group tag).
 3. Season or episode present -> ``tv``.
 4. Otherwise ``movie``.
 
@@ -27,6 +29,9 @@ W_GROUP_TAG = 40
 W_CRC32 = 35
 W_ABSOLUTE = 30
 W_TITLE_INDEX = 50
+# Kept in the Anime folder: not enough alone (a cartoon filed there is still TV and moves to the TV
+# folder), but with a title-index hit or a group tag it is anime.
+W_ANIME_FOLDER = 20
 DEFAULT_ANIME_THRESHOLD = 60
 
 
@@ -38,8 +43,12 @@ class Classification:
     signals: list[str] = field(default_factory=list)
 
 
-def anime_score(p: ParsedName, title_index: Callable[[str], bool] | None = None) -> tuple[int, list[str]]:
+def anime_score(p: ParsedName, title_index: Callable[[str], bool] | None = None,
+                library: str | None = None) -> tuple[int, list[str]]:
     score, signals = 0, []
+    if library == "anime":
+        score += W_ANIME_FOLDER
+        signals.append("anime_folder")
     if p.leading_group_tag:
         score += W_GROUP_TAG
         signals.append("group_tag")
@@ -60,10 +69,13 @@ def classify(
     hint: str = "auto",
     threshold: int = DEFAULT_ANIME_THRESHOLD,
     title_index: Callable[[str], bool] | None = None,
+    library: str | None = None,
 ) -> Classification:
+    """`library` is the category of the library folder the file sits in (an in-place library's
+    watch rule), None for a plain watch folder."""
     if hint not in HINTS:
         raise ValueError(f"unknown category hint: {hint!r}")
-    score, signals = anime_score(p, title_index)
+    score, signals = anime_score(p, title_index, library)
     if hint != "auto":
         return Classification(hint, "hint", score, signals)
     if score >= threshold:

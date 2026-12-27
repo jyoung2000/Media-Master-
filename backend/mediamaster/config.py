@@ -71,7 +71,9 @@ class Settings(BaseSettings):
     # first call that needs a result probes then).
     compress_probe_at_start: bool = True
     # Encoder effort is independent of the quality preset and verification thresholds.
-    compress_speed: Literal["fast", "efficient"] = "fast"
+    preserve_libraries: bool = True
+    review_external_subtitles: bool = True
+    compress_speed: Literal["fast", "efficient"] = "efficient"
 
     anime_offline_db_url: str = ("https://github.com/manami-project/anime-offline-database/"
                                  "releases/latest/download/anime-offline-database.jsonl")

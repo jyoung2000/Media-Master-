@@ -25,10 +25,11 @@ class ChosenBody(BaseModel):
 @router.get("/suspicious")
 def list_suspicious(_: AuthDep, db: DbDep, limit: int = Query(50, ge=1, le=200),
                     offset: int = Query(0, ge=0),
-                    severity: str | None = Query(None, pattern=r"^(high|medium|low)$")) -> dict:
+                    severity: str | None = Query(None, pattern=r"^(high|medium|low)$"),
+                    folder: str | None = None, library: str | None = None) -> dict:
     """The suspicious files found by the last check: worst first, with where each one is, how big
     it is, why it was flagged, and both dates (when mediaMaster first saw it, and the file's own)."""
-    return suspicious.list_items(db, limit, offset, severity)
+    return suspicious.list_items(db, limit, offset, severity, folder, library)
 
 
 @router.post("/suspicious/scan")

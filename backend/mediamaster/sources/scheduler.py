@@ -420,6 +420,21 @@ class SourceQueue:
         log.warning("%s paused until %s (%s); rate now %.0f%% of ceiling",
                     self.sdef.id, _hhmm(self.paused_until), reason, self.factor * 100)
 
+    def lift_key_pause(self) -> bool:
+        """End a pause the source started because it refused the key or client name: new credentials
+        deserve a try at once. Pauses for bans and rate limits stay."""
+        if not self.paused_until or "refused the client" not in (self.pause_reason or ""):
+            return False
+        self.paused_until, self.pause_reason = None, None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # a sync route's worker thread: write it here (it may block, the loop does not)
+            self.s.store.save_state(self.sdef.id, {"paused_until": None, "pause_reason": None})
+        else:
+            self.s._persist(self.sdef.id, paused_until=None, pause_reason=None)
+        log.info("%s: pause lifted, new credentials were saved", self.sdef.id)
+        return True
+
     def success(self) -> None:
         if self.failures:
             self.failures = 0

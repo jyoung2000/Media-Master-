@@ -42,12 +42,12 @@ class WatchService:
 
     # --- lifecycle -------------------------------------------------------
 
-    async def start(self) -> None:
+    async def start(self, *, defer_initial: bool = False) -> None:
         self._loop = asyncio.get_running_loop()
         with self._sf() as db:
             ids = self._scheduled(db)
         for rid in ids:
-            self._spawn(rid)
+            self._spawn(rid, defer_initial=defer_initial)
 
     def _scheduled(self, db: Session) -> list[int]:
         rules = select(WatchRule.id).where(WatchRule.enabled.is_(True))
@@ -180,10 +180,18 @@ class WatchService:
         result = row.get("result") or {}
         return ScanStats(**{k: v for k, v in result.items() if k in ScanStats.__dataclass_fields__})
 
-    def _spawn(self, rule_id: int) -> None:
-        self._tasks[rule_id] = asyncio.get_running_loop().create_task(self._rule_loop(rule_id))
+    def _spawn(self, rule_id: int, *, defer_initial: bool = False) -> None:
+        self._tasks[rule_id] = asyncio.get_running_loop().create_task(self._rule_loop(rule_id, defer_initial))
 
-    async def _rule_loop(self, rule_id: int) -> None:
+    async def _rule_loop(self, rule_id: int, defer_initial: bool = False) -> None:
+        if defer_initial:
+            with self._sf() as db:
+                rule = db.get(WatchRule, rule_id)
+                if rule is None or not rule.enabled:
+                    return
+                delay = max(60, rule.rescan_minutes * 60)
+            log.info("Startup scan deferred for watch rule %s; regular timer remains enabled", rule_id)
+            await asyncio.sleep(delay)
         while True:
             stats = await self._scan_quiet(rule_id, "automatic")
             with self._sf() as db:

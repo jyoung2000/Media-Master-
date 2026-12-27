@@ -30,7 +30,7 @@ export function AskDialog({ ask, onClose }: { ask: AskSpec; onClose: () => void 
 
   let question: string;
   if (ask.countDups) {
-    question = pending ? "Counting the approved groups…" : `Remove ${groups.toLocaleString()} approved duplicate ${groups === 1 ? "group" : "groups"}?`;
+    question = pending ? "Counting the approved groups…" : `Review ${groups.toLocaleString()} approved duplicate ${groups === 1 ? "group" : "groups"}?`;
   } else if (!ask.bodies) {
     question = `${ask.verb} the ${ask.noun}?`;
   } else {
@@ -40,7 +40,9 @@ export function AskDialog({ ask, onClose }: { ask: AskSpec; onClose: () => void 
   return (
     <ConfirmDialog
       title={ask.title}
-      confirm={ask.confirm}
+      confirm={ask.countDups && settings.data
+        ? (settings.data.duplicate_permanent === true ? "Review permanent deletion" : "Review quarantine")
+        : ask.confirm}
       cancel="Cancel"
       danger={ask.danger}
       busy={pending}

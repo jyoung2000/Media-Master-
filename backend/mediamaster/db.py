@@ -5,6 +5,7 @@ Database calls are synchronous SQLAlchemy run from FastAPI's threadpool
 extra dependency (aiosqlite) while keeping the event loop free.
 """
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -19,6 +20,29 @@ _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
 
 
+_DIGITS = re.compile(r"([0-9]+)")
+
+
+class _FirstVideo:
+    """SQLite aggregate: keep just the best candidate for the current folder group."""
+
+    def __init__(self):
+        self.best = None
+
+    def step(self, relative_path: str, file_id: int) -> None:
+        # Prefer a direct child, then natural season/episode order. Split tokens alternate
+        # text and digits, so numbers never compare against strings. Break ties stably.
+        path = relative_path.partition("/")[2]
+        parts = _DIGITS.split(path.casefold())
+        parts[1::2] = map(int, parts[1::2])
+        key = ("/" in path, parts, path, file_id)
+        if self.best is None or key < self.best:
+            self.best = key
+
+    def finalize(self) -> int | None:
+        return self.best[-1] if self.best else None
+
+
 def _basename(path: str | None) -> str | None:
     # SQLite's rtrim/replace approach builds a character set per row.
     return path.rsplit("/", 1)[-1] if path else path
@@ -26,11 +50,15 @@ def _basename(path: str | None) -> str | None:
 
 def _on_connect(dbapi_conn, _record) -> None:
     dbapi_conn.create_function("media_basename", 1, _basename, deterministic=True)
+    dbapi_conn.create_aggregate("first_video_id", 2, _FirstVideo)
     cur = dbapi_conn.cursor()
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA synchronous=NORMAL")
     cur.execute("PRAGMA foreign_keys=ON")
     cur.execute("PRAGMA busy_timeout=30000")
+    # Keep frequently read index pages in memory on network storage.
+    cur.execute("PRAGMA cache_size=-32768")
+    cur.execute("PRAGMA temp_store=MEMORY")
     cur.close()
 
 
@@ -44,7 +72,7 @@ def make_engine(db_path: Path) -> Engine:
         # 40 threads waiting for a connection starve the requests holding one, and everything
         # stalls for the 30 s pool timeout (found in pass 5b). SQLite connections are cheap;
         # connections above pool_size are closed when returned, so idle memory is unchanged.
-        pool_size=4,
+        pool_size=8,  # kept connections keep their page cache warm
         max_overflow=96,
     )
     event.listen(eng, "connect", _on_connect)

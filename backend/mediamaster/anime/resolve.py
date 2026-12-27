@@ -91,6 +91,15 @@ def _nums(p) -> list[int]:
     return []
 
 
+def _has_seasons(row: MapRow | None, target: str) -> bool:
+    """The mapping gives real seasons at `target`: a season number, or season ranges / episode pairs."""
+    if row is None or not row.series.get(target):
+        return False
+    if row.season.get(target) not in (None, "a"):
+        return True
+    return any(m.get(f"{target}_season") is not None for m in row.mappings)
+
+
 def _series_key(row: MapRow | None, e: Entry) -> tuple:
     if row is not None:
         for t in ("tvdb", "tmdb"):
@@ -330,6 +339,13 @@ class AnimeResolver:
         if base.type == "MOVIE" or not any(_nums(f.parsed) for f in g.files):
             return self._place_movie(adb, g, base, base_row, method, score, cands)
         out_target = target_for(base_row, self.prefer) if layout == "seasons" else None
+        if out_target and not _has_seasons(base_row, out_target):
+            # The preferred source numbers this show straight through with no season ranges (TMDB for
+            # Naruto, Hunter x Hunter 2011): lay it out by the other source when that one has real
+            # seasons, instead of sending hundreds of files to Needs you.
+            other = next((t for t in ("tmdb", "tvdb") if t != out_target and base_row.series.get(t)
+                          and _has_seasons(base_row, t)), None)
+            out_target = other or out_target
         series_id = base_row.series[out_target] if out_target and base_row else None
         plan = _Plan(Decision("matched", score=score, method=method, candidates=cands),
                      out_target=out_target, series_id=series_id)
@@ -339,11 +355,18 @@ class AnimeResolver:
             pl = Placement(f.file_id)
             slots: list[_Slot] = []
             nums = _nums(p)
+            own = False  # the file keeps its own season and episode numbers
             if not nums:
                 pl.ok, pl.reason = False, "The file name has no episode number."
             for n in nums:
                 if p.season not in (None, 1) and p.season != 0:
                     got = self._season_claim(adb, base, p.season, n)
+                    if isinstance(got, Unmappable) and layout == "seasons" and out_target and series_id:
+                        # "Naruto Shippuuden S11E21", "Fairy Tail S02E49": already in the series' own
+                        # seasons, which the offline mapping does not cover. Keep its numbers instead
+                        # of asking.
+                        own = True
+                        break
                 elif p.season == 0:
                     got = Unmappable("Specials need an explicit episode mapping.")
                 else:
@@ -357,13 +380,19 @@ class AnimeResolver:
                                                f"this file says {ep}.")
                     break
                 slots.append(_Slot(ent, ep))
-            if pl.ok and layout == "seasons":
+            if own:
+                pl.season, pl.episodes = p.season, list(nums)
+                pl.note = (f"Kept the file's own numbers (season {p.season} episode {nums[0]}): the "
+                           "offline mapping does not cover that season.")
+                slots = []
+            elif pl.ok and layout == "seasons":
                 for s in slots:
                     if out_target is None:
                         pl.ok, pl.reason = False, (f"{s.entry.title} has no season mapping in "
                                                    "the offline dataset." + KEEP_ENTRY_HINT)
                         break
-                    m = entry_to_season(adb.map_row(s.entry.anidb), s.episode, out_target)
+                    m = entry_to_season(adb.map_row(s.entry.anidb), s.episode, out_target,
+                                        straight_through=(p.season or 1) == 1)
                     if isinstance(m, Unmappable):
                         pl.ok, pl.reason = False, m.reason + KEEP_ENTRY_HINT
                         break

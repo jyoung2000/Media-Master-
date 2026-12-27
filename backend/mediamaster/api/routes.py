@@ -73,9 +73,9 @@ class CompressWindow(BaseModel):
 class PublicSettings(BaseModel):
     # Read-only library policies. Clients must distinguish intentional skips
     # and review holds from failed operations or an automatic transfer.
-    existing_library_routing: Literal["by_match", "preserve"] = "by_match"
-    intentional_skip_status: Literal["problem", "left_alone"] = "problem"
-    external_subtitles: Literal["transfer", "review"] = "transfer"
+    existing_library_routing: Literal["by_match", "preserve"] = "preserve"
+    intentional_skip_status: Literal["problem", "left_alone"] = "left_alone"
+    external_subtitles: Literal["transfer", "review"] = "review"
     bulk_confirm: bool
     dry_run: bool
     hardlink_fallback: str = "fail"
@@ -83,6 +83,7 @@ class PublicSettings(BaseModel):
     anime_episode_titles: bool = True
     anime_season_source: str = "tmdb"
     duplicate_trash: bool = True
+    duplicate_permanent: bool = False
     quarantine_enabled: bool = True
     duplicate_trash_days: int = 7
     duplicate_scan_staging: bool = False
@@ -107,6 +108,7 @@ class SettingsPatch(BaseModel):
     anime_episode_titles: bool | None = None
     anime_season_source: Literal["tmdb", "tvdb"] | None = None
     duplicate_trash: bool | None = None
+    duplicate_permanent: bool | None = Field(default=None, strict=True)
     quarantine_enabled: bool | None = Field(default=None, strict=True)
     duplicate_trash_days: int | None = Field(default=None, ge=1, le=365)
     duplicate_scan_staging: bool | None = None
@@ -125,7 +127,7 @@ class SettingsPatch(BaseModel):
 
 
 SETTING_FIELDS = ("bulk_confirm", "dry_run", "hardlink_fallback", "anime_layout", "anime_episode_titles",
-                  "anime_season_source", "quarantine_enabled", "duplicate_trash", "duplicate_trash_days",
+                  "anime_season_source", "quarantine_enabled", "duplicate_trash", "duplicate_permanent", "duplicate_trash_days",
                   "duplicate_scan_staging", "duplicate_editions", "nfo_write",
                   "history_keep", "compress_codec", "compress_preset", "compress_min_saving",
                   "compress_window", "compress_verify_hashes", "compress_keep_originals_days",
@@ -135,6 +137,9 @@ SETTING_FIELDS = ("bulk_confirm", "dry_run", "hardlink_fallback", "anime_layout"
 def _public(db) -> PublicSettings:
     vals = {f: get_setting(db, f) for f in SETTING_FIELDS}
     vals["dry_run"] = bool(vals["dry_run"])
+    config = get_settings()
+    vals["existing_library_routing"] = "preserve" if config.preserve_libraries else "by_match"
+    vals["external_subtitles"] = "review" if config.review_external_subtitles else "transfer"
     return PublicSettings(**vals)
 
 

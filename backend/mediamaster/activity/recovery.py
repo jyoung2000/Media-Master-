@@ -155,6 +155,12 @@ def recover_on_boot() -> dict[str, int]:
             j.can_stop = False
         for j in db.scalars(select(Job).where(Job.status == "paused")).all():  # paused before the restart too
             spec = K.KINDS.get(j.kind)
+            if spec is not None and spec.restart == "stopped" and j.reason == K.RESTART_REASON:
+                # paused by an earlier restart under the old policy (the automatic sort): stopped now,
+                # so it no longer holds its files; a user's own Pause is left alone
+                _stop_for_restart(db, j, K.RESTART_STOP_REASON)
+                counts["stopped"] += 1
+                continue
             if spec is not None and not spec.writer and spec.restart == "paused":
                 db.execute(update(JobItem).where(JobItem.job_id == j.id, JobItem.state == "running")
                            .values(state="pending"))

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-LIVE = {"duration": 60.0}
+LIVE = {"duration": 60.0, "has_video": True, "audio_langs": ["eng"], "audio_codecs": ["aac"]}
 
 
 def fake_probe(_path: str) -> dict:

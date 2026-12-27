@@ -128,6 +128,14 @@ def world(request, tmp_path):
     """The rows that call a route (needs_client) run against the app; the others against a bare database (a test is
     about 0.4 s faster without the app, and the table has over two hundred cells)."""
     row_cls = request.node.callspec.params["row_cls"]
+    if issubclass(row_cls, DuplicateRow):
+        # Exercise locks on the subtitle transfer itself. In review mode
+        # the executor keeps both copies before it ever gets to that move.
+        from mediamaster.config import get_settings
+
+        request.getfixturevalue("monkeypatch").setenv("MEDIAMASTER_REVIEW_EXTERNAL_SUBTITLES", "false")
+        get_settings.cache_clear()
+        request.addfinalizer(get_settings.cache_clear)
     if getattr(row_cls, "needs_client", False):
         client = request.getfixturevalue("client")
         request.getfixturevalue("admin")

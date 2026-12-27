@@ -189,8 +189,10 @@ def scan(db: Session, *, file_ids: list[int] | None = None, probe=None, ctx=None
         if match is not None and ident is not None and kind == "video":
             cl = clusters.get(ident.id)
             if ident.kind == "movie":
+                from .movie_guard import conflicts
                 ed = (parsed.get("edition") or "").lower() if not editions else ""
-                c.key = f"movie|{cl}|{ed}|{parsed.get('part') or ''}"
+                if not conflicts(parsed, ident):
+                    c.key = f"movie|{cl}|{ed}|{parsed.get('part') or ''}"
             else:
                 eps = json.loads(match.episodes or "[]")
                 if eps:
@@ -329,7 +331,9 @@ def _probe_info(c: Cand, probe) -> dict:
     key = media.probe_key(c.st)
     if c.m.media_info and c.m.probe_key == key:
         try:
-            return json.loads(c.m.media_info)
+            cached = json.loads(c.m.media_info)
+            if c.kind != "video" or "track_roles" in cached:
+                return cached
         except ValueError:
             pass
     info = (probe or media.probe_sync)(c.path)
@@ -350,13 +354,32 @@ def _upsert(db: Session, key: str, kind: str, members: list[Cand], sig: str, cfg
             select(DuplicateMember).where(DuplicateMember.group_id == g.id))}
         if g.status == "approved" and set(old) == ids:
             return g, False  # approved: the recorded values stay as approved (§8.5 checks them)
+    from . import owner_policy as rules
+    details = {}
     specs = []
     for c in members:
         info = _probe_info(c, probe)
+        details[c.path] = info
         specs.append(specs_for(c.path, c.st.st_size, info, c.parsed, c.m.first_seen_at,
                                _sidecar_names(c.path), kind=members[0].kind))
     ranked = rank(specs, cfg, kind=members[0].kind)
     by_path = {c.path: c for c in members}
+    protected = None
+    if members[0].kind == "video":
+        best, note = rules.preferred(list(details.values()))
+        if best:
+            ranked.sort(key=lambda row: details[row[0].path] not in best)
+        else:
+            protected = note
+        first = ranked[0][0].path
+        for p in details:
+            if rules.has_external(p):
+                protected = "Keep external subtitles for review"
+            if p != first:
+                protected = protected or rules.block(details[first], details[p], kind == "exact")
+        if protected or len(best) < len(details):
+            ranked = [(s, facts, (protected or note) if i == 0 else 'Kept for review' if protected else note)
+                      for i, (s, facts, why) in enumerate(ranked)]
     if created:
         g = DuplicateGroup(key=key, kind=kind, status="open", created_at=utcnow(),
                            label=next((c.label for c in members if c.label), Path(members[0].path).name))
@@ -373,6 +396,10 @@ def _upsert(db: Session, key: str, kind: str, members: list[Cand], sig: str, cfg
     if keeper_id is None:
         keeper_id = by_path[ranked[0][0].path].m.id
         g.keeper_by = "rank"
+    if members[0].kind == "video" and keeper_id != by_path[ranked[0][0].path].m.id:
+        protected = "Manual keeper differs from the current recommendation; review all copies"
+    if protected:
+        g.reason = protected
     g.keeper_id, g.kind, g.updated_at = keeper_id, kind, utcnow()
     g.category = next((c.category for c in members if c.category), None)
     g.label = next((c.label for c in members if c.label), g.label)
@@ -389,7 +416,7 @@ def _upsert(db: Session, key: str, kind: str, members: list[Cand], sig: str, cfg
                          f"{'s' if len(c.linked) > 1 else ''})")
         if c.link_target is not None:
             notes.append("a link to another file")
-        if not is_keeper and c.link_target is None and c.st.st_nlink == 1:
+        if not protected and not is_keeper and c.link_target is None and c.st.st_nlink == 1:
             reclaim += c.st.st_size
         db.add(DuplicateMember(
             group_id=g.id, media_file_id=c.m.id, path=c.path, size=c.st.st_size,
@@ -398,7 +425,7 @@ def _upsert(db: Session, key: str, kind: str, members: list[Cand], sig: str, cfg
             specs=json.dumps(s.to_dict() | {"exact": c.full is not None and kind == "exact",
                                             "linked": c.linked}),
             reasons=json.dumps({"facts": notes, "why": why}),
-            action="keep" if is_keeper else "delete"))
+            action="keep" if is_keeper or protected else "delete"))
     g.reclaimable = reclaim
     g.resolution_differs = len(heights) > 1
     return g, created

@@ -126,6 +126,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with new_session() as db:
                 recover_plan_reviews(db)
                 sizes.recount_quarantine(db)  # the quarantine figure from the journal (plan §4)
+                # Existing browse-only Other roots need a scan rule after upgrade.
+                # Their organize/delete switches stay off: indexing does not move files.
+                from mediamaster.models import LibraryRoot
+                from mediamaster.organize import libraries
+                from sqlalchemy import select
+                for root in db.scalars(select(LibraryRoot).where(LibraryRoot.category == "other")):
+                    libraries.sync_library_rule(db, root)
                 db.commit()
                 reconcile_compress(db)  # Phase 9: a Restore stopped partway: its job is not done
 
@@ -134,7 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             new_session, timers=settings.watch_enabled, threshold=settings.anime_threshold
         )
         _app.state.watch_service = watch
-        await watch.start()
+        await watch.start(defer_initial=(settings.config_dir / ".defer-startup-scans").is_file())
         scheduler = Scheduler(new_session)
         _app.state.scheduler = scheduler
         await scheduler.preload()  # limiter state read once, off the event loop

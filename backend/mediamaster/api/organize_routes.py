@@ -118,20 +118,33 @@ def _runner_busy(key: str) -> str | None:
 def get_libraries(_: AuthDep, db: DbDep) -> dict:
     return _folders_view(db)
 
+@router.get("/libraries/{lib_id}/browse")
+def browse_other_library(lib_id: int, _: AuthDep, db: DbDep, path: str | None = None) -> dict:
+    root = db.get(LibraryRoot, lib_id)
+    if root is None or root.category != "other":
+        raise _bad("Other library not found", status.HTTP_404_NOT_FOUND)
+    try:
+        return libraries.browse_other(root, path)
+    except FolderError as exc:
+        raise _bad(str(exc)) from None
+
 
 @router.put("/libraries")
 def put_folders(body: FoldersBody, request: Request, _: AuthDep, db: DbDep) -> dict:
     """Save the Folders card: several folders for Movies, TV and Anime (at least one each); New files
     folders are optional. Validation names both folders in each message (plan §7)."""
-    try:
-        changed = folders_mod.save(db, body.model_dump(exclude_unset=True), _runner_busy)
-    except FolderError as exc:
-        db.rollback()
-        raise _bad(str(exc)) from None
-    except folders_mod.Refused409 as exc:
-        db.rollback()
-        raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
-    db.commit()
+    from mediamaster.activity.runner import runner
+    # _finish takes the runner lock before writing SQLite. Preserve that order here.
+    with runner.folder_edit():
+        try:
+            changed = folders_mod.save(db, body.model_dump(exclude_unset=True), _runner_busy)
+        except FolderError as exc:
+            db.rollback()
+            raise _bad(str(exc)) from None
+        except folders_mod.Refused409 as exc:
+            db.rollback()
+            raise _bad(str(exc), status.HTTP_409_CONFLICT) from None
+        db.commit()
     svc = request.app.state.watch_service
     rule_ids = set(changed) | {r.id for r in db.scalars(select(WatchRule).where(WatchRule.library_id.is_not(None)))}
     for rid in sorted(rule_ids):
@@ -319,6 +332,14 @@ def _filters(status: str | None, kind: str | None, library: str | None, locked: 
     return out
 
 
+@router.get("/browse/counts")
+def browse_counts(_: AuthDep, db: DbDep, folder: str | None = None,
+                  library: str | None = Query(None, pattern=r"^(all|[0-9]{1,18}(,[0-9]{1,18})*)$")) -> dict:
+    if folder and not any(Path(folder).is_relative_to(p) for p in views._root_parents(db)):
+        raise _bad("That folder is not one of your folders.")
+    return views.view_counts(db, folder, library)
+
+
 @router.get("/browse/files")
 def browse_files(_: AuthDep, db: DbDep, view: View | Literal["compress"] = "left", q: str | None = None,
                  group: str | None = Query(None, pattern=r"^[igf]\d+$"),
@@ -335,7 +356,7 @@ def browse_files(_: AuthDep, db: DbDep, view: View | Literal["compress"] = "left
 
 
 @router.get("/browse/folder")
-def browse_folder(_: AuthDep, db: DbDep, path: str, view: View = "all", q: str | None = None,
+def browse_folder(_: AuthDep, db: DbDep, path: str, view: View | Literal["compress"] = "all", q: str | None = None,
                   order: str | None = Query(None, pattern=r"^(name|size|changed|status|saving)$"),
                   dir: str = Query("asc", pattern=r"^(asc|desc)$"),
                   status: str | None = None, kind: str | None = None, library: str | None = None,
@@ -620,6 +641,21 @@ def file_stream(file_id: int, _: StreamAuthDep) -> Response:
     return FileResponse(p, media_type=ctype)
 
 
+@router.post("/needs-you/recheck")
+def recheck_needs_you(request: Request, _: AuthDep, db: DbDep) -> dict:
+    """Check again: every file waiting in Needs you is classified and identified again with today's
+    sources and rules (a source switched on or a key added since). Answers you gave stay; no file
+    on disk changes here."""
+    from mediamaster.anime.resolve import title_index_check
+    from mediamaster.db import new_session
+    from mediamaster.organize import recheck
+
+    out = recheck.reopen(db, reclassify=True, title_index=title_index_check(new_session))
+    if out["reopened"]:
+        _processor(request).kick()
+    return out
+
+
 @router.post("/files/{file_id}/reprocess")
 def reprocess(file_id: int, request: Request, _: AuthDep, db: DbDep) -> dict:
     """Try again: forget the match and plan (not the file) and identify it again."""
@@ -675,6 +711,13 @@ def _undo_items(db, *, file_id: int | None = None, batch: str | None = None) -> 
                                                       JournalOp.status == "done")))
     else:
         ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == batch, JournalOp.status == "done")))
+    return _items_of(db, ops)
+
+
+def _items_of(db, ops: list) -> list[tuple]:
+    from mediamaster.organize import libraries
+    from mediamaster.organize.apply import plan_revert
+
     groups = plan_revert(db, ops, libraries.allowed_roots(db))
     return [(g.fid, g.inv[0].src, sum(int(i.j.size or 0) for i in g.inv)) for g in groups if not g.refused and g.inv]
 
@@ -701,6 +744,32 @@ def undo_one(file_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
                         items=_undo_items(db, file_id=file_id))
 
 
+@router.post("/organize/put-back-crossed")
+def put_back_crossed_route(_: AuthDep, db: DbDep, preview: bool | None = None, preview_token: str | None = None,
+                           async_: bool = Query(False, alias="async")):
+    """Put back every file an earlier sort moved from one library folder into another, as one change. Preview mode lists the moves first."""
+    from mediamaster.organize.apply import crossed_library_ops, put_back_crossed
+
+    if history.wants_preview(db, preview):
+        try:
+            return put_back_crossed(db, preview=True, token=preview_token)
+        except (ApplyError, history.StaleToken, history.HistoryRefused) as exc:
+            return refused_response(exc)
+    from mediamaster.activity import writer
+
+    ops, fids = crossed_library_ops(db)
+    paths = sorted({p for j in ops for p in (j.src, j.dst) if p})
+
+    def job(ctx):
+        with new_session() as d2:
+            result = put_back_crossed(d2, preview=False, token=preview_token, job_id=ctx.job_id, ctx=ctx)
+        bus.publish("files", {"status": "undone"})
+        return result
+
+    return writer.start("undo", "Putting files back in their own library", paths, job, async_=async_,
+                        items=_items_of(db, ops))
+
+
 # --- organize run, plans, journal (SPEC §4.5, §4.6) ------------------------------------
 
 
@@ -725,6 +794,57 @@ def list_plans(_: AuthDep, db: DbDep, status_: Literal["planned", "held", "appli
                        "status": p.status, "reason": p.reason,
                        "sidecars": json.loads(p.sidecars or "[]")} for p in rows],
             "total": total, "limit": limit, "offset": offset}
+
+
+class AutoSortBody(BaseModel, extra="forbid", strict=True):
+    view: Literal["left"]
+    library: str | None = Field(pattern=r"^(all|[1-9][0-9]{0,17}(,[1-9][0-9]{0,17})*)$")
+    folder: str | None = Field(pattern=r"^/.+")
+    q: str = ""
+    status: str = ""
+    kind: Literal["", "video"] = ""
+    locked: str = ""
+    compress: str = ""
+    mode: Literal["selected", "all", "view"]
+    keys: list[str]
+    preview: bool
+    file_ids: list[int] | None = None
+    preview_token: str | None = None
+
+
+@router.post("/plans/auto-sort")
+async def auto_sort(body: AutoSortBody, request: Request, _: AuthDep,
+                    async_: bool = Query(False, alias="async")):
+    import re
+
+    from mediamaster.activity.runner import runner
+    from mediamaster.organize.apply import start_sort_job
+    from mediamaster.organize.autosort import build
+
+    if ((body.mode == "selected" and not body.keys) or (body.mode == "view" and body.keys)
+            or any(not re.fullmatch(r"(?:f:|G:[igf])[1-9][0-9]*|d:/.+", key) for key in body.keys)):
+        raise _bad("Invalid or empty selection. Select the files again.")
+    filters = _filters(body.status, body.kind, body.library, body.locked, body.compress)
+    await _processor(request).wait_idle()
+
+    def run():
+        with new_session() as db:
+            with db.no_autoflush:
+                payload, planned, stamps = build(db, body, filters)
+            if body.preview:
+                return payload
+            if (not planned or body.file_ids != payload["file_ids"]
+                    or body.preview_token != payload["preview_token"]):
+                raise _bad("Empty or stale Auto-sort preview. Preview again.", 409)
+            return start_sort_job(db, planned, file_ids=body.file_ids, fingerprints=stamps)
+
+    result = await asyncio.to_thread(run)
+    if body.preview:
+        return result
+    if async_:
+        return JSONResponse(status_code=202, content={"job": result})
+    done = await asyncio.to_thread(runner.wait, result["id"])
+    return job_answer(done, done.get("result"))
 
 
 class ApplyBody(BaseModel):

@@ -90,10 +90,11 @@ def steps_of(items: list[Item], *, trash: bool = True) -> list[Step]:
     return steps
 
 
-def run_items(ch, items: list[Item], ctx=None, *, trash: bool = True) -> tuple[int, list[dict]]:
+def run_items(ch, items: list[Item], ctx=None, *, trash: bool = True, on_item=None) -> tuple[int, list[dict]]:
     """Remove each accepted file and its sidecars under the approved policy. Journaled before each move, the
     size and mtime re-checked right before it (the token does not cover them). Returns the count
-    moved and the refusals found while running."""
+    moved and the refusals found while running. `on_item(path, state, reason)` hears each file as it
+    starts ("running") and as it ends ("done" or "refused"), so a job's bar moves file by file."""
     from mediamaster.duplicates import executor
     from mediamaster.organize.apply import _remove_empty_dirs
 
@@ -101,27 +102,37 @@ def run_items(ch, items: list[Item], ctx=None, *, trash: bool = True) -> tuple[i
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     moved = 0
     refused: list[dict] = []
+
+    def tell(path: str, state: str, reason: str | None = None) -> None:
+        if on_item is not None:
+            on_item(path, state, reason)
+
+    def refuse(item_path: str, path: str, reason: str) -> None:
+        refused.append({"path": path, "reason": reason})
+        tell(item_path, "refused", reason)
+
     for it in items:
         if it.reason is not None:
-            refused.append({"path": it.media.path, "reason": it.reason})
+            refuse(it.media.path, it.media.path, it.reason)
             continue
         m = it.media
+        tell(m.path, "running")
         try:
             st = os.lstat(m.path)
             if st.st_size != m.size or abs(st.st_mtime - m.mtime) >= 1e-3:
-                refused.append({"path": m.path, "reason": "This file changed since the dialog opened, so it was left in place."})
+                refuse(m.path, m.path, "This file changed since the dialog opened, so it was left in place.")
                 continue
             if is_locked(m.path, db) is not None or any(is_locked(sc.path, db) is not None for sc in it.sidecars):
-                refused.append({"path": m.path, "reason": "Locked since the preview, so it was left in place."})
+                refuse(m.path, m.path, "Locked since the preview, so it was left in place.")
                 continue
         except OSError:
-            refused.append({"path": m.path, "reason": "The file is no longer there; scan again."})
+            refuse(m.path, m.path, "The file is no longer there; scan again.")
             continue
         try:
             dev_src = st.st_dev
             qroot = Path(it.root.path).resolve().parent
             if trash and os.stat(qroot).st_dev != dev_src:
-                refused.append({"path": m.path, "reason": "The quarantine folder is on another drive, so it was left in place."})
+                refuse(m.path, m.path, "The quarantine folder is on another drive, so it was left in place.")
                 continue
         except OSError:
             pass
@@ -136,7 +147,7 @@ def run_items(ch, items: list[Item], ctx=None, *, trash: bool = True) -> tuple[i
             except (OSError, executor.Refused, executor.RemovalRefused) as exc:
                 j.status, j.error = "failed", str(exc)
                 db.commit()
-                refused.append({"path": mm.path, "reason": f"It could not be removed ({exc})."})
+                refuse(m.path, mm.path, f"It could not be removed ({exc}).")
                 break
             j.status = "done"
             mm.gone_at = utcnow()
@@ -148,6 +159,7 @@ def run_items(ch, items: list[Item], ctx=None, *, trash: bool = True) -> tuple[i
             if ctx is not None:
                 ctx.current(m.path)
             _remove_empty_dirs(ch, m.id, Path(m.path).parent, [Path(it.root.path)])
+            tell(m.path, "done")
     return moved, refused
 
 

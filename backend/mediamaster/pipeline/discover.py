@@ -113,14 +113,23 @@ def _ignore_matcher(patterns: tuple[str, ...]):
     return matches
 
 
+# A time this far ahead of the clock is a wrong date (a camera, a NAS or a tool with a bad clock), not a
+# write in progress: every write stamps the current time.
+FUTURE_SKEW = 300
+
+
 def is_stable(entry: FileEntry, now: float, window: int) -> bool:
     """A file is stable when neither its data nor its inode changed for ``window`` s.
 
     On Linux every write updates mtime, and renames, links and ``cp -p``
     metadata updates touch ctime, so "unchanged for N seconds" (SPEC §4.1)
     needs no extra state: the newest of mtime and ctime must be N seconds old.
+    Ignore future timestamps so a clock mismatch cannot keep a scan waiting indefinitely.
     """
-    return now - max(entry.mtime, entry.ctime) >= window
+    times = [t for t in (entry.mtime, entry.ctime) if t <= now + FUTURE_SKEW]
+    if not times:
+        return True
+    return now - max(times) >= window
 
 
 def _entry(path: Path, st: os.stat_result) -> FileEntry:

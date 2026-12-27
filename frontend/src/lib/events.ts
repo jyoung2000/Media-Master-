@@ -7,7 +7,7 @@ import { jobKey } from "./api_history_settings";
 /** Query families that show lists or counts (refetched when a change to files or history lands). */
 const SHARES = ["shares"] as const;
 const LIST_KEYS: readonly (readonly string[])[] = [
-  keys.summary, keys.browse, keys.pane, keys.selection, ["folder-series"], keys.files, keys.folderFiles, ["file"], keys.duplicates,
+  keys.summary, keys.browse, keys.suspicious, keys.pane, keys.selection, ["folder-series"], keys.files, keys.folderFiles, ["file"], keys.duplicates,
   keys.history, keys.quarantine, keys.journal, keys.libraries,
 ];
 
@@ -123,6 +123,7 @@ export function useLiveUpdates(enabled: boolean) {
     es.addEventListener("summary", (e) => { track(parse(e)); refresh(); });
     es.addEventListener("files", (e) => { track(parse(e)); refresh(); });
     es.addEventListener("scan", (e) => { track(parse(e)); refresh(); });
+    es.addEventListener("suspicious", (e) => { track(parse(e)); refresh(); });
     es.addEventListener("duplicates", (e) => { track(parse(e)); refresh(); });
     // Phase 8: a change was recorded or finished (History list, quarantine count).
     es.addEventListener("history", (e) => {

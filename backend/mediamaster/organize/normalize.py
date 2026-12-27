@@ -54,6 +54,13 @@ def normalize_title(title: str | None, *, season_words: bool = False) -> str:
     return " ".join(words)
 
 
+def movie_subtitle(value: str | None) -> str | None:
+    # Folder hints such as "Alien (1979) SD" also populate alternative_title.
+    if not value or value.strip().casefold() in {"sd", "hd", "fhd", "uhd", "4k", "8k", "720p", "1080p", "2160p"}:
+        return None
+    return value.strip()
+
+
 def key_title(title: str | None) -> str:
     """Grouping key: normalized and without a leading article."""
     words = normalize_title(title).split()

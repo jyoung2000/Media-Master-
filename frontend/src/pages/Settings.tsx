@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useSaveRegistry } from "../lib/saveRegistry";
+import SettingsSearch from "../components/SettingsSearch";
 import FoldersCard from "../components/FoldersCard";
 import AccountCard from "../components/AccountCard";
 import { ArrSettings } from "../components/ArrSettings";
@@ -59,33 +60,35 @@ export default function Settings() {
         <h1 className="settings-title">Settings</h1>
         <p className="mm-muted">Change where your media lives, which sources identify it, and the keys those sources need.</p>
       </div>
-      <AccountCard />
-      <FoldersCard reg={reg} />
-      <Suspense fallback={<p className="mm-muted">Loading sources…</p>}>
-        <SourcesCards reg={reg} showSave={false} />
-      </Suspense>
-      <Suspense fallback={<p className="mm-muted">Loading anime scraper…</p>}>
-        <AnimeScraperCard />
-      </Suspense>
-      <Suspense fallback={<p className="mm-muted">Loading TV and movie metadata…</p>}>
-        <KeylessScraperCard kind="tv" />
-        <KeylessScraperCard kind="movie" />
-      </Suspense>
-      <ImdbDatasetCard reg={reg} />
-      <NamingCard reg={reg} />
-      <RoutingCard reg={reg} />
-      <RulesCard />
-      <MediaServersCard reg={reg} />
-      <ArrSettings />
-      <WebhookCard reg={reg} />
-      <NfoCard reg={reg} />
-      <SpokenLanguageCard reg={reg} />
-      <CompressCard reg={reg} />
-      <SharesCard />
-      <HistoryCard />
-      <QuarantineCard reg={reg} />
-      <AdvancedCard reg={reg} />
-      <AboutCard />
+      <SettingsSearch>
+        <AccountCard />
+        <FoldersCard reg={reg} />
+        <Suspense fallback={<p className="mm-muted">Loading sources…</p>}>
+          <SourcesCards reg={reg} showSave={false} />
+        </Suspense>
+        <Suspense fallback={<p className="mm-muted">Loading anime scraper…</p>}>
+          <AnimeScraperCard />
+        </Suspense>
+        <Suspense fallback={<p className="mm-muted">Loading TV and movie metadata…</p>}>
+          <KeylessScraperCard kind="tv" />
+          <KeylessScraperCard kind="movie" />
+        </Suspense>
+        <ImdbDatasetCard reg={reg} />
+        <NamingCard reg={reg} />
+        <RoutingCard reg={reg} />
+        <RulesCard />
+        <MediaServersCard reg={reg} />
+        <ArrSettings />
+        <WebhookCard reg={reg} />
+        <NfoCard reg={reg} />
+        <SpokenLanguageCard reg={reg} />
+        <CompressCard reg={reg} />
+        <SharesCard />
+        <HistoryCard />
+        <QuarantineCard reg={reg} />
+        <AdvancedCard reg={reg} />
+        <AboutCard />
+      </SettingsSearch>
       <div className="mm-savebar settings-save">
         <span role="status" className={failed ? "mm-result" : "mm-muted"}>{note}</span>
         <button type="button" className="mm-primary" disabled={!dirty || saving} onClick={() => saveAll()}>

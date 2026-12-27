@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from sqlalchemy import and_, case, exists, func, literal, or_, select, union
 from sqlalchemy.orm import Session, aliased
 
+from mediamaster.pipeline.media_types import EXTRA_REASON
 from mediamaster.models import (
     DuplicateGroup,
     DuplicateMember,
@@ -34,6 +35,8 @@ IN_DUP_GROUP = MediaFile.id.in_(
     .where(DuplicateGroup.status.in_(("open", "approved"))))
 
 # UI status per file (UI_SPEC §2 "Statuses"): word + color, never color alone.
+LEFT_ALONE = and_(MediaFile.state == "skipped", func.coalesce(MediaFile.state_reason, "").in_(
+    ("You chose to leave it where it is.", EXTRA_REASON)))
 STATUS = case(
     (IN_DUP_GROUP, literal("duplicate")),
     (MediaFile.state == "applied", literal("sorted")),
@@ -42,6 +45,7 @@ STATUS = case(
     (MediaFile.state == "needs_review", literal("needs_you")),
     (MediaFile.duplicate_of.is_not(None), literal("duplicate")),
     (PlanRow.status == "duplicate", literal("duplicate")),
+    (LEFT_ALONE, literal("left_alone")),
     else_=literal("problem"),
 )
 
@@ -51,7 +55,7 @@ VIEWS = {
     "needs_you": MediaFile.state == "needs_review",
     "sorted": MediaFile.state == "applied",
     "duplicates": or_(IN_DUP_GROUP, MediaFile.duplicate_of.is_not(None), PlanRow.status == "duplicate"),
-    "problems": and_(MediaFile.state.in_(("failed", "skipped")), ~IN_DUP_GROUP,
+    "problems": and_(~LEFT_ALONE, MediaFile.state.in_(("failed", "skipped")), ~IN_DUP_GROUP,
                      MediaFile.duplicate_of.is_(None),
                      or_(PlanRow.status.is_(None), PlanRow.status != "duplicate")),
 }
@@ -80,11 +84,18 @@ def in_folder(prefix: str):
     return or_(_under(MediaFile.path, prefix), and_(LINKED, _under(PlanRow.dst, prefix)))
 
 
+def _range(col, prefix: str):
+    """``col`` starts with ``prefix``, as a range the column's index answers (SQLite cannot use an
+    index for substr(); this made every folder of many files a full scan, 0.4 s each)."""
+    return and_(col >= prefix, col < prefix[:-1] + chr(ord(prefix[-1]) + 1))
+
+
 def in_folder_fast(prefix: str):
-    """Use both path indexes for subfolders, counting linked copies only once."""
-    ids = union(select(MediaFile.id).where(_under(MediaFile.path, prefix)),
-                select(PlanRow.media_file_id).where(PlanRow.status == "applied", _under(PlanRow.dst, prefix)))
-    return MediaFile.id.in_(ids)
+    """`in_folder`, first narrowed through the path indexes to the files under the folder (or whose
+    library copy is). Same rows; a show or season folder answers in milliseconds."""
+    ids = union(select(MediaFile.id).where(_range(MediaFile.path, prefix)),
+                select(PlanRow.media_file_id).where(PlanRow.status == "applied", _range(PlanRow.dst, prefix)))
+    return and_(MediaFile.id.in_(ids), in_folder(prefix))
 
 
 def path_in(prefix: str):
@@ -100,8 +111,8 @@ DEDUPED_SOLO = and_(MediaFile.role.in_(("other", "sidecar", "extra")),
                     MediaFile.parent_id.is_(None), IN_DUP_GROUP)
 
 
-def _base(view: str, q: str | None):
-    main = or_(MAIN_ROW, DEDUPED_SOLO) if view == "duplicates" else MAIN_ROW
+def _base(view: str, q: str | None, *, include_solo: bool = False):
+    main = or_(MAIN_ROW, DEDUPED_SOLO) if include_solo or view == "duplicates" else MAIN_ROW
     from mediamaster.dataset_safety import roots
 
     conds = [main, MediaFile.gone_at.is_(None), NOT_A_MIRROR]
@@ -115,6 +126,47 @@ def _base(view: str, q: str | None):
         matches = select(Match.media_file_id).where(Match.identity_id.in_(titles))
         conds.append(or_(MediaFile.path.contains(q.strip(), autoescape=True), MediaFile.id.in_(matches)))
     return conds
+
+
+def raw_scope(db: Session, path, folder: str | None, library: str | None):
+    """Physical path scope for non-video records (no plan destination)."""
+    terms = []
+    if folder:
+        terms.append(_range(path, folder.rstrip("/") + "/"))
+    if library and library != "all":
+        ids = [int(x) for x in library.split(",") if x.strip().isdigit() and len(x) < 19]
+        paths = db.scalars(select(LibraryRoot.path).where(LibraryRoot.id.in_(ids)))
+        terms.append(or_(literal(False), *(_range(path, p.rstrip("/") + "/") for p in paths)))
+    return terms
+
+
+def view_counts(db: Session, folder: str | None, library: str | None) -> dict:
+    """Recursive sidebar counts. A video can belong to several views at once."""
+    from mediamaster.filemgr import listing as L
+    from mediamaster.models import CompressCandidate
+
+    scope = L.filter_conds(db, {"library": library}, MediaFile.path)
+    if folder:
+        scope.append(in_folder_fast(folder.rstrip("/") + "/"))
+    flags = {"total": MAIN_ROW, **{k: and_(MAIN_ROW, v) for k, v in VIEWS.items()
+                                    if k not in ("all", "duplicates")}}
+    flags["duplicates"] = VIEWS["duplicates"]
+    flags["locked"] = and_(MAIN_ROW, L._lock_on(MediaFile.path))
+    flags["compress"] = and_(MAIN_ROW, exists().where(
+        CompressCandidate.path == MediaFile.path, CompressCandidate.kind == "video",
+        CompressCandidate.gone.is_(False)).correlate(MediaFile))
+    # The duplicate base also admits standalone audio and images, but only for that badge.
+    columns = [func.count().filter(expr).label(key) for key, expr in flags.items()]
+    stmt = (select(*columns).select_from(MediaFile)
+            .outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+            .where(*_base("all", None, include_solo=True), *scope))
+    result = dict(db.execute(stmt).mappings().one())
+    # The picture view is global even when video counts are scoped.
+    result["pictures"] = db.scalar(select(func.count()).where(
+        CompressCandidate.kind == "image", CompressCandidate.gone.is_(False)))
+    result["suspicious"] = db.scalar(select(func.count()).select_from(SuspiciousFile).where(
+        SuspiciousFile.status == "open", *raw_scope(db, SuspiciousFile.path, folder, library)))
+    return result
 
 
 def _joined(stmt):
@@ -199,7 +251,7 @@ def folder_counts(db: Session) -> list[dict]:
                             .where(MAIN_ROW, MediaFile.gone_at.is_(None), NOT_A_MIRROR)).one()
         for i, (key, path) in enumerate(page):
             total, done = counts[2 * i:2 * i + 2]
-            is_extra = (key, path) in extra
+            is_extra = (key, path) in extra and key != "other"
             out.append({"key": key, "label": PurePosixPath(path).name if is_extra else LABELS[key],
                         "path": path, "total": total, "sorted": done, "extra": is_extra})
     return out
@@ -376,32 +428,45 @@ def _image_page(db: Session, q: str | None, limit: int, offset: int, order: str 
 
 def folder_view(db: Session, folder: str, view: str, q: str | None, limit: int, offset: int,
                 filters: dict | None = None, order: str | None = None, direction: str = "asc") -> dict:
-    """Subfolders (with sorted / total) first, then the files directly in the folder. Ordering and
-    filters are the same as the view's (Phase 10 part 5: the folder list is ordered on the server too)."""
-    prefix = folder.rstrip("/") + "/"
-    rest = func.substr(path_in(prefix), len(prefix) + 1)
-    name = func.substr(rest, 1, func.instr(rest, "/") - 1).label("name")
+    """Subfolders (with sorted / total) first, then the files directly in the folder. Every view and
+    filter applies to both the same way, through the one listing query: a view is a filter on the
+    open folder."""
     from mediamaster.filemgr import listing as L
 
-    folders = []
-    if offset == 0:
-        from mediamaster.filemgr.locks import LockSnapshot
+    prefix = folder.rstrip("/") + "/"
+    if offset:
+        return {"path": folder, "folders": [], "files": list_files(
+            db, view, q, limit, offset, folder=folder, filters=filters, order=order, direction=direction)}
+    from mediamaster.filemgr.locks import LockSnapshot
 
-        size = func.sum(MediaFile.size)
-        changed = func.max(MediaFile.mtime)
-        sorted_count = func.sum(case((MediaFile.state == "applied", 1), else_=0))
-        files, _, _ = L.listing_stmt(db, view, q, folder=folder, filters=filters, recursive=True)
-        stmt = (files.with_only_columns(name, func.count(), sorted_count, size, changed)
-                .where(func.instr(rest, "/") > 0).group_by(name))
-        col = {"size": size, "changed": changed, "status": sorted_count}.get(order, func.lower(name))
-        locks = LockSnapshot(db)
-        for n, c, done, total, latest in db.execute(stmt.order_by(
-                col.desc() if direction == "desc" else col.asc(), name)):
-            path = prefix + n
-            lock = locks.check_folder(path)
-            folders.append({"name": n, "path": path, "count": c, "sorted": done or 0,
-                            "size": total or 0, "changed": latest, "locked": bool(lock),
-                            "locked_by": lock if lock != path else None})
+    locks = LockSnapshot(db)
+    stmt, _conds, shown = L.listing_stmt(db, view, q, folder=folder, filters=filters, recursive=True)
+    rest = func.substr(shown, len(prefix) + 1)
+    name = func.substr(rest, 1, func.instr(rest, "/") - 1).label("name")
+    # Keep unknown (not yet probed) videos eligible. Do not probe, stat, or read the
+    # filesystem here; the authenticated file endpoint checks access on lazy image load.
+    info = MediaFile.media_info
+    previewable = case(
+        (info.is_(None), True),
+        (func.json_valid(info), and_(func.coalesce(func.json_extract(info, "$.has_video"), 1) == 1,
+                                     func.json_extract(info, "$.error").is_(None))),
+        else_=False,
+    )
+    poster = func.first_video_id(rest, MediaFile.id).filter(MAIN_ROW, previewable)
+    size = func.sum(MediaFile.size)
+    changed = func.max(MediaFile.mtime)
+    sorted_count = func.count().filter(MediaFile.state == "applied")
+    sort = {"size": size, "changed": changed, "status": sorted_count}.get(order, func.lower(name))
+    sub = (stmt.with_only_columns(name, poster, func.count(), sorted_count, size, changed)
+           .where(func.instr(rest, "/") > 0).group_by(name)
+           .order_by(sort.desc() if direction == "desc" else sort, name))
+    folders = []
+    for n, thumb_id, count, done, total, latest in db.execute(sub):
+        path = prefix + n
+        lock = locks.check_folder(path)
+        folders.append({"name": n, "path": path, "count": count, "sorted": done or 0,
+                        "thumb_id": thumb_id, "size": total or 0, "changed": latest,
+                        "locked": bool(lock), "locked_by": lock if lock != path else None})
     files = list_files(db, view, q, limit, offset, folder=folder, filters=filters, order=order,
                        direction=direction)
     return {"path": folder, "folders": folders, "files": files}
@@ -434,7 +499,9 @@ def episode_label(mt: Match | None) -> str | None:
 
 def row_out(m: MediaFile, status: str, plan: PlanRow | None, mt: Match | None,
             ident: Identity | None, roots: list[str], shown: str | None = None) -> dict:
-    if status == "ready" and plan is not None and plan.dst:
+    if plan is not None and plan.status == "held" and plan.reason:
+        sub = "On hold: " + plan.reason
+    elif status == "ready" and plan is not None and plan.dst:
         sub = "Goes to " + short_path(plan.dst, roots)
     elif status == "ready":
         sub = m.state_reason or "Matched; working out where it goes."

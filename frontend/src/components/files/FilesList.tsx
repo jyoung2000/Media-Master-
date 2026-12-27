@@ -1,14 +1,15 @@
-import { AddressBar, FolderIcon, Glyph, Tool, useViewOption, type useHistoryBounds } from "../Explorer";
+import { AddressBar, Glyph, Tool, useViewOption, type useHistoryBounds } from "../Explorer";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useInfiniteQuery, useQuery, useQueries } from "@tanstack/react-query";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
-import { api, keys, type Libraries, type Page, type PublicSettings, type UiStatus } from "../../lib/api";
+import { api, keys, type CompressJob, type Libraries, type Page, type PublicSettings, type UiStatus } from "../../lib/api";
 import { formatSize, relativeTime, plural } from "../../lib/format";
 import { BULK_LIMIT } from "../BulkConfirm";
 import { StatusChip } from "../Status";
-import { Thumb } from "./Thumb";
+import { Thumb, FolderThumb } from "./Thumb";
 import { EMPTY, click, count, isSelected, selectAll, type Mode, type Sel } from "./selection";
 import { testSaving } from "../compress/facts";
+import { jobFor, useVideoJobs } from "../compress/jobs";
 import { CompressSub } from "../compress/CompressSub";
 import { folderRow, fromServer, groupRow, listSearch, STATUS_VIEWS, type FilesQuery, type GroupItem, type Row, type ServerRow, type CompressFacts } from "./model";
 import "../../styles_groups.css";
@@ -55,6 +56,7 @@ export function FilesList(p: ListProps) {
   const quarantine = f.view === "quarantine";
   const compressView = f.view === "compress";
   const grouped = GROUP_VIEWS.has(f.view) && !f.folder && !quarantine && !compressView;
+  const jobsQ = useVideoJobs(compressView);
   const history = useOutletContext<ReturnType<typeof useHistoryBounds>>();
   const navigate = useNavigate();
   const trail = f.folder ? crumbsOf(f.folder, p.roots ?? []) : [];
@@ -105,8 +107,7 @@ export function FilesList(p: ListProps) {
         const qs = new URLSearchParams({ limit: "50", offset: String(pageParam) });
         if (f.q) qs.set("q", f.q);
         if (f.why) qs.set("why", f.why);
-        qs.set("order", f.order === "size" ? "size" : "name");
-        qs.set("dir", f.dir);
+        if (["name","changed","size"].includes(f.order)) { qs.set("order",f.order); qs.set("dir",f.dir); }
         const pg = await api<QuarantinePage>(`/quarantine?${qs.toString()}`, { signal });
         return { items: pg.items, total: pg.total, folders: undefined, quarantine: pg.items };
       }
@@ -536,9 +537,9 @@ export function FilesList(p: ListProps) {
           <Tool className="sidebar-switch" name="side" label="Sidebar" pressed={p.sidebar} onClick={p.onSidebar} />
           <h1 id="files-title" className="list-title" title={title}>{trail.at(-1)?.name ?? title}</h1>
           <span className="list-count muted" aria-live="polite">
-            {q.isPending ? "Loading…" : plural(fileTotal, "file", "files")}
+            {q.isPending ? "Loading…" : fileTotal === 0 && folderCount > 0 ? "" : plural(fileTotal, "file", "files")}
             {grouped && !q.isPending ? `, in ${plural(groupCount, "group", "groups")}` : ""}
-            {folderCount > 0 ? `, ${plural(folderCount, "folder", "folders")}` : ""}
+            {folderCount > 0 ? `${fileTotal === 0 && !q.isPending ? "" : ", "}${plural(folderCount, "folder", "folders")}` : ""}
           </span>
           {selectedCount > 0 && (
             <span className="list-selected">
@@ -706,7 +707,7 @@ export function FilesList(p: ListProps) {
                   <div role="gridcell" className="cell-name">
                     {row.kind === "file" && compressView === false && row.id != null && <Thumb key={row.changed} id={row.id} duration={row.duration ?? null} changed={row.changed} />}
                     {row.kind === "image" && <span className="thumb thumb-image" aria-hidden="true"><Glyph name="compress-image" size={24} /></span>}
-                    {row.kind === "folder" && <span className="thumb thumb-folder" aria-hidden="true"><FolderIcon /></span>}
+                    {row.kind === "folder" && <FolderThumb key={row.folderThumbId} id={row.folderThumbId} />}
                     <span className="name-block" data-kind={row.kind}>
                       {renamingHere ? (
                         <RenameField value={p.renaming!.value} lock={p.renaming!.lock}
@@ -719,6 +720,16 @@ export function FilesList(p: ListProps) {
                             {row.locked && <span className="lock-ico" aria-label="Locked">🔒 </span>}
                             {row.name}
                           </span>
+                          {!compressView && row.compress?.state === "compressed" && (
+                            // A file mediaMaster compressed says so in every view.
+                            <span className="badge badge-compressed"
+                              title={row.compress.saving_bytes ? `Compressed by mediaMaster, ${formatSize(row.compress.saving_bytes)} saved` : "Compressed by mediaMaster"}>
+                              Compressed{row.compress.saving_bytes ? ` · −${formatSize(row.compress.saving_bytes)}` : ""}
+                            </span>
+                          )}
+                          {!compressView && row.compress?.state === "queued" && (
+                            <span className="badge badge-compressing" title="Waiting to be compressed, or being compressed now">Compressing</span>
+                          )}
                           {compressView && row.kind === "file" ? <CompressSub row={row} /> : (
                           <span className="sub muted">
                             {gallery && row.kind === "folder" && !row.sub && plural(row.folderCount ?? 0, "file", "files")}
@@ -743,11 +754,11 @@ export function FilesList(p: ListProps) {
                   )}
                   {!quarantine && (
                     <div role="gridcell" className="cell-status">
-                      {row.status ? <StatusChip status={row.status as UiStatus} /> : row.kind === "folder" ? <span className="muted">{row.folderCount ?? 0} files</span> : null}
+                      {row.status ? <StatusChip status={row.status as UiStatus} /> : row.kind === "folder" ? <span className="muted">{(row.folderCount ?? 0).toLocaleString()} {row.folderCount === 1 ? "file" : "files"}</span> : null}
                     </div>
                   )}
                   {compressView && (
-                    <div role="gridcell" className="cell-saving">{savingText(row.compress)}</div>
+                    <div role="gridcell" className="cell-saving">{savingText(row.compress, jobFor(jobsQ.data?.items, row))}</div>
                   )}
                   <div role="gridcell" className="cell-size">{row.size != null ? formatSize(row.size) : ""}</div>
                   {!quarantine && !compressView && (
@@ -880,9 +891,9 @@ const WHY: Record<string, string> = {
   compressed_original: "Original kept after compressing",
 };
 
-function savingText(c: CompressFacts | null): string {
+function savingText(c: CompressFacts | null, job: CompressJob | null): string {
   if (!c) return "";
-  const saved = c.saving_bytes;
+  const saved = c.saving_bytes ?? (job?.status === "done" && job.src_bytes && job.out_bytes != null ? job.src_bytes - job.out_bytes : null);
   if (saved != null && saved > 0) return `${formatSize(saved)} saved`;
   const t = testSaving(c.test);
   return t ? `${t.pct}${t.fps ? ` · ${t.fps}` : ""}` : "";

@@ -62,7 +62,8 @@ export function listSearch(f: FilesQuery, offset: number, limit: number): string
   const p = new URLSearchParams();
   if (f.folder) {
     p.set("path", f.folder);
-    p.set("view", f.view === "compress" || f.view === "quarantine" ? "all" : f.view);
+    // Every view filters the open folder, the compress views too.
+    p.set("view", f.view === "quarantine" ? "all" : f.view);
   } else {
     p.set("view", f.view === "quarantine" ? "all" : f.view);
   }
@@ -93,6 +94,7 @@ export interface Row {
   locked: boolean;
   lockedBy: string | null;
   compress: CompressFacts | null;
+  folderThumbId?: number | null;
   folderCount?: number;
   folderSorted?: number;
   /** A series group row (kind "group", UI_SPEC v4 §2.4): its key for GET /browse/groups and the
@@ -162,7 +164,7 @@ export function fromServer(r: ServerRow): Row {
 }
 
 export interface FolderEntry {
-  name: string; path: string; count: number; sorted: number;
+  name: string; path: string; count: number; sorted: number; thumb_id?: number | null;
   size?: number; changed?: number; locked?: boolean; locked_by?: string | null;
 }
 
@@ -175,13 +177,14 @@ export function folderRow(f: FolderEntry): Row {
     opId: null,
     path: f.path,
     name: f.name,
-    sub: `${f.count} files`,
+    sub: f.sorted && f.sorted < f.count ? `${f.sorted.toLocaleString()} of ${f.count.toLocaleString()} sorted` : "",
     status: null,
     size: f.size ?? null,
     changed: f.changed ?? null,
     locked: !!f.locked,
     lockedBy: f.locked_by ?? null,
     compress: null,
+    folderThumbId: f.thumb_id ?? null,
     folderCount: f.count,
     folderSorted: f.sorted,
   };

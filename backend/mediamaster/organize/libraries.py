@@ -57,6 +57,34 @@ def browse(path: str | None) -> dict:
     return {"path": str(rp), "parent": parent, "folders": folders[:1000],
             "truncated": len(folders) > 1000}
 
+def browse_other(root: LibraryRoot, path: str | None = None) -> dict:
+    """Read filesystem entries under Other without enqueuing a scan or changing media state."""
+    base = Path(root.path).resolve()
+    selected = Path(path).resolve() if path else base
+    if selected != base and not selected.is_relative_to(base):
+        raise FolderError("That folder is outside the Other library.")
+    if not selected.is_dir():
+        raise FolderError("That folder does not exist.")
+    folders, files = [], []
+    try:
+        with os.scandir(selected) as entries:
+            for entry in entries:
+                if entry.name.startswith(".") or entry.is_symlink():
+                    continue
+                item = {"name": entry.name, "path": str(selected / entry.name)}
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(item)
+                elif entry.is_file(follow_symlinks=False):
+                    item["size"] = entry.stat(follow_symlinks=False).st_size
+                    files.append(item)
+    except OSError as exc:
+        raise FolderError("The Other folder could not be read.") from exc
+    folders.sort(key=lambda e: e["name"].casefold())
+    files.sort(key=lambda e: e["name"].casefold())
+    return {"path": str(selected), "parent": str(selected.parent) if selected != base else None,
+            "folders": folders[:1000], "files": files[:1000],
+            "truncated": len(folders) > 1000 or len(files) > 1000}
+
 
 def validate_folder(raw: str) -> tuple[str, list[str]]:
     """Exists, writable, inside the browse roots. Returns (resolved path, warnings)."""
@@ -112,6 +140,8 @@ def root_for(db: Session, category: str, near: str | None = None,
              target_id: int | None = None, *, available: list[LibraryRoot] | None = None) -> LibraryRoot | None:
     """The folder a title goes to (plan §7): the folder that holds `near` (a series already in one of
     the category's folders), else the folder marked new_titles, else the first folder."""
+    if category not in ("movie", "tv", "anime"):
+        return None  # Other is never a destination, even if a caller supplies its id.
     rs = roots(db) if available is None else available
     if target_id is not None:
         for r in rs:
@@ -126,6 +156,36 @@ def root_for(db: Session, category: str, near: str | None = None,
         (r for r in cat if r.origin == "folders"), None) or next(iter(cat), None)
 
 
+CROSSES_LIBRARY = ("mediaMaster keeps files in their own library: this {here} file would go to the "
+                   "{there} folder, so it was left in place.")
+
+
+def _home(rs: list[LibraryRoot], path: str) -> LibraryRoot | None:
+    """The library folder holding `path` (the deepest one when folders nest)."""
+    hits = [r for r in rs if Path(path).is_relative_to(r.path)]
+    return max(hits, key=lambda r: len(r.path)) if hits else None
+
+
+def crosses_library(rs: list[LibraryRoot], src: str, dst: str) -> str | None:
+    """An anime file never leaves the Anime folders, a movie never leaves the
+    Movies folders, TV never leaves the TV folders. The reason a move from `src` to `dst` breaks it, else
+    None. A file outside every library folder (New files, a watch folder) may go to any library."""
+    here = _home(rs, src)
+    there = _home(rs, dst)
+    if there is not None and there.category == "other":
+        return "Other is a source only, not a sort destination."
+    from mediamaster.config import get_settings
+
+    if here is None or (here.category != "other" and not get_settings().preserve_libraries):
+        return None
+    if here.category == "other" and there is not None and there.category in ("movie", "tv", "anime"):
+        return None
+    if there is not None and there.category == here.category:
+        return None
+    return CROSSES_LIBRARY.format(here=LABELS[here.category],
+                                  there=LABELS[there.category] if there else "another")
+
+
 def containing_root(db: Session, path: str) -> LibraryRoot | None:
     for r in roots(db):
         if Path(path).is_relative_to(r.path):
@@ -134,10 +194,13 @@ def containing_root(db: Session, path: str) -> LibraryRoot | None:
 
 
 def sync_library_rule(db: Session, root: LibraryRoot) -> WatchRule | None:
-    """Organize in place = the root is scanned (weekly or on demand) as source and
-    destination. The internal watch rule carries library_id and moves files."""
+    """Scan Other for metadata even when in-place organization is off.
+
+    Other's files are classified as movie/TV/anime by the shared sources, but
+    outbound sorting is separately gated by organize_in_place.
+    """
     rule = db.scalar(select(WatchRule).where(WatchRule.library_id == root.id))
-    if not root.organize_in_place:
+    if root.category != "other" and not root.organize_in_place:
         if rule is not None:
             db.delete(rule)
         return None

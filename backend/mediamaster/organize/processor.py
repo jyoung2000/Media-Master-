@@ -41,7 +41,32 @@ def providers_factory(session_factory: Callable[[], Session], scheduler) -> Call
                 continue
         return out
 
+    def checkers_for(category: str) -> list:
+        """Sources switched off for the category that can still answer (no key needed, or a key is
+        saved): they only check how a show's seasons are numbered."""
+        from mediamaster.sources.config_store import get_credentials
+
+        with session_factory() as db:
+            order = get_order(db)[category]
+            out = []
+            for sid, enabled in order:
+                sdef = SOURCES.get(sid)
+                if enabled or sdef is None or not sdef.built or Category(category) not in sdef.categories:
+                    continue
+                if sdef.requires and not get_credentials(db, sid):
+                    continue
+                try:
+                    out.append(build_provider(sid, scheduler))
+                except Exception:  # noqa: BLE001 - a source that cannot be built is skipped
+                    continue
+        return out
+
+    providers_for.checkers = checkers_for  # type: ignore[attr-defined]
     return providers_for
+
+
+# Fingerprinting reads from disk. Bound each pass to avoid delaying other jobs.
+DUP_BATCH = 50
 
 
 def _incremental_duplicates(db: Session) -> int:
@@ -56,7 +81,7 @@ def _incremental_duplicates(db: Session) -> int:
         DuplicateGroup, DuplicateGroup.id == DuplicateMember.group_id).where(
         DuplicateGroup.status.in_(("open", "approved", "stale", "dismissed")))
     ids = list(db.scalars(select(PlanRow.media_file_id).where(
-        PlanRow.status == "duplicate", PlanRow.media_file_id.not_in(grouped)).limit(500)))
+        PlanRow.status == "duplicate", PlanRow.media_file_id.not_in(grouped)).limit(DUP_BATCH)))
     if not ids:
         return 0
     return scan(db, file_ids=ids)["groups"]
@@ -132,6 +157,22 @@ class Processor:
         while self._task is not None and not self._task.done():
             await asyncio.shield(self._task)
 
+    def _recheck_after_update(self) -> None:
+        """Once per recheck version: files waiting in Needs you are classified and identified again
+        with this version's rules (organize/recheck.py). Cheap after the first time: one setting read."""
+        from mediamaster.anime.resolve import title_index_check
+        from mediamaster.organize import recheck
+
+        try:
+            with self._sf() as db:
+                if (get_setting(db, recheck.VERSION_KEY) or 0) >= recheck.RECHECK_VERSION:
+                    return
+            index = title_index_check(self._sf)
+            with self._sf() as db:
+                recheck.reopen_after_update(db, title_index=index)
+        except Exception:  # noqa: BLE001 - a failed re-check leaves Needs you as it was
+            log.exception("re-checking Needs you failed")
+
     async def _identify(self) -> dict:
         """The identify half of a pass as an `identify` job (reader, who = automatic): its body runs on
         this loop, and each group is a checkpoint (plan §3.8)."""
@@ -151,12 +192,12 @@ class Processor:
         return done.get("result") or {}
 
     async def run_once(self, *, scan_rules: set[int] | None = None) -> dict:
+        await asyncio.to_thread(self._recheck_after_update)
         ident = await self._identify()
 
         def _plan_and_apply() -> dict:
             with self._sf() as db:
                 planned = plan_pending(db)
-                dups = _incremental_duplicates(db)
                 applied = None
                 if get_setting(db, "dry_run") is False:
                     # Phase 10: the automatic sort is a job too (who = automatic), so the bar shows it.
@@ -170,6 +211,10 @@ class Processor:
                     else:
                         applied = apply_plans(db, include_held=False, kind="sort_auto", trigger="watcher",
                                               planned=[]).to_dict()
+                # After the sort, not before: grouping second copies reads them from disk, and the
+                # sort of every other file waited behind it. Duplicate plans are not
+                # sorted, so the order changes nothing else.
+                dups = _incremental_duplicates(db)
                 return {"planned": planned, "applied": applied, "duplicates": dups}
 
         rest = await asyncio.to_thread(_plan_and_apply)

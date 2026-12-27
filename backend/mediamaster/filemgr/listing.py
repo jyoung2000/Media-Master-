@@ -123,7 +123,7 @@ GROUP_KEY = re.compile(r"^[igf]\d+$")  # a series group key of list_groups: i (i
 def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = None,
                  filters: dict | None = None, group: str | list[str] | None = None,
                  order: str | None = None, direction: str = "asc", recursive: bool = False,
-                 exclude_groups: list[str] | None = None):
+                 exclude_groups: list[str] | None = None, for_sort: bool = False):
     """The conditions and the joined select for a view. Returns (stmt, conds, shown). A folder
     lists its own files and subfolders' files are not in it, unless `recursive` (a selection:
     a folder means everything under it, plan §8.5). `group` is one group key or several (the files
@@ -145,11 +145,14 @@ def listing_stmt(db: Session, view: str, q: str | None, *, folder: str | None = 
         prefix = folder.rstrip("/") + "/"
         shown = V.path_in(prefix)
         rest = func.substr(shown, len(prefix) + 1)
+        # A library root holds nearly every file: there the index pre-filter only adds work.
         roots = {r.rstrip("/") + "/" for r in V._root_parents(db)}
         conds.append(V.in_folder(prefix) if prefix in roots else V.in_folder_fast(prefix))
         if not recursive:
             conds.append(func.instr(rest, "/") == 0)
     conds += filter_conds(db, filters, shown)
+    if for_sort:
+        return V._joined(select(MediaFile.id)).where(*conds), conds, shown
     # Count, sort and resolve selections with narrow rows. Only the page being
     # returned needs the full media, identity, plan, candidate and latest job.
     stmt = select(MediaFile.id)

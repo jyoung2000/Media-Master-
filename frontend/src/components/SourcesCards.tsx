@@ -117,13 +117,14 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
   useCard(reg, "sources", dirty, () => save.mutateAsync());
 
   const runTest = async (id: string) => {
-    if (typed[id] !== undefined || (id === "anidb" && changedExtra)) {
-      setTests((t) => ({ ...t, [id]: { ok: false, result: "unsaved", message: "Save changes first; Test checks the saved key." } }));
-      return;
-    }
+    // A key typed but not saved is tested as typed: nothing is stored until Save.
+    const fields: Record<string, string | number> = {};
+    if (typed[id] !== undefined) fields[id === "anidb" ? "client" : "api_key"] = typed[id];
+    if (id === "anidb" && changedExtra) for (const [k, v] of Object.entries(extra)) fields[k] = k === "port" ? Number(v) : v;
     setTests((t) => ({ ...t, [id]: "running" }));
     try {
-      const r = await api<TestResult>(`/sources/${id}/test`, { method: "POST" });
+      const r = await api<TestResult>(`/sources/${id}/test`, Object.keys(fields).length
+        ? { method: "POST", body: JSON.stringify({ fields }) } : { method: "POST" });
       setTests((t) => ({ ...t, [id]: r }));
     } catch (e) {
       setTests((t) => ({ ...t, [id]: { ok: false, result: "error", message: (e as Error).message } }));
@@ -156,6 +157,16 @@ export default function SourcesCards({ showSave = true, reg }: { showSave?: bool
           <p className="mm-muted">
             The first source that is switched on is tried first. The others are backups. Use the arrows to change the order.
           </p>
+          <div className="mm-key" aria-labelledby="other-scrapers">
+            <h3 id="other-scrapers">Other · shared scrapers</h3>
+            <p className="mm-help">Each download uses the source order for its detected type. Change the switches or order below to update both libraries.</p>
+            {GROUPS.map(({ cat, title }) => {
+              const active = order[cat].filter(([, on]) => on).map(([id]) => names[id]?.name ?? id);
+              return <p key={cat} className={active.length ? "mm-note" : "mm-warn"}>
+                <strong>{title}: </strong>{active.join(" → ") || "No sources enabled"}
+              </p>;
+            })}
+          </div>
         </div>
         <div className="mm-groups">
           {GROUPS.map((g) => {

@@ -122,6 +122,9 @@
 .hs-num { width: 120px; max-width: 100%; }
 
 /* Sign out at the foot of Settings (UI_SPEC v4 §1), below the save bar. */
+.settings-search-row { display: flex; gap: 8px; }
+.settings-sections { display: contents; }
+.settings-sections .mm-card[hidden], .settings-sections[data-filtering="true"] > p:is(.mm-muted, .muted) { display: none; }
 .settings-foot { display: flex; justify-content: flex-end; padding: 16px 0 24px; }
 
 /* UI_SPEC v4 §8 / §8.1: the refused list of a run, and the "Not finished" box of a compressed file */

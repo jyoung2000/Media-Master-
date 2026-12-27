@@ -62,6 +62,7 @@ export interface PublicSettings {
   dry_run: boolean;
   hardlink_fallback: "copy" | "fail";
   anime_layout: "seasons" | "entries";
+  duplicate_permanent?: boolean;
   quarantine_enabled?: boolean;
   duplicate_trash?: boolean;
   duplicate_trash_days?: number;
@@ -92,7 +93,21 @@ export interface PreviewOp {
   reason: string | null;
 }
 
+export interface QualityFile {
+  id: number; audio_codecs: string[]; audio_count: number; sub_count: number; signed: boolean;
+  fps: number | null; video_bitrate: number | null; audio_bitrate: number | null; audio_primary?: string;
+  path: string; height: number; width: number; video_codec: string; channels: number; bitrate: number; reason?: string;
+}
+export interface QualityChoice {
+  why: string; pick_token?: string; include_same_resolution?: boolean;
+  group_id: number; keeper: string; height: number; kept: QualityFile; copies: QualityFile[];
+}
 export interface PreviewResult {
+  files?: number;
+  quality?: QualityChoice[];
+  quality_summary?: Record<"checked" | "eligible" | "skipped" | "exact" | "tie" | "protected" | "manual" | "review", number>;
+  quality_skips?: { group_id: number; category: string; reason: string }[];
+  quality_review?: (QualityChoice & { reason: string })[];
   preview: true;
   ops: PreviewOp[];
   total_ops: number;
@@ -313,7 +328,7 @@ export interface DatasetStatus {
 
 // --- Phase 3: browse, files, folders, naming (SPEC §10, UI_SPEC §2 – §4) ---
 
-export type UiStatus = "sorted" | "ready" | "waiting" | "needs_you" | "duplicate" | "problem";
+export type UiStatus = "sorted" | "ready" | "waiting" | "needs_you" | "duplicate" | "problem" | "left_alone";
 export type View = "all" | "left" | "needs_you" | "sorted" | "duplicates" | "problems";
 
 export interface Page<T> {
@@ -343,9 +358,18 @@ export interface GroupRow {
   first_id: number;
 }
 
+export interface FolderEntry {
+  name: string;
+  path: string;
+  count: number;
+  sorted: number;
+  thumb_id?: number | null;
+  size?: number; changed?: number; locked?: boolean; locked_by?: string | null;
+}
+
 export interface FolderView {
   path: string;
-  folders: { name: string; path: string; count: number; sorted: number }[];
+  folders: FolderEntry[];
   files: Page<FileRow>;
 }
 
@@ -564,6 +588,7 @@ export interface DupSpecs {
 }
 
 export interface DupMember {
+  selectable?: boolean;
   media_file_id: number;
   path: string;
   size: number;
@@ -577,6 +602,7 @@ export interface DupMember {
 }
 
 export interface DupGroup {
+  stamp?: string;
   id: number;
   kind: "exact" | "identity";
   category: string | null;

@@ -8,12 +8,16 @@ import { useBulkConfirm } from "../components/BulkConfirm";
 import { useSaySo } from "../components/SaySo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu, type MenuEntry, type MenuPos } from "../components/ContextMenu";
+import { CombineFolders } from "../components/files/CombineFolders";
 import { FolderPicker } from "../components/FoldersCard";
 import { Sidebar, type SideTarget } from "../components/files/Sidebar";
+import { AutoSort } from "../components/files/AutoSort";
 import { FilesList, type MenuAt } from "../components/files/FilesList";
 import { Pane } from "../components/files/Pane";
 import { Player } from "../components/files/Player";
 import DuplicatePanels from "../components/DuplicatePanels";
+import { JobProgress } from "../components/JobProgress";
+import { seedJob } from "../lib/api_history_settings";
 import SuspiciousFiles from "../components/SuspiciousFiles";
 import { bodiesOf, entriesFor, type Ask, type Handlers, type LibInfo, type Target } from "../components/files/menu";
 import { AskDialog } from "../components/files/Ask";
@@ -51,11 +55,20 @@ export default function Browse() {
   const run = useSaySo();
   const confirmBulk = useBulkConfirm();
 
+  const [combine, setCombine] = useState<string[] | null>(null);
   const [selection, setSel] = useState<Sel>(EMPTY);
+  // Removals started on this page, each with its own progress bar above the list.
+  const [removals, setRemovals] = useState<number[]>([]);
+  const track = (answer: unknown) => {
+    const job = (answer as { job?: { id?: number } } | null)?.job;
+    if (job?.id == null) return;
+    seedJob(qc, job as never);
+    setRemovals((cur) => (cur.includes(job.id as number) ? cur : [...cur, job.id as number]));
+  };
   // Duplicates: two panels (kept copy | worse copies) by default; the plain file list stays one click away.
   const [dupMode, setDupModeState] = useState<"panels" | "list">(() => (localStorage.getItem("mm.dupMode") === "list" ? "list" : "panels"));
   const setDupMode = (m: "panels" | "list") => { localStorage.setItem("mm.dupMode", m); setDupModeState(m); };
-  const dupPanels = f.view === "duplicates" && !f.folder && dupMode === "panels";
+  const dupPanels = f.view === "duplicates" && dupMode === "panels";
   const [menu, setMenu] = useState<Menu | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string; lock: boolean; row: Row } | null>(null);
@@ -103,7 +116,7 @@ export default function Browse() {
     const roots = new Set<string>();
     const d = libsQ.data;
     if (d) {
-      for (const cat of ["tv", "movie", "anime", "mixed", "new"] as const) {
+      for (const cat of ["tv", "movie", "anime", "mixed", "other", "new"] as const) {
         const folders = d[cat] ?? [];
         // New files are watch rules: they have no library folder id, so the library filter skips them.
         ids[cat] = cat === "new" ? "" : folders.map((x) => x.id).join(",");
@@ -151,12 +164,22 @@ export default function Browse() {
     if (f.view === "compress") next.set("kind", "video");
     setSp(next);
   };
+  const rootsList = useMemo(() => [...libs.roots], [libs]);
+  // Opening a folder keeps the view (a view is a filter on the open folder); the global views,
+  // which have no folder, show the folder's files instead.
   const openFolder = (path: string) => {
     const next = new URLSearchParams(sp);
     next.set("folder", path);
+    next.delete("library");
+    const v = next.get("view");
+    if (v === "quarantine" || (v === "compress" && next.get("kind") === "image")) {
+      next.set("view", "all");
+      next.delete("kind");
+    }
     setSp(next);
   };
 
+  const [rechecking, setRechecking] = useState(false);
   const say = (text: string) => setNote({ text });
   const fail = (e: unknown, fix?: { label: string; go: () => void }) => setNote({ text: e instanceof Error ? e.message : String(e), error: true, fix });
   const refresh = () => {
@@ -167,6 +190,7 @@ export default function Browse() {
     run: run as Handlers["run"],
     go,
     rename: (row) => startRename(row),
+    combine: setCombine,
     remove: (target) => confirmDelete(target),
     watch: (row) => setWatch(row),
     share: (row) => setDialog({ kind: "share", row }),
@@ -176,6 +200,7 @@ export default function Browse() {
     clearFilters,
     lock: (t, locked) => lockTarget(t, locked),
     done: say,
+    track: (answer) => track(answer),
     fail,
     ask: (a) => setDialog({ kind: "ask", ask: a }),
     changeMatch: (row) => { if (row.id != null) setDialog({ kind: "match", id: row.id }); },
@@ -328,13 +353,42 @@ export default function Browse() {
             <button type="button" className="link-btn" onClick={() => setNote(null)}>Dismiss</button>
           </p>
         )}
-        {f.view === "duplicates" && !f.folder && (
+        {removals.map((id) => (
+          <JobProgress key={id} id={id} onEnded={() => refresh()} onDismiss={() => setRemovals((cur) => cur.filter((x) => x !== id))} />
+        ))}
+        {f.view === "left" && (
+          <AutoSort key={JSON.stringify([scope, sel.all, sel.all ? sel.except : Object.keys(sel.rows)])}
+            f={f} sel={sel} track={track} />
+        )}
+        {f.view === "needs_you" && !f.folder && (
+          <div className="dup2-mode">
+            <button type="button" className="btn" disabled={rechecking}
+              title="Look up every file here again with today's sources and rules. Answers you gave stay."
+              onClick={() => {
+                setRechecking(true);
+                post<{ reopened: number; recategorized: number }>("/needs-you/recheck")
+                  .then((r) => {
+                    say(r.reopened
+                      ? `Checking ${r.reopened.toLocaleString()} file${r.reopened === 1 ? "" : "s"} again`
+                        + (r.recategorized ? ` (${r.recategorized.toLocaleString()} in a different category now)` : "")
+                        + ". The ones that match leave this list as they are identified."
+                      : "Nothing to check again.");
+                    refresh();
+                  })
+                  .catch((e) => fail(e))
+                  .finally(() => setRechecking(false));
+              }}>
+              {rechecking ? "Checking…" : "Check all again"}
+            </button>
+          </div>
+        )}
+        {f.view === "duplicates" && (
           <div className="dup2-mode" role="group" aria-label="How to show duplicates">
             <button type="button" className="btn" aria-pressed={dupMode === "panels"} onClick={() => setDupMode("panels")}>Side by side</button>
             <button type="button" className="btn" aria-pressed={dupMode === "list"} onClick={() => setDupMode("list")}>File list</button>
           </div>
         )}
-        {f.view === "suspicious" ? <SuspiciousFiles /> : dupPanels ? <DuplicatePanels /> : (
+        {f.view === "suspicious" ? <SuspiciousFiles /> : dupPanels ? <DuplicatePanels key={JSON.stringify([f.folder, f.library])} folder={f.folder} library={f.library} /> : (
         <FilesList
           f={f}
           sel={sel}
@@ -344,7 +398,7 @@ export default function Browse() {
           onOpenFolder={openFolder}
           sidebar={sidebar} onSidebar={() => setSidebar(!sidebar)}
           details={details} onDetails={() => setDetails(!details)}
-          roots={[...libs.roots]}
+          roots={rootsList}
           onRename={startRename}
           renaming={renaming ? { key: renaming.key, value: renaming.value, lock: renaming.lock } : null}
           setRenaming={(r) => setRenaming((cur) => (r && cur ? { ...cur, ...r } : null))}
@@ -375,6 +429,10 @@ export default function Browse() {
           }}
         />)}
       </div>
+      {combine && <CombineFolders paths={combine} onClose={() => setCombine(null)} onDone={(message) => {
+        setCombine(null); setSel(EMPTY); refresh(); say(message);
+        for (const k of [keys.duplicates, keys.folderFiles, keys.files, keys.history, ["fs"]]) qc.invalidateQueries({ queryKey: k });
+      }} />}
       {f.view !== "suspicious" && !dupPanels && <Pane
         f={f}
         onClose={() => setSel(EMPTY)}

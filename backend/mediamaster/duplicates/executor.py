@@ -712,13 +712,14 @@ class GroupPlan:
     victims: list[_Victim] = field(default_factory=list)
     steps: list = field(default_factory=list)  # history.Step
     refused: str | None = None
+    policy_probe: Callable | None = None
     trash: bool = True
     today: str = ""
     job_id: int | None = None  # the removal job that runs the plan: its own claims never refuse it (C-I1)
 
 
 def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None = None,
-               job_id: int | None = None) -> GroupPlan:
+               job_id: int | None = None, *, quality: bool = False) -> GroupPlan:
     """Check every §8.5 precondition now and list the operations that would run. Changes
     nothing (no file, no row): the caller decides whether this is a preview or a run."""
     from mediamaster.history import Step
@@ -729,10 +730,11 @@ def plan_group(db: Session, group_id: int, probe: Callable[[str], dict] | None =
     if g is None:
         plan.refused = "There is no such duplicate group."
         return plan
-    if g.status != "approved":
+    if g.status != ("open" if quality else "approved"):
         plan.refused = "Approve the group first; nothing was deleted."
         return plan
     try:
+        plan.policy_probe = _default_probe if quality else (probe or _default_probe)
         plan.victims, plan.keeper = _preflight(db, g, probe or _default_probe, job_id)
     except Refused as exc:
         plan.refused = str(exc)
@@ -793,7 +795,7 @@ def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
 
     for v in plan.victims:
         if v.left:
-            res.notes.append(f"Left in place next to {v.path.name} (not a known sidecar type): "
+            res.notes.append(f"Left in place next to {v.path.name}: "
                              + ", ".join(v.left) + ".")
     if dry_run:
         for v in plan.victims:
@@ -812,8 +814,29 @@ def execute_group(db: Session, group_id: int, *, dry_run: bool | None = None,
     return _execute(db, g, plan, res, trigger)
 
 
+def _video_policy(keeper, copy, probe, info=None):
+    from . import owner_policy as rules
+    a, b = Path(keeper.path), Path(copy.path)
+    if a.suffix.lower() in rules.SUBS or b.suffix.lower() in rules.SUBS:
+        raise Refused("Keep separate subtitle files.")
+    if a.suffix.lower() not in VIDEO_EXTENSIONS and b.suffix.lower() not in VIDEO_EXTENSIONS:
+        return
+    if a.suffix.lower() not in VIDEO_EXTENSIONS or b.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise Refused("Mixed video and non-video group.")
+    if rules.has_external(a) or rules.has_external(b):
+        raise Refused("Keep versions with external subtitles for review.")
+    identical = bool(keeper.full_hash and keeper.full_hash == copy.full_hash)
+    reason = rules.block(info if info is not None else probe(str(a)) or {}, probe(str(b)) or {}, identical)
+    if reason:
+        raise Refused(reason + "; both copies kept.")
+
+
 def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict], job_id: int | None = None):
     members = list(db.scalars(select(DuplicateMember).where(DuplicateMember.group_id == g.id)))
+    if g.kind == "identity" and g.category == "movie":
+        from .movie_guard import check_group
+        if not check_group(db, members):
+            raise Refused("The movie titles do not agree. Correct the match before removing copies.")
     keeper = next((m for m in members if m.media_file_id == g.keeper_id), None)
     victims_m = [m for m in members if m.action == "delete" and m is not keeper]
     # §8.5.4: at least one member remains afterwards.
@@ -860,6 +883,7 @@ def _preflight(db: Session, g: DuplicateGroup, probe: Callable[[str], dict], job
             busy = _claimed(path, job_id)
             if busy:
                 raise Refused(f"In use by a running job: {busy}. Wait or stop it; nothing was deleted.")
+        _video_policy(keeper, m, probe, info)
         victims.append(_Victim(m, p, is_link, 1 if is_link else lst.st_nlink, root, sides,
                                sorted(left)))
     return victims, keeper
@@ -870,6 +894,8 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
     from mediamaster.history import Change
 
     keeper, victims, trash, today = plan.keeper, plan.victims, plan.trash, plan.today
+    # Use the exact previewed destinations. A later collision must fail, not rename the target.
+    destinations = {s.src: Path(s.dst) for s in plan.steps if s.op == "quarantine"}
     batch = f"dup-{g.id}-{uuid.uuid4().hex[:12]}"
     ch = Change(db, batch, "duplicates", trigger)
     label = g.label
@@ -883,6 +909,13 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             title = f"Deleted {removed} {what} of {label} permanently"
         ch.finish(title, status)
 
+    # A queued job may outlive the original probes.
+    try:
+        for v in victims:
+            _video_policy(keeper, v.member, plan.policy_probe or _default_probe)
+    except Refused as exc:
+        finish()
+        return _stale(db, g, str(exc), res)
     # Rule L1: the locks again, before the first file moves (a subtitle moves before any copy is removed)
     for v in victims:
         if is_locked(str(v.path)) is not None or any(
@@ -935,7 +968,9 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
                 busy = _claimed(path, plan.job_id)
                 if busy:
                     raise Refused(f"In use by a running job since the preview: {busy}. {v.path.name} was left in place.")
-            target = _trash_target(v.path, v.root, today) if trash else None
+            if len(victims) > 1:
+                _video_policy(keeper, m, plan.policy_probe or _default_probe)
+            target = destinations[str(v.path)] if trash else None
             lst = os.lstat(v.path)
             j = ch.journal(m.media_file_id, gone_op, str(v.path), str(target or ""), m.size,
                            lst.st_mtime, hash=m.fingerprint)
@@ -971,15 +1006,16 @@ def _execute(db: Session, g: DuplicateGroup, plan: GroupPlan, res: GroupResult,
             res.deleted.append(str(v.path))
             res.freed += freed
             db.commit()
-            # Remaining sidecars can be quarantined, never permanently deleted as duplicates.
+            # Only quarantine may take remaining sidecars.
             if not trash:
+                _prune(_real_location(v.path).parent, Path(v.root.path).resolve(), ch, m.media_file_id)
                 continue
             for s in v.sidecars:
                 if s.move_to is not None or not os.path.lexists(s.path):
                     continue
                 sst = os.lstat(s.path)
                 _keeper_still_ok(keeper)
-                starget = _trash_target(s.path, v.root, today) if trash else None
+                starget = destinations[str(s.path)] if trash else None
                 try:
                     shash = fingerprint(s.path) if not os.path.islink(s.path) else None
                 except OSError:
@@ -1028,6 +1064,29 @@ def stat_is_link(st: os.stat_result) -> bool:
     return _stat.S_ISLNK(st.st_mode)
 
 
+def _confirmation(plans: list[GroupPlan]) -> list:
+    """Bind permanent operations to their approved group, keeper and scanned copies."""
+    from mediamaster.history import PREVIEW_LIMIT, StaleToken, Step
+
+    steps = [s for p in plans for s in p.steps]
+    permanent = [p for p in plans if not p.trash and p.keeper is not None]
+    if permanent and len(steps) > PREVIEW_LIMIT:
+        raise StaleToken("Too many changes to show in full. Narrow the list and preview again.")
+    for p in permanent:
+        for m in [p.keeper, *(v.member for v in p.victims)]:
+            steps.append(Step("approved", m.path, repr((p.group.id, p.group.updated_at, m.media_file_id,
+                                                        m.dev, m.inode, m.mtime, m.fingerprint))))
+    return steps
+
+
+def _check_approved(db, plans, token):
+    from mediamaster.history import StaleToken, check_token
+
+    if not token and any(not p.trash for p in plans):
+        raise StaleToken("Preview permanent removal first, then confirm it from the preview.")
+    check_token(db, _confirmation(plans), token)
+
+
 def execute_approved(db: Session, group_ids: list[int] | None = None, *,
                      dry_run: bool | None = None,
                      probe: Callable[[str], dict] | None = None,
@@ -1037,8 +1096,6 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
     a real run must present the token of the preview built from the same plan. `ctx` is the job
     context of a removal (plan §3.8): a checkpoint before each group, and each group's steps are
     marked on the job's items when the group has run."""
-    from mediamaster.history import check_token
-
     if dry_run is None:
         dry_run = bool(get_setting(db, "dry_run"))
     q = select(DuplicateGroup.id).where(DuplicateGroup.status == "approved")
@@ -1046,18 +1103,22 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
         q = q.where(DuplicateGroup.id.in_(group_ids))
     job_id = ctx.job_id if ctx is not None else None
     plans = [plan_group(db, gid, probe, job_id) for gid in list(db.scalars(q.order_by(DuplicateGroup.id)))]
-    steps = [s for p in plans for s in p.steps]
-    if not dry_run:
-        if any(not p.trash for p in plans) and not token:
-            from mediamaster.history import StaleToken, PREVIEW_FIRST
-            raise StaleToken(PREVIEW_FIRST)
-        if require_token or token is not None:
-            check_token(db, steps, token)
+    if not dry_run and (require_token or token is not None or any(not p.trash for p in plans)):
+        _check_approved(db, plans, token)
+    return run_plans(db, plans, dry_run=dry_run, trigger=trigger, ctx=ctx, confirmed=bool(token))
+
+
+def run_plans(db: Session, plans: list[GroupPlan], *, dry_run: bool, trigger: str = "user",
+              ctx=None, recheck: Callable | None = None, confirmed: bool = False) -> dict:
+    """Run only the plans the caller checked against the confirmation, never a new global query."""
     results = []
     for p in plans:
         if ctx is not None:
             ctx.checkpoint()  # Stop waits for the group in progress; the groups run stay done
-        res = execute_group(db, p.group.id, dry_run=dry_run, probe=probe, plan=p, trigger=trigger, confirmed=bool(token))
+            _start_group(ctx, p)  # the job leaves "counting" and the bar moves group by group
+        if recheck is not None:
+            p = recheck(p.group.id)
+        res = execute_group(db, p.group.id, dry_run=dry_run, plan=p, trigger=trigger, confirmed=confirmed)
         results.append(res)
         if ctx is not None:
             _mark_group(ctx, p, res)
@@ -1072,12 +1133,22 @@ def execute_approved(db: Session, group_ids: list[int] | None = None, *,
         "results": [r.to_dict() for r in results[:200]],
     }
     if dry_run:
-        from mediamaster.history import preview_payload
+        from mediamaster.history import preview_payload, token_of
 
-        out |= preview_payload(steps)
+        out |= preview_payload([s for p in plans for s in p.steps], preview_token=token_of(_confirmation(plans)))
+        if any(not p.trash for p in plans):
+            out["title"] = "Permanently delete duplicate videos? This cannot be undone."
     else:
         out["preview"] = False
     return out
+
+
+def _start_group(ctx, plan: GroupPlan) -> None:
+    """The group's files are being handled now (a removal showed "Counting…" until it had ended)."""
+    from mediamaster.activity.runner import runner
+
+    for src in dict.fromkeys(s.src for s in plan.steps):
+        runner.mark_item(ctx.job_id, src, "running")
 
 
 def _mark_group(ctx, plan: GroupPlan, res: GroupResult) -> None:
@@ -1095,9 +1166,7 @@ def start_removal_job(db: Session, group_ids: list[int] | None = None, *, token:
     """A real removal as a job (plan §3.8, duplicates_remove): the preview token is checked now,
     against the plan built now; the items are the steps of the approved groups; the writer locks
     are the folders of those steps. The job's body runs the same executor, group by group."""
-    from mediamaster.activity.keys import keys_for
-    from mediamaster.activity.runner import runner
-    from mediamaster.history import check_token
+    from mediamaster.history import check_token, token_of
 
     q = select(DuplicateGroup.id).where(DuplicateGroup.status == "approved")
     if group_ids is not None:
@@ -1105,23 +1174,36 @@ def start_removal_job(db: Session, group_ids: list[int] | None = None, *, token:
     gids = list(db.scalars(q.order_by(DuplicateGroup.id)))
     plans = [plan_group(db, gid) for gid in gids]
     steps = [s for p in plans for s in p.steps]
-    if any(not p.trash for p in plans) and not token:
-        from mediamaster.history import StaleToken, PREVIEW_FIRST
-        raise StaleToken(PREVIEW_FIRST)
-    check_token(db, steps, token)
+    _check_approved(db, plans, token)
+    expected = {p.group.id: token_of(_confirmation([p])) for p in plans}
+    title = f"Removing {len(gids)} approved duplicate" + ("" if len(gids) == 1 else "s")
+
+    def body(ctx):
+        with new_session() as sdb:
+            def recheck(gid):
+                sdb.expire_all()
+                current = plan_group(sdb, gid, job_id=ctx.job_id)
+                check_token(sdb, _confirmation([current]), expected[gid])
+                return current
+
+            return run_plans(sdb, plans, dry_run=False, trigger=trigger, ctx=ctx,
+                             recheck=recheck, confirmed=bool(token))
+
+    return enqueue_removal(db, steps, title, who, body)
+
+
+def enqueue_removal(db: Session, steps: list, title: str, who: str, body: Callable,
+                    keepers: tuple[str, ...] = ()) -> dict:
+    from mediamaster.activity.keys import keys_for
+    from mediamaster.activity.runner import runner
+
     items: list[tuple[int | None, str, int]] = []
     seen: set[str] = set()
     for s in steps:
         if s.src not in seen:
             seen.add(s.src)
             items.append((None, s.src, int(s.size or 0)))
-    keys = keys_for(db, [s.src for s in steps] + [s.dst for s in steps])
-    title = f"Removing {len(gids)} approved duplicate" + ("" if len(gids) == 1 else "s")
-
-    def body(ctx):
-        with new_session() as sdb:
-            return execute_approved(sdb, gids, dry_run=False, trigger=trigger, ctx=ctx, token=token)
-
+    keys = keys_for(db, [s.src for s in steps] + [s.dst for s in steps if s.dst] + list(keepers))
     return runner.start("duplicates_remove", title, who, items=items, lock_keys=keys, run=body)
 
 

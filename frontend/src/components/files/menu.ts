@@ -50,6 +50,7 @@ export interface Handlers {
   run: SaySo;
   go: (to: string) => void;
   rename: (row: Row) => void;
+  combine: (paths: string[]) => void;
   remove: (selection: Sel, what: string) => void;
   watch: (row: Row) => void;
   /** Share… (jShare built in): a link with a player page and the movie/show info. */
@@ -60,6 +61,8 @@ export interface Handlers {
   clearFilters: () => void;
   lock: (t: Target, locked: boolean) => void;
   done: (text: string) => void;
+  /** A run that answered with a job: show its progress bar above the list (removals). */
+  track: (answer: unknown) => void;
   /** Shows the reason. A `fix` is offered beside it (a refused restore: Restore to…, UI_SPEC v4 §2.8). */
   fail: (e: unknown, fix?: { label: string; go: () => void }) => void;
   scan: (path: string) => void;
@@ -182,6 +185,10 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   }
   items.push({ id: "scan", label: "Scan", ...off(noSel ? "Choose files or a folder first." : undefined),
     onSelect: () => (hasGroup ? void runEach("/items/scan?wait=false", "Scanning") : scanTargets.forEach((p) => h.scan(p))) });
+  if (!t.sel.all && !side && rows.length <= 2 && rows.every((r) => r.kind === "folder" && !isLibraryFolder(t, r.path))) {
+    items.push({ id: "combine", label: "Combine folders…", ...off(lockedWhy),
+      onSelect: () => h.combine(rows.map((r) => r.path)) });
+  }
   const sortWhy = noSel ? "Choose files or a folder first." : lockedWhy;
   if (file) {
     items.push(act("sort", "Sort this file", "/items/sort?wait=false&request_nfo=true", sortWhy));
@@ -220,10 +227,13 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
     items.push({
       id: "remove-dups", label: "Remove the approved duplicates",
       onSelect: () => h.ask({
-        title: "Remove the approved duplicates?", verb: "Remove", noun: "approved duplicate groups",
-        detail: "Each copy is checked again. The kept copy stays. If quarantine is off, permanent deletion requires confirmation.",
-        confirm: "Remove", danger: true, bodies: null, countDups: true,
-        go: () => { h.run("/duplicates/execute?async=true", {}).then((r) => r !== null && h.done("Removing the approved duplicates: started.")).catch(h.fail); },
+        title: "Review approved duplicates", verb: "Review", noun: "approved duplicate groups",
+        detail: "Permanent deletion cannot be undone.",
+        detailFor: (s) => s.duplicate_permanent === true
+          ? "Applying permanently deletes approved copies without quarantine. History cannot restore them. The kept copy stays."
+          : "Applying moves approved copies to quarantine for recovery in History. The kept copy stays.",
+        confirm: "Check removal", danger: true, bodies: null, countDups: true,
+        go: () => { h.run("/duplicates/execute?async=true", {}).then((r) => { if (r !== null) h.track(r); }).catch(h.fail); },
       }),
     });
   }
@@ -285,7 +295,8 @@ function filterEntries(t: Target, h: Handlers): MenuEntry[] {
     opt("s-waiting", "Status: Waiting", "status", "waiting"),
     opt("s-needs", "Status: Needs you", "status", "needs_you"),
     opt("s-dup", "Status: Duplicate", "status", "duplicate"),
-    opt("s-problem", "Status: Problem", "status", "problem"),
+    opt("s-left-alone", "Status: Left in place", "status", "left_alone"),
+      opt("s-problem", "Status: Problem", "status", "problem"),
     { id: "sep-f1", sep: true },
     opt("k-video", "Kind: Videos", "kind", "video"),
     opt("k-image", "Kind: Pictures", "kind", "image"),
@@ -298,7 +309,7 @@ function filterEntries(t: Target, h: Handlers): MenuEntry[] {
     opt("c-done", "Compress: compressed", "compress", "compressed"),
     opt("c-skip", "Compress: skipped", "compress", "skipped"),
     { id: "sep-f4", sep: true },
-    ...(["tv", "movie", "anime", "mixed"] as const).map((c) => ({
+    ...(["tv", "movie", "anime", "mixed", "other"] as const).map((c) => ({
       id: `lib-${c}`, label: `Library: ${LIB_NAME[c]}`, onSelect: () => h.setFilter("library", libraryIds[c] ?? ""),
       disabled: !libraryIds[c], reason: "No folder of this library yet",
     })),
@@ -314,6 +325,12 @@ function hasFilter(f: FilesQuery) {
 type AskRun = (a: Omit<Ask, "go">, path: string, label: string, shape?: (b: Record<string, unknown>) => Record<string, unknown>) => void;
 
 function compressEntries(t: Target, h: Handlers, bodies: Record<string, unknown>[] | null, lockedWhy: string | undefined, noSel: boolean, askRun: AskRun): MenuEntry[] {
+  const tracked = (path: string) => () => {
+    if (!bodies) return;
+    Promise.all(bodies.map((b) => h.run(path, { selection: b })))
+      .then((rs) => rs.forEach((r) => { if (r !== null) h.track(r); })).catch(h.fail);
+  };
+  const askTracked = (a: Omit<Ask, "go">, path: string) => h.ask({ ...a, go: tracked(path) });
   const run = (path: string, label: string) => () => {
     if (!bodies) return;
     Promise.all(bodies.map((b) => h.run(path, { selection: b }))).then((rs) => { if (rs.every((r) => r !== null)) h.done(`${label}: started.`); }).catch(h.fail);
@@ -326,23 +343,23 @@ function compressEntries(t: Target, h: Handlers, bodies: Record<string, unknown>
   const noEncoder = t.encoder?.state === "none" ? t.encoder.sentence : undefined;
   return [
     { id: "check", label: "Check what can be made smaller", ...{ disabled: !!why, reason: why }, onSelect: run("/items/check_compress", "Checking") },
-    { id: "test", label: "Test compression", disabled: !!why || pictures || !!noEncoder, reason: pictures ? "Test is for videos" : noEncoder ?? why, onSelect: run("/items/test?wait=false", "Testing") },
+    { id: "test", label: "Test compression", disabled: !!why || pictures || !!noEncoder, reason: pictures ? "Test is for videos" : noEncoder ?? why, onSelect: tracked("/items/test?wait=false") },
     {
       id: "video", label: "Compress video (audio and subtitles untouched)", disabled: !!why || pictures || !videos || !!lockedWhy || !!noEncoder,
       reason: noEncoder ?? lockedWhy ?? (pictures ? "Pictures are optimized, not compressed" : why),
-      onSelect: () => askRun({
+      onSelect: () => askTracked({
         title: "Compress the selected videos?", verb: "Compress", noun: "files",
         detail: "", detailFor: (s) => compressVideoDetail(t.rows, s),
         confirm: "Compress", bodies,
-      }, "/items/compress?wait=false", "Compressing"),
+      }, "/items/compress?wait=false"),
     },
     {
       id: "image", label: "Optimize images (lossless)", disabled: !!why || !!lockedWhy || (!pictures && !t.rows.some((r) => r.kind === "image")), reason: lockedWhy ?? why ?? "Choose pictures first",
-      onSelect: () => askRun({
+      onSelect: () => askTracked({
         title: "Optimize the selected pictures?", verb: "Optimize", noun: "pictures",
         detail: "Each picture is rewritten smaller with identical pixels, and checked before it replaces the original. The original waits in quarantine for 7 days, so you can restore it. Pictures that cannot be made smaller are skipped, with the reason.",
         confirm: "Optimize", bodies,
-      }, "/items/optimize?wait=false", "Optimizing"),
+      }, "/items/optimize?wait=false"),
     },
     {
       id: "restore-orig", label: "Restore original", disabled: !restoreable, reason: "Nothing here is compressed",
@@ -416,11 +433,13 @@ function libraryEntries(t: Target, h: Handlers): MenuEntry[] {
   return [
     { id: "scan", label: "Scan", onSelect: () => lib.paths.forEach((p) => h.scan(p)) },
     {
-      id: "sort-all", label: "Sort all", disabled: !!noFolder, reason: noFolder,
+      id: "sort-all", label: "Sort all", disabled: !!noFolder || lib.organizeInPlace === false,
+      reason: lib.organizeInPlace === false ? "Enable Sort out of Other for every Other folder in Settings › Advanced first." : noFolder,
       onSelect: () => h.ask({
         title: "Sort all the ready files of this library?", verb: "Sort", noun: "files in this library",
-        detail: "Every ready file moves to its place in your library. Undo puts each one back.", confirm: "Sort", bodies: [body.selection as Record<string, unknown>],
-        go: () => { h.run("/items/sort?wait=false&request_nfo=true", body).then((r) => r !== null && h.done("Sort all: started.")).catch(h.fail); },
+        detail: lib.cat === "other" ? "Hardlink ready files to Movies, TV or Anime. Your original downloads stay in Other for seeding."
+          : "Every ready file moves to its place in your library. Undo puts each one back.", confirm: "Sort", bodies: [body.selection as Record<string, unknown>],
+        go: () => { h.run("/items/sort?wait=false", body).then((r) => r !== null && h.done("Sort all: started.")).catch(h.fail); },
       }),
     },
     { id: "check", label: "Check what can be made smaller", disabled: !!noFolder, reason: noFolder, onSelect: () => h.run("/items/check_compress", body).catch(h.fail) },

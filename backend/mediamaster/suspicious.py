@@ -50,6 +50,7 @@ PROGRAM_EXTS = frozenset({
     ".exe", ".scr", ".com", ".pif", ".msi", ".msp", ".dll", ".sys", ".drv", ".cpl", ".ocx",
     ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
     ".jar", ".apk", ".app", ".deb", ".rpm", ".sh", ".bash", ".py", ".pl", ".rb", ".php",
+    ".psd1", ".ps1xml", ".mjs", ".cjs", ".wsf", ".chm", ".desktop", ".command", ".so", ".dylib",
     ".lnk", ".scf", ".url", ".reg", ".inf", ".gadget", ".vb", ".ws", ".msc", ".job",
 })  # fmt: skip
 MACRO_DOC_EXTS = frozenset({".docm", ".dotm", ".xlsm", ".xltm", ".xlsb", ".pptm", ".potm", ".ppam"})
@@ -58,8 +59,8 @@ ARCHIVE_EXTS = frozenset({".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", "
 # Files that belong in a media library and are judged on their content, not their name.
 MEDIA_EXTS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS | PHOTO_EXTENSIONS | DISC_IMAGE_EXTENSIONS
 KNOWN_GOOD_EXTS = MEDIA_EXTS | SIDECAR_EXTENSIONS | frozenset({
-    ".part", ".mm-partial", ".!qb", ".crdownload", ".torrent", ".md5", ".sfv", ".par2", ".cue",
-    ".m3u", ".m3u8", ".log", ".db", ".ini", ".lrc", ".json", ".yaml", ".yml", ".csv",
+    ".cue", ".ac3", ".eac3", ".dts", ".dtshd", ".thd", ".mka", ".ttml", ".scc", ".mpls", ".clpi", ".bdmv", ".ifo", ".bup",
+    ".m3u", ".m3u8", ".lrc", ".json", ".trickplay", ".bif",
 })  # fmt: skip
 
 # Characters that reorder or hide text in a file name ("Movie\u202Evsm.exe" reads "Movie exe.msv").
@@ -152,10 +153,9 @@ def judge(name: str, ext: str, head: bytes, path: str) -> Finding | None:
                            "run it instead of playing it.")
         return Finding("program", "high",
                        f"A program or script ({ext}) in your media library; nothing here needs one.")
-    if ext in MEDIA_EXTS and _looks_like_program(head):
+    if _looks_like_program(head):
         return Finding("program_content", "high",
-                       f"Named {ext} but its content is a program, so it is not the file it claims "
-                       "to be.")
+                       "The header resembles a program or script, regardless of its filename.")
     if ext in MACRO_DOC_EXTS:
         return Finding("macro_document", "medium",
                        f"A document ({ext}) that can run macros when it is opened.")
@@ -175,8 +175,12 @@ def judge(name: str, ext: str, head: bytes, path: str) -> Finding | None:
     # The executable bit is deliberately not a rule: a library on NTFS, exFAT or a network share
     # shows every file as executable, so it would flag the whole library (seen on Docker for
     # Windows). The content rules above catch a program dressed as a film without that noise.
-    if ext not in KNOWN_GOOD_EXTS and ext not in ("", ".nfo"):
-        return None
+    if ext in {'.part', '.mm-partial', '.!qb', '.crdownload', '.torrent', '.nzb', '.par2', '.srr', '.sfv', '.md5', '.html', '.htm', '.log', '.ini', '.db', '.tmp'}:
+        return Finding('unwanted', 'low', f'Download, recovery or non-media file ({ext}). Review before removal.')
+    if not ext:
+        return Finding('unknown', 'low', 'No file extension; type unknown.')
+    if ext not in KNOWN_GOOD_EXTS:
+        return Finding('unknown', 'low', f'Unrecognized media library file type: {ext[:64]}.')
     return None
 
 
@@ -198,10 +202,12 @@ def folders(db: Session) -> list[Path]:
     return uniq
 
 
-def walk(roots: list[Path], tick=None) -> list[tuple[str, os.stat_result, bytes]]:
+def walk(roots: list[Path], tick=None, errors=None):
     """Every regular file under the roots with its stat and first bytes. Skips the quarantine
     folder, never follows a symlinked folder, and stops at MAX_FILES."""
-    out: list[tuple[str, os.stat_result, bytes]] = []
+    seen = set()
+    if errors is None:
+        errors = set()
     for root in roots:
         stack = [root]
         while stack:
@@ -213,6 +219,7 @@ def walk(roots: list[Path], tick=None) -> list[tuple[str, os.stat_result, bytes]
             try:
                 entries = list(os.scandir(d))
             except OSError:
+                errors.add(str(d))
                 continue
             for e in entries:
                 if tick is not None:
@@ -224,20 +231,23 @@ def walk(roots: list[Path], tick=None) -> list[tuple[str, os.stat_result, bytes]
                         continue
                     if e.is_symlink() or not e.is_file(follow_symlinks=False):
                         continue  # a link is not the file; its target is walked where it lives
+                    if e.path in seen:
+                        continue
                     st = e.stat(follow_symlinks=False)
                 except OSError:
+                    errors.add(e.path)
                     continue
                 head = b""
                 if st.st_size:
                     try:
-                        with open(e.path, "rb") as fh:
+                        with open(e.path, "rb", opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0))) as fh:
                             head = fh.read(HEAD_BYTES)
                     except OSError:
-                        continue
-                out.append((e.path, st, head))
-                if len(out) >= MAX_FILES:
-                    return out
-    return out
+                        errors.add(e.path)  # still check the name
+                seen.add(e.path)
+                yield e.path, st, head
+                if len(seen) >= MAX_FILES:
+                    return
 
 
 def scan(db: Session, ctx=None) -> dict:
@@ -247,16 +257,21 @@ def scan(db: Session, ctx=None) -> dict:
     if ctx is not None:
         ctx.phase("checking")
     roots = folders(db)
-    files = walk(roots, tick)
+    errors = set()
+    checked = 0
+    findings = {}
+    for path, st, head in walk(roots, tick, errors):
+        checked += 1
+        name = unicodedata.normalize("NFC", os.path.basename(path))
+        f = judge(name, _ext(name.rstrip(" .")), head, path)
+        if f is not None:
+            findings[path] = (st, f)
+    partial = bool(errors) or checked >= MAX_FILES
     now = utcnow()
     first_seen = dict(db.execute(select(MediaFile.path, MediaFile.first_seen_at)).all())
     rows = {r.path: r for r in db.scalars(select(SuspiciousFile))}
     found: dict[str, Finding] = {}
-    for path, st, head in files:
-        name = unicodedata.normalize("NFC", os.path.basename(path))
-        f = judge(name, _ext(name), head, path)
-        if f is None:
-            continue
+    for path, (st, f) in findings.items():
         found[path] = f
         row = rows.get(path)
         if row is None:
@@ -268,21 +283,26 @@ def scan(db: Session, ctx=None) -> dict:
         row.rule, row.severity, row.why = f.rule, f.severity, f.why
         row.first_seen_at = first_seen.get(path)
         row.checked_at = now
-    gone = [p for p in rows if p not in found]
+    gone = [] if partial else [p for p in rows if p not in found]
     if gone:
         db.execute(sql_delete(SuspiciousFile).where(SuspiciousFile.path.in_(gone)))
     db.commit()
     counts: dict[str, int] = {"high": 0, "medium": 0, "low": 0}
     for f in found.values():
         counts[f.severity] += 1
-    out = {"checked": len(files), "found": len(found), "cleared": len(gone),
-           "partial": len(files) >= MAX_FILES, **counts}
+    out = {"checked": checked, "found": len(found), "cleared": len(gone),
+           "partial": partial, "unreadable": len(errors), **counts}
     return out
 
 
-def list_items(db: Session, limit: int = 50, offset: int = 0, severity: str | None = None) -> dict:
-    """The Security tab's page: worst first, then the newest found."""
-    conds = [SuspiciousFile.status == "open"]
+def list_items(db: Session, limit: int = 50, offset: int = 0, severity: str | None = None,
+               folder: str | None = None, library: str | None = None) -> dict:
+    """The Security tab's page: worst first, then the newest found. `folder`: only what is under it
+    (scoped to the open folder)."""
+    from mediamaster.organize.views import raw_scope
+
+    scope = raw_scope(db, SuspiciousFile.path, folder, library)
+    conds = [SuspiciousFile.status == "open", *scope]
     if severity:
         conds.append(SuspiciousFile.severity == severity)
     total = db.scalar(select(func.count()).select_from(SuspiciousFile).where(*conds)) or 0
@@ -291,12 +311,12 @@ def list_items(db: Session, limit: int = 50, offset: int = 0, severity: str | No
                                                                   if r.found_at else 0), r.path))
     page = rows[offset:offset + limit]
     return {"items": [row_out(r) for r in page], "total": total, "limit": limit, "offset": offset,
-            "counts": _counts(db)}
+            "counts": _counts(db, *scope)}
 
 
-def _counts(db: Session) -> dict:
+def _counts(db: Session, *scope) -> dict:
     out = {"high": 0, "medium": 0, "low": 0, "total": 0}
-    for r in db.scalars(select(SuspiciousFile).where(SuspiciousFile.status == "open")):
+    for r in db.scalars(select(SuspiciousFile).where(SuspiciousFile.status == "open", *scope)):
         out[r.severity] = out.get(r.severity, 0) + 1
         out["total"] += 1
     return out
@@ -346,6 +366,8 @@ def _refusal(db: Session, r: SuspiciousFile) -> str | None:
     root = root_of(db, r.path)
     if root is None or not libraries.is_allowed(p, libraries.allowed_roots(db)):
         return OUTSIDE
+    if getattr(root, "category", None) == "other":
+        return "Other: protect the original download; manage it in the torrent client."
     if getattr(root, "deletions_allowed", True) is False:
         return DELETIONS_OFF.format(folder=root.path)
     if is_locked(r.path, db) is not None:

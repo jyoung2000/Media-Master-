@@ -18,6 +18,9 @@ from mediamaster.models import (
     DuplicateException,
     DuplicateGroup,
     DuplicateMember,
+    LibraryRoot,
+    MediaFile,
+    PlanRow,
     iso_utc,
     utcnow,
 )
@@ -33,8 +36,9 @@ def _members(db, gid: int) -> list[DuplicateMember]:
                            .order_by(DuplicateMember.rank, DuplicateMember.id)))
 
 
-def _group_out(db, g: DuplicateGroup, with_members: bool = True) -> dict:
-    ms = _members(db, g.id)
+def _group_out(db, g: DuplicateGroup, with_members: bool = True, ms=None) -> dict:
+    if ms is None:
+        ms = _members(db, g.id)
     out = {"id": g.id, "key": g.key, "kind": g.kind, "category": g.category, "label": g.label,
            "status": g.status, "keeper_id": g.keeper_id, "keeper_by": g.keeper_by,
            "reclaimable": g.reclaimable, "resolution_differs": g.resolution_differs,
@@ -91,12 +95,135 @@ def scan_duplicates(_: AuthDep, async_: bool = Query(False, alias="async")):
     return {**(done.get("result") or {}), "job": done}
 
 
+def _selection_rows(db, groups):
+    """Read members in batches and protect keepers even outside the requested filter."""
+    from collections import Counter, defaultdict
+    import hashlib
+    from mediamaster.filemgr.locks import LockSnapshot
+
+    members = defaultdict(list)
+    ids = [g.id for g in groups]
+    for start in range(0, len(ids), 500):
+        query = (select(DuplicateMember).where(DuplicateMember.group_id.in_(ids[start:start + 500]))
+                 .order_by(DuplicateMember.group_id, DuplicateMember.rank, DuplicateMember.id))
+        for m in db.scalars(query):
+            members[m.group_id].append(m)
+    live = (select(DuplicateMember.media_file_id, DuplicateMember.dev, DuplicateMember.inode)
+            .join(DuplicateGroup).where(DuplicateGroup.status.in_(("open", "approved"))))
+    seen, physical = Counter(), Counter()
+    for mid, dev, inode in db.execute(live):
+        seen[mid] += 1
+        physical[dev, inode] += 1
+    locks = LockSnapshot(db)
+    roots = sorted(db.scalars(select(LibraryRoot)), key=lambda r: -len(r.path))
+    for g in groups:
+        ms = members[g.id]
+        valid = (g.status == "open" and any(m.media_file_id == g.keeper_id and m.action == "keep" for m in ms))
+        allowed = set()
+        for m in ms:
+            if (not valid or m.media_file_id == g.keeper_id or m.action != "delete" or m.link_target is not None
+                    or seen[m.media_file_id] != 1 or physical[m.dev, m.inode] != 1 or locks.check(m.path)):
+                continue
+            root = next((r for r in roots if m.path.startswith(r.path.rstrip("/") + "/")), None)
+            if root and root.category != "other" and root.deletions_allowed:
+                allowed.add(m.media_file_id)
+        facts = [g.id, str(g.updated_at), g.keeper_id, g.status, sorted(allowed),
+                 [(m.media_file_id, m.path, m.size, m.mtime, m.dev, m.inode, m.fingerprint, m.action) for m in ms]]
+        yield g, ms, allowed, hashlib.sha256(json.dumps(facts).encode()).hexdigest()
+
+
+class SelectedGroup(BaseModel):
+    id: int = Field(gt=0)
+    stamp: str = Field(min_length=64, max_length=64)
+    copies: list[int] = Field(min_length=1)
+
+
+class SelectionBody(BaseModel):
+    groups: list[SelectedGroup] = Field(min_length=1)
+    confirm: str
+
+
+@router.post("/duplicates/approve-selection")
+def approve_selection(body: SelectionBody, _: AuthDep, db: DbDep):
+    """Single transaction, explicit copies only. No filesystem operation."""
+    conflict = HTTPException(409, "The selection changed. Refresh and review the copies again.")
+    requested = {entry.id: entry for entry in body.groups}
+    ids = list(requested)
+    if len(ids) != len(body.groups):
+        raise conflict
+    # Acquire the SQLite write transaction before checking the snapshots.
+    connection = db.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    groups = []
+    for start in range(0, len(ids), 500):
+        groups.extend(db.scalars(select(DuplicateGroup).where(DuplicateGroup.id.in_(ids[start:start + 500]))))
+    if len(groups) != len(ids):
+        raise conflict
+    changes = []
+    count = total = 0
+    for g, ms, allowed, stamp in _selection_rows(db, groups):
+        entry = requested[g.id]
+        selected = set(entry.copies)
+        if entry.stamp != stamp or len(selected) != len(entry.copies) or not selected <= allowed:
+            raise conflict
+        size = sum(m.size for m in ms if m.media_file_id in selected)
+        count += len(selected)
+        total += size
+        changes.append((g, ms, selected, size))
+    if body.confirm != f"delete {count} files":
+        raise conflict
+    now = utcnow()
+    for g, ms, selected, size in changes:
+        for m in ms:
+            if m.action == "delete" and m.media_file_id not in selected:
+                m.action = "keep"
+                g.keeper_by = "user"
+        g.reclaimable = size
+        g.status, g.approved_at, g.updated_at = "approved", now, now
+    db.commit()
+    bus.publish("duplicates", {"status": "changed"})
+    return {"approved": len(groups), "files": count, "bytes": total}
+
+
 @router.get("/duplicates")
 def list_duplicates(_: AuthDep, db: DbDep, status_: StatusFilter = Query("live", alias="status"),
                     category: str | None = None, exact_only: bool = False,
                     resolution_differs: bool = False, members: bool = False,
-                    limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
+                    folder: str | None = None, library: str | None = None, cross_library: bool = False,
+                    continuous: bool = False, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict:
+    from mediamaster.filemgr.listing import filter_conds
+    from mediamaster.organize.views import in_folder_fast
+
     q = _filtered(status_, category, exact_only, resolution_differs)
+    # Limit groups before pagination, never the copies sent for comparison.
+    if folder or library:
+        terms = filter_conds(db, {"library": library}, MediaFile.path)
+        if folder:
+            terms.append(in_folder_fast(folder.rstrip("/") + "/"))
+        ids = (select(DuplicateMember.group_id).select_from(DuplicateMember)
+               .join(MediaFile, MediaFile.id == DuplicateMember.media_file_id)
+               .outerjoin(PlanRow, PlanRow.media_file_id == MediaFile.id)
+               .where(MediaFile.gone_at.is_(None), *terms))
+        q = q.where(DuplicateGroup.id.in_(ids))
+    if cross_library:
+        # Physical member paths only: a hardlink destination isn't an extra copy.
+        prefix = LibraryRoot.path + "/"
+        groups = (select(DuplicateMember.group_id).select_from(DuplicateMember)
+                  .join(LibraryRoot, func.substr(DuplicateMember.path, 1, func.length(prefix)) == prefix)
+                  .group_by(DuplicateMember.group_id).having(func.count(func.distinct(LibraryRoot.category)) > 1))
+        q = q.where(DuplicateGroup.id.in_(groups))
+    if continuous:
+        rows = list(db.scalars(q.order_by(DuplicateGroup.reclaimable.desc(), DuplicateGroup.id)))
+        items = []
+        for g, ms, allowed, stamp in _selection_rows(db, rows):
+            item = _group_out(db, g, True, ms)
+            item["stamp"] = stamp
+            for member in item["members"]:
+                member["selectable"] = member["media_file_id"] in allowed
+            items.append(item)
+        return JSONResponse({"items": items, "total": len(items), "reclaimable": sum(g.reclaimable for g in rows),
+                             "dry_run": bool(get_setting(db, "dry_run"))})
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     reclaim = db.scalar(select(func.coalesce(func.sum(q.subquery().c.reclaimable), 0))) or 0
     rows = db.scalars(q.order_by(DuplicateGroup.reclaimable.desc(), DuplicateGroup.id)
@@ -256,3 +383,62 @@ def execute(body: ExecuteBody, _: AuthDep, db: DbDep, preview: bool | None = Non
         bus.publish("files", {"status": "changed"})
     return out
 
+
+
+class QualityPick(BaseModel):
+    keeper_id: int = Field(gt=0)
+    pick_token: str = Field(min_length=64, max_length=64)
+    include_same_resolution: bool = Field(default=False, strict=True)
+
+
+@router.post("/duplicates/{gid}/quality-pick")
+def save_quality_pick(gid: int, body: QualityPick, _: AuthDep, db: DbDep):
+    """Save only a freshly confirmed preference. Never approve or mark any victims."""
+    from mediamaster.duplicates import quality
+    from sqlalchemy import update
+
+    g = _get(db, gid)
+    _, _, _, _, _, reviews = quality._plan(db, [gid], body.include_same_resolution)
+    if (not reviews or reviews[0].get("pick_token") != body.pick_token
+            or reviews[0]["kept"]["id"] != body.keeper_id):
+        raise HTTPException(409, "This comparison changed. Preview again.")
+    result = db.execute(update(DuplicateGroup).where(
+        DuplicateGroup.id == gid, DuplicateGroup.status == "open", DuplicateGroup.keeper_by == "rank",
+        DuplicateGroup.updated_at == g.updated_at).values(
+            keeper_id=body.keeper_id, keeper_by="user", reclaimable=0, updated_at=utcnow()))
+    if result.rowcount != 1:
+        raise HTTPException(409, "This group changed. Preview again.")
+    for member in _members(db, gid):
+        member.action = "keep"
+    db.commit()
+    bus.publish("duplicates", {"status": "changed", "group": gid})
+    return {"group_id": gid, "keeper_id": body.keeper_id}
+
+
+class QualityBody(BaseModel):
+    include_same_resolution: bool = Field(default=False, strict=True)
+    group_ids: list[int] = Field(min_length=1, max_length=50)
+    preview_token: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/duplicates/quality-cleanup")
+def quality_cleanup(body: QualityBody, _: AuthDep, db: DbDep, preview: bool = True,
+                    confirm_permanent: bool = False,
+                    preview_token: str | None = None, async_: bool = Query(False, alias="async")):
+    from mediamaster import history
+    from mediamaster.activity.runner import runner
+    from mediamaster.duplicates import quality
+
+    try:
+        if not preview:
+            history.check_removal(db, preview_token or body.preview_token, confirm_permanent)
+        result = quality.cleanup(db, sorted(set(body.group_ids)), preview, preview_token or body.preview_token,
+                                 include_same_resolution=body.include_same_resolution)
+    except history.StaleToken as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if preview:
+        return result
+    if async_:
+        return JSONResponse(status_code=202, content={"job": result})
+    done = runner.wait(result["id"])
+    return {**(done.get("result") or {}), "job": done}

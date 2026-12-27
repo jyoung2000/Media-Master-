@@ -136,6 +136,16 @@ def is_scanning(rule_id: int) -> bool:
     return _rule_lock(rule_id).locked()
 
 
+def library_category(db: Session, rule: WatchRule) -> str | None:
+    """The category of the library folder a watch rule scans in place (Anime, TV, Movies), else None."""
+    from mediamaster.models import LibraryRoot
+
+    if rule.library_id is None:
+        return None
+    root = db.get(LibraryRoot, rule.library_id)
+    return root.category if root is not None else None
+
+
 def rule_spec(rule: WatchRule) -> RuleSpec:
     return RuleSpec(
         path=Path(rule.path),
@@ -346,7 +356,8 @@ def scan_rule(
             spec = rule_spec(rule)
             hint = rule.category_hint
             stats = ScanStats()
-            batch = _Batch(db, rule_id, hint, stats, {"threshold": threshold, "title_index": title_index},
+            batch = _Batch(db, rule_id, hint, stats, {"threshold": threshold, "title_index": title_index,
+                                                      "library": library_category(db, rule)},
                            scan_start)
             seen: set[str] = set()
             sink = WalkSink()  # the walk lists the folder; the figures below reuse what it saw (B-M4)

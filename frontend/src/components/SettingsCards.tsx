@@ -14,6 +14,7 @@ import {
   type PublicSettings,
 } from "../lib/api";
 import { useCard, type CardReg } from "../lib/saveRegistry";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 /** UI_SPEC §4 "more cards in the same style": Naming, Rules, Advanced, Activity, About. */
 
@@ -157,6 +158,7 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
   const [edited, setForm] = useState<PublicSettings | null>(null);
   const form = edited ?? settings.data ?? null;
   const [libForm, setLibForm] = useState<Record<number, { organize_in_place: boolean; deletions_allowed: boolean }>>({});
+  const [confirmOther, setConfirmOther] = useState<{ id: number; path: string; key: "organize_in_place" | "deletions_allowed" } | null>(null);
   const libDirty = Object.entries(libForm).some(([id, v]) => {
     const l = libs.data?.libraries.find((x) => x.id === Number(id));
     return l && (l.organize_in_place !== v.organize_in_place || l.deletions_allowed !== v.deletions_allowed);
@@ -172,7 +174,10 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
     const s = await api<PublicSettings>("/settings", { method: "PATCH", body: JSON.stringify(own) });
     qc.setQueryData(keys.settings, s);
     for (const [id, v] of Object.entries(libForm)) {
-      await api<Libraries>(`/libraries/${id}`, { method: "PATCH", body: JSON.stringify(v) });
+      const saved = libs.data?.libraries.find((l) => l.id === Number(id));
+      if (saved && (saved.organize_in_place !== v.organize_in_place || saved.deletions_allowed !== v.deletions_allowed)) {
+        await api<Libraries>(`/libraries/${id}`, { method: "PATCH", body: JSON.stringify(v) });
+      }
     }
     setLibForm({});
     qc.invalidateQueries({ queryKey: keys.libraries });
@@ -223,6 +228,30 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
       <DatasetsBlock />
       {libs.data?.libraries.map((l) => {
         const v = lib(l.id, l);
+        if (l.category === "other") return (
+          <fieldset key={l.id} className="mm-fieldset">
+            <legend>Other folder</legend>
+            <p className="mm-path">{l.path}</p>
+            <p className="mm-help">Other uses your Movies, TV and Anime sources. Sorting renames and moves matched titles and their companion files into the right library. Nothing sorts into Other.</p>
+            <p className="mm-warn" role="note"><strong>qBittorrent seeding warning:</strong> This may be a completed-downloads folder. Moving, renaming or deleting a file that qBittorrent is seeding can break the torrent or remove data it needs. Keep deletions off while seeding.</p>
+            {(["organize_in_place", "deletions_allowed"] as const).map((key) => (
+              <div className="mm-toggle-row" key={key}>
+                <span className="mm-src-text">
+                  <span className="mm-src-name">{key === "organize_in_place" ? "Sort out of Other" : "Deletions allowed"}</span>
+                  <span className="mm-note">{key === "organize_in_place"
+                    ? "Link matched downloads to Movies, TV or Anime. Both folders must be on the same filesystem."
+                    : "Allow approved duplicate removal and other deletion actions here. Review each file before deleting it."}</span>
+                </span>
+                <button type="button" role="switch" className={v[key] ? "pill-switch on" : "pill-switch"}
+                  aria-checked={v[key]} aria-label={`${key === "organize_in_place" ? "Sort out of Other" : "Deletions allowed"} for ${l.path}`}
+                  onClick={() => v[key] ? setLibForm({ ...libForm, [l.id]: { ...v, [key]: false } })
+                    : setConfirmOther({ id: l.id, path: l.path, key })}>
+                  <span className="pill-knob" aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </fieldset>
+        );
         return (
           <fieldset key={l.id} className="mm-fieldset">
             <legend>{label[l.category]} folder</legend>
@@ -239,6 +268,22 @@ export function AdvancedCard({ reg }: { reg?: CardReg }) {
           </fieldset>
         );
       })}
+      {confirmOther && (
+        <ConfirmDialog title={`Enable ${confirmOther.key === "organize_in_place" ? "organizing" : "deletions"} in Other?`}
+          confirm="Enable (save required)" cancel="Keep off" danger
+          onCancel={() => setConfirmOther(null)}
+          onConfirm={() => {
+            const l = libs.data?.libraries.find((x) => x.id === confirmOther.id);
+            if (l) setLibForm((current) => ({ ...current, [l.id]: { ...(current[l.id] ?? l), [confirmOther.key]: true } }));
+            setConfirmOther(null);
+          }}>
+          <p className="mm-path">{confirmOther.path}</p>
+          <p>qBittorrent may still be seeding files here. {confirmOther.key === "organize_in_place"
+            ? "Sorting moves matched files out of Other and changes their download paths."
+            : "Deletion can remove completed downloads that active torrents need."} This is off by default.</p>
+          <p>Confirm to stage this change, then use Save changes to apply it. Cancel keeps it off.</p>
+        </ConfirmDialog>
+      )}
     </section>
   );
 }

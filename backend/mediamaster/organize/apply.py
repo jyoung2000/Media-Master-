@@ -260,10 +260,11 @@ class PlannedSort:
     m: MediaFile
     reason: str | None  # set: the file would be refused, in plain words
     sidecars: list[tuple[Path, Path]]
+    fingerprint: str | None = None
 
 
 def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path], running: bool = False,
-               locks=None) -> str | None:
+               locks=None, roots: list | None = None) -> str | None:
     """The checks a sort runs before it touches anything; the reason it would refuse. A lock is
     checked when the sort is planned and again when it runs (plan §8.1). `locks`: a LockSnapshot
     for a planning loop; a run (running=True) always asks live."""
@@ -272,6 +273,18 @@ def _check_one(plan: PlanRow, m: MediaFile, allowed: list[Path], running: bool =
         return "The file moved since the plan was made; it will be planned again."
     if not libraries.is_allowed(src, allowed) or not libraries.is_allowed(dst, allowed):
         return "The file or its destination is outside your folders."
+    if roots is not None:
+        home = libraries._home(roots, plan.src)
+        if home is not None and home.category == "other":
+            if not home.organize_in_place:
+                return "Outbound sorting is off for Other. Enable it in Settings before sorting these files."
+            if plan.action != "move":
+                return "Other now moves matched files. Rescan to update this plan."
+        for p in (src, dst):
+            if libraries._home(roots, str(p)) != libraries._home(roots, str(p.resolve())):
+                return "A link or relative component crosses a library boundary."
+    if roots is not None and (cross := libraries.crosses_library(roots, plan.src, plan.dst)):
+        return cross  # checked at the plan and again at the run, whatever made the plan
     locked = (lambda p: locks.check(p)) if locks is not None and not running else is_locked
     if locked(plan.src) is not None or locked(plan.dst) is not None:  # where it is, and where it would go
         return LOCKED_SINCE if running else LOCKED
@@ -305,6 +318,7 @@ def plan_sort(db: Session, file_ids: list[int] | None = None, *,
 
     allowed = libraries.allowed_roots(db)
     locks = LockSnapshot(db)  # read once: a whole-library preview asked the database twice per path
+    rs = libraries.roots(db)
     plans = list(db.scalars(q.order_by(PlanRow.id)))
     ids = [p.media_file_id for p in plans]
     files: dict[int, MediaFile] = {}
@@ -315,7 +329,7 @@ def plan_sort(db: Session, file_ids: list[int] | None = None, *,
         m = files.get(plan.media_file_id)
         if m is None or m.state != "planned":
             continue
-        reason = _check_one(plan, m, allowed, locks=locks)
+        reason = _check_one(plan, m, allowed, locks=locks, roots=rs)
         if reason is None and os.path.lexists(plan.dst):
             reason = EXISTS
         sides = _sidecar_moves(plan, allowed) if reason is None else []
@@ -413,6 +427,16 @@ def _apply_items(ch: Change, planned: list[PlannedSort], allowed: list[Path], fa
                  stats: ApplyStats, applied: list[dict], failed: list[dict], ctx) -> None:
     db = ch.db
     for item, ps in _walk_items(planned, ctx):
+        if ps.fingerprint is not None:
+            # A queued or resumed Auto-sort must not follow a replacement plan.
+            from mediamaster.organize.autosort import recheck
+
+            checked = recheck(db, ps, ctx.job_id)
+            if checked is None:
+                stats.skipped += 1
+                _report(ctx, item, "skipped", "File, permissions or plan changed since preview.")
+                continue
+            ps = checked
         plan = db.get(PlanRow, ps.plan.id)
         m = db.get(MediaFile, ps.m.id)
         if plan is None or m is None or m.state != "planned":
@@ -494,7 +518,7 @@ def _sort_items(planned: list[PlannedSort]) -> list[tuple[int | None, str, int]]
 
 def start_sort_job(db: Session, planned: list[PlannedSort], *, kind: str = "sort", who: str = "you",
                    trigger: str = "user", title: str | None = None, file_ids: list[int] | None = None,
-                   request_nfo: bool = False) -> dict:
+                   request_nfo: bool = False, fingerprints: list[str] | None = None) -> dict:
     """Start the plan as a job: one item per planned step, locks on the folders it touches. Returns
     the job object at once (the caller waits or answers 202)."""
     from mediamaster.activity.keys import keys_for
@@ -503,15 +527,16 @@ def start_sort_job(db: Session, planned: list[PlannedSort], *, kind: str = "sort
     plan_ids = [ps.plan.id for ps in planned]
     keys = keys_for(db, [p for ps in planned for p in (ps.plan.src, ps.plan.dst)])
     params = {"plan_ids": plan_ids, "kind": kind, "trigger": trigger, "file_ids": file_ids,
-              "request_nfo": request_nfo}
+              "request_nfo": request_nfo, "fingerprints": fingerprints}
     n = len(planned)
     label = title or (f"Sorting {n} file" + ("" if n == 1 else "s") if kind == "sort"
                       else f"Sorting {n} files automatically")
     return runner.start(kind, label, who, items=_sort_items(planned), params=params, lock_keys=keys,
-                        run=lambda ctx: _run_sort(ctx, plan_ids, kind, trigger, request_nfo))
+                        run=lambda ctx: _run_sort(ctx, plan_ids, kind, trigger, request_nfo, fingerprints))
 
 
-def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str, request_nfo: bool = False) -> dict:
+def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str, request_nfo: bool = False,
+              fingerprints: list[str] | None = None) -> dict:
     """The job body: rebuild the plan's steps from its plan rows (the same rows the preview showed)
     and apply them, one item at a time."""
     from types import SimpleNamespace
@@ -533,6 +558,9 @@ def _run_sort(ctx, plan_ids: list[int], kind: str, trigger: str, request_nfo: bo
                     planned.append(PlannedSort(*by_id[pid], None, None))
                 else:
                     planned.append(PlannedSort(SimpleNamespace(id=pid), SimpleNamespace(id=-1), None, []))
+        if fingerprints is not None:
+            for ps, stamp in zip(planned, fingerprints, strict=True):
+                ps.fingerprint = stamp
         stats = apply_plans(db, planned=planned, kind=kind, trigger=trigger, ctx=ctx, request_nfo=request_nfo)
         return stats.to_dict()
 
@@ -549,7 +577,7 @@ def _resume_sort(ctx) -> dict:
 
         p = _json.loads(job.params) if job is not None and job.params else {}
     return _run_sort(ctx, list(p.get("plan_ids", [])), p.get("kind", "sort"), p.get("trigger", "user"),
-                     p.get("request_nfo", False))
+                     p.get("request_nfo", False), p.get("fingerprints"))
 
 
 def _register_resumers() -> None:
@@ -579,24 +607,26 @@ def _apply_one(ch: Change, plan: PlanRow, m: MediaFile, allowed: list[Path], fal
                sidecars: list[tuple[Path, Path]] | None = None) -> None:
     db = ch.db
     src, dst = Path(plan.src), Path(plan.dst)
-    reason = _check_one(plan, m, allowed, running=True)
+    roots = libraries.roots(db)
+    reason = _check_one(plan, m, allowed, running=True, roots=roots)
     if reason is not None:
         raise ApplyError(reason)
-    home = libraries.containing_root(db, plan.src)
-    if home and home.category == "other":
+    source_root = libraries._home(roots, plan.src)
+    dest_root = libraries._home(roots, plan.dst)
+    if source_root is not None and source_root.category == "other":
         from mediamaster.organize.plan import compute_target, naming_config
-
-        current = compute_target(db, m, naming_config(db))
-        if current.error or current.dst != dst or current.action != "move" or plan.action != "move":
-            raise ApplyError("The match or destination changed. Rescan Other.")
-        if sidecars is None:
-            sidecars = _sidecar_moves(plan, allowed)
-        destination = libraries.containing_root(db, str(dst))
-        if (not destination or destination.category not in ("movie", "tv", "anime")
-                or src.resolve() != src or dst.resolve() != dst
-                or any(not sp.resolve().is_relative_to(home.path)
-                       or not dp.resolve().is_relative_to(destination.path) for sp, dp in sidecars)):
-            raise ApplyError("Other needs a safe destination in Movies, TV or Anime.")
+        target = compute_target(db, m, naming_config(db))
+        if target.error or target.dst != dst or target.action != "move" or plan.action != "move":
+            raise ApplyError("Other's match or destination changed. Rescan before sorting.")
+        fallback = "fail"
+    # Check sidecar paths too, including stale plans and symlinked parents.
+    if sidecars is None:
+        sidecars = _sidecar_moves(plan, allowed)
+    for sp, dp in sidecars:
+        if (not libraries.is_allowed(sp, allowed) or not libraries.is_allowed(dp, allowed)
+                or libraries._home(roots, str(sp.resolve())) != source_root
+                or libraries._home(roots, str(dp.resolve())) != dest_root):
+            raise ApplyError("A sidecar crosses a library boundary.")
     # A locked sidecar holds its video back, before anything is journaled (P3-I8): the pair moves together.
     for sp, _dp in (sidecars if sidecars is not None else _sidecar_moves(plan, allowed)):
         if is_locked(str(sp)) is not None or is_locked(str(_dp)) is not None:
@@ -730,6 +760,14 @@ class RevertRefused(ApplyError):
         first = refused[0]["reason"] if refused else "There is nothing to put back."
         super().__init__(first)
         self.refused = refused
+
+
+def _moved_sidecar_still_there(view: "_View", here: str) -> bool:
+    """A sidecar (.nfo, artwork, subtitles) that was only moved goes back with its video even when a media
+    server rewrote it since: moving it back loses nothing. The video itself must be unchanged."""
+    from mediamaster.pipeline.media_types import SIDECAR_EXTENSIONS
+
+    return Path(here).suffix.lower() in SIDECAR_EXTENSIONS and view.exists(here)
 
 
 def _unchanged(path: Path, size: int | None, mtime: float | None) -> bool:
@@ -926,7 +964,7 @@ def _inverse(j: JournalOp, allowed: list[Path], view: _View) -> tuple[_Inverse, 
             return inv, OUTSIDE
         if is_locked(here) is not None or is_locked(home) is not None:  # R6-B1, rule L1
             return inv, LOCKED
-        if not view.unchanged(here, j.size, j.mtime):
+        if not view.unchanged(here, j.size, j.mtime) and not _moved_sidecar_still_there(view, here):
             return inv, CHANGED
         if view.exists(home):
             return inv, OCCUPIED
@@ -1583,6 +1621,43 @@ def undo_file(db: Session, file_id: int, *, preview: bool = False, token: str | 
             raise ApplyError(res["refused"][0]["reason"])  # nothing moved: 409
         res["undone"] = len(ops) if not res["refused"] else moved
     res["batch"] = last.batch
+    return res
+
+
+def crossed_library_ops(db: Session) -> tuple[list[JournalOp], list[int]]:
+    """The journal rows of every video mediaMaster sorted from one library folder into another and that
+    still sits where the sort put it, with its sidecars: what `put_back_crossed` reverts."""
+    from mediamaster.organize import libraries
+
+    rs = libraries.roots(db)
+    ops: list[JournalOp] = []
+    fids: list[int] = []
+    moves = db.execute(select(JournalOp.media_file_id, JournalOp.batch, JournalOp.src, JournalOp.dst)
+                       .join(MediaFile, MediaFile.id == JournalOp.media_file_id)
+                       .where(JournalOp.op == "move", JournalOp.status == "done", MediaFile.path == JournalOp.dst,
+                              MediaFile.role == "video", MediaFile.gone_at.is_(None))).all()
+    for fid, batch, src, dst in moves:
+        if fid in fids or not libraries.crosses_library(rs, src, dst):
+            continue
+        last = _latest_sort_op(db, fid)
+        if last is None or last.batch != batch:
+            continue  # sorted again since: the latest sort decides
+        fids.append(fid)
+        ops.extend(db.scalars(select(JournalOp).where(JournalOp.media_file_id == fid, JournalOp.batch == batch,
+                                                      JournalOp.status == "done")))
+    return ops, fids
+
+
+def put_back_crossed(db: Session, *, preview: bool = False, token: str | None = None, trigger: str = "user",
+                     job_id: int | None = None, ctx=None) -> dict:
+    """By default, a file is never moved out of its library. Files sorted across libraries
+    before the rule go back where they were, as ONE `undo` change (History can revert it). History's
+    last-N window does not apply: it limits everyday Undo, and this corrects moves the rule forbids."""
+    ops, fids = crossed_library_ops(db)
+    if not ops:
+        return {"preview": preview, "files": 0, "put_back": 0, "refused": [], "ops": [], "total_ops": 0}
+    res = revert_ops(db, ops, kind="undo", preview=preview, token=token, trigger=trigger, job_id=job_id, ctx=ctx)
+    res["files"] = len(fids)
     return res
 
 

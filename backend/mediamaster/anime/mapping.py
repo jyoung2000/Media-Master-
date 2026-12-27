@@ -191,7 +191,7 @@ def _target_label(target: str) -> str:
 
 
 def entry_to_season(row: MapRow | None, episode: int, target: str,
-                    anidb_season: int = 1) -> Mapped | Unmappable:
+                    anidb_season: int = 1, straight_through: bool = False) -> Mapped | Unmappable:
     """ENTRIES → SEASONS for one episode of an AniDB entry."""
     if row is None:
         return Unmappable("This anime has no season mapping in the offline dataset.")
@@ -218,6 +218,10 @@ def entry_to_season(row: MapRow | None, episode: int, target: str,
     season = row.season.get(target)
     if season is None:
         return Unmappable(f"This anime has no {_target_label(target)} season in the mapping.")
+    if season == "a" and straight_through:
+        # The source counts the show from the start (Dragon Ball Z, Yu-Gi-Oh! at TVDB/TMDB) and so do
+        # the files: season 1, the episode counted from the start.
+        return Mapped(target, series, 1, (episode + row.offset.get(target, 0),))
     if season == "a":
         return Unmappable(f"{_target_label(target)} counts this show's episodes from the start, "
                           "and the offline mapping has no season for this episode.")

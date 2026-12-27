@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -129,13 +129,24 @@ def list_sources(_: AuthDep, db: DbDep) -> SourcesView:
     return _view(db)
 
 
+def _ask_again(request: Request, db, category: str) -> None:
+    """A source or key changed: the files of that category waiting in Needs you are identified
+    again on the next organize pass (organize/recheck.py). Changes no file."""
+    from mediamaster.organize import recheck
+
+    if recheck.reopen(db, category=category)["reopened"]:
+        proc = getattr(request.app.state, "processor", None)
+        if proc is not None:
+            proc.kick()
+
+
 @router.get("/budget")
 async def budget(_: AuthDep) -> list[dict]:
     return await get_scheduler().budget()
 
 
 @router.put("/{category}")
-def put_order(category: str, body: OrderBody, _: AuthDep, db: DbDep) -> SourcesView:
+def put_order(category: str, body: OrderBody, request: Request, _: AuthDep, db: DbDep) -> SourcesView:
     if category not in CATEGORIES:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown category")
     try:
@@ -145,11 +156,13 @@ def put_order(category: str, body: OrderBody, _: AuthDep, db: DbDep) -> SourcesV
     db.commit()
     view = _view(db)
     bus.publish("sources", {"category": category})
+    _ask_again(request, db, category)  # files a missing source sent to Needs you are asked again
     return view
 
 
 @router.put("/{source_id}/credentials")
-def put_credentials(source_id: str, body: CredentialsBody, _: AuthDep, db: DbDep) -> SourcesView:
+def put_credentials(source_id: str, body: CredentialsBody, request: Request, _: AuthDep,
+                    db: DbDep) -> SourcesView:
     _known(source_id)
     if not SOURCES[source_id].requires:
         raise HTTPException(422,
@@ -159,15 +172,31 @@ def put_credentials(source_id: str, body: CredentialsBody, _: AuthDep, db: DbDep
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     db.commit()
+    get_scheduler().queue_now(source_id).lift_key_pause()  # a refused key's pause ends with a new key
+    for cat in SOURCES[source_id].categories:
+        _ask_again(request, db, str(cat))  # "TMDB needs a key": a new key answers those files
     return _view(db)  # never echoes secret values
 
 
+class TestBody(BaseModel):
+    fields: dict[str, str | int | None] | None = None
+
+
 @router.post("/{source_id}/test")
-async def test_source(source_id: str, _: AuthDep) -> dict:
+async def test_source(source_id: str, _: AuthDep, body: TestBody | None = None) -> dict:
+    """Test the saved key, or with `fields` the key typed in Settings before it is saved (nothing is
+    stored)."""
     _known(source_id)
     from mediamaster.activity.probe import run_probe  # a probe job only when it runs past two seconds
 
-    return await run_probe(f"Testing the {source_id} source", run_test(source_id, get_scheduler()))
+    trial = None
+    if body is not None and body.fields:
+        allowed = {f.name for f in SOURCES[source_id].requires} | ({"host", "port"} if source_id == "anidb" else set())
+        unknown = set(body.fields) - allowed
+        if unknown:
+            raise HTTPException(422, f"{SOURCES[source_id].name} has no field called {sorted(unknown)[0]}.")
+        trial = {k: str(v).strip() for k, v in body.fields.items() if v is not None}
+    return await run_probe(f"Testing the {source_id} source", run_test(source_id, get_scheduler(), trial))
 
 
 # --- offline anime datasets (SPEC §5.5) ------------------------------------------------

@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, post, type SuspiciousList as List, type SuspiciousRow } from "../lib/api";
@@ -14,11 +15,18 @@ function when(row: SuspiciousRow): string {
 }
 
 export default function SuspiciousFiles() {
+  const [params] = useSearchParams();
+  const props = { folder: params.get("folder"), library: params.get("library") };
   const qc = useQueryClient();
   const saySo = useSaySo();
+  const scope = props.folder ? `&folder=${encodeURIComponent(props.folder)}`
+    : props.library ? `&library=${encodeURIComponent(props.library)}` : "";
+  const [page, setPage] = useState({ scope, offset: 0 });
+  const offset = page.scope === scope ? page.offset : 0;
   const list = useQuery({
-    queryKey: keys.suspicious,
-    queryFn: () => api<List>("/suspicious?limit=200"),
+    // keys.suspicious stays the prefix, so every refresh below still reaches the folder's list
+    queryKey: [...keys.suspicious, scope, offset],
+    queryFn: () => api<List>(`/suspicious?limit=200&offset=${offset}${scope}`),
   });
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,11 +37,18 @@ export default function SuspiciousFiles() {
   };
 
   const check = useMutation({
-    mutationFn: () => post<{ job: unknown }>("/suspicious/scan"),
-    onSuccess: () => { setNote("Checked your library."); refresh(); },
+    mutationFn: () => post<{ job: { status: string; result?: { partial?: boolean; checked: number } } }>("/suspicious/scan"),
+    onSuccess: ({ job }) => {
+      setPage({ scope, offset: 0 });
+      setNote(job.status !== "done" || !job.result ? "Scan did not finish. Check Activity." :
+        job.result.partial ? "Partial scan. Previously flagged files are still listed." :
+        `Checked ${job.result.checked.toLocaleString()} files across all libraries.`);
+      refresh();
+    },
     onError: (e: Error) => setError(e.message),
   });
 
+  // The server verifies the selection before moving files into quarantine.
   const remove = useMutation({
     mutationFn: (row: SuspiciousRow) =>
       saySo<{ moved: number; deleted: number; refused: { path: string; reason: string }[] }>("/suspicious/remove", { ids: [row.id] }),
@@ -56,13 +71,13 @@ export default function SuspiciousFiles() {
     <section className="sus" aria-label="Suspicious files">
       <div className="sus-top">
         <h2 className="sus-h">Suspicious files</h2>
-        <button type="button" className="btn" disabled={busy} onClick={() => { setNote(null); check.mutate(); }}>
-          {check.isPending ? "Checking…" : "Check my library"}
+        <button type="button" className="btn" disabled={busy} onClick={() => { setNote(null); setError(null); check.mutate(); }}>
+          {check.isPending ? "Checking…" : "Check all libraries"}
         </button>
       </div>
       <p className="muted small">
-        Programs, scripts and files dressed up as something else. This is a check on names and
-        content, not a virus scanner: have a look before you remove anything.
+        Scans Movies, TV, Anime, Mixed and Other for programs, disguised files, unknown types and download leftovers.
+        This is not a virus scanner. Review flags before removing anything.
       </p>
       {counts && counts.total > 0 && (
         <p className="small" role="status">
@@ -72,8 +87,16 @@ export default function SuspiciousFiles() {
       {note && <p className="files-note" role="status">{note}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {list.isPending && <p className="muted small">Loading…</p>}
-      {!list.isPending && rows.length === 0 && (
-        <p className="muted" role="status">Nothing suspicious was found in your library.</p>
+      {list.data && (offset > 0 || list.data.total > 200) && (
+        <nav aria-label="Suspicious results" className="sus-top">
+          <button className="btn" type="button" disabled={!offset || busy} onClick={() => setPage({ scope, offset: Math.max(0, offset - 200) })}>Previous</button>
+          <span aria-live="polite">{rows.length ? `${offset + 1}–${offset + rows.length}` : "0"} of {list.data.total}</span>
+          <button className="btn" type="button" disabled={offset + rows.length >= list.data.total || busy} onClick={() => setPage({ scope, offset: offset + 200 })}>Next</button>
+        </nav>
+      )}
+      {list.isError && <p role="alert">Could not load suspicious files.</p>}
+      {list.isSuccess && !offset && rows.length === 0 && (
+        <p className="muted" role="status">No flagged files in this view. Check all libraries to refresh.</p>
       )}
       {rows.length > 0 && (
         <table className="sus-table">

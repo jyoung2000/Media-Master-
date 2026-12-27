@@ -126,6 +126,37 @@ def _rename_body(kind: str, title: str, plan_fn, lock: bool):
     return body
 
 
+class CombineBody(BaseModel):
+    source: str
+    destination: str
+    preview: bool = True
+    preview_token: str | None = None
+
+
+@router.post("/items/combine")
+def combine_folders(body: CombineBody, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
+    from mediamaster.filemgr import combine
+
+    src, dst = body.source, body.destination
+    try:
+        moves = combine.plan(db, src, dst)
+    except RN.RenameError as exc:
+        raise _refused(exc) from None
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise _bad(f"Cannot read these folders: {exc}") from None
+    signature = combine.token(moves)
+    if body.preview:
+        result = history.preview_payload([m.step() for m in moves])
+        result["preview_token"] = signature
+        return result
+    if body.preview_token != signature:
+        raise _bad("Preview these folders again before combining them.", 409)
+    title = f"Combined {Path(src).name} into {Path(dst).name}"
+    items = [(m.fid, str(m.src), m.stamp[2]) for m in moves]
+    return _run("rename", title, items, lambda ctx: combine.execute(ctx, src, dst, moves, title),
+                wait, [src, dst])
+
+
 @router.post("/items/rename")
 def items_rename(body: RenameBody, _: AuthDep, db: DbDep, wait: bool = Query(True)) -> dict:
     """Rename one file (id or a selection of one), or one folder (folder). Never overwrites."""
@@ -295,13 +326,28 @@ def items_delete(body: Common, _: AuthDep, db: DbDep, wait: bool = Query(True),
                     it.reason = "Its sidecar files changed since the preview, so it was left in place."
             ch = Change(d2, uuid.uuid4().hex, "remove", "user", title)
             ch.ensure()
-            moved, refused = DEL.run_items(ch, fresh, ctx=ctx, trash=trash)
+            by_path = {item["path"]: item for item in pending}
+            told: set[str] = set()
+
+            def on_item(path: str, state: str, reason: str | None) -> None:
+                item = by_path.get(path)
+                if item is None or path in told:
+                    return
+                if state == "running":
+                    runner.mark_item(ctx.job_id, path, "running")
+                    return
+                told.add(path)
+                ctx.done(item, state, reason)  # the bar moves file by file, not all at the end
+
+            moved, refused = DEL.run_items(ch, fresh, ctx=ctx, trash=trash, on_item=on_item)
             ch.finish(DEL.title_for(moved, trash=trash), None)
             result = {"change_batch": ch.batch, "moved": moved if trash else 0,
                       "deleted": 0 if trash else moved, "refused": refused}
             ctx.set_result(result)
             why = {r["path"]: r["reason"] for r in refused}
             for item in pending:
+                if item["path"] in told:
+                    continue
                 if item["path"] in why:
                     ctx.done(item, "refused", why[item["path"]])
                 else:

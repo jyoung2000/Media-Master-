@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mediamaster.config import get_settings
 from mediamaster.filemgr.locks import LockSnapshot
 from mediamaster.models import (
     Identity,
@@ -38,6 +39,8 @@ from mediamaster.organize.pipeline import open_review, parsed_from_json
 from mediamaster.settings_store import get_setting
 
 SECOND_COPY = "Second copy of {what}; both are kept for duplicate review."
+WRONG_KIND = ("{title} is {what}, but this file is in your {label} folder. mediaMaster keeps files in "
+              "their own library, so it waits here; choose the right match or move it yourself.")
 NO_ROOT = "Choose a {label} folder in Settings so mediaMaster knows where this goes."
 
 
@@ -257,7 +260,16 @@ def compute_target(db: Session, m: MediaFile, cfg: dict, *, batch: _PlanInputs |
     rule = db.get(WatchRule, m.watch_rule_id) if m.watch_rule_id else None
     category = ident.category if ident.category in ("movie", "tv", "anime") else m.category
     available = batch.roots if batch else libraries.roots(db)
-    home = next((r for r in available if r.category == "other" and Path(m.path).is_relative_to(r.path)), None)
+    source = libraries._home(available, m.path)
+    if (source is not None and source.category in ("tv", "movie", "anime")
+            and get_settings().preserve_libraries):
+        if source.category != "anime" and (source.category == "movie") != (ident.kind == "movie"):
+            t.error, t.error_state = WRONG_KIND.format(
+                label=libraries.LABELS[source.category],
+                what="a movie" if ident.kind == "movie" else "a series", title=ident.title), "needs_review"
+            return t
+        category = source.category
+    home = source if source is not None and source.category == "other" else None
     if home and (not home.organize_in_place or category not in ("movie", "tv", "anime")):
         t.error, t.error_state = "Other needs an enabled source and a confirmed category.", "needs_review"
         return t
@@ -408,6 +420,9 @@ def plan_pending(db: Session) -> int:
         # joined Match, Identity and WatchRule from the session's identity map.
         rows = db.execute(base.where(Match.identity_id.in_(ids)).order_by(Match.identity_id, MediaFile.path)).all()
         batch = _PlanInputs(db, ids, [row[0] for row in rows])
+        rows = [row for row in rows if not (
+            (source := libraries._home(batch.roots, row[0].path)) is not None
+            and source.category == "other" and not source.organize_in_place)]
         by_identity = defaultdict(list)
         targets = {}
         # A template may need ffprobe. Do not hold SQLite's write lock while

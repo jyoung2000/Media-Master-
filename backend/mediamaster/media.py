@@ -90,6 +90,30 @@ def resolution_label(width: int | None, height: int | None) -> str | None:
     return f"{h}p" if h else None
 
 
+def _stream_rate(stream):
+    tags = stream.get("tags") or {}
+    for value in (stream.get("bit_rate"), tags.get("BPS"), tags.get("BPS-eng")):
+        try:
+            n = int(value)
+            if 0 < n < 10**12:
+                return n
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return None
+
+
+def _average_fps(stream):
+    from fractions import Fraction
+    try:
+        rate = str(stream.get("avg_frame_rate"))
+        if len(rate) < 28 and all(c in "0123456789/." for c in rate):
+            fps = float(Fraction(rate))
+            return round(fps, 3) if 1 <= fps <= 240 else None
+    except (ZeroDivisionError, ValueError):
+        pass
+    return None
+
+
 def summarize(data: dict) -> dict:
     fmt = data.get("format") or {}
     streams = data.get("streams") or []
@@ -114,6 +138,13 @@ def summarize(data: dict) -> dict:
         "container": container,
         "width": (v or {}).get("width"), "height": height, "resolution": res,
         "video_codec": (v or {}).get("codec_name"),
+        "fps": _average_fps(v or {}), "video_bitrate": _stream_rate(v or {}),
+        "transfer": (v or {}).get("color_transfer"), "field_order": (v or {}).get("field_order"),
+        "audio_bitrate": _stream_rate(audio[0]) if audio else None,
+        "audio_profile": audio[0].get("profile") if audio else None,
+        "track_roles": [[s.get("codec_type"), lang(s), (s.get("tags") or {}).get("title"),
+                         sorted(k for k, val in (s.get("disposition") or {}).items() if val)]
+                        for s in audio + subs],
         "audio_codecs": [a.get("codec_name") for a in audio],
         "channels": (audio[0].get("channels") if audio else None),
         "audio_langs": [x for x in (lang(a) for a in audio) if x],

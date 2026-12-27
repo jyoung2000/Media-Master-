@@ -1,10 +1,11 @@
 import { useState, type InputHTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, type PublicSettings } from "../lib/api";
-import { errorWords, quarantineSummaryKey, seedJob, useJob, type Job, type QuarantineSummary } from "../lib/api_history_settings";
+import { errorWords, quarantineSummaryKey, seedJob, type Job, type QuarantineSummary } from "../lib/api_history_settings";
 import { formatSize, midTrim } from "../lib/format";
 import { useCard, type CardReg } from "../lib/saveRegistry";
 import { useSaySo } from "./SaySo";
+import { JobProgress } from "./JobProgress";
 import { QuarantineSwitch } from "./QuarantineSwitch";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -56,7 +57,6 @@ export function QuarantineCard({ reg }: { reg?: CardReg }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<number | null>(null);
-  const job = useJob(jobId);
 
   const clear = async () => {
     setBusy(true);
@@ -103,7 +103,7 @@ export function QuarantineCard({ reg }: { reg?: CardReg }) {
           </button>
         </div>
         {error && <p className="mm-result" role="alert">{error}</p>}
-        {job && <p className="mm-note" role="status">{job.title ?? "Clearing quarantine"}: {job.status === "done" ? "done." : job.status === "failed" || job.status === "stopped" ? job.reason ?? "did not finish." : "running. Progress is in the activity bar."}</p>}
+        {jobId != null && <JobProgress id={jobId} onDismiss={() => setJobId(null)} />}
       </div>
       {askClear && (
         <ConfirmDialog title="Clear old files from quarantine?" confirm="Clear old files" cancel="Cancel" danger busy={busy}

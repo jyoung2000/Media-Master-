@@ -208,7 +208,7 @@ def save(db: Session, body: dict, busy_title) -> list[int]:
                 unmatched = [r for r in spare if r.path not in {p for p, _i in wanted_list}]
                 row = unmatched[0] if unmatched else None
             if row is None:
-                row = LibraryRoot(category=cat, path=path, organize_in_place=True, deletions_allowed=False,
+                row = LibraryRoot(category=cat, path=path, organize_in_place=cat != "other", deletions_allowed=False,
                                   origin="folders", new_titles=False)
             elif row.path != path and row.id is not None:
                 title = busy_title(f"lr:{row.id}")  # a folder whose path changes is removed and re-added
