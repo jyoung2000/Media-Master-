@@ -265,17 +265,11 @@ def test_the_suspicious_tab_is_in_the_sidebar_and_the_view_list():
     assert 'f.view === "suspicious" ? <SuspiciousFiles />' in browse, "the view must swap in the tab"
 
 
-def test_the_suspicious_tab_offers_both_removals_and_asks_before_the_final_one():
-    """Remove goes to quarantine; Force delete asks first and says it cannot be undone."""
+def test_suspicious_removals_always_offer_rollback():
     s = read("components/SuspiciousFiles.tsx")
-    assert ">\n                    Remove\n" in s or ">Remove<" in s or "Remove\n" in s
-    assert "Force delete…" in s
-    assert 'title="Delete permanently?"' in s or 'title="Delete permanently?"'.replace('"', '"') in s
-    assert "no copy in quarantine" in s and "cannot be restored" in s
-    # the confirmed delete must carry the preview's token, so nothing is deleted without the dialog
-    assert "preview=true" in s and "preview_token=${encodeURIComponent" in s
-    # and a refusal from the server is shown in its own words
-    assert "prev.ops?.[0]?.reason" in s
+    assert "/suspicious/remove" in s and "restore it from Quarantine" in s
+    assert "/suspicious/delete" not in s and "Force delete" not in s
+    assert "r.refused[0]?.reason" in s
 
 
 def test_the_suspicious_rows_keep_the_touch_target_at_phone_width():

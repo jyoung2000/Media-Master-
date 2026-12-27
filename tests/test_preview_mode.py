@@ -88,7 +88,7 @@ def test_apply_with_token_runs_exactly_the_previewed_ops(world_client, tmp_path)
     assert r.json()["applied"] == 3
     with new_session() as db:
         ran = [(j.op, j.src, j.dst) for j in db.query(JournalOp).order_by(JournalOp.id)
-               if j.op not in ("mkdir", "rmdir", "nfo") and j.status == "done"]
+               if j.op not in ("mkdir", "rmdir", "nfo", "setting") and j.status == "done"]
     assert sorted(ran) == sorted(_file_ops(prev["ops"]))
     # Applying from the dialog does not turn preview mode off.
     assert c.get("/api/v1/settings").json()["dry_run"] is True

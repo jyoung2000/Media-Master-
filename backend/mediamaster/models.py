@@ -403,7 +403,7 @@ class ChangeSet(Base):
     counts: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
     status: Mapped[str] = mapped_column(String(10), default="running", nullable=False)  # done|partial|failed
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reverted_by: Mapped[int | None] = mapped_column(ForeignKey("change_set.id", ondelete="SET NULL"),
                                                     nullable=True)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -181,10 +182,10 @@ def test_kind_sets_after_part4(db):
 
     # plan §5.2 table, Part 4 row: import joins the window and revertible kinds; setting, match and lock
     # (the import's rows) join the reversible ops; restore is never a reversible op.
-    assert H.KINDS[-1] == "import"
-    assert H.WINDOW_KINDS == ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore", "import")
-    assert H.REVERTIBLE_KINDS == ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove",
-                                  "restore", "import")
+    assert {"import", "locks", "settings", "external"}.issubset(H.KINDS)
+    assert set(H.WINDOW_KINDS) == {"sort", "sort_auto", "duplicates", "undo", "rename", "remove",
+                                   "restore", "import", "locks", "settings", "compress"}
+    assert H.REVERTIBLE_KINDS == H.WINDOW_KINDS
     assert H.REVERSIBLE_OPS == ("move", "copy", "hardlink", "symlink", "quarantine", "uncopy", "unhardlink",
                                 "unsymlink", "swap_in", "movedir", "setting", "match", "lock")
 
@@ -429,7 +430,7 @@ def test_chain_stops_when_src_is_not_expected_place(db, lib):
 
 
 def test_window_and_legacy_rows(db, lib):
-    """Outside the latest history_keep changes a change is refused with its reason; inside it, a
+    """Outside the last seven days a change is refused with its reason; inside it, a
     change is restorable after the moves and renames of its files; a legacy row that cannot be
     proven says the §5.7 sentence."""
     from mediamaster.history import TOO_OLD
@@ -445,6 +446,9 @@ def test_window_and_legacy_rows(db, lib):
             batches.append(b)
         oldest = s.scalar(select(ChangeSet).where(ChangeSet.batch == batches[0]))
         newest = s.scalar(select(ChangeSet).where(ChangeSet.batch == batches[-1]))
+        assert why_not(oldest, window_ids(s)) is None
+        oldest.finished_at = utcnow() - timedelta(days=8)
+        s.commit()
         assert why_not(oldest, window_ids(s)) == TOO_OLD
         assert why_not(newest, window_ids(s)) is None
         m_newest = s.scalar(select(MediaFile).where(MediaFile.path == str(lib / "W" / "w10.mkv")))
@@ -641,13 +645,17 @@ def test_quarantine_restore_to_other_folder(client, clib):
 
 
 def test_quarantine_restore_outside_window(client, clib):
-    """A removal older than the window (history_keep 1, a newer change) still restores."""
+    """An original still in quarantine may be recovered even after seven days."""
     f = clib["movie"] / "Q" / "old.mkv"
     make_file(f, 300, 130)
     trash = clib["movie"].parent / ".mediamaster-trash" / "e" / "old.mkv"
     ids = _to_quarantine(client, [(f, trash)])
     client.patch("/api/v1/settings", json={"history_keep": 1})
-    # a newer removal (its own change) pushes the first one out of the window
+    with new_session() as s:
+        change = history.change_of(s, s.get(JournalOp, ids[0]).batch)
+        change.finished_at = utcnow() - timedelta(days=8)
+        s.commit()
+        assert why_not(change) == history.TOO_OLD
     newer = clib["movie"] / "Q" / "x.mkv"
     make_file(newer, 50, 131)
     _to_quarantine(client, [(newer, clib["movie"].parent / ".mediamaster-trash" / "f" / "x.mkv")])

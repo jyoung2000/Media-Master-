@@ -219,7 +219,7 @@ def test_force_delete_needs_a_confirmed_preview(client, lib):
     assert client.post("/api/v1/suspicious/delete", json={"ids": []}).status_code == 400
 
 
-def test_force_delete_removes_the_file_for_good(client, lib):
+def test_legacy_force_delete_uses_recoverable_quarantine(client, lib):
     p = write(lib["movies"] / "A" / "run.exe", EXE)
     keep = write(lib["movies"] / "A" / "Film.mkv", MKV)
     scan(client)
@@ -231,9 +231,9 @@ def test_force_delete_removes_the_file_for_good(client, lib):
     r = client.post(f"/api/v1/suspicious/delete?preview=false&preview_token={prev['preview_token']}",
                     json=body)
     assert r.status_code == 200, r.text
-    assert r.json()["deleted"] == 1
+    assert r.json()["deleted"] == 0 and r.json()["moved"] == 1
     assert not p.exists() and keep.exists()
-    assert not (lib["data"] / ".mediamaster-trash").exists(), "force delete leaves no quarantine copy"
+    assert any(f.read_bytes() == EXE for f in (lib["data"] / ".mediamaster-trash").rglob("*.exe"))
     assert items(client) == []
 
 

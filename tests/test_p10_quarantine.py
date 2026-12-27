@@ -5,13 +5,16 @@ Pagination and the `why` and `q` filters. Generated files under tmp_path (Linux)
 from __future__ import annotations
 
 import os
+from datetime import timedelta
+
+from sqlalchemy import update
 
 from p10_fixtures import make_file
 
 from mediamaster.db import new_session
 from mediamaster.filemgr import delete as DEL
 from mediamaster.history import Change
-from mediamaster.models import LibraryRoot, MediaFile, new_uid, utcnow
+from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, MediaFile, new_uid, utcnow
 
 
 def _quarantine_some(tmp_path, n: int) -> list[str]:
@@ -35,6 +38,7 @@ def _quarantine_some(tmp_path, n: int) -> list[str]:
         ch = Change(s, "q-" + new_uid()[:8], "remove", "user", "t")
         moved, refused = DEL.run_items(ch, items)
         assert moved == n and refused == []
+        ch.finish()
     return names
 
 
@@ -57,8 +61,8 @@ def test_list_pagination_and_filters(client, admin, tmp_path):
 def test_kept_words(client, admin, tmp_path):
     _quarantine_some(tmp_path, 1)
     item = client.get("/api/v1/quarantine").json()["items"][0]
-    # the one change is among the last changes, so it is kept; its purge date is given
-    assert item["kept"].startswith("Kept while it's among your last")
+    assert item["kept"].startswith("Eligible for cleanup on")
+    assert item["protected_until"] < item["purge_after"]
     assert item["purge_after"] is not None
 
 
@@ -97,11 +101,24 @@ def test_force_delete_needs_a_confirmed_preview(client, admin, tmp_path):
     assert client.post("/api/v1/quarantine/delete", json={}).status_code == 400
 
 
+def _age():
+    old = utcnow() - timedelta(days=8)
+    with new_session() as db:
+        db.execute(update(ChangeSet).values(finished_at=old, created_at=old))
+        db.execute(update(JournalOp).values(created_at=old))
+        db.commit()
+
+
 def test_force_delete_removes_only_the_chosen_file(client, admin, tmp_path):
     _quarantine_some(tmp_path, 2)
     items = _items(client)
     gone, kept = items[0], items[1]
     body = {"op_ids": [gone["op_id"]]}
+    protected = client.post("/api/v1/quarantine/delete?preview=true", json=body).json()
+    assert protected["count"] == 0 and "seven days" in protected["ops"][0]["reason"]
+    r = client.post(f"/api/v1/quarantine/delete?preview=false&preview_token={protected['preview_token']}", json=body)
+    assert r.json()["deleted"] == 0 and os.path.exists(gone["quarantine_path"])
+    _age()
     prev = client.post("/api/v1/quarantine/delete?preview=true", json=body).json()
     assert prev["preview"] is True and prev["count"] == 1 and prev["refused_count"] == 0
     assert os.path.exists(gone["quarantine_path"])  # a preview changes nothing
@@ -120,6 +137,7 @@ def test_force_delete_removes_only_the_chosen_file(client, admin, tmp_path):
 def test_force_delete_changed_file_is_stale(client, admin, tmp_path):
     _quarantine_some(tmp_path, 1)
     item = _items(client)[0]
+    _age()
     body = {"op_ids": [item["op_id"]]}
     prev = client.post("/api/v1/quarantine/delete?preview=true", json=body).json()
     with open(item["quarantine_path"], "ab") as fh:
@@ -129,7 +147,7 @@ def test_force_delete_changed_file_is_stale(client, admin, tmp_path):
     assert os.path.exists(item["quarantine_path"])
 
 
-def test_force_delete_unrecorded_file_and_never_a_live_file(client, admin, tmp_path):
+def test_force_delete_refuses_unrecorded_and_live_files(client, admin, tmp_path):
     _quarantine_some(tmp_path, 1)
     stray = tmp_path / ".mediamaster-trash" / "2020-01-01" / "Stray.mkv"
     stray.parent.mkdir(parents=True)
@@ -143,10 +161,10 @@ def test_force_delete_unrecorded_file_and_never_a_live_file(client, admin, tmp_p
     assert os.path.exists(live)
     body = {"paths": [str(stray)]}
     prev = client.post("/api/v1/quarantine/delete?preview=true", json=body).json()
-    assert prev["count"] == 1
+    assert prev["count"] == 0 and prev["refused_count"] == 1
     r = client.post(f"/api/v1/quarantine/delete?preview=false&preview_token={prev['preview_token']}", json=body)
-    assert r.status_code == 200 and r.json()["deleted"] == 1
-    assert not stray.exists()
+    assert r.status_code == 200 and r.json()["deleted"] == 0
+    assert stray.exists()
     # a recorded quarantine file is not taken by path (it has its own row)
     rec = _items(client)[0]["quarantine_path"]
     assert client.post("/api/v1/quarantine/delete?preview=true", json={"paths": [rec]}).json()["count"] == 0

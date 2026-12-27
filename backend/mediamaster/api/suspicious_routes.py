@@ -2,8 +2,7 @@
 
 `GET /suspicious` is the tab's page. `POST /suspicious/scan` runs the check as a reader job.
 `POST /suspicious/remove` moves the chosen files to quarantine (restorable). `POST
-/suspicious/delete` removes them for good and always needs the token of a confirmed preview, so
-nothing is ever deleted without the dialog the user said yes to.
+/suspicious/delete` remains a confirmed alias for quarantine for older clients.
 """
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ def remove_suspicious(body: ChosenBody, _: AuthDep, db: DbDep, preview: bool | N
 @router.post("/suspicious/delete")
 def delete_suspicious(body: ChosenBody, _: AuthDep, db: DbDep, preview: bool = True,
                       preview_token: str | None = Query(None, max_length=128)) -> dict:
-    """Force delete: no quarantine. Always a preview first; a real run needs that preview's token."""
+    """Compatibility endpoint. Confirmed removals go to quarantine."""
     try:
         out = suspicious.force_delete(db, body.ids, preview=preview, token=preview_token)
     except history.StaleToken as exc:

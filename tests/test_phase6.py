@@ -401,7 +401,8 @@ def test_maintenance_prunes_old_rows(app_client):
         db.add(Job(kind="scan", status="done", created_at=now - timedelta(days=2)))
         db.commit()
         out = prune(db, now)
-        assert out["journal"] == 1 and out["audit"] == 1 and out["jobs"] == 1
+        assert out["journal"] == out["audit"] == 0 and out["jobs"] == 1
+        assert db.query(JournalOp).count() == db.query(DeletionAudit).count() == 2
     t = datetime(2026, 1, 1, 1, 0)
     assert seconds_until_next(t, 0) == 2.5 * 3600
     assert seconds_until_next(t.replace(hour=4), 0) == 23.5 * 3600

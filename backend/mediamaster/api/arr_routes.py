@@ -16,7 +16,8 @@ from mediamaster.arr.client import NAMES, Service, connect, connection, save
 from mediamaster.arr.library import anchor, find_item, inventory, service_for
 from mediamaster.arr.releases import candidates
 from mediamaster.auth import AuthDep, DbDep
-from mediamaster.models import SourceCredential
+from mediamaster.history import record
+from mediamaster.models import JournalOp, SourceCredential
 
 router = APIRouter(prefix="/api/v1/arr", tags=["Sonarr and Radarr"])
 
@@ -108,7 +109,9 @@ def disconnect(service: Service, _: AuthDep, db: DbDep):
     row = db.get(SourceCredential, service)
     if row:
         db.delete(row)
-        db.commit()
+        name = NAMES[service]
+        record(db, "connection", f"Disconnected {name}", [
+            JournalOp(op="connection", src=name, dst="Disconnected")])
     return {"url": ""}
 
 
@@ -153,6 +156,8 @@ def add_movie(body: AddMovie, _: AuthDep, db: DbDep):
                                "qualityProfileId": body.profile_id, "rootFolderPath": body.root,
                                "monitored": False, "minimumAvailability": "released",
                                "addOptions": {"monitor": "none", "searchForMovie": False}})
+    record(db, "external", f"Added {item.title} to Radarr",
+           [JournalOp(op="external", src=item.title, dst="Radarr")])
     return {"added": True}
 
 
@@ -190,4 +195,9 @@ def download(body: Download, request: Request, user: AuthDep, db: DbDep):
                 or item.profile_id != offer.active_profile or manager.profiles().get(target.profile_id) != offer.preset):
             raise HTTPException(409, "The file or quality profile changed. Search again.")
         manager.send("release", offer.releases[body.index])
-        return {"accepted": True}
+    # Persist the public selection only. A release can include signed download links.
+    name = f"{item.code} {item.title}".strip()
+    manager_name = NAMES[offer.service]
+    record(db, "external", f"Requested {name} from {manager_name}",
+           [JournalOp(op="external", src=name, dst=manager_name)])
+    return {"accepted": True}

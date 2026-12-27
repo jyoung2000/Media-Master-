@@ -104,6 +104,7 @@ export interface Row {
   recorded?: boolean;
   why?: string;
   kept?: string;
+  protectedUntil?: string | null;
 }
 
 export interface CompressFacts {

@@ -54,14 +54,14 @@ export function SaySoProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
-    for (const k of [keys.summary, keys.browse, ["file"], keys.duplicates, keys.history, keys.quarantine, keys.journal, keys.compress]) {
+    for (const k of [keys.summary, keys.browse, ["file"], keys.duplicates, keys.history, keys.settings, keys.quarantine, keys.journal, keys.compress]) {
       qc.invalidateQueries({ queryKey: k });
     }
   }, [qc]);
 
   const run = useCallback<SaySo>(async <T,>(path: string, body?: unknown) => {
     const verb = guarded[path.split("?")[0]];
-    const first = verb ? await checkedPost<unknown>(path, body) : await post<unknown>(path, body);
+    const first = verb || isHistoryPath(path) ? await checkedPost<unknown>(path, body) : await post<unknown>(path, body);
     if (!isPreview(first)) {
       refresh();
       return first as T;

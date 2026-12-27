@@ -63,9 +63,19 @@ Settings › Spoken language listens to audio tracks that carry no language tag 
 
 Turning it on downloads the Whisper tiny model once (116 MB download, 103 MB kept in `/config/models`) from GitHub releases. The engine is Whisper tiny as ONNX (onnxruntime); see session-notes.md for why it is not faster-whisper.
 
+## History and seven-day rollback
+
+Open **History** for a permanent, searchable log of managed file changes. Select a change to see its steps and local rollback deadline. **Can be reverted** filters the list. Revert the whole change or a single eligible file. Conflicts are skipped and reported.
+
+- The seven days start when a change finishes. The number of later changes has no effect. History keeps its records after rollback expires. An upgrade cannot recover records already pruned by older builds.
+- Sorts, renames, removals, duplicate cleanup, compression, move-based restores, undo, backup imports, item locks, naming templates and ordinary library settings use the journal. The log records operations and old values. It does not snapshot the library. Protect the database in `/config` along with the media.
+- Originals stay in quarantine for at least seven days. Removed files default to 30 days and compression originals to seven. Longer retention costs disk space. Use **Files → Quarantine** to recover a retained original even after its History deadline. An original with no verifiable removal record cannot be permanently cleared from this screen.
+- Sonarr and Radarr connection changes and accepted requests are audit entries. Files those services later replace are outside Media Master's rollback. Cleanup, reversals, restores from quarantine and legacy changes without sufficient evidence are also read-only. Login details, API keys and internal caches are outside the change log.
+- Routine actions check the plan in the background. Bulk confirmation and conflict resolution remain available. A stale or unsafe operation is refused.
+
 ## Compression in Files
 
-Open **Files** to compress videos or optimize pictures. **Compress video** re-encodes only the picture to HEVC or AV1. The conversion is lossy. The app copies audio, subtitles, attachments and chapters, then checks each file before replacement. It verifies track layout, chapter count, timing, frame count and picture quality. Copied audio and subtitle checksums are checked by default. **Optimize images (lossless)** rewrites PNG and JPEG files smaller with identical pixels. Originals move to quarantine (`<data>/.mediamaster-trash`) and History restores them until they are purged (`compress_keep_originals_days`, default 7).
+Open **Files** to compress videos or optimize pictures. **Compress video** re-encodes only the picture to HEVC or AV1. The conversion is lossy. The app copies audio, subtitles, attachments and chapters, then checks each file before replacement. It verifies track layout, chapter count, timing, frame count and picture quality. Copied audio and subtitle checksums are checked by default. **Optimize images (lossless)** rewrites PNG and JPEG files smaller with identical pixels. Originals move to quarantine (`<data>/.mediamaster-trash`) with a seven-day History rollback window. The retention setting `compress_keep_originals_days` defaults to 7.
 
 - Needs `ffmpeg` and `ffprobe` on PATH. The Docker image ships jellyfin-ffmpeg: pass the Intel GPU in with `--device /dev/dri:/dev/dri` (Unraid: the "Intel GPU" field) for Quick Sync; without it Compress runs in "CPU mode" (libx265, slow). `docker build --build-arg FFMPEG=static .` keeps the smaller static ffmpeg without Quick Sync.
 - Both Compose files default to `MEDIAMASTER_COMPRESS_SPEED=fast`. This uses x265 superfast with a one-step CRF reduction, Quick Sync veryfast, NVENC p2 or SVT-AV1 preset 10. The encoder probe, sample and full encode use the same speed. Hardware support depends on the host, driver and devices passed into Docker.

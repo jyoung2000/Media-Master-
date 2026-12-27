@@ -82,14 +82,16 @@ def _done_ops(db, batches: list[str]) -> list[JournalOp]:
     return list(db.scalars(select(JournalOp).where(JournalOp.batch.in_(batches), JournalOp.status == "done")))
 
 
-def _check(db, cs: ChangeSet, window: set[int]) -> None:
-    wn = history.why_not(cs, window)
+def _check(db, cs: ChangeSet, *, quarantined_original: bool = False) -> None:
+    wn = history.why_not(cs)
+    if quarantined_original and cs.kind == "compress" and wn == history.TOO_OLD:
+        return  # Explicit recovery of a retained original is independent of History expiry.
     if wn is not None:
         raise history.HistoryRefused(history.refusal_words(db, wn), why_not=wn)
 
 
 def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: str,
-         job_kind: str | None = None, async_: bool = False):
+         job_kind: str | None = None, async_: bool = False, quarantined_original: bool = False):
     """A revert or a restore of these rows. A preview answers at once; a run is a job (`job_kind`,
     Phase 10 part 4): the job plans again with its own claims, checks the token and runs."""
     if history.wants_preview(db, preview):
@@ -102,9 +104,23 @@ def _run(db, ops, *, kind: str, preview: bool | None, token: str | None, title: 
 
     def job(ctx):
         with new_session() as d2:
-            rows = [d2.get(JournalOp, i) for i in ids]
+            rows = history.rows_by_id(d2, ids)
+            if len(rows) != len(ids) or any(j.status != "done" for j in rows):
+                raise history.StaleToken(history.STALE)
+            for batch in {j.batch for j in rows}:
+                change = history.change_of(d2, batch)
+                if not change:
+                    raise history.HistoryRefused(history.BACKFILLED)
+                _check(d2, change, quarantined_original=quarantined_original)
             out = revert_ops(d2, rows, kind=kind, preview=False, token=token, title=title,
                              job_id=ctx.job_id, ctx=ctx)
+            if any(j.op == "setting" for j in rows):
+                from mediamaster.api.routes import _public
+                from mediamaster.organize.plan import plan_pending
+
+                if any(j.src.startswith("naming\t") for j in rows):
+                    plan_pending(d2)
+                bus.publish("settings", _public(d2).model_dump())
         bus.publish("files", {"status": "undone"})
         bus.publish("duplicates", {"status": "changed"})
         return out
@@ -126,7 +142,7 @@ def revert_change(change_id: int, _: AuthDep, db: DbDep, preview: bool | None = 
     by a newer change is followed to where it is now."""
     cs = _get(db, change_id)
     try:
-        _check(db, cs, history.window_ids(db))
+        _check(db, cs)
     except history.HistoryRefused as exc:
         return refused_response(exc)
     # Phase 9: restoring compressed files is a restore too (the originals come back).
@@ -160,13 +176,15 @@ def revert_op(op_id: int, _: AuthDep, db: DbDep, preview: bool | None = None,
     else:
         ops = [j]
     try:
-        _check(db, cs, history.window_ids(db))
+        _check(db, cs)
     except history.HistoryRefused as exc:
         return refused_response(exc)
     from pathlib import Path
 
     q = next((o for o in ops if o.op == "quarantine"), None)
     name = Path((q or j).src or j.dst).name
+    if j.op == "setting":
+        name = j.src.partition("\t")[0].replace("_", " ")
     kind = "restore" if cs.kind in ("duplicates", "compress") else "revert"
     title = f"Restored {name} from quarantine" if kind == "restore" else f"Put back {name}"
     return _run(db, ops, kind=kind, preview=preview, token=preview_token, title=title, async_=async_)
@@ -189,6 +207,7 @@ class RestoreBody(BaseModel):
 class QuarantineRestoreBody(RestoreBody):
     op_ids: list[int] = Field(default_factory=list, max_length=5000)
     selection: dict | None = None
+    restore_original: bool = False
 
 
 class ItemsRestoreBody(RestoreBody):
@@ -197,7 +216,7 @@ class ItemsRestoreBody(RestoreBody):
 
 
 def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, async_: bool = False,
-             refused_before: list[dict] | None = None):
+             refused_before: list[dict] | None = None, quarantine: bool = False):
     """Plan here (the answer, the preview, the refusals); the run is a job `restore` that plans again
     with its own claims and checks the token, so a file moved, locked or claimed since is refused."""
     from mediamaster.restore import follow
@@ -229,7 +248,12 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
         from mediamaster.activity.runner import runner
 
         with new_session() as d2:
-            starts2 = [d2.get(JournalOp, i) for i in ids]
+            starts2 = history.rows_by_id(d2, ids)
+            if len(starts2) != len(ids):
+                raise history.StaleToken(history.STALE)
+            if not quarantine:
+                for batch in {j.batch for j in starts2}:
+                    history.guard(d2, history.change_of(d2, batch))
             plans2 = follow.plan(d2, starts2, job_id=ctx.job_id, **kw)
             history.check_token(d2, [fr.step() for fr in plans2], body.preview_token)
             if not any(fr.state == "ok" for fr in plans2):
@@ -264,7 +288,7 @@ def restore_op(op_id: int, body: RestoreBody, _: AuthDep, db: DbDep, async_: boo
     cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == j.batch))
     if cs is not None:  # the History window and why_not apply to a restore of a change (P4-I2, §5.5)
         try:
-            _check(db, cs, history.window_ids(db))
+            _check(db, cs)
         except history.HistoryRefused as exc:
             return refused_response(exc)
     return _restore(db, [j], body, f"Restored {name}", async_=async_)
@@ -278,7 +302,7 @@ def restore_change(change_id: int, body: RestoreBody, _: AuthDep, db: DbDep,
 
     cs = _get(db, change_id)
     try:  # the window and why_not, as a revert has them (P4-I2); /quarantine/restore is not limited
-        _check(db, cs, history.window_ids(db))
+        _check(db, cs)
     except history.HistoryRefused as exc:
         return refused_response(exc)
     starts = list(own_rows(db, cs.batch).values())
@@ -317,13 +341,12 @@ def restore_items(body: ItemsRestoreBody, _: AuthDep, db: DbDep, async_: bool = 
             return refused_response(history.HistoryRefused("No compressed original is available to restore."))
         # A compression must reverse the swap and quarantine steps together.
         # The ordinary file history chain deliberately refuses this operation.
-        window = history.window_ids(db)
         try:
             for batch in {row.batch for row in originals}:
                 change = history.change_of(db, batch)
                 if not change or change.kind != "compress":
                     raise history.HistoryRefused("The compression record is missing.")
-                _check(db, change, window)
+                _check(db, change)
         except history.HistoryRefused as exc:
             return refused_response(exc)
         units = {(row.batch, row.unit) for row in originals}
@@ -351,14 +374,13 @@ def restore_items(body: ItemsRestoreBody, _: AuthDep, db: DbDep, async_: bool = 
         return refused_response(history.HistoryRefused("There is nothing to restore in this selection."))
     # R2-I3: the window and why_not apply per file, as the History routes apply them (plan §8.4). A
     # refused file is left out and listed with its words; the others run.
-    window = history.window_ids(db)
     kept: list[JournalOp] = []
     refused: list[dict] = []
     for st in starts:
         cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == st.batch))
         try:
             if cs is not None:
-                _check(db, cs, window)
+                _check(db, cs)
         except history.HistoryRefused as exc:
             refused.append({"path": st.src or st.dst, "reason": str(exc), "op_id": st.id, "candidates": []})
             continue
@@ -411,4 +433,21 @@ def restore_quarantine(body: QuarantineRestoreBody, _: AuthDep, db: DbDep, async
             JournalOp.media_file_id.in_(mids), JournalOp.op == "quarantine", JournalOp.status == "done"))]
     rows = list(db.scalars(select(JournalOp).where(JournalOp.id.in_(ids), JournalOp.op == "quarantine",
                                                    JournalOp.status == "done").order_by(JournalOp.id)))
-    return _restore(db, rows, body, f"Restored {len(rows)} files from quarantine", async_=async_)
+    if body.restore_original or any(j.unit is not None for j in rows):
+        # Restore both sides of a compression swap, never move an original over its replacement.
+        if (not body.restore_original or len(rows) != 1 or rows[0].unit is None
+                or body.mode != "original" or body.selection is not None):
+            return refused_response(history.HistoryRefused("Choose one compressed file and use Restore original."))
+        row = rows[0]
+        cs = history.change_of(db, row.batch)
+        if cs is None or cs.kind != "compress":
+            return refused_response(history.HistoryRefused("The compression record is missing."))
+        try:
+            _check(db, cs, quarantined_original=True)
+        except history.HistoryRefused as exc:
+            return refused_response(exc)
+        ops = list(db.scalars(select(JournalOp).where(JournalOp.batch == row.batch,
+            JournalOp.unit == row.unit, JournalOp.status == "done")))
+        return _run(db, ops, kind="restore", title="Restored an original from quarantine",
+                    preview=body.preview, token=body.preview_token, async_=async_, quarantined_original=True)
+    return _restore(db, rows, body, f"Restored {len(rows)} files from quarantine", async_=async_, quarantine=True)

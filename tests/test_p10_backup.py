@@ -1043,7 +1043,7 @@ def test_setting_revert_refused_after_user_change(client, admin, lib, tmp_path):
     r = client.post(f"/api/v1/history/{change_id}/revert?preview=false")
     assert r.status_code == 200, r.text
     words = [x["reason"] for x in r.json()["refused"]]
-    assert "This setting was changed after the import, so it is left as it is" in words, r.json()
+    assert "This setting was changed again, so it is left as it is" in words, r.json()
     with new_session() as db:
         assert get_setting(db, "naming")["preset"] == "custom"
     assert f.with_name("R away.mkv").exists() and not f.exists()  # the file part is put back

@@ -10,7 +10,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { changeWords, compressWord, opName, PICTURE } from "./compress/historyCompress";
 
 /** The pane of one change (UI_SPEC v4 §8 "Expanding a change"): its files, each with From → To,
- * where it is now, and what refuses it. Paginated by "Show more". */
+ * where it is now, and what refuses it. Paginated in bounded pages. */
 export default function HistoryPane({ change, onShowFile, onJob, fileView = false }: {
   change: HChange;
   onShowFile: (uid: string) => void;
@@ -18,10 +18,10 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
   /** The list is a file's history (`?file=`): each step can be restored to its name and place. */
   fileView?: boolean;
 }) {
-  const [limit, setLimit] = useState(100);
+  const [offset, setOffset] = useState(0);
   const detail = useQuery({
-    queryKey: [...keys.change(change.id), limit],
-    queryFn: () => api<HChangeDetail>(`/history/${change.id}?limit=${limit}&offset=0`),
+    queryKey: [...keys.change(change.id), offset],
+    queryFn: () => api<HChangeDetail>(`/history/${change.id}?limit=100&offset=${offset}`),
   });
   const saySo = useSaySo();
   const [askAll, setAskAll] = useState(false);
@@ -60,7 +60,7 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
   const name = change.title;
   const total = d?.ops_total ?? 0;
   // UI_SPEC v4 §8.1: a compressed file whose new file was not finished while its original is whole in quarantine
-  const unfinished = change.kind === "compress" && d
+  const unfinished = change.revertible && change.kind === "compress" && d
     ? d.ops.find((o) => (o.uid || opName(o.name)) && o.status !== "done" && o.status !== "superseded" && !o.superseded) : undefined;
   const original = unfinished && d
     ? d.ops.find((x) => (unfinished.uid ? x.uid === unfinished.uid : opName(x.name) === opName(unfinished.name))
@@ -73,6 +73,7 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
         <span title={exactTime(change.created_at)}>{relativeTime(change.created_at)}</span>
         {" · "}{triggerWords(change.trigger)}{" · "}{changeWords(change)}
       </p>
+      {change.rollback_until && <p className="hs-note">Rollback available until <time dateTime={change.rollback_until}>{exactTime(change.rollback_until)}</time></p>}
       {change.superseded && <p className="hs-note">Some files of this change were restored to an earlier place since. Those steps are marked superseded.</p>}
       {change.revertible ? (
         <div className="hs-actions">
@@ -88,7 +89,7 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
       {detail.isError && <p className="hs-error" role="alert">{errorWords(detail.error)}</p>}
       {d && (
         <>
-          <h3>Files ({d.ops_total})</h3>
+          <h3>Steps ({d.ops_total})</h3>
           {unfinished && original && (
             <section className="hs-needs" aria-label="Not finished">
               <h3>Not finished</h3>
@@ -103,12 +104,16 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
             {shownOps(d.ops, change.kind).map((o) => (
               <li key={o.id} className="hs-op" data-op={o.op} data-held={unfinished && original && o.id === unfinished.id ? "true" : undefined}>
                 <div className="hs-op-top">
-                  <span className="hs-op-name" title={o.src ?? o.dst ?? o.name}>{change.kind === "compress" ? opName(o.name) : o.name}</span>
+                  <span className="hs-op-name" title={o.src ?? o.dst ?? o.name}>{o.op === "setting" ? settingName(o.src) : change.kind === "compress" ? opName(o.name) : o.name}</span>
                   <span className="hs-muted">{unfinished && original && o.id === unfinished.id ? "Not finished" : change.kind === "compress" ? compressWord(o.name) : opWords(o.op)}{o.size != null ? ` · ${formatSize(o.size)}` : ""}</span>
                 </div>
                 <div className="hs-op-path">
-                  {o.src && <span title={pathOf(o.src)}>From {midTrim(pathOf(o.src), 90)}</span>}
-                  {o.dst && o.dst !== o.src && <span title={pathOf(o.dst)}>To {midTrim(pathOf(o.dst), 90)}</span>}
+                  {o.op === "setting"
+                    ? <span>{settingValue(o.src)} → {settingValue(o.dst)}</span>
+                    : <>
+                      {o.src && <span title={pathOf(o.src)}>From {midTrim(pathOf(o.src), 90)}</span>}
+                      {o.dst && o.dst !== o.src && <span title={pathOf(o.dst)}>To {midTrim(pathOf(o.dst), 90)}</span>}
+                    </>}
                 </div>
                 {o.now_at && (
                   <p className="hs-note">Now at {midTrim(o.now_at, 90)}, changed since {o.at ? relativeTime(o.at) : "this change"}.</p>
@@ -129,13 +134,13 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
                   )}
                   {o.can_revert && !o.superseded && (
                     <button type="button" className="btn" disabled={busy} onClick={() => setAskOp(o)}>
-                      {restoreKind || o.action?.startsWith("Restore") ? "Restore this file" : "Put this file back"}
+                      {o.action ?? (restoreKind ? "Restore this file" : "Put this file back")}
                     </button>
                   )}
-                  {fileView && o.can_revert && !o.superseded && (
+                  {fileView && !isValue(o.op) && o.can_revert && !o.superseded && (
                     <button type="button" className="btn" disabled={busy} onClick={() => setAskPlace(o)}>Restore this name and place</button>
                   )}
-                  {o.uid && (
+                  {o.uid && o.uid !== "untracked" && (
                     <button type="button" className="btn" onClick={() => onShowFile(o.uid as string)}>
                       Show history of this file
                     </button>
@@ -144,10 +149,12 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
               </li>
             ))}
           </ol>
-          {d.ops_total > d.ops.length && (
-            <button type="button" className="btn" onClick={() => setLimit(limit + 100)}>
-              Show more files ({d.ops.length} of {d.ops_total})
-            </button>
+          {d.ops_total > 100 && (
+            <nav className="hs-actions" aria-label="Operation pages">
+              <button type="button" className="btn" disabled={!offset} onClick={() => setOffset(offset - 100)}>Previous</button>
+              <span className="hs-muted">{offset + 1}–{offset + d.ops.length} of {d.ops_total}</span>
+              <button type="button" className="btn" disabled={offset + 100 >= d.ops_total} onClick={() => setOffset(offset + 100)}>Next</button>
+            </nav>
           )}
         </>
       )}
@@ -161,9 +168,7 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
             void run(`/history/${change.id}/revert?async=true`);
           }}>
           <p>
-            {restoreKind
-              ? `Restore every file of "${name}" to where it was before, from wherever it is now. This applies to ${total} ${total === 1 ? "file" : "files"}.`
-              : `Put back every file of "${name}" to where it was. This applies to ${total} ${total === 1 ? "file" : "files"}.`}
+            Reverse “{name}” ({total} {total === 1 ? "step" : "steps"})? Conflicts will be skipped.
           </p>
         </ConfirmDialog>
       )}
@@ -191,15 +196,15 @@ export default function HistoryPane({ change, onShowFile, onJob, fileView = fals
       )}
       {askOp && (
         <ConfirmDialog
-          title={restoreKind ? "Restore this file?" : "Put this file back?"}
-          confirm={restoreKind ? "Restore this file" : "Put this file back"} cancel="Cancel" busy={busy}
+          title={isValue(askOp.op) ? "Revert this change?" : restoreKind ? "Restore this file?" : "Put this file back?"}
+          confirm={isValue(askOp.op) ? "Revert" : restoreKind ? "Restore this file" : "Put this file back"} cancel="Cancel" busy={busy}
           onCancel={() => setAskOp(null)}
           onConfirm={() => {
             const o = askOp;
             setAskOp(null);
             void run(`/history/ops/${o.id}/revert?async=true`);
           }}>
-          {change.kind === "compress"
+          {isValue(askOp.op) ? <p>Restore the previous {askOp.op}? Later edits will be preserved.</p> : change.kind === "compress"
             ? <p>Restore the original of {opName(askOp.name)}? The {PICTURE.test(opName(askOp.name)) ? "optimized" : "compressed"} file is removed and the original comes back from quarantine.</p>
             : <p>{askOp.name} goes back to where it was. Nothing is overwritten.</p>}
         </ConfirmDialog>
@@ -222,7 +227,21 @@ function shownOps<T extends { op: string; uid?: string | null; name: string }>(o
     && ops.some((x) => newFile(x) && ((o.uid && x.uid === o.uid) || opName(x.name) === opName(o.name)))));
 }
 
+function settingName(s: string | null) {
+  const key = (s ?? "").split("\t")[0].replaceAll("_", " ");
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function settingValue(s: string | null) {
+  const value = (s ?? "").split("\t")[1] ?? "";
+  if (value === "true") return "On";
+  if (value === "false") return "Off";
+  return value.replace(/^"|"$/g, "");
+}
+
+const isValue = (op: string) => ["setting", "match", "lock"].includes(op);
 const OP_WORDS: Record<string, string> = {
+  setting: "Setting", lock: "Lock", match: "Match", external: "Request", connection: "Connection",
   move: "Moved", copy: "Copied", hardlink: "Linked", symlink: "Linked", quarantine: "Removed to quarantine",
   delete: "Deleted", restore: "Restored", putback: "Put back", swap_in: "Compressed", swap_out: "Original set aside",
   rename: "Renamed", optimize: "Optimized", compress: "Compressed",
@@ -243,7 +262,10 @@ const COUNT_WORDS: Record<string, string> = {
 };
 
 export function countWords(c: Record<string, number>): string {
-  const parts = Object.entries(c).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${COUNT_WORDS[k] ?? k}`);
+  if (c.external) return "External request";
+  if (c.connection) return "Connection";
+  const parts = Object.entries(c).filter(([, n]) => n > 0).map(([k, n]) =>
+    `${n} ${isValue(k) && n > 1 ? k === "match" ? "matches" : k + "s" : COUNT_WORDS[k] ?? k}`);
   return parts.length ? parts.join(", ") : "No files";
 }
 

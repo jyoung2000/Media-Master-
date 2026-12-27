@@ -334,7 +334,15 @@ def test_unclear_swap_at_startup_keeps_the_original_restorable(config_dir, tmp_p
         c.__exit__(None, None, None)
 
 
-def test_purge_now_keeps_an_original_whose_compressed_file_is_gone_or_changed(client, lib):
+def _advance_purge_clock(monkeypatch):
+    """Exercise replacement and race checks as cleanup becomes due while restore is open."""
+    from mediamaster.compress import swap
+    from mediamaster.models import utcnow
+
+    monkeypatch.setattr(swap, "utcnow", lambda: utcnow() + timedelta(days=8))
+
+
+def test_purge_now_keeps_an_original_whose_compressed_file_is_gone_or_changed(client, lib, monkeypatch):
     """Purge now (and the nightly purge) delete an original only while the compressed file is
     there unchanged. Before: the original went, though nothing replaced it."""
     srcs = [cu.png_with_text(lib["movie"] / f"I{i}" / "poster.png", size=96, seed=i) for i in range(3)]
@@ -344,6 +352,7 @@ def test_purge_now_keeps_an_original_whose_compressed_file_is_gone_or_changed(cl
     by_path = {i["path"]: i["id"] for i in cu.candidates(client, "image")}
     jobs = cu.compress(client, [by_path[str(p)] for p in srcs], kind="image").json()["jobs"]
     assert [j["status"] for j in jobs] == ["done"] * 3
+    _advance_purge_clock(monkeypatch)
     srcs[0].unlink()  # the user deleted the compressed file
     srcs[1].write_bytes(srcs[1].read_bytes() + b"edited")  # another program changed it
     p = client.post("/api/v1/compress/purge", json={}, params={"preview": True}).json()
@@ -742,6 +751,7 @@ def test_a_purge_that_checked_first_cannot_delete_during_a_restore(client, lib, 
 
     src, digest, j = _done_image(client, lib)
     new = sha(src)
+    _advance_purge_clock(monkeypatch)
     checked, restore_mid, deleted = threading.Event(), threading.Event(), threading.Event()
     real_rp, real_so, real_pq = swap.replacement_problem, apply._swap_out, executor.purge_quarantined
     first: list = []
@@ -1206,7 +1216,7 @@ def test_jobs_list_in_queue_order(client, lib):
     assert client.get("/api/v1/compress/jobs", params={"order": "random"}).status_code == 422
 
 
-def test_totals_count_held_originals_apart(client, lib):
+def test_totals_count_held_originals_apart(client, lib, monkeypatch):
     """UI follow-up observations 1 and 2: an original a purge would refuse is not reclaimable,
     and originals held in quarantine (a compressed file gone, a Restore that stopped partway)
     are counted apart, so the totals add up to what is in quarantine."""
@@ -1216,6 +1226,7 @@ def test_totals_count_held_originals_apart(client, lib):
     by_path = {i["path"]: i["id"] for i in cu.candidates(client, "image")}
     jobs = cu.compress(client, [by_path[str(p)] for p in srcs], kind="image").json()["jobs"]
     assert [j["status"] for j in jobs] == ["done", "done"]
+    _advance_purge_clock(monkeypatch)
     srcs[0].unlink()  # the user deleted one compressed file
     t = client.get("/api/v1/compress/status").json()["totals"]["image"]
     assert t["reclaimable_files"] == 1 and t["held_files"] == 1, t

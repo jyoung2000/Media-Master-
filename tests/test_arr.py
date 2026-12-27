@@ -146,6 +146,11 @@ def test_connections(client, managers):
         assert client.put(API + "/settings/sonarr", json={"url": url}).status_code == 422
     assert client.delete(API + "/settings/sonarr").status_code == 200
     assert client.post(API + "/library", json={"file_id": 1}).status_code == 409
+    logs = client.get("/api/v1/history?kind=connection").json()["items"]
+    assert [c["title"] for c in logs] == ["Disconnected Sonarr", "Connected Radarr", "Connected Sonarr"]
+    for c in logs:
+        detail = client.get(f"/api/v1/history/{c['id']}")
+        assert not c["revertible"] and "offline-test-only" not in detail.text and "manager.test" not in detail.text
 
 
 def test_missing(client, managers):
@@ -175,6 +180,10 @@ def test_search_and_confirm(client, managers):
     assert client.post(API + "/request", json=confirm).status_code == 200
     assert client.post(API + "/request", json=confirm).status_code == 409
     assert managers.writes == [("sonarr", "release", {"guid": "private-indexer-id", "indexerId": 33})]
+    log = client.get("/api/v1/history?kind=external").json()
+    assert log["total"] == 1 and not log["items"][0]["revertible"]
+    entry = client.get(f"/api/v1/history/{log['items'][0]['id']}")
+    assert "Sonarr" in entry.text and "private-indexer-id" not in entry.text and confirm["ticket"] not in entry.text
 
 
 def test_recheck_before_grab(client, managers):

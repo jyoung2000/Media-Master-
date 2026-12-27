@@ -231,11 +231,12 @@ def test_preview_mode_changes_nothing(client, lib, compress_media):
     assert client.get("/api/v1/settings").json()["dry_run"] is True
     pp = client.post("/api/v1/compress/purge", json={})
     assert pp.status_code == 200 and pp.json()["preview"] is True and pp.json()["ops"][0]["op"] == "delete"
-    assert pp.json()["title"] == "Delete 1 original from quarantine" and pp.json()["bytes"] > 0
+    assert pp.json()["count"] == 0 and pp.json()["bytes"] == 0
+    assert "seven days" in pp.json()["ops"][0]["reason"]
     q = Path(pp.json()["ops"][0]["src"])
     assert q.exists()
     r = client.post(f"/api/v1/compress/purge?preview=false&preview_token={pp.json()['preview_token']}", json={})
-    assert r.status_code == 200 and r.json()["deleted"] == 1 and not q.exists()
+    assert r.status_code == 200 and r.json()["deleted"] == 0 and q.exists()
 
 
 # --- the two new guarded removals --------------------------------------------------------------

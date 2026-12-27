@@ -40,7 +40,8 @@ def setting(db: Session, key: str):
 
 def keep_days(db: Session) -> int:
     try:
-        return max(-1, min(365, int(get_setting(db, "compress_keep_originals_days"))))
+        value = int(get_setting(db, "compress_keep_originals_days"))
+        return -1 if value == -1 else max(7, min(365, value))
     except (TypeError, ValueError):
         return 7
 

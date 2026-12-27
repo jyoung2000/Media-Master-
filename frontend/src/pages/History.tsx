@@ -26,6 +26,8 @@ const KINDS: { value: string; label: string }[] = [
   { value: "restore,revert", label: "Restores" },
   { value: "compress", label: "Compress" },
   { value: "import", label: "Imports" },
+  { value: "settings,locks", label: "Settings and locks" },
+  { value: "external,connection", label: "Sonarr and Radarr" },
 ];
 const PAGE = 50;
 
@@ -37,15 +39,14 @@ export default function History() {
   const q = params.get("q") ?? "";
   const [search, setSearch] = useState(q);
   const [revertibleOnly, setRevertibleOnly] = useState(false);
-  const [limit, setLimit] = useState(PAGE);
+  const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const qc = useQueryClient();
   const saySo = useSaySo();
 
   const list = useQuery({
-    queryKey: [...keys.history, kind, file, folder, q, revertibleOnly, limit],
-    queryFn: () => api<HistoryList>(historyPath({ kind, file, folder, q, revertible: revertibleOnly, limit })),
-    placeholderData: (prev) => prev,
+    queryKey: [...keys.history, kind, file, folder, q, revertibleOnly, offset],
+    queryFn: () => api<HistoryList>(historyPath({ kind, file, folder, q, revertible: revertibleOnly, limit: PAGE, offset })),
   });
   const summary = useQuery({ queryKey: quarantineSummaryKey, queryFn: () => api<QuarantineSummary>("/quarantine/summary") });
   // the originals of compressed files and optimized images (UI_SPEC v4 §8.1): counted on the Files compress view
@@ -64,7 +65,7 @@ export default function History() {
     if (value) next.set(name, value);
     else next.delete(name);
     setParams(next, { replace: true });
-    setLimit(PAGE);
+    setOffset(0);
   };
 
   const onSearch = (e: FormEvent) => {
@@ -190,7 +191,19 @@ export default function History() {
   const items = list.data?.items ?? [];
   const selectedChange = items.find((c) => c.id === selected) ?? null;
   const total = list.data?.total ?? 0;
-  const keep = list.data?.keep ?? 10;
+  // One wakeup at the next visible deadline, no polling or background history scans.
+  useEffect(() => {
+    if (!list.data) return;
+    if (offset && offset >= list.data.total) {
+      setOffset(Math.max(0, offset - PAGE));
+      return;
+    }
+    const next = Math.min(...list.data.items.map((c) => c.rollback_until ? Date.parse(c.rollback_until) : Infinity));
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(() => void qc.invalidateQueries({ queryKey: keys.history }),
+      Math.max(1000, next - Date.now() + 500));
+    return () => window.clearTimeout(timer);
+  }, [list.data, offset, qc]);
   const label = KINDS.find((k) => k.value === kind)?.label ?? "All";
   const shown = revertibleOnly ? items.filter((c) => c.revertible) : items;
   const filtered = !!(kind || file || folder || q || revertibleOnly);
@@ -200,7 +213,7 @@ export default function History() {
       <div className="hs-head">
         <div>
           <h1>History</h1>
-          <p className="hs-muted">Every change mediaMaster has made to your files, newest first.</p>
+          <p className="hs-muted">A permanent record of library changes and requests.</p>
         </div>
         <div className="hs-head-actions">
           <button type="button" className="btn" disabled={busy || !!uploading} onClick={() => setAskExport(true)}>Export backup</button>
@@ -213,7 +226,7 @@ export default function History() {
       </div>
 
       <div className="hs-banner">
-        <p>You can revert your last {keep} changes.</p>
+        <p>Roll back supported changes for {list.data?.rollback_days ?? 7} days after completion.</p>
         {summary.data && summary.data.files > 0 ? (
           <p>
             In quarantine: {summary.data.files} {summary.data.files === 1 ? "file" : "files"}, {formatSize(summary.data.bytes)}
@@ -270,7 +283,7 @@ export default function History() {
           </select>
         </label>
         <label className="hs-check">
-          <input type="checkbox" className="sr-only" checked={revertibleOnly} onChange={(e) => setRevertibleOnly(e.target.checked)} />
+          <input type="checkbox" className="sr-only" checked={revertibleOnly} onChange={(e) => { setOffset(0); setRevertibleOnly(e.target.checked); }} />
           <span className="hs-box" aria-hidden="true" />
           Can be reverted
         </label>
@@ -310,7 +323,12 @@ export default function History() {
                 <li key={c.id} className={c.id === selected ? "hs-row selected" : "hs-row"}
                   onContextMenu={(e) => { e.preventDefault(); setRowMenu({ c, at: { x: e.clientX, y: e.clientY, from: null } }); }}>
                   <button type="button" id={`hs-row-${c.id}`} className="hs-row-main" aria-pressed={c.id === selected}
-                    onClick={() => setSelected(c.id)}
+                    onClick={() => {
+                      setSelected(c.id === selected ? null : c.id);
+                      if (window.matchMedia("(max-width: 899px)").matches) {
+                        requestAnimationFrame(() => document.getElementById("hs-pane-title")?.scrollIntoView({ block: "start" }));
+                      }
+                    }}
                     onKeyDown={(e) => {
                       const i = shown.findIndex((x) => x.id === c.id);
                       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -338,14 +356,16 @@ export default function History() {
               ))}
             </ol>
           )}
-          {list.data && items.length < total && (
-            <button type="button" className="btn hs-more" onClick={() => setLimit(limit + PAGE)}>
-              Show more changes ({items.length} of {total})
-            </button>
+          {list.data && total > PAGE && (
+            <nav className="hs-actions" aria-label="Change pages">
+              <button type="button" className="btn" disabled={!offset} onClick={() => setOffset(offset - PAGE)}>Previous</button>
+              <span className="hs-muted">{offset + 1}–{offset + items.length} of {total}</span>
+              <button type="button" className="btn" disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>Next</button>
+            </nav>
           )}
         </div>
         {selectedChange && (
-          <HistoryPane change={selectedChange} onJob={(id) => setJobId(id)} fileView={!!file}
+          <HistoryPane key={selectedChange.id} change={selectedChange} onJob={(id) => setJobId(id)} fileView={!!file}
             onShowFile={(uid) => setFilter("file", uid)} />
         )}
       </div>
@@ -372,7 +392,7 @@ export default function History() {
             setAskChange(null);
             void act(c);
           }}>
-          <p>From where it is now, to where it was. {askChange.title}: {countWords(askChange.counts)}. Nothing is overwritten.</p>
+          <p>Reverse “{askChange.title}” ({countWords(askChange.counts)})? Conflicts will be skipped.</p>
         </ConfirmDialog>
       )}
       {askExport && (
@@ -458,9 +478,11 @@ function ExportDialog({ busy, onExport, onScan, onCancel }: {
 function chipWords(c: HChange): string {
   if (c.superseded) return "Superseded";
   if (c.reverted_at) return "Reverted";
+  if (c.kind === "external") return "Sent";
+  if (c.kind === "connection") return "Recorded";
   if (c.permanent) return "Deleted permanently";
   if (!c.revertible && c.kind === "compress" && /cleared|purged/i.test(c.why_not ?? "")) return "Originals cleared";
-  if (!c.revertible && c.why_not && /too old|window|outside/i.test(c.why_not)) return "Too old to revert";
+  if (!c.revertible && c.why_not && /too old|window|outside/i.test(c.why_not)) return "Rollback expired";
   if (c.status === "failed") return "Failed";
   if (c.status === "partial") return "Partly done";
   if (c.status === "running") return "Running";

@@ -2,15 +2,10 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, keys, post, type SuspiciousList as List, type SuspiciousRow } from "../lib/api";
 import { formatSize, relativeTime } from "../lib/format";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { useSaySo } from "./SaySo";
 import { midTrim } from "../lib/format";
 
-/** The Suspicious files tab (user request 2026-11-30): what the security check found, where each
- *  file is, when it arrived, and the two ways to get rid of it — Remove, which moves it to
- *  quarantine so it can be restored, and Force delete, which removes it for good and always asks
- *  first. Heuristics only: no signature database, so the words say what was noticed, not a verdict. */
-
+/** Removal always moves files into recoverable quarantine. */
 const WORST: Record<string, string> = { high: "Likely harmful", medium: "Worth a look", low: "Odd" };
 
 function when(row: SuspiciousRow): string {
@@ -27,7 +22,6 @@ export default function SuspiciousFiles() {
   });
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [ask, setAsk] = useState<SuspiciousRow | null>(null);
   const refresh = () => {
     qc.invalidateQueries({ queryKey: keys.suspicious });
     qc.invalidateQueries({ queryKey: keys.summary });
@@ -54,27 +48,7 @@ export default function SuspiciousFiles() {
     onError: (e: Error) => setError(e.message),
   });
 
-  /** Force delete: the confirmation first, then the server's preview of this one file, then the
-   *  delete with that preview's token. No token, no deletion. */
-  const force = useMutation({
-    mutationFn: async (row: SuspiciousRow) => {
-      const body = { ids: [row.id] };
-      const prev = await post<{ preview_token: string; count: number; ops: { reason: string | null }[] }>(
-        "/suspicious/delete?preview=true", body);
-      // The server refused it: say why it refused, not just that it did.
-      if (prev.count === 0) throw new Error(prev.ops?.[0]?.reason ?? "This file cannot be deleted now; check again.");
-      return post<{ deleted: number; refused: { path: string; reason: string }[] }>(
-        `/suspicious/delete?preview=false&preview_token=${encodeURIComponent(prev.preview_token)}`, body);
-    },
-    onSuccess: (r, row) => {
-      setError(null);
-      setNote(r.deleted ? `Deleted “${row.name}” for good.` : (r.refused[0]?.reason ?? "It was left in place."));
-      refresh();
-    },
-    onError: (e: Error) => setError(e.message),
-  });
-
-  const busy = check.isPending || remove.isPending || force.isPending;
+  const busy = check.isPending || remove.isPending;
   const rows = list.data?.items ?? [];
   const counts = list.data?.counts;
 
@@ -135,30 +109,11 @@ export default function SuspiciousFiles() {
                   <button type="button" className="btn" disabled={busy} onClick={() => { setNote(null); remove.mutate(row); }}>
                     Remove
                   </button>
-                  <button type="button" className="btn btn-danger" disabled={busy} onClick={() => { setNote(null); setAsk(row); }}>
-                    Force delete…
-                  </button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-      )}
-      {ask && (
-        <ConfirmDialog
-          title="Delete permanently?"
-          confirm="Delete permanently"
-          cancel="Cancel"
-          danger
-          busy={force.isPending}
-          onCancel={() => setAsk(null)}
-          onConfirm={() => { const row = ask; setAsk(null); force.mutate(row); }}
-        >
-          <p>
-            “{ask.name}” is removed for good, with no copy in quarantine. It cannot be restored
-            afterwards. Use Remove instead if you want to be able to put it back.
-          </p>
-        </ConfirmDialog>
       )}
     </section>
   );

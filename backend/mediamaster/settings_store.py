@@ -40,23 +40,32 @@ DEFAULTS: dict[str, Any] = {
     "compress_min_saving": 10,  # percent, 1 – 90
     "compress_window": {"always": True, "start": "01:00", "end": "06:00"},
     "compress_verify_hashes": True,
-    "compress_keep_originals_days": 7,  # -1 = manual only, 0 = right after the check
+    "compress_keep_originals_days": 7,  # -1 = manual only
     "compress_images": True,
     "compress_image_min_saving": 3,  # percent, 1 – 90
     "naming": {"preset": "plain", "movie": None, "tv": None, "colon": " - "},
 }
 
 
+ROLLBACK_DAYS = 7
+
+
+def _retention(key: str, value: Any) -> Any:
+    if key == "duplicate_trash_days" or (key == "compress_keep_originals_days" and value != -1):
+        return max(ROLLBACK_DAYS, int(value))
+    return value
+
+
 def get_setting(db: Session, key: str) -> Any:
     row = db.get(Setting, key)
     if row is None:
         return DEFAULTS.get(key)
-    return json.loads(row.value)
+    return _retention(key, json.loads(row.value))
 
 
 def set_setting(db: Session, key: str, value: Any) -> None:
     row = db.get(Setting, key)
-    encoded = json.dumps(value)
+    encoded = json.dumps(_retention(key, value))
     if row is None:
         db.add(Setting(key=key, value=encoded, updated_at=utcnow()))
     else:

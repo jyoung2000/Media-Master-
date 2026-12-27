@@ -22,27 +22,14 @@ from mediamaster.settings_store import get_setting
 WHY = ("duplicate", "deleted", "compressed_original")
 
 
-def _why_of(db: Session, j: JournalOp, kinds: dict[str, str]) -> str:
-    if j.unit is not None:
-        return "compressed_original"
-    kind = kinds.get(j.batch)
-    if kind is None:
-        cs = db.scalar(select(ChangeSet).where(ChangeSet.batch == j.batch))
-        kind = cs.kind if cs is not None else ""
-        kinds[j.batch] = kind
-    return "deleted" if kind == "remove" else "duplicate"
-
-
-def _kept_words(db: Session, j: JournalOp, window: set[int], n_keep: int, days: int) -> tuple[str, str | None]:
-    """(kept, purge_after iso). `kept` is the plain-words state of the row (plan §8.4)."""
-    created = j.created_at if j.created_at is None or j.created_at.tzinfo else j.created_at.replace(tzinfo=UTC)
-    purge_at = created + timedelta(days=days) if created else None
-    cs = history.change_of(db, j.batch)
-    if cs is not None and cs.id in window and not cs.backfilled:
-        return f"Kept while it's among your last {n_keep} changes", iso_utc(purge_at)
-    if purge_at is None:
-        return "", None
-    return f"Leaves quarantine on {purge_at.strftime('%Y-%m-%d')}", iso_utc(purge_at)
+def _kept_words(j: JournalOp, days: int, until) -> tuple[str, str | None]:
+    if until is None:
+        return "Protected while this change is running", None
+    if days < 0:
+        return "Kept until manually cleared", None
+    created = j.created_at if j.created_at.tzinfo else j.created_at.replace(tzinfo=UTC)
+    purge = iso_utc(max(until, created + timedelta(days=days)))
+    return f"Eligible for cleanup on {purge[:10]}", purge
 
 
 def _why_sql():
@@ -65,8 +52,6 @@ def list_items(db: Session, *, why: str | None = None, q: str | None = None, lim
 
     original_days = keep_days(db)
     days = int(get_setting(db, "duplicate_trash_days") or 30)
-    n_keep = history.keep(db)
-    window = history.window_ids(db)
     needle = (q or "").strip().casefold()
     base = [JournalOp.op == "quarantine", JournalOp.status.in_(("done", "kept")), JournalOp.dst != ""]
     conds = list(base)
@@ -80,24 +65,24 @@ def list_items(db: Session, *, why: str | None = None, q: str | None = None, lim
     sort = JournalOp.id.desc() if by is None else by.desc() if direction == "desc" else by
     rows = list(db.scalars(select(JournalOp).where(*conds).order_by(sort, JournalOp.id.desc())
                            .offset(max(offset, 0)).limit(limit))) if offset < rec_total else []
-    kinds: dict[str, str] = {}
+    batches = {cs.batch: cs for cs in db.scalars(select(ChangeSet).where(
+        ChangeSet.batch.in_({j.batch for j in rows})))} if rows else {}
     items = []
     for j in rows:
         if not os.path.lexists(j.dst):  # only the rows of the page are checked on disk
             continue
-        w = _why_of(db, j, kinds)
-        if w == "compressed_original":
-            purge = iso_utc(j.created_at + timedelta(days=original_days)) if original_days >= 0 else None
-            kept = f"Eligible for cleanup on {purge[:10]}" if purge else "Kept until manually cleared"
-        else:
-            kept, purge = _kept_words(db, j, window, n_keep, days)
+        cs = batches.get(j.batch)
+        w = ("compressed_original" if j.unit is not None else
+             "deleted" if cs and cs.kind == "remove" else "duplicate")
+        until = history.protection_deadline(j, cs)
+        kept, purge = _kept_words(j, original_days if w == "compressed_original" else days, until)
         try:
             size = os.lstat(j.dst).st_size
         except OSError:
             size = j.size
         items.append({"op_id": j.id, "name": Path(j.src).name, "original_path": j.src, "quarantine_path": j.dst,
                       "size": size, "removed_at": iso_utc(j.created_at), "why": w, "purge_after": purge,
-                      "kept": kept, "recorded": True})
+                      "kept": kept, "recorded": True, "protected_until": iso_utc(until)})
     total = rec_total
     if why in (None, ""):
         recorded_paths = set(db.scalars(select(JournalOp.dst).where(*base)))
@@ -160,7 +145,7 @@ HAS_RECORD = "This file has a record in quarantine; choose it from the quarantin
 def force_delete(db: Session, op_ids: list[int], paths: list[str], *, preview: bool,
                  token: str | None) -> dict:
     """Force delete (right-click in Quarantine): remove the chosen quarantined files for good, now,
-    whatever the day limit. `op_ids` are recorded quarantine rows; `paths` are unrecorded files inside a
+    after the rollback deadline. `op_ids` are recorded quarantine rows; `paths` are unrecorded files inside a
     `.mediamaster-trash` folder. Always previews first, whatever the preview mode setting: a real run
     needs the token of a preview of the same files (the confirm dialog's say-so). Every removal goes
     through the executor's single deleter, journaled first, in one `cleanup` change. A compress original
@@ -169,7 +154,6 @@ def force_delete(db: Session, op_ids: list[int], paths: list[str], *, preview: b
 
     from mediamaster.compress.swap import _mark_purged, replacement_problem
     from mediamaster.duplicates import executor
-    from mediamaster.filemgr.locks import is_locked
 
     ids = sorted({int(i) for i in op_ids})
     rows = [j for j in history.rows_by_id(db, ids) if j.op == "quarantine" and j.status == "done"]
@@ -187,27 +171,16 @@ def force_delete(db: Session, op_ids: list[int], paths: list[str], *, preview: b
     bases = history.trash_bases(db)
     recorded = set(db.scalars(select(JournalOp.dst).where(
         JournalOp.op == "quarantine", JournalOp.status.in_(("done", "kept"))))) if paths else set()
-    loose: list[tuple[str, int | None, float | None, str | None]] = []
     for raw in dict.fromkeys(paths):
         p = Path(raw)
         rp = executor._real_location(p) if p.is_absolute() else None
-        size = mtime = None
         if rp is None or not any(rp.is_relative_to(b) and rp != b for b in bases):
             why = NOT_IN_QUARANTINE
         elif raw in recorded or str(rp) in recorded:
             why = HAS_RECORD
-        elif not os.path.lexists(rp):
-            why = history.GONE_WORDS
-        elif not (rp.is_symlink() or rp.is_file()):
-            why = "Not a file, so it was left alone."
         else:
-            info = is_locked(str(rp), db)
-            why = info.words if info is not None else None
-            st = os.lstat(rp)
-            size, mtime = st.st_size, st.st_mtime
-        path = str(rp) if rp is not None else raw
-        steps.append(history.Step("delete", path, "", size, "refused" if why else "ok", why))
-        loose.append((path, size, mtime, why))
+            why = "No quarantine record. The rollback deadline cannot be verified."
+        steps.append(history.Step("delete", raw, "", None, "refused", why))
 
     if not steps:
         raise ValueError("Choose files in quarantine to delete.")
@@ -223,25 +196,6 @@ def force_delete(db: Session, op_ids: list[int], paths: list[str], *, preview: b
     out = history.purge_rows(db, planned["cands"], preview=False, token=None, trigger="user", preview_title="",
                              ch=ch, after=_mark_purged(db), hold=hold, recheck=recheck, checked=True)
     done, failed, freed = out["deleted"], out["failed"], out["bytes"]
-    for path, size, mtime, why in loose:
-        if why is not None:
-            continue
-        db.commit()
-        with executor.QUARANTINE_LOCK:
-            if is_locked(path, db) is not None:
-                continue
-            d = ch.journal(None, "delete", path, "", size, mtime)
-            try:
-                executor.purge_quarantined(path, size, mtime, None)
-            except (OSError, executor.RemovalRefused) as exc:
-                d.status, d.error = "failed", str(exc)
-                db.commit()
-                failed += 1
-                continue
-            d.status = "done"
-            db.commit()
-        done += 1
-        freed += size or 0
     if done:
         for base in history.trash_bases(db):
             history._remove_empty_quarantine(ch, base)

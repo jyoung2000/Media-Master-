@@ -1010,14 +1010,20 @@ class PurgeRow(QuarantineBase):
     def plan(self, s) -> Out:
         from mediamaster.history import purge_rows
 
-        res = purge_rows(s, [self.op(s)], preview=True, token=None, trigger="user", preview_title="Clear")
+        from datetime import timedelta
+
+        # Exercise lock checks on a file old enough for the seven-day hold to have expired.
+        res = purge_rows(s, [self.op(s)], now=utcnow() + timedelta(days=8), preview=True, token=None, trigger="user", preview_title="Clear")
         bad = [o for o in res["ops"] if o["will"] == "refused"]
         return Out(bool(bad), bad[0]["reason"] if bad else None)
 
     def run(self, s, out: Out) -> Out:
         from mediamaster.history import purge_rows
 
-        res = purge_rows(s, [self.op(s)], preview=False, token=None, trigger="user", preview_title="Clear")
+        from datetime import timedelta
+
+        # Exercise lock checks on a file old enough for the seven-day hold to have expired.
+        res = purge_rows(s, [self.op(s)], now=utcnow() + timedelta(days=8), preview=False, token=None, trigger="user", preview_title="Clear")
         if res["deleted"]:
             return Out(False)
         return Out(True, self.plan(s).words)

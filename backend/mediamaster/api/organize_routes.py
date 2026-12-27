@@ -55,7 +55,7 @@ from mediamaster.organize.identify import Identifier
 from mediamaster.organize.pipeline import leave_group, load_group, save_decision
 from mediamaster.organize.plan import plan_pending
 from mediamaster.pipeline.media_types import VIDEO_EXTENSIONS
-from mediamaster.settings_store import get_setting, set_setting
+from mediamaster.settings_store import get_setting
 from mediamaster.sources.base import Category, Kind, SourceError
 from mediamaster.sources.catalogue import SOURCES
 from mediamaster.sources.config_store import get_order
@@ -251,8 +251,7 @@ def put_templates(body: NamingBody, request: Request, _: AuthDep, db: DbDep) -> 
                 naming.validate(tpl, cat)
             except naming.TemplateError as exc:
                 raise _bad(f"{'Movie' if cat == 'movie' else 'TV'} template: {exc}") from None
-    set_setting(db, "naming", body.model_dump())
-    db.commit()
+    history.save_settings(db, {"naming": body.model_dump()}, "Updated naming templates")
     plan_pending(db)  # destinations follow the new names (nothing moves in preview mode)
     _processor(request).kick()
     return _naming_view(db)

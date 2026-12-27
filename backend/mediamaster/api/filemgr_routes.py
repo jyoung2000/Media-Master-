@@ -19,7 +19,7 @@ from sqlalchemy import select
 from mediamaster.auth import AuthDep, DbDep, StreamAuthDep
 from mediamaster.filemgr import listing, quarantine as Q, selection as SEL
 from mediamaster.filemgr.locks import is_locked, set_file_lock, set_folder_lock
-from mediamaster.models import MediaFile
+from mediamaster.models import JournalOp, MediaFile
 from mediamaster.organize import libraries
 from mediamaster.settings_store import get_setting, set_setting
 
@@ -55,14 +55,37 @@ def selection_summary(body: SelectionBody, _: AuthDep, db: DbDep) -> dict:
 
 @router.post("/items/lock")
 def items_lock(body: LockBody, _: AuthDep, db: DbDep) -> dict:
-    """Lock or unlock a selection. Changes no file, is no History change, needs no preview
-    (plan §8.1). A folder selection locks the folder (everything under it, later files too)."""
+    """Record just the locks that changed, including paths unlocked by inode."""
+    from mediamaster.backup.rules import lock_held, lock_text
+    from mediamaster.history import record
+
+    ops = []
+    title = "Locked items" if body.locked else "Unlocked items"
+
+    def change(path, media=None, folder=False):
+        before = lock_held(db, path, folder)
+        if folder:
+            set_folder_lock(db, path, body.locked)
+            removed = []
+        else:
+            removed = set_file_lock(db, path, body.locked)
+        db.flush()
+        changed = set(removed)
+        if before != lock_held(db, path, folder):
+            changed.add(path)
+        for target in sorted(changed):
+            ops.append(JournalOp(op="lock", src=target, dst=lock_text(body.locked),
+                                 hash=lock_text(not body.locked),
+                                 uid=None if folder else media.uid if media else "untracked",
+                                 media_file_id=media.id if media and target == path else None))
+        return removed
+
     sel = body.selection or {}
     if listing.picture_selection(sel):
         paths = [c.path for c in db.scalars(listing.pictures(db, sel))]
         for path in paths:
-            set_file_lock(db, path, body.locked)
-        db.commit()
+            change(path)
+        record(db, "locks", title, ops)
         return {"locked": body.locked, "folders": 0, "files": len(paths)}
     if sel.get("folder") and not any(sel.get(k) for k in (
             "ids", "except", "except_folders", "filters", "q", "groups", "except_groups")) and sel.get("view", "all") == "all":
@@ -70,8 +93,8 @@ def items_lock(body: LockBody, _: AuthDep, db: DbDep) -> dict:
         allowed = libraries.allowed_roots(db)
         if not libraries.is_allowed(Path(folder), allowed):
             raise _bad("That folder is not one of your folders.")
-        set_folder_lock(db, folder, body.locked)
-        db.commit()
+        change(folder, folder=True)
+        record(db, "locks", title, ops)
         return {"locked": body.locked, "folders": 1, "files": 0}
     try:
         ids = listing.resolve(db, sel)
@@ -83,9 +106,9 @@ def items_lock(body: LockBody, _: AuthDep, db: DbDep) -> dict:
         m = db.get(MediaFile, mid)
         if m is None:
             continue
-        removed += set_file_lock(db, m.path, body.locked)
+        removed += change(m.path, m)
         n += 1
-    db.commit()
+    record(db, "locks", title, ops)
     # R6-I3: an Unlock names every lock it removed (the path the lock was made on, which may differ from the row's)
     out = {"locked": body.locked, "folders": 0, "files": n}
     if not body.locked:

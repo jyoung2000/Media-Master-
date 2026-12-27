@@ -11,7 +11,8 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from mediamaster.config import get_settings
-from mediamaster.models import SourceCredential, utcnow
+from mediamaster.history import record
+from mediamaster.models import JournalOp, SourceCredential, utcnow
 from mediamaster.sources.secrets import decrypt_json, encrypt_json, register_secret
 
 Service = Literal["sonarr", "radarr"]
@@ -49,7 +50,10 @@ def save(db: Session, service: Service, url: str, key: str) -> dict:
         profiles = manager.profiles()
     data = encrypt_json(get_settings().config_dir, config)
     db.merge(SourceCredential(source_id=service, data=data, updated_at=utcnow()))
-    db.commit()
+    action = "Updated" if old else "Connected"
+    name = NAMES[service]
+    record(db, "connection", f"{action} {name}", [
+        JournalOp(op="connection", src=name, dst=action)] if config != old else [])
     return {"url": url, "profiles": len(profiles)}
 
 

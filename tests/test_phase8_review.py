@@ -244,7 +244,7 @@ def test_prune_keeps_a_change_whose_quarantine_files_exist(client, dup_lib):
     old = utcnow() - timedelta(days=200)
     with new_session() as db:
         db.execute(update(JournalOp).values(created_at=old))
-        db.execute(update(ChangeSet).values(created_at=old))
+        db.execute(update(ChangeSet).values(created_at=old, finished_at=old))
         db.add(ChangeSet(batch="newer", kind="sort", trigger="user", title="Sorted 1 file",
                          counts="{}", status="done", created_at=utcnow(), finished_at=utcnow()))
         db.commit()
@@ -257,7 +257,7 @@ def test_prune_keeps_a_change_whose_quarantine_files_exist(client, dup_lib):
     assert any(i["id"] == dup_change["id"] for i in changes(client))
 
 
-def test_prune_removes_old_finished_changes_whole(world_client, tmp_path):
+def test_prune_keeps_old_finished_changes_whole(world_client, tmp_path):
     from mediamaster.db import new_session
     from mediamaster.maintenance import prune
     from mediamaster.models import ChangeSet, JournalOp, utcnow
@@ -269,15 +269,15 @@ def test_prune_removes_old_finished_changes_whole(world_client, tmp_path):
     old = utcnow() - timedelta(days=200)
     with new_session() as db:
         db.execute(update(JournalOp).values(created_at=old))
-        db.execute(update(ChangeSet).values(created_at=old))
+        db.execute(update(ChangeSet).values(created_at=old, finished_at=old))
         db.add(ChangeSet(batch="newer", kind="sort", trigger="user", title="Sorted 1 file",
                          counts="{}", status="done", created_at=utcnow(), finished_at=utcnow()))
         db.commit()
     with new_session() as db:
         res = prune(db)
-    assert res["changes"] == 1 and res["journal"] > 0
-    assert _rows(sort["batch"]) == []
-    assert all(i["id"] != sort["id"] for i in changes(c))
+    assert res["changes"] == res["journal"] == 0
+    assert _rows(sort["batch"])
+    assert any(i["id"] == sort["id"] and not i["revertible"] for i in changes(c))
 
 
 # --- 3. old Undo endpoints follow History's rules ---------------------------------------------
@@ -332,15 +332,12 @@ def test_old_undo_endpoints_refuse_too_old_backfilled_and_overlapping(world_clie
         db.execute(sa.delete(JournalOp).where(JournalOp.batch == "newer-touch"))
         db.execute(sa.delete(ChangeSet).where(ChangeSet.batch == "newer-touch"))
         db.commit()
-    # Too old: outside the window.
-    c.patch("/api/v1/settings", json={"history_keep": 1})
     with new_session() as db:
-        db.add(ChangeSet(batch="newer", kind="sort", trigger="user", title="Sorted 1 file",
-                         counts="{}", status="done", created_at=utcnow(), finished_at=utcnow()))
+        db.get(ChangeSet, first["id"]).finished_at = utcnow() - timedelta(days=8)
         db.commit()
     for url in (f"/api/v1/files/{p['file_id']}/undo", f"/api/v1/journal/{op_id}/undo?whole_batch=true"):
         r = c.post(url)
-        assert r.status_code == 409 and "too old" in r.json()["detail"], (url, r.text)
+        assert r.status_code == 409 and "seven-day" in r.json()["detail"], (url, r.text)
     c.patch("/api/v1/settings", json={"history_keep": 10})
     # Backfilled.
     with new_session() as db:
@@ -364,7 +361,7 @@ def test_old_undo_endpoint_previews_in_preview_mode_and_needs_the_token(world_cl
     c.patch("/api/v1/settings", json={"dry_run": True})
     r = c.post(f"/api/v1/journal/{op_id}/undo?whole_batch=true")
     assert r.status_code == 200 and r.json()["preview"] is True
-    assert Path(p["dst"]).exists() and len(changes(c)) == 1
+    assert Path(p["dst"]).exists() and [i["kind"] for i in changes(c)] == ["sort", "settings"]
     r2 = c.post(f"/api/v1/journal/{op_id}/undo?whole_batch=true&preview=false")
     assert r2.status_code == 409 and Path(p["dst"]).exists()
     tok = r.json()["preview_token"]

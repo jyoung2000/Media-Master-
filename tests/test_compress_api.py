@@ -220,7 +220,7 @@ def test_jobs_shape_filters_and_totals(client, lib, compress_media):
     st = client.get("/api/v1/compress/status").json()
     t = st["totals"]["video"]
     assert t["done"] == 1 and t["saved_bytes"] == j["saved_bytes"]
-    assert t["reclaimable_files"] == 1 and t["reclaimable_bytes"] == j["src_bytes"]
+    assert t["reclaimable_files"] == 0 and t["held_files"] == 1 and t["held_bytes"] == j["src_bytes"]
     assert st["queues"]["video"]["run_done"] == 1
     r = client.post("/api/v1/compress/jobs", json={"kind": "video", "candidate_ids": [c["id"]]})
     assert r.status_code == 409 and r.json()["detail"] == "None of these files can be compressed."

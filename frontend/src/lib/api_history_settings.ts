@@ -86,6 +86,7 @@ export interface HChange {
   finished_at: string | null;
   reverted_at: string | null;
   revertible: boolean;
+  rollback_until: string | null;
   why_not: string | null;
   permanent: boolean;
   superseded: boolean;
@@ -97,7 +98,7 @@ export interface HistoryList {
   total: number;
   limit: number;
   offset: number;
-  keep: number;
+  rollback_days: number;
 }
 
 /** One file's step in a change (GET /history/{id} ops). */
@@ -251,7 +252,7 @@ export interface QuarantineSummary {
   files: number;
   bytes: number;
   folders: string[];
-  keep: number;
+  rollback_days: number;
   days: number;
   on: boolean;
   compress?: { files: number; bytes: number };

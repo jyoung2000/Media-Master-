@@ -802,7 +802,7 @@ def _parents_allowed(p: Path, allowed: list[Path]) -> bool:
 
 
 PUT_BACK_OPS = ("setting", "match", "lock")  # Phase 10 part 4: the import's database rows (plan §6.8)
-SETTING_CHANGED = "This setting was changed after the import, so it is left as it is"
+SETTING_CHANGED = "This setting was changed again, so it is left as it is"
 
 
 def _inverse_put_back(j: JournalOp) -> tuple[_Inverse, str | None]:
@@ -813,11 +813,18 @@ def _inverse_put_back(j: JournalOp) -> tuple[_Inverse, str | None]:
     from mediamaster.backup import rules as R
 
     inv = _Inverse(j, j.op, j.dst, j.src, "putback")
+    db = object_session(j)
     if j.op == "setting":
-        db = object_session(j)
         key, want = R.setting_parts(j.dst)
         if db is not None and R.dumps(R.current(db, key)) != R.dumps(want):
             return inv, SETTING_CHANGED
+    elif j.op == "lock" and db is not None:
+        if not R.applied_now(db, j.op, j.src, j.dst, j.media_file_id, j.uid is None):
+            return inv, "This lock has changed since then."
+        if j.media_file_id is not None:
+            media = db.get(MediaFile, j.media_file_id)
+            if not media or media.uid != j.uid or media.path != j.src:
+                return inv, "The file at this path has changed."
     return inv, None
 
 
@@ -825,6 +832,9 @@ def _put_back(db: Session, j: JournalOp) -> None:
     """Write the previous value of a put-back row (journaled by the caller)."""
     from mediamaster.backup import rules as R
 
+    _, reason = _inverse_put_back(j)
+    if reason:
+        raise ApplyError(reason)
     try:
         if j.op == "setting":
             key, prev = R.setting_parts(j.src)
@@ -1201,7 +1211,7 @@ class _GroupFailed(ApplyError):
 
 def _counts_of_steps(invs: list[_Inverse]) -> dict:
     ops = [i.op for i in invs]
-    return {"put_back": sum(o in ("move", "uncopy", "unhardlink", "unsymlink") for o in ops),
+    return {"put_back": sum(o in ("move", "uncopy", "unhardlink", "unsymlink", *PUT_BACK_OPS) for o in ops),
             "restored": sum(o == "restore" for o in ops),
             "redone": sum(o in REDO_OF.values() for o in ops)}
 
@@ -1319,7 +1329,10 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             j.status = "undoing"
             db.commit()
             if j.op in PUT_BACK_OPS:  # Phase 10 part 4: the reversal writes the previous value (journaled first)
-                row = ch.journal(g.fid, j.op, inv.src, inv.dst, j.size, j.mtime, undoes=j.id, uid=j.uid)
+                if j.op == "lock":
+                    row = ch.journal(g.fid, j.op, j.src, j.hash, hash=j.dst, undoes=j.id, uid=j.uid)
+                else:
+                    row = ch.journal(g.fid, j.op, inv.src, inv.dst, j.size, j.mtime, undoes=j.id, uid=j.uid)
                 _put_back(db, j)
             elif j.op == "swap_in":  # Phase 9: set aside (src = its place, dst = where it waits)
                 here = inv.src  # Phase 10 part 4: where the compressed file is now (its chain)
@@ -1363,6 +1376,12 @@ def _run_steps(ch: Change, g: _Group, allowed: list[Path]) -> dict:
             from mediamaster.filemgr.rename import move_rows
 
             move_rows(db, inv.leave, inv.arrive)  # plan §8.2: rows and locks below the folder
+        elif inv.op == "restore" and g.kind == "remove" and inv.arrive:
+            from mediamaster.restore.follow import follow_rows
+
+            follow_rows(db, j.uid, j.src, inv.arrive)
+            if m is not None and m.state_reason == "Moved to quarantine.":
+                m.state_reason = None
         elif inv.leave and inv.arrive:
             r = db.scalar(select(MediaFile).where(MediaFile.path == inv.leave))
             if r is not None:
@@ -1443,7 +1462,7 @@ def revert_ops(db: Session, ops: list[JournalOp], *, kind: str, preview: bool = 
     from mediamaster.history import change_of, check_token, preview_payload
 
     allowed = libraries.allowed_roots(db)
-    ops = [j for j in ops if j.status != "superseded"]  # a later change owns the file now (R2-I2)
+    ops = [j for j in ops if j.status == "done"]  # a later change owns the file now (R2-I2)
     groups = plan_revert(db, ops, allowed, job_id=job_id)
     if not groups:  # every file of the change has a later change (superseded rows are not offered)
         raise RevertRefused([{"path": "", "reason": NOTHING_TO_REVERT, "op_id": None}])

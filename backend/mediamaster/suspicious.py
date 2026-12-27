@@ -14,7 +14,7 @@ something it is not:
 The scan walks the library folders and the New files folder, **including the files the rest of the
 app ignores** (user decision): that is exactly where a disguised program sits. It changes nothing
 on disk. Removing is the user's choice afterwards: `quarantine` (restorable, the default button)
-or `force_delete` (for good, which always needs the preview token of a confirmed dialog).
+or the legacy `force_delete` alias, which also uses quarantine.
 """
 
 from __future__ import annotations
@@ -423,59 +423,12 @@ def quarantine(db: Session, ids: list[int], *, preview: bool = False, token: str
             "counts": _counts(db)}
 
 
-def _steps(db: Session, rows: list[SuspiciousFile]) -> list[history.Step]:
-    out = []
-    for r in rows:
-        why = _refusal(db, r)
-        out.append(history.Step("delete", r.path, "", r.size, "refused" if why else "ok", why))
-    return out
-
-
 def force_delete(db: Session, ids: list[int], *, preview: bool, token: str | None) -> dict:
-    """Force delete (the second button): remove the chosen files for good, with no quarantine.
-    Always previews first, whatever the preview-mode setting is, and a real run needs the token of
-    a preview of exactly these files (the confirmation dialog's say-so)."""
-    from mediamaster.duplicates import executor
-
-    rows = _chosen(db, ids)
-    if not rows:
-        raise ValueError("Choose files from the suspicious list.")
-    steps = _steps(db, rows)
-    ok = sum(1 for s in steps if s.will == "ok")
-    if preview:
-        return history.preview_payload(
-            steps, title=f"Delete {ok} suspicious file{'s' if ok != 1 else ''} for good")
-    if token is None:
+    """Legacy clients still confirm, but all removals now use recoverable quarantine."""
+    if not preview and not token:
         raise history.StaleToken(CONFIRM_FIRST)
-    if token != history.token_of(steps):
-        raise history.StaleToken(history.STALE)
-    ch = history.Change(db, uuid.uuid4().hex, "cleanup", "user")
-    deleted = freed = 0
-    refused: list[dict] = []
-    for r, s in zip(rows, steps, strict=True):
-        if s.will != "ok":
-            refused.append({"path": r.path, "reason": s.reason})
-            continue
-        media = db.scalar(select(MediaFile).where(MediaFile.path == r.path))
-        j = ch.journal(media.id if media else None, "delete", r.path, "", r.size, r.mtime)
-        try:
-            executor._remove_file(r.path)
-        except OSError as exc:
-            j.status, j.error = "failed", str(exc)
-            db.commit()
-            refused.append({"path": r.path, "reason": f"It could not be deleted ({exc})."})
-            continue
-        j.status = "done"
-        if media is not None:
-            media.gone_at = utcnow()
-            media.state_reason = "Deleted for good."
-        db.delete(r)
-        deleted += 1
-        freed += r.size
-        db.commit()
-    row = ch.finish(f"Deleted {deleted} suspicious file{'s' if deleted != 1 else ''} for good")
-    return {"preview": False, "deleted": deleted, "refused": refused, "bytes": freed,
-            "change_id": row.id if row else None, "counts": _counts(db)}
+    result = quarantine(db, ids, preview=preview, token=token)
+    return result if preview else {**result, "deleted": 0, "bytes": 0}
 
 
 def start_scan_job(who: str = "you") -> dict:

@@ -82,7 +82,7 @@ export default function Settings() {
       <SpokenLanguageCard reg={reg} />
       <CompressCard reg={reg} />
       <SharesCard />
-      <HistoryCard reg={reg} />
+      <HistoryCard />
       <QuarantineCard reg={reg} />
       <AdvancedCard reg={reg} />
       <AboutCard />

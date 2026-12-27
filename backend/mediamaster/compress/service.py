@@ -98,8 +98,6 @@ class _Run:
         self.kind = kind
         self.batch = uuid.uuid4().hex
         self.change_id: int | None = None
-        self.cleanup_batch: str | None = None
-        self.cleanup_id: int | None = None
         self.lock = threading.Lock()
 
 
@@ -660,17 +658,6 @@ class CompressService:
                     ch = Change(db, run.batch, "compress")
                     ch.id = run.change_id
                     ch.finish(swap.run_title(db, run.batch))
-                if run.cleanup_id is not None:
-                    from mediamaster.history import _remove_empty_quarantine, trash_bases
-
-                    cl = Change(db, run.cleanup_batch, "cleanup")
-                    cl.id = run.cleanup_id
-                    for base in trash_bases(db):
-                        _remove_empty_quarantine(cl, base)
-                    n = db.scalar(select(func.count()).select_from(JournalOp).where(
-                        JournalOp.batch == run.cleanup_batch, JournalOp.op == "delete",
-                        JournalOp.status == "done")) or 0
-                    cl.finish(swap.purge_title(n))
                 self._publish_queue(db, kind)
         self._settle_job(kind)  # the run's activity job: closed when drained, else paused with the reason
 
@@ -691,18 +678,6 @@ class CompressService:
             ch = Change(db, run.batch, "compress", "user", title)
             ch.ensure()
             run.change_id = ch.id
-            return ch
-
-    def _cleanup_change(self, db: Session, kind: str) -> Change:
-        run = self.queues[kind].run
-        with run.lock:
-            if run.cleanup_id is None:
-                run.cleanup_batch = uuid.uuid4().hex
-                ch = Change(db, run.cleanup_batch, "cleanup", "user")
-                ch.ensure()
-                run.cleanup_id = ch.id
-            ch = Change(db, run.cleanup_batch, "cleanup", "user")
-            ch.id = run.cleanup_id
             return ch
 
     # --- one job ---------------------------------------------------------------------------
@@ -1098,12 +1073,6 @@ class CompressService:
         self.queues[job.kind].run_done += 1
         self._publish_job(db, job, force=True)
         bus.publish("compress", {"type": "totals"})
-        if keep_days(db) == 0 and get_setting(db, "dry_run") is False:
-            try:  # keep = 0: the original goes right after the check (never in preview mode)
-                swap.purge_originals(db, preview=False, token=None, job_ids=[job.id],
-                                     ch=self._cleanup_change(db, job.kind))
-            except Exception:  # noqa: BLE001 - the original simply stays in quarantine
-                log.exception("compress: purge right after the swap failed")
 
     # --- ffmpeg --------------------------------------------------------------------------
 

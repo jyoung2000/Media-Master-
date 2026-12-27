@@ -8,6 +8,7 @@ import { formatSize } from "../lib/format";
 import { encoderView } from "../lib/encoder";
 import { useSaySo } from "./SaySo";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { RetentionDays } from "./HistoryCards";
 
 /** UI_SPEC v3 §4 Settings › Compress (docs/plans/phase9-plan.md §7.6). Joins the page's Save. */
 
@@ -32,7 +33,6 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   const settings = useQuery({ queryKey: keys.settings, queryFn: () => api<PublicSettings>("/settings") });
   const caps = useQuery({ queryKey: keys.compressCaps, queryFn: () => api<Capabilities>("/compress/capabilities") });
   const [edited, setForm] = useState<PublicSettings | null>(null);
-  const [askDelete, setAskDelete] = useState(false);
   const [lastDays, setLastDays] = useState(7);
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
@@ -58,7 +58,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   const savedFiles = (totals?.video.done ?? 0) + (totals?.image.done ?? 0);
   const reclaimFiles = (totals?.video.reclaimable_files ?? 0) + (totals?.image.reclaimable_files ?? 0);
   const reclaimBytes = (totals?.video.reclaimable_bytes ?? 0) + (totals?.image.reclaimable_bytes ?? 0);
-  // Originals the server keeps: their compressed file is gone or not finished (UI_SPEC v3 §10, check 9.24).
+  // Includes originals protected by the seven-day rollback window.
   const heldFiles = (totals?.video.held_files ?? 0) + (totals?.image.held_files ?? 0);
   const heldBytes = (totals?.video.held_bytes ?? 0) + (totals?.image.held_bytes ?? 0);
   const saved = settings.data;
@@ -77,7 +77,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
   const set = (patch: Partial<PublicSettings>) => setForm({ ...form, ...patch });
   const win = form.compress_window ?? { always: true, start: "01:00", end: "06:00" };
   const keep = form.compress_keep_originals_days ?? 7;
-  const mode = keep === 0 ? "delete" : keep < 0 ? "forever" : "days";
+  const mode = keep < 0 ? "forever" : "days";
   const av1 = !!caps.data?.av1.available || form.compress_codec === "av1";
   const verify = form.compress_verify_hashes !== false;
   const images = form.compress_images !== false;
@@ -172,37 +172,21 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
         <div className="mm-inline">
           <label className="mm-check">
             <input type="radio" name="cmp-keep" checked={mode === "days"}
-              onChange={() => { setAskDelete(false); set({ compress_keep_originals_days: lastDays }); }} />
+              onChange={() => { set({ compress_keep_originals_days: lastDays }); }} />
             Keep for
           </label>
-          <input type="number" className="mm-num" aria-label="Days to keep originals" min={1} max={365} disabled={mode !== "days"}
-            value={mode === "days" ? keep : lastDays}
-            onChange={(e) => { const d = clamp(e.target.value, 1, 365, 7); setLastDays(d); set({ compress_keep_originals_days: d }); }} />
-          <span>days in quarantine, then delete them</span>
+          <RetentionDays className="mm-num" aria-label="Days to keep originals" disabled={mode !== "days"}
+            days={mode === "days" ? keep : lastDays}
+            onDays={(d) => { setLastDays(d); set({ compress_keep_originals_days: d }); }} />
+          <span>days in quarantine (minimum 7)</span>
         </div>
         <label className="mm-check">
-          <input type="radio" name="cmp-keep" checked={mode === "delete"}
-            onChange={() => { if (mode === "days") setLastDays(keep); setAskDelete(true); }} />
-          Delete right after checking
-        </label>
-        {askDelete && (
-          <div className="mm-warn" role="alertdialog" aria-label="Delete originals right after checking">
-            <p>Originals will be deleted as soon as each new file is checked. You will not be able to restore them.</p>
-            <div className="mm-key-row">
-              <button type="button" className="mm-btn danger" onClick={() => { set({ compress_keep_originals_days: 0 }); setAskDelete(false); }}>
-                Delete right after checking
-              </button>
-              <button type="button" className="mm-btn" onClick={() => setAskDelete(false)}>Keep them in quarantine</button>
-            </div>
-          </div>
-        )}
-        <label className="mm-check">
           <input type="radio" name="cmp-keep" checked={mode === "forever"}
-            onChange={() => { if (mode === "days") setLastDays(keep); setAskDelete(false); set({ compress_keep_originals_days: -1 }); }} />
+            onChange={() => { if (mode === "days") setLastDays(keep); set({ compress_keep_originals_days: -1 }); }} />
           Keep until I purge them
         </label>
         <div className="mm-help">
-          While an original is in quarantine you can restore it from History.
+          Restore from History for seven days. After that, use Files → Quarantine if the original is still there.
         </div>
       </fieldset>
 
@@ -234,7 +218,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
             {reclaimFiles > 0
               ? `Purge now would free ${formatSize(reclaimBytes)} from ${reclaimFiles} ${reclaimFiles === 1 ? "original" : "originals"} in quarantine.`
               : heldFiles > 0
-                ? `Nothing that can be cleared now. ${heldFiles} other ${heldFiles === 1 ? "original waits" : "originals wait"} in quarantine (${formatSize(heldBytes)}) and ${heldFiles === 1 ? "is" : "are"} not cleared: its file was not finished, or the new file is gone or changed. Restore from History.`
+                ? `Keeping ${heldFiles} in quarantine (${formatSize(heldBytes)}) for rollback or because a replacement could not be verified. Restore from History.`
                 : "No originals are waiting in quarantine."}
             {" "}<Link to="/history?kind=compress">See these changes in History</Link>
           </span>
@@ -273,7 +257,7 @@ export function CompressCard({ reg }: { reg?: CardReg }) {
             They cannot be restored after that. Nothing else is deleted.
           </p>
           {heldFiles > 0 && (
-            <p>{heldFiles} other {heldFiles === 1 ? "original is" : "originals are"} not deleted. The compressed file that replaced {heldFiles === 1 ? "it is" : "them are"} gone, so the original stays in quarantine (restore it from History).</p>
+            <p>{heldFiles} protected originals will stay in quarantine for rollback or until their replacements can be verified.</p>
           )}
         </ConfirmDialog>
       )}

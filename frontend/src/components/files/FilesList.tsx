@@ -751,6 +751,7 @@ export interface QuarantineItem {
   removed_at: string | null;
   why?: string | null;
   purge_after?: string | null;
+  protected_until?: string | null;
   kept?: string | null;
   recorded?: boolean;
 }
@@ -775,6 +776,7 @@ export function quarantineRow(it: QuarantineItem): Row {
     recorded,
     why: it.why ?? undefined,
     kept: it.kept ?? undefined,
+    protectedUntil: it.protected_until,
   };
 }
 

@@ -672,16 +672,9 @@ def originals(db: Session, *, job_ids: list[int] | None = None, kind: str | None
         q = q.where(JournalOp.unit.in_(job_ids))
     if kind:
         q = q.where(JournalOp.unit.in_(select(CompressJob.id).where(CompressJob.kind == kind)))
-    rows = list(db.scalars(q.order_by(JournalOp.id)))
     if older_than is not None:
-        out = []
-        for j in rows:
-            when = j.created_at
-            if when is not None and when.tzinfo is None:
-                when = when.replace(tzinfo=UTC)
-            if when is not None and when < older_than:
-                out.append(j)
-        rows = out
+        q = q.where(JournalOp.created_at < older_than)
+    rows = list(db.scalars(q.order_by(JournalOp.id)))
     return rows
 
 
@@ -738,7 +731,10 @@ def quarantine_totals(db: Session, kind: str) -> dict:
                       .join(CompressJob, CompressJob.id == JournalOp.unit)
                       .where(ChangeSet.kind == "compress", JournalOp.op == "quarantine", JournalOp.status == "done",
                              CompressJob.kind == kind)).all()
-    purgeable = {q.id for q in originals(db, kind=kind)}
+    from mediamaster.history import past_protection
+
+    purgeable = set(db.scalars(_purgeable().with_only_columns(JournalOp.id).where(
+        CompressJob.kind == kind, past_protection(utcnow()))))
     out = {"reclaimable_files": 0, "reclaimable_bytes": 0, "held_files": 0, "held_bytes": 0}
     for q, size in rows:
         key = "reclaimable" if q.id in purgeable and _in_place(db, q) else "held"
@@ -764,7 +760,7 @@ def purge_originals(db: Session, *, preview: bool | None, token: str | None, job
     """"Purge now" (ignores the day limit) or the automatic purge (older than
     compress_keep_originals_days). Same loop as Phase 8's cleanup (history.purge_rows). `ids` are the
     rows of a job's plan (plan §3.8); each row is checked again when it runs (`replacement_problem`)."""
-    from mediamaster.history import purge_rows, rows_by_id
+    from mediamaster.history import PROTECTED, protection_deadline, purge_rows, rows_by_id
 
     now = now or utcnow()
     older = None
@@ -775,7 +771,15 @@ def purge_originals(db: Session, *, preview: bool | None, token: str | None, job
         older = now - timedelta(days=days)
     cands = rows_by_id(db, ids) if ids is not None else originals(db, job_ids=job_ids, kind=kind, older_than=older)
     # Per file: only while the compressed file that replaced it is there, unchanged.
-    hold = {j.id: why for j in cands if (why := replacement_problem(db, j)) is not None}
+    batches = {c.batch: c for c in db.scalars(select(ChangeSet).where(
+        ChangeSet.batch.in_({j.batch for j in cands})))} if cands else {}
+    hold = {}
+    for j in cands:
+        until = protection_deadline(j, batches.get(j.batch))
+        if until is None or until > now:
+            hold[j.id] = PROTECTED
+        elif why := replacement_problem(db, j):
+            hold[j.id] = why
     if automatic and ids is None:
         cands = [j for j in cands if j.id not in hold]  # skipped quietly; tried again next night
         if not cands:
@@ -786,7 +790,7 @@ def purge_originals(db: Session, *, preview: bool | None, token: str | None, job
                      preview_title=f"Delete {plural(n, 'original', 'originals')} from quarantine",
                      title=purge_title, extra={"bytes": size}, ch=ch, after=_mark_purged(db), hold=hold,
                      recheck=lambda j: replacement_problem(db, j), ctx=ctx, checked=checked,
-                     plan_only=plan_only)
+                     plan_only=plan_only, now=now)
     if plan_only:
         return out
     if not out.get("preview"):
@@ -821,8 +825,8 @@ def next_purge_at(db: Session, run_at: tuple[int, int] = (3, 30)) -> str | None:
     days = keep_days(db)
     if days < 0 or get_setting(db, "dry_run"):
         return None
-    oldest = db.scalar(select(func.min(JournalOp.created_at)).where(JournalOp.id.in_(
-        _purgeable().with_only_columns(JournalOp.id))))
+    oldest = db.scalar(_purgeable().with_only_columns(func.min(
+        func.coalesce(ChangeSet.finished_at, JournalOp.created_at))).where(ChangeSet.status != "running"))
     if oldest is None:
         return None
     if oldest.tzinfo is None:

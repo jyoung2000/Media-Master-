@@ -5,9 +5,7 @@ the quarantine's per-file retention.
   journal row (`Change.journal`), finished after its last (`Change.finish`).
 - Preview mode: an action's plan step returns `Step`s; in preview they are answered as they
   are, and the real run must present the token of the same list (`check_token`).
-- The revert window: the most recent `history_keep` changes of kind sort | sort_auto |
-  duplicates | undo can be reverted while they are done or partial, not reverted and not
-  backfilled. The revert itself lives in organize.apply (it extends Undo).
+- The journal is permanent. A change has seven days of rollback from completion.
 - Quarantine retention: a quarantined file is purged only when its change is outside the
   window **and** older than `duplicate_trash_days`, through the executor's single deleter.
 """
@@ -21,26 +19,27 @@ import os
 import stat
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster.events import bus
 from mediamaster.filemgr.identity import AUTO, journal_fields
 from mediamaster.models import ChangeSet, JournalOp, LibraryRoot, WatchRule, iso_utc, utcnow
-from mediamaster.settings_store import get_setting
+from mediamaster.settings_store import ROLLBACK_DAYS, get_setting, set_setting
 
 log = logging.getLogger(__name__)
 
 KINDS = ("sort", "sort_auto", "duplicates", "undo", "revert", "restore", "cleanup", "compress",
-         "rename", "remove", "import")  # Phase 10 part 3: rename and remove; part 4: import (plan §6.8)
-# Phase 9: only these take one of the `history_keep` positions. A compress change takes none,
-# so no number of compress runs can push a sort or a duplicate removal out of the window.
-# Phase 10 part 4: a restore takes a place only when it is made of `move` rows (window_ids).
-WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore", "import")
-REVERTIBLE_KINDS = ("sort", "sort_auto", "duplicates", "undo", "compress", "rename", "remove", "restore", "import")
+         "rename", "remove", "import", "settings", "locks", "connection", "external")
+ROLLBACK = timedelta(days=ROLLBACK_DAYS)
+WINDOW_KINDS = ("sort", "sort_auto", "duplicates", "undo", "rename", "remove", "restore",
+                "import", "settings", "locks", "compress")
+REVERTIBLE_KINDS = WINDOW_KINDS
+PROTECTED = "Protected for seven days after the change finishes."
+EXTERNAL = "Managed externally. Check Sonarr or Radarr for the current status."
 # Journal ops that move, link, copy or remove a file (not folders, not NFO files).
 # Phase 9: swap_in (the compressed file takes the original's name); a Restore reverses it by
 # `aside` (the compressed file set aside in quarantine) and removes it last as `swap_out`.
@@ -55,7 +54,7 @@ STALE = "Something changed since the preview; preview again"
 PREVIEW_FIRST = ("Preview mode is on: preview these changes first, then apply them from the "
                  "preview.")
 BACKFILLED = "Recorded before history existed"
-TOO_OLD = "Too old to revert"
+TOO_OLD = "The seven-day rollback window has ended."
 NOT_REVERTIBLE_RESTORE = ("Files brought back from quarantine can't be taken back as one change. To send them "
                           "to quarantine again, delete them. To put a file back where it was before, use "
                           "'Restore this name and place' on an earlier change of that file.")
@@ -177,6 +176,8 @@ def counts_of(rows, kind: str) -> dict:
             n["folders_removed"] += 1
         elif op == "movedir":
             n["folders_renamed"] += 1
+        elif op in ("setting", "lock", "match", "connection", "external"):
+            n[op] = n.get(op, 0) + 1
         elif op == "swap_in" and "compressed" in n:
             n["compressed"] += 1
     return n
@@ -194,6 +195,42 @@ def status_of(n: dict) -> str:
 
 def _publish(row: ChangeSet) -> None:
     bus.publish("history", {"id": row.id, "kind": row.kind, "status": row.status})
+
+
+def record(db: Session, kind: str, title: str, ops: list[JournalOp]) -> None:
+    """Commit a database edit and its history together. File changes use Change instead."""
+    if not ops:
+        db.commit()
+        return
+    now, batch = utcnow(), uuid.uuid4().hex
+    for j in ops:
+        j.batch, j.status, j.created_at = batch, "done", now
+    counts = counts_of(((j.op, j.status) for j in ops), kind)
+    row = ChangeSet(batch=batch, kind=kind, trigger="user", title=title, status="done",
+                    counts=json.dumps({k: v for k, v in counts.items() if v}),
+                    created_at=now, finished_at=now)
+    db.add(row)
+    db.add_all(ops)
+    db.commit()
+    _publish(row)
+
+
+def save_settings(db: Session, values: dict, title: str = "Updated settings") -> None:
+    """Only called with the public settings allowlist. Never store credentials in History."""
+    from mediamaster.backup.rules import setting_text
+
+    ops = []
+    for key, value in values.items():
+        before = setting_text(key, get_setting(db, key))
+        set_setting(db, key, value)
+        db.flush()
+        after = setting_text(key, get_setting(db, key))
+        if before != after and key not in ("history_keep", "dry_run"):
+            ops.append(JournalOp(op="setting", src=before, dst=after))
+    if len(ops) == 1 and title == "Updated settings":
+        label = ops[0].src.partition("\t")[0].replace("_", " ")
+        title = f"Updated {label}"
+    record(db, "settings", title, ops)
 
 
 class Change:
@@ -302,22 +339,68 @@ def _where(db: Session, batch: str) -> str:
 # --- the revert window ------------------------------------------------------------------------
 
 
-def keep(db: Session) -> int:
-    try:
-        return max(1, min(50, int(get_setting(db, "history_keep") or 10)))
-    except (TypeError, ValueError):
-        return 10
+def _utc(when: datetime) -> datetime:
+    return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
 
 
-def window_ids(db: Session) -> set[int]:
-    """The latest `history_keep` changes that take a place. A restore takes one only when it is
-    made of `move` rows: a restore with a `restore`, `aside` or `swap_out` row brought a file back
-    from quarantine or from Restore original, and takes none (plan §5.5)."""
-    not_moves = select(JournalOp.batch).where(JournalOp.op.in_(("restore", "aside", "swap_out")))
+def rollback_until(cs: ChangeSet) -> datetime:
+    return _utc(cs.finished_at or cs.created_at) + ROLLBACK
+
+
+def protected_until(db: Session, j: JournalOp) -> datetime | None:
+    """A running batch has no deadline yet. No deletion until the last step has finished."""
+    return protection_deadline(j, change_of(db, j.batch))
+
+
+def protection_deadline(j: JournalOp, cs: ChangeSet | None) -> datetime | None:
+    if cs is not None and cs.status == "running":
+        return None
+    until = _utc(j.created_at) + ROLLBACK
+    return max(until, rollback_until(cs)) if cs else until
+
+
+def protected(db: Session, j: JournalOp, now: datetime) -> bool:
+    until = protected_until(db, j)
+    return until is None or until > _utc(now)
+
+
+def _within(now: datetime):
+    cutoff = _utc(now) - ROLLBACK
+    return or_(and_(ChangeSet.finished_at.is_not(None), ChangeSet.finished_at > cutoff),
+               and_(ChangeSet.finished_at.is_(None), ChangeSet.created_at > cutoff))
+
+
+def past_protection(now: datetime):
+    """SQL counterpart of protection_deadline for queries already joined to ChangeSet."""
+    return and_(ChangeSet.status != "running", ~_within(now),
+                JournalOp.created_at <= _utc(now) - ROLLBACK)
+
+
+def _has_op(*conds):
+    return exists().where(JournalOp.batch == ChangeSet.batch, *conds)
+
+
+def _restore_only():
+    return and_(ChangeSet.kind == "restore",
+                _has_op(JournalOp.op.in_(("restore", "aside", "swap_out"))))
+
+
+def window_ids(db: Session, now: datetime | None = None) -> set[int]:
+    """For bulk callers. Individual reads and list pages need no global set of IDs."""
     return set(db.scalars(select(ChangeSet.id).where(
-        ChangeSet.kind.in_(WINDOW_KINDS),
-        or_(ChangeSet.kind != "restore", ChangeSet.batch.not_in(not_moves)))
-        .order_by(ChangeSet.id.desc()).limit(keep(db))))
+        ChangeSet.kind.in_(WINDOW_KINDS), _within(now or utcnow()), ~_restore_only())))
+
+
+def _can_revert(now: datetime):
+    # Filter before paging, including live originals and the same exceptions as why_not.
+    return and_(_within(now), ChangeSet.kind.in_(WINDOW_KINDS), ~_restore_only(),
+                ChangeSet.reverted_at.is_(None), ChangeSet.backfilled.is_(False),
+                ChangeSet.status.in_(("done", "partial")),
+                or_(ChangeSet.kind != "compress",
+                    _has_op(JournalOp.op == "quarantine", JournalOp.status == "done")),
+                or_(ChangeSet.kind != "duplicates",
+                    func.coalesce(func.json_extract(ChangeSet.counts, "$.deleted"), 0) == 0,
+                    func.coalesce(func.json_extract(ChangeSet.counts, "$.quarantined"), 0) > 0))
 
 
 def _restore_why_not(cs: ChangeSet) -> str | None:
@@ -349,8 +432,7 @@ def is_permanent(cs: ChangeSet) -> bool:
 
 
 def _compress_why_not(cs: ChangeSet) -> str | None:
-    """Phase 9: a compress change takes no window position. It can be restored while at least
-    one of its originals is still in quarantine (a `quarantine` row still done)."""
+    """A compress change also needs at least one original still in quarantine."""
     from sqlalchemy.orm import object_session
 
     if cs.reverted_at is not None:
@@ -369,16 +451,15 @@ def _compress_why_not(cs: ChangeSet) -> str | None:
     return ALREADY
 
 
-def why_not(cs: ChangeSet, window: set[int]) -> str | None:
-    """None when the change can be reverted now; otherwise the reason in plain words."""
+def why_not(cs: ChangeSet, window: set[int] | None = None, *, now: datetime | None = None,
+            ops: set[tuple[str, str]] | None = None) -> str | None:
+    """None when a change can be rolled back, otherwise the reason shown in History."""
+    if cs.kind == "external":
+        return EXTERNAL
+    if cs.kind == "connection":
+        return "Connection details are private. To change this connection, open Settings."
     if cs.kind not in REVERTIBLE_KINDS:
         return NOT_KIND
-    if cs.kind == "compress":
-        return _compress_why_not(cs)
-    if cs.kind == "restore":
-        wn = _restore_why_not(cs)
-        if wn is not None:
-            return wn
     if cs.backfilled:
         return BACKFILLED
     if cs.reverted_at is not None:
@@ -387,14 +468,34 @@ def why_not(cs: ChangeSet, window: set[int]) -> str | None:
         return PERMANENT
     if cs.status not in ("done", "partial"):
         return NOTHING
-    if cs.id not in window:
+    if cs.kind == "restore":
+        if ops is None:
+            reason = _restore_why_not(cs)
+            if reason:
+                return reason
+        else:
+            names = {op for op, _ in ops}
+            if names & {"aside", "swap_out"}:
+                return NOT_KIND
+            if "restore" in names:
+                return NOT_REVERTIBLE_RESTORE
+    if cs.kind == "compress":
+        if ops is None:
+            reason = _compress_why_not(cs)
+            if reason:
+                return reason
+        else:
+            statuses = {s for op, s in ops if op == "quarantine"}
+            if "done" not in statuses:
+                return NOTHING if not statuses else ORIGINALS_GONE if statuses & {"purged", "kept"} else ALREADY
+    if (cs.id not in window if window is not None else rollback_until(cs) <= _utc(now or utcnow())):
         return TOO_OLD
     return None
 
 
 def refusal_words(db: Session, reason: str) -> str:
     return {
-        TOO_OLD: f"This change is too old to revert: you can revert your last {keep(db)} changes.",
+        TOO_OLD: TOO_OLD,
         BACKFILLED: "This change was recorded before history existed, so it can't be reverted.",
         PERMANENT: "These files were deleted permanently, so they can't be restored.",
         ALREADY: "This change was already reverted.",
@@ -422,7 +523,7 @@ def guard(db: Session, cs: ChangeSet | None, ops: list[JournalOp] | None = None)
     file moved since is followed by its chain. Used by History and by the older Undo endpoints."""
     if cs is None:
         raise HistoryRefused(refusal_words(db, BACKFILLED), why_not=BACKFILLED)
-    wn = why_not(cs, window_ids(db))
+    wn = why_not(cs)
     if wn is not None:
         raise HistoryRefused(refusal_words(db, wn), why_not=wn)
 
@@ -460,14 +561,16 @@ def _counts_now(cs: ChangeSet) -> dict:
     return _counts(cs)
 
 
-def change_json(cs: ChangeSet, window: set[int]) -> dict:
-    wn = why_not(cs, window)
+def change_json(cs: ChangeSet, window: set[int] | None = None, *, now=None, ops=None) -> dict:
+    wn = why_not(cs, window, now=now, ops=ops)
+    superseded = superseded_of(cs) if ops is None else any(status == "superseded" for _, status in ops)
     return {"id": cs.id, "batch": cs.batch, "kind": cs.kind, "trigger": cs.trigger,
             "title": cs.title, "counts": _counts_now(cs), "status": cs.status,
             "created_at": _iso(cs.created_at), "finished_at": _iso(cs.finished_at),
             "reverted_at": _iso(cs.reverted_at), "reverted_by": cs.reverted_by,
             "backfilled": cs.backfilled, "revertible": wn is None, "why_not": wn,
-            "permanent": is_permanent(cs), "superseded": superseded_of(cs),
+            "permanent": is_permanent(cs), "superseded": superseded,
+            "rollback_until": _iso(rollback_until(cs)) if wn is None else None,
             "revert_label": "Restore" if cs.kind in ("duplicates", "compress") else "Revert"}
 
 
@@ -477,7 +580,7 @@ def list_changes(db: Session, *, kind: str | None = None, revertible: bool | Non
     """`file` (a uid, or several uids separated by commas: a change's files) lists every change of those
     files, oldest first, through their renames and moves (the rows carry the uid); `folder` lists the
     changes that touched a file under that folder (plan §7.4)."""
-    window = window_ids(db)
+    now = utcnow()
     conds = []
     if file:
         uids = [u for u in file.split(",") if u][:200]
@@ -500,20 +603,21 @@ def list_changes(db: Session, *, kind: str | None = None, revertible: bool | Non
                                                 JournalOp.dst.contains(q, autoescape=True)))
         conds.append(or_(ChangeSet.batch.in_(sub), ChangeSet.title.contains(q, autoescape=True)))
     if revertible is not None:
-        # The window holds at most 50 rows: decide in Python with the same rule as the rows.
-        # Phase 9: compress changes are outside the window; those with an original still in
-        # quarantine are candidates too.
-        live = select(JournalOp.batch).where(JournalOp.op == "quarantine", JournalOp.status == "done")
-        pool = or_(ChangeSet.id.in_(window), (ChangeSet.kind == "compress") & ChangeSet.batch.in_(live))
-        ids = [c.id for c in db.scalars(select(ChangeSet).where(pool, *conds))
-               if why_not(c, window) is None]
-        conds.append(ChangeSet.id.in_(ids) if revertible else ChangeSet.id.not_in(ids))
+        can = _can_revert(now)
+        conds.append(can if revertible else ~can)
     total = db.scalar(select(func.count()).select_from(ChangeSet).where(*conds)) or 0
-    rows = db.scalars(select(ChangeSet).where(*conds)
-                      .order_by(ChangeSet.id.asc() if file else ChangeSet.id.desc())
-                      .limit(limit).offset(offset))
-    return {"items": [change_json(c, window) for c in rows], "total": total, "limit": limit,
-            "offset": offset, "keep": keep(db)}
+    rows = list(db.scalars(select(ChangeSet).where(*conds)
+                          .order_by(ChangeSet.id.asc() if file else ChangeSet.id.desc())
+                          .limit(limit).offset(offset)))
+    # Fetch flags for the visible page in one query, including for large compression jobs.
+    flags = {c.batch: set() for c in rows}
+    if rows:
+        for batch, op, status in db.execute(select(JournalOp.batch, JournalOp.op, JournalOp.status)
+                .where(JournalOp.batch.in_(flags.keys()), or_(JournalOp.status == "superseded",
+                       JournalOp.op.in_(("quarantine", "restore", "aside", "swap_out")))).distinct()):
+            flags[batch].add((op, status))
+    return {"items": [change_json(c, now=now, ops=flags[c.batch]) for c in rows], "total": total,
+            "limit": limit, "offset": offset, "rollback_days": ROLLBACK_DAYS}
 
 
 def superseded_of(cs: ChangeSet) -> bool:
@@ -546,6 +650,8 @@ def op_json(j: JournalOp, can: bool, kind: str, now_at: str | None = None,
     if can:
         action = "Restore this file" if (j.op == "quarantine" or kind == "compress") else (
             "Sort this file again" if j.undoes else "Put this file back")
+        if j.op in ("setting", "lock", "match"):
+            action = "Revert this " + j.op
     out = {"id": j.id, "op": j.op, "src": j.src, "dst": j.dst, "size": j.size, "status": j.status,
            "error": j.error, "file_id": j.media_file_id, "at": _iso(j.created_at), "uid": j.uid,
            "name": Path(j.src or j.dst).name, "can_revert": can, "action": action}
@@ -557,8 +663,7 @@ def op_json(j: JournalOp, can: bool, kind: str, now_at: str | None = None,
 
 
 def change_detail(db: Session, cs: ChangeSet, limit: int = 100, offset: int = 0) -> dict:
-    window = window_ids(db)
-    out = change_json(cs, window)
+    out = change_json(cs)
     conds = [JournalOp.batch == cs.batch]
     total = db.scalar(select(func.count()).select_from(JournalOp).where(*conds)) or 0
     ok = out["revertible"]
@@ -581,45 +686,28 @@ def trash_bases(db: Session) -> list[Path]:
     return sorted({Path(p).resolve().parent / TRASH_DIR for p in roots})
 
 
-def _compress_batches():
-    return select(ChangeSet.batch).where(ChangeSet.kind == "compress")
-
-
 def quarantine_summary(db: Session) -> dict:
-    """Phase 8's quarantine (duplicates) and, apart, Phase 9's compress originals."""
-    base = (JournalOp.op == "quarantine", JournalOp.status == "done")
-    files, size = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
-        *base, JournalOp.batch.not_in(_compress_batches()))).one()
-    cfiles, csize = db.execute(select(func.count(), func.coalesce(func.sum(JournalOp.size), 0)).where(
-        *base, JournalOp.batch.in_(_compress_batches()))).one()
-    return {"files": files or 0, "bytes": int(size or 0), "folders": [str(p) for p in trash_bases(db)],
-            "keep": keep(db), "days": int(get_setting(db, "duplicate_trash_days") or 30),
-            "on": bool(get_setting(db, "duplicate_trash")),
-            "compress": {"files": cfiles or 0, "bytes": int(csize or 0)}}
+    """Aggregate only active quarantine rows, independent of the size of the archive."""
+    by_kind = {False: {"files": 0, "bytes": 0}, True: {"files": 0, "bytes": 0}}
+    compressed = func.coalesce(ChangeSet.kind == "compress", False)
+    for kind, files, size in db.execute(select(compressed, func.count(), func.sum(JournalOp.size))
+            .select_from(JournalOp).outerjoin(ChangeSet, ChangeSet.batch == JournalOp.batch)
+            .where(JournalOp.op == "quarantine", JournalOp.status == "done").group_by(compressed)):
+        by_kind[kind] = {"files": files, "bytes": int(size or 0)}
+    return {**by_kind[False], "folders": [str(p) for p in trash_bases(db)],
+            "rollback_days": ROLLBACK_DAYS, "days": int(get_setting(db, "duplicate_trash_days") or 30),
+            "on": True, "compress": by_kind[True]}
 
 
 def _purge_candidates(db: Session, now: datetime) -> list[JournalOp]:
     days = int(get_setting(db, "duplicate_trash_days") or 30)
     cutoff = now - timedelta(days=days)
-    window = window_ids(db)
-    out = []
-    changes: dict[str, ChangeSet | None] = {}
-    # Phase 9: compress originals follow compress_keep_originals_days (compress.swap), never this.
-    for j in db.scalars(select(JournalOp).where(JournalOp.op == "quarantine", JournalOp.status == "done",
-                                                JournalOp.batch.not_in(_compress_batches()))
-                        .order_by(JournalOp.id)):
-        when = j.created_at
-        if when is not None and when.tzinfo is None:
-            when = when.replace(tzinfo=now.tzinfo)
-        if when is None or when >= cutoff:
-            continue
-        if j.batch not in changes:
-            changes[j.batch] = change_of(db, j.batch)
-        cs = changes[j.batch]
-        if cs is not None and not cs.backfilled and cs.id in window:
-            continue  # still revertible: never purged, however old
-        out.append(j)
-    return out
+    # Exclude active batches and compression originals before loading any journal rows.
+    held = exists().where(ChangeSet.batch == JournalOp.batch, or_(
+        ChangeSet.kind == "compress", ChangeSet.status == "running", _within(now)))
+    return list(db.scalars(select(JournalOp).where(
+        JournalOp.op == "quarantine", JournalOp.status == "done",
+        JournalOp.created_at < cutoff, ~held).order_by(JournalOp.id)))
 
 
 def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | None = None,
@@ -635,12 +723,12 @@ def purge_quarantine(db: Session, *, preview: bool | None = None, token: str | N
     def recheck(j: JournalOp) -> str | None:
         """C-M2: the window and the day limit are checked again for each row at run time (§3.8)."""
         if db.scalar(select(ChangeSet.id).where(ChangeSet.batch == j.batch, ChangeSet.kind == "compress")):
-            return None  # Phase 9's originals keep their own rule (compress.swap)
+            return "Compression originals have separate retention rules."
         return _phase8_problem(db, j, now)
 
     return purge_rows(db, cands, preview=preview, token=token, trigger=trigger,
                       preview_title=f"Clear {_plural(len(cands), 'file', 'files')} from quarantine",
-                      ctx=ctx, checked=checked, plan_only=plan_only, recheck=recheck)
+                      ctx=ctx, checked=checked, plan_only=plan_only, recheck=recheck, now=now)
 
 
 def _phase8_problem(db: Session, j: JournalOp, now: datetime) -> str | None:
@@ -651,9 +739,8 @@ def _phase8_problem(db: Session, j: JournalOp, now: datetime) -> str | None:
         when = when.replace(tzinfo=now.tzinfo)
     if when is None or when >= now - timedelta(days=days):
         return "not older than the day limit"
-    cs = change_of(db, j.batch)
-    if cs is not None and not cs.backfilled and cs.id in window_ids(db):
-        return "still in the History window"
+    if protected(db, j, now):
+        return PROTECTED
     return None
 
 
@@ -661,7 +748,10 @@ def rows_by_id(db: Session, ids: list[int]) -> list[JournalOp]:
     """The journal rows of a job's plan, in the plan's order (ids as the plan listed them)."""
     if not ids:
         return []
-    rows = {j.id: j for j in db.scalars(select(JournalOp).where(JournalOp.id.in_(ids)))}
+    rows = {}
+    for start in range(0, len(ids), 500):
+        rows.update({j.id: j for j in db.scalars(select(JournalOp).where(
+            JournalOp.id.in_(ids[start:start + 500])))})
     return [rows[i] for i in ids if i in rows]
 
 
@@ -719,7 +809,7 @@ GONE_WORDS = "The quarantine copy is already gone."
 def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, token: str | None,
                trigger: str, preview_title: str, title=None, extra: dict | None = None,
                ch: Change | None = None, after=None, hold: dict[int, str] | None = None,
-               recheck=None, ctx=None, checked: bool = False, plan_only: bool = False) -> dict:
+               recheck=None, ctx=None, checked: bool = False, plan_only: bool = False, now: datetime | None = None) -> dict:
     """The shared purge loop (Phase 8's cleanup, Phase 9's compress originals): per quarantine
     row, only while the file there is still the app's copy; journal `delete` in a `cleanup`
     change, then `executor.purge_quarantined`. `title(n)` names the change; `ch` joins an
@@ -735,14 +825,20 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
 
     from mediamaster.filemgr.locks import is_locked
 
+    now = now or utcnow()
     hold = dict(hold or {})
+    batches = {c.batch: c for c in db.scalars(select(ChangeSet).where(
+        ChangeSet.batch.in_({j.batch for j in cands})))} if cands else {}
     for j in cands:  # rule L1: a lock that covers the quarantined file keeps it (it stays restorable, tried again)
+        until = protection_deadline(j, batches.get(j.batch))
+        if until is None or until > _utc(now):
+            hold[j.id] = PROTECTED
+            continue
         info = is_locked(j.dst, db) if j.dst else None
         if info is not None and j.id not in hold:
             hold[j.id] = info.words
     steps = []
-    backfilled = {cs.batch for cs in db.scalars(select(ChangeSet).where(
-        ChangeSet.batch.in_({j.batch for j in cands}), ChangeSet.backfilled.is_(True)))} if cands else set()
+    backfilled = {c.batch for c in batches.values() if c.backfilled}
     for j in cands:
         if j.id in hold:
             why = hold[j.id]
@@ -788,7 +884,7 @@ def purge_rows(db: Session, cands: list[JournalOp], *, preview: bool | None, tok
                 db.commit()
                 _mark(ctx, j, "refused", info.words)
                 continue
-            if j.status != "done" or (recheck is not None and recheck(j) is not None):
+            if j.status != "done" or protected(db, j, now) or (recheck is not None and recheck(j) is not None):
                 db.commit()
                 _mark(ctx, j, "skipped", "Restored or replaced since the preview, so it was left in place.")
                 continue  # restored or no longer provably replaced meanwhile: left as it is

@@ -369,6 +369,7 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
   const compressed = rows.some((r) => r.why === "compressed_original");
   const recorded = rows.every((r) => r.recorded !== false);
   const canWatch = !!one?.opId && /\.(mp4|mkv|m4v|webm|mov|avi|mpg|mpeg|wmv|mp3|m4a|wav|ogg|flac|opus)$/i.test(one.name);
+  const protectedFiles = rows.some((r) => !r.protectedUntil || Date.parse(r.protectedUntil) > Date.now());
   const forceDelete = () => {
     const op_ids = rows.map((r) => r.opId).filter((x): x is number => x != null);
     const paths = rows.filter((r) => r.opId == null).map((r) => r.path);
@@ -391,8 +392,8 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
       id: "restore", label: "Restore original", disabled: !one?.opId, reason: "Choose one compressed original",
       onSelect: () => h.ask({
         title: "Restore original?", verb: "Restore", noun: "original", bodies: null, confirm: "Restore",
-        detail: "The compressed file will move to quarantine and its original will take its place.",
-        go: () => { h.run("/history/ops/" + one?.opId + "/revert?async=true", {})
+        detail: "The original will replace the compressed file after both copies pass verification.",
+        go: () => { h.run("/quarantine/restore?async=true", { op_ids: [one?.opId], mode: "original", restore_original: true })
           .then((r) => r !== null && h.done("Restoring the original.")).catch(h.fail); },
       }),
     } : { id: "restore", label: "Restore", disabled: !recorded, reason: "No record of where this came from", onSelect: () => restore("original") },
@@ -400,7 +401,7 @@ function quarantineEntries(t: Target, h: Handlers): MenuEntry[] {
     { id: "watch", label: "Watch", disabled: !canWatch, reason: "Choose one recorded video or audio file", onSelect: () => one && h.watch(one) },
     { id: "download", label: "Download", disabled: !one?.opId, reason: "Choose one recorded file", onSelect: () => one && one.opId != null && window.location.assign(`/api/v1/quarantine/${one.opId}/download`) },
     { id: "history", label: "Show history", disabled: rows.length !== 1, reason: "Show history for one file at a time", onSelect: () => one && h.go(`/history?q=${encodeURIComponent(one.name)}`) },
-    { id: "force-delete", label: "Force delete…", disabled: rows.length === 0, reason: "Choose files first", onSelect: forceDelete },
+    { id: "force-delete", label: "Delete permanently…", disabled: !rows.length || protectedFiles, reason: !recorded ? "No recorded removal date" : protectedFiles ? "Protected for seven days after removal" : "Choose files first", onSelect: forceDelete },
   ];
 }
 
