@@ -120,9 +120,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # runs before step 4 ends.
             from mediamaster.activity import recovery
             from mediamaster.compress.service import reconcile as reconcile_compress
+            from mediamaster.organize.pipeline import recover_plan_reviews
 
             recovery.startup()
             with new_session() as db:
+                recover_plan_reviews(db)
                 sizes.recount_quarantine(db)  # the quarantine figure from the journal (plan §4)
                 db.commit()
                 reconcile_compress(db)  # Phase 9: a Restore stopped partway: its job is not done

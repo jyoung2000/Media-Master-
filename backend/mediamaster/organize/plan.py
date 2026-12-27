@@ -34,7 +34,7 @@ from mediamaster.organize.naming import (
     TemplateError,
     render_path,
 )
-from mediamaster.organize.pipeline import parsed_from_json
+from mediamaster.organize.pipeline import open_review, parsed_from_json
 from mediamaster.settings_store import get_setting
 
 SECOND_COPY = "Second copy of {what}; both are kept for duplicate review."
@@ -327,6 +327,8 @@ def plan_file(db: Session, m: MediaFile, t: Target, dup_of: int | None,
     plan = batch.plans.get(m.id)
     if t.error:
         m.state, m.state_reason = t.error_state, t.error
+        if t.error_state == "needs_review" and m.group_id is not None:
+            open_review(db, m.group_id, t.error)
         if plan is not None and plan.status != "applied":
             db.delete(plan)
         return None

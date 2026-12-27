@@ -77,6 +77,24 @@ def test_fixture_duplicates_dry_run_then_live(dup_client, tmp_path):
     alien = groups["Alien (1979)"]
     home = next(g for k, g in groups.items() if k.startswith("Home Movie"))
     assert alien["kind"] == "identity" and home["kind"] == "exact"
+    # A protected sidecar must prevent approval even when the video is worse.
+    subtitle = "Movies/Alien (1979) SD/Alien.1979.DVDRip.en.srt"
+    contents = (lib / subtitle).read_bytes()
+    review = c.get("/api/v1/settings").json()["external_subtitles"] == "review"
+    if review:
+        before = snapshot(lib)
+        assert all(x["action"] == "keep" for x in alien["members"])
+        assert {x["reasons"]["why"] for x in alien["members"]} == {
+            "Keep external subtitles for review", "Kept for review"}
+        assert c.post(f"/api/v1/duplicates/{alien['id']}/approve").status_code == 400
+        assert snapshot(lib) == before
+        # Resolve the sidecar outside the library, then exercise the same real
+        # ranking, approval, dry run and quarantine flow on eligible copies.
+        saved = (lib / subtitle).rename(tmp_path / "saved.en.srt")
+        assert c.post("/api/v1/duplicates/scan").status_code == 200
+        groups = {g["label"]: g for g in c.get("/api/v1/duplicates?members=true").json()["items"]}
+        alien = groups["Alien (1979)"]
+        home = next(g for k, g in groups.items() if k.startswith("Home Movie"))
     # Ranking: the 180p copy is kept over the 90p DVDRip, and the UI says why.
     keeper = next(x for x in alien["members"] if x["keeper"])
     assert keeper["path"].endswith("Alien (1979)/Alien (1979).mkv")
@@ -124,14 +142,18 @@ def test_fixture_duplicates_dry_run_then_live(dup_client, tmp_path):
     home_rel = str(Path(home_victim).relative_to(lib))
     expected_gone = sorted([
         "Movies/Alien (1979) SD/", "Movies/Alien (1979) SD/Alien.1979.DVDRip.mkv",
-        "Movies/Alien (1979) SD/Alien.1979.DVDRip.en.srt",
+        *([] if review else [subtitle]),
         "Movies/Alien (1979) SD/Alien.1979.DVDRip.nfo", home_rel,
         str(Path(home_rel).parent) + "/"])
     assert gone == expected_gone, gone
     # Phase 8: removed copies wait in quarantine (on by default) until History lets them go.
     quarantined = sorted(x for x in new if x.startswith(".mediamaster-trash/") and not x.endswith("/"))
     new = [x for x in new if not x.startswith(".mediamaster-trash")]
-    assert new == ["Movies/Alien (1979)/Alien (1979).en.srt"], new
+    if review:
+        assert new == [] and saved.read_bytes() == contents
+    else:
+        assert new == ["Movies/Alien (1979)/Alien (1979).en.srt"], new
+        assert (lib / new[0]).read_bytes() == contents
     assert len(quarantined) == 3 and all(Path(lib / q).is_file() for q in quarantined), quarantined
     # Every other path is untouched (same size, mtime, inode).
     assert all(after[k] == before[k] for k in after if k in before)
@@ -145,7 +167,7 @@ def test_fixture_duplicates_dry_run_then_live(dup_client, tmp_path):
 
     assert (probe_sync(keeper["path"]).get("duration") or 0) > 0
     report(f"dry run OFF: {out['executed']} groups executed, {out['deleted']} files removed "
-           f"to quarantine, subtitle moved to the keeper, {len(after)} paths left")
+           f"to quarantine, subtitle preserved, {len(after)} paths left")
 
     # A new scan finds nothing left to do.
     c.post("/api/v1/duplicates/scan")

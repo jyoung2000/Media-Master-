@@ -214,7 +214,9 @@ def _make_dup_video(ffmpeg: str, path: Path, w: int, h: int, secs: int, pattern:
         return True
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
            "-f", "lavfi", "-i", f"{pattern}=size={w}x{h}:rate=10:duration={secs}",
-           "-c:v", "mpeg4", "-q:v", "8", str(path)]  # fmt: skip
+           "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={secs}",
+           "-c:v", "mpeg4", "-q:v", "8", "-c:a", "aac", "-metadata:s:a:0", "language=eng",
+           str(path)]  # fmt: skip
     try:
         subprocess.run(cmd, check=True, capture_output=True, timeout=60)
         return True
@@ -222,7 +224,8 @@ def _make_dup_video(ffmpeg: str, path: Path, w: int, h: int, secs: int, pattern:
         return False
 
 
-def build_duplicates(out: Path, made: list[str]) -> str:
+def build_duplicates(out: Path, made: list[str], *, subtitles: bool = True) -> str:
+    """Use tagged program audio. A separate subtitle can require manual review."""
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return "skipped (ffmpeg not found)"
@@ -239,6 +242,8 @@ def build_duplicates(out: Path, made: list[str]) -> str:
             shutil.copy2(root / src, d)
             made.append(d.relative_to(out).as_posix())
     for rel, data in DUP_SIDECARS:
+        if not subtitles and rel.endswith(".srt"):
+            continue
         p = root / rel
         if not p.exists():
             p.write_bytes(data)

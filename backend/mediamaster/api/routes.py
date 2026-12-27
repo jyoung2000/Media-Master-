@@ -71,6 +71,11 @@ class CompressWindow(BaseModel):
 
 
 class PublicSettings(BaseModel):
+    # Read-only library policies. Clients must distinguish intentional skips
+    # and review holds from failed operations or an automatic transfer.
+    existing_library_routing: Literal["by_match", "preserve"] = "by_match"
+    intentional_skip_status: Literal["problem", "left_alone"] = "problem"
+    external_subtitles: Literal["transfer", "review"] = "transfer"
     bulk_confirm: bool
     dry_run: bool
     hardlink_fallback: str = "fail"

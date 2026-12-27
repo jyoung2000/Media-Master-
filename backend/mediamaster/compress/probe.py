@@ -214,14 +214,20 @@ def _key(ffmpeg: str | None) -> tuple:
     return (ffmpeg, (out.splitlines() or [""])[0] if rc == 0 else None)
 
 
+def _matches_speed(caps: dict | None) -> bool:
+    # Older saved probes use only the FFmpeg path and version as a key.
+    key = caps.get("_key") if isinstance(caps, dict) else None
+    return isinstance(key, (tuple, list)) and len(key) == 3 and key[2] == get_settings().compress_speed
+
+
 def state() -> str:
     if _probing:
         return "probing"
-    return "ready" if _current is not None else "unknown"
+    return "ready" if current() is not None else "unknown"
 
 
 def current() -> dict | None:
-    return _current
+    return _current if _matches_speed(_current) else None
 
 
 def capabilities(db=None, *, force: bool = False) -> dict:
@@ -230,7 +236,7 @@ def capabilities(db=None, *, force: bool = False) -> dict:
     global _current, _probing
     with _lock:
         speed = get_settings().compress_speed
-        if _current is not None and not force and (_current.get("_key") or [None])[-1] == speed:
+        if not force and _matches_speed(_current):
             return _current
         ffmpeg = shutil.which("ffmpeg")
         key = (*_key(ffmpeg), speed)
@@ -271,15 +277,14 @@ def capabilities(db=None, *, force: bool = False) -> dict:
 
 
 def saved_or_none(db) -> dict | None:
-    """The result without probing (cached, else saved for this ffmpeg), for status reads."""
-    if _current is not None:
-        return _current
-    if db is None:
-        return None
+    """Do not advertise encoder results from a different effort setting."""
+    caps = current()
+    if caps is not None or db is None:
+        return caps
     from mediamaster.settings_store import get_setting
 
     saved = get_setting(db, "compress_capabilities")
-    return saved if isinstance(saved, dict) else None
+    return saved if _matches_speed(saved) else None
 
 
 def timing_of(caps: dict | None) -> str:

@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from mediamaster.config import get_settings
 from mediamaster.organize import libraries
 
-from . import cachefs, card, config, db, media
+from . import cachefs, config, db, media
 
 log = logging.getLogger("mediamaster.share")
 
@@ -120,6 +120,8 @@ def asset(s: dict, index: int, thumb: bool = False) -> Path:
 
 async def prepare(s: dict) -> None:
     """Resume after restarts. Yield to other queued shares between episodes."""
+    from . import card
+
     token = s["token"]
     out = media.cache_dir(token)
     items = read(token, writable=True)

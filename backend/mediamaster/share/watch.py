@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import cachefs, card, config, db, discord, media, series, tracks
+from . import cachefs, config, db, discord, media, series, tracks
 
 log = logging.getLogger("mediamaster.share")
 _lock = threading.Lock()
@@ -53,6 +53,8 @@ def asset(s: dict, item: str, quality: str) -> Path:
 
 
 def options(s: dict, item: str) -> dict:
+    from . import card
+
     _, folder, info = _source(s, item)
     duration = max(1, info.get("duration") or 0)
     choices = []

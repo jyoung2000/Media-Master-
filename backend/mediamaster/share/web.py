@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.models import MediaFile
 
-from . import accent, cachefs, config, db, frames, locate, media, metadata, series, watch
+from . import accent, cachefs, config, db, locate, media, metadata, series, watch
 from . import discord as inline
 
 log = logging.getLogger("mediamaster.share")
@@ -858,6 +858,8 @@ def _background_share(token: str) -> dict:
 
 @router.get("/shares/{token}/backgrounds")
 def background_choices(token: str, _: AuthDep):
+    from . import frames
+
     try:
         return JSONResponse(frames.suggest(_background_share(token)), headers={"Cache-Control": "private, no-store"})
     except (media.Gone, media.JobError, OSError) as exc:
@@ -866,6 +868,8 @@ def background_choices(token: str, _: AuthDep):
 
 @router.get("/shares/{token}/background")
 def background_preview(token: str, seconds: float, _: AuthDep):
+    from . import frames
+
     try:
         data = frames.preview(_background_share(token), seconds)
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
@@ -875,6 +879,8 @@ def background_preview(token: str, seconds: float, _: AuthDep):
 
 @router.post("/shares/{token}/background")
 async def change_background(token: str, body: BackgroundIn, _: AuthDep):
+    from . import frames
+
     try:
         await frames.apply(_background_share(token), body.seconds)
     except media.JobError as exc:

@@ -71,7 +71,10 @@ def test_fixture_tree_dry_run_apply_undo(world_client, tmp_path):
     assert tree(lib) == [] and tree(staging) == before
     files = c.get("/api/v1/browse/files?view=all&limit=200").json()["items"]
     others = {_rel(i["path"], staging): i["status"] for i in files if i["status"] != "ready"}
-    assert others == EXPECTED_TREE["not_planned"]
+    expected = EXPECTED_TREE["not_planned"].copy()
+    expected["anime/[Group] Some Anime - NCOP [1080p].mkv"] = c.get(
+        "/api/v1/settings").json()["intentional_skip_status"]
+    assert others == expected
 
     # Browse shows sorted versus left to sort.
     s = c.get("/api/v1/summary").json()
@@ -119,6 +122,10 @@ def test_messy_library_tidy_in_place(world_client, tmp_path):
     mf.build(tmp_path / "tree", video=False, messy=True)
     m = tmp_path / "tree" / "messy"
     before = tree(m)
+    preserve = c.get("/api/v1/settings").json()["existing_library_routing"] == "preserve"
+    held = EXPECTED_MESSY["preserve"]["review"] if preserve else []
+    destinations = EXPECTED_MESSY["preserve"]["destinations"] if preserve else {}
+    untouched = {path: (m / path).stat().st_ino for path in held}
     f = set_folders(c, m / "Movies", m / "TV", m / "Anime")
     for lib in f["libraries"]:
         assert lib["organize_in_place"] is True
@@ -134,34 +141,85 @@ def test_messy_library_tidy_in_place(world_client, tmp_path):
     # scan), and every file of an open duplicate group shows Duplicate (UI_SPEC §2).
     pilot = "TV/Show Name (2019)/Season 01/Show Name - S01E01 - Pilot.mkv"
     assert sorted(by_status["sorted"] + [pilot]) == EXPECTED_MESSY["sorted_in_place"]
-    assert sorted(by_status["needs_you"]) == EXPECTED_MESSY["needs_you"]
+    needs_review = sorted(EXPECTED_MESSY["needs_you"] + held)
+    assert sorted(by_status["needs_you"]) == needs_review
     assert sorted(by_status["duplicate"]) == sorted(EXPECTED_MESSY["duplicates"] + [pilot])
     groups = c.get("/api/v1/duplicates?members=true").json()["items"]
     assert len(groups) == 1 and groups[0]["kind"] == "identity" and groups[0]["files"] == 2
     assert sorted(by_status.get("waiting", [])) == EXPECTED_MESSY["waiting"]
-    assert sorted(by_status.get("ready", [])) == EXPECTED_MESSY["ready"]
+    assert sorted(by_status.get("ready", [])) == [p for p in EXPECTED_MESSY["ready"] if p not in held]
     dup = next(i for i in files if i["status"] == "duplicate" and "720p" in i["name"])
     assert dup["sub"] == "Second copy of S01E01"
     review = c.get("/api/v1/review").json()
-    assert review["total"] == len(EXPECTED_MESSY["needs_you"])
+    assert review["total"] == len(needs_review)
+    assert all(item["files"] == 1 for item in review["items"])
+    if preserve:
+        assert {x["title"] for x in review["items"] if "own library" in x["reason"]} == {
+            "Breaking Bad", "Godzilla"}
 
     r = say_so(c, "/api/v1/plans/apply", json={})
     assert r.status_code == 200 and r.json()["failed"] == 0, r.text
-    assert tree(m) == EXPECTED_MESSY["end_tree"]
+    assert r.json()["applied"] == len(EXPECTED_MESSY["ready"]) - len(held)
+    assert tree(m) == sorted(destinations.get(p, p) for p in EXPECTED_MESSY["end_tree"])
+    assert {path: (m / path).stat().st_ino for path in held} == untouched
     assert empty_dirs(m) == []  # folders left empty by moves are removed
     folders = {x["key"]: x for x in c.get("/api/v1/summary").json()["folders"]}
-    assert folders["tv"]["sorted"] == 6 and folders["movie"]["sorted"] == 4
-    assert folders["anime"]["sorted"] == 2  # incl. the anime file that sat in TV
+    counts = tuple(folders[k]["sorted"] for k in ("tv", "movie", "anime"))
+    assert counts == ((6, 3, 1) if preserve else (6, 4, 2))
 
     # Folder view: breadcrumbs work on the TV folder (series first, with sorted / total).
     fv = c.get("/api/v1/browse/folder", params={"path": str(m / "TV")}).json()
     names = {x["name"]: (x["sorted"], x["count"]) for x in fv["folders"]}
-    assert names["Show Name (2019)"] == (3, 4) and names["Breaking Bad (2008)"] == (2, 2)
+    assert names["Show Name (2019)"] == (3, 4)
+    assert names["Breaking Bad (2008)"] == ((1, 1) if preserve else (2, 2))
 
     j = c.get("/api/v1/journal?limit=1").json()["items"][0]
     r = say_so(c, f"/api/v1/journal/{j['id']}/undo?whole_batch=true")
     assert r.json()["errors"] == []
     assert tree(m) == before
+
+
+def test_held_plan_reopens_one_review_after_upgrade(world_client, tmp_path, monkeypatch):
+    from sqlalchemy import select
+
+    from mediamaster.db import new_session
+    from mediamaster.models import MediaFile, ReviewItem
+    from mediamaster.organize.pipeline import recover_plan_reviews
+    from mediamaster.organize import plan
+
+    c, _ = world_client
+    staging, lib = tmp_path / "in", tmp_path / "lib"
+    staging.mkdir()
+    videos = [staging / f"Breaking.Bad.S01E0{i}.mkv" for i in (1, 2)]
+    for video in videos:
+        video.write_bytes(b"untouched")
+    f = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime", staging)
+    c.post(f"/api/v1/watch-rules/{f['new_rule_id']}/scan?wait=true")
+    run(c)
+    with new_session() as db:
+        m = db.scalar(select(MediaFile).where(MediaFile.path == str(videos[0])))
+        assert m.state == "planned"
+        target = plan.Target()
+        target.error_state, target.error = "needs_review", "Check this library."
+        monkeypatch.setattr(plan, "compute_target", lambda *args, **kwargs: target)
+        assert plan.plan_pending(db) == 2
+        item = db.scalar(select(ReviewItem).where(ReviewItem.series_group_id == m.group_id))
+        assert item.status == "open" and item.reason == target.error
+        # Previous releases resolved the match, then held the file without
+        # reopening its review. Replay that upgrade state.
+        item.status = "resolved"
+        db.commit()
+        assert recover_plan_reviews(db) == 1
+        db.commit()
+        assert recover_plan_reviews(db) == 0
+        assert item.status == "open" and item.reason == target.error
+        item.status = "skipped"
+        db.flush()
+        assert recover_plan_reviews(db) == 0
+        db.rollback()
+    review = c.get("/api/v1/review").json()
+    assert review["total"] == 1 and review["items"][0]["files"] == 2
+    assert all(video.read_bytes() == b"untouched" for video in videos) and tree(lib) == []
 
 
 def test_preview_off_sorts_automatically(world_client, tmp_path):
@@ -246,7 +304,15 @@ def test_leave_it_here(world_client, tmp_path):
     item = c.get("/api/v1/review").json()["items"][0]
     assert c.post(f"/api/v1/review/{item['id']}/skip").json()["left"] == 1
     probs = c.get("/api/v1/browse/files?view=problems").json()["items"]
-    assert probs[0]["sub"] == "You chose to leave it where it is."
+    status = c.get("/api/v1/settings").json()["intentional_skip_status"]
+    if status == "left_alone":
+        assert probs == []
+    rows = c.get("/api/v1/browse/files", params={"view": "all", "status": status}).json()["items"]
+    assert len(rows) == 1 and rows[0]["status"] == status
+    assert rows[0]["sub"] == "You chose to leave it where it is."
+    if status == "problem":
+        assert probs == rows
+    assert c.get("/api/v1/review").json()["total"] == 0
     assert (staging / "holiday clip.mkv").exists()
 
 

@@ -143,23 +143,27 @@ def test_restart_discards_a_partial_named_by_a_copy_row(org, tmp_path):
 
 @pytest.fixture
 def dups(org, tmp_path):
-    """The duplicates fixture tree (generated files, no video): one identity group, one exact group,
-    scanned, planned, and approved; preview mode still on."""
+    """One identity group and one exact group, scanned and planned with dry run on."""
+    c, _ = org
+    return c, _prepare_dups(c, tmp_path)
+
+
+def _prepare_dups(c, tmp_path: Path) -> Path:
     import importlib.util
     from pathlib import Path as _P
 
-    c, _ = org
     spec = importlib.util.spec_from_file_location(
         "mf", _P(__file__).resolve().parent.parent / "tools" / "make_fixtures.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert mod.build(tmp_path / "tree", video=False, duplicates=True)["duplicates"] == "made"
+    # Writer jobs need eligible copies. External subtitles require separate review.
+    assert mod.build_duplicates(tmp_path / "tree", [], subtitles=False) == "made"
     lib = tmp_path / "tree" / "dups"
     f = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime")
     for lb in f["libraries"]:
         assert c.post(f"/api/v1/libraries/{lb['id']}/scan?wait=true").status_code == 200
     run(c)
-    return c, lib
+    return lib
 
 
 def test_duplicates_scan_answers_as_before_and_runs_as_a_job(dups):
@@ -612,19 +616,7 @@ def test_accuracy_sequence_per_kind(org, tmp_path, monkeypatch, kind):
 
 
 def _dups_tree(c, tmp_path: Path) -> None:
-    import importlib.util
-    from pathlib import Path as _P
-
-    spec = importlib.util.spec_from_file_location(
-        "mf", _P(__file__).resolve().parent.parent / "tools" / "make_fixtures.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    assert mod.build(tmp_path / "tree", video=False, duplicates=True)["duplicates"] == "made"
-    lib = tmp_path / "tree" / "dups"
-    f = set_folders(c, lib / "Movies", lib / "TV", lib / "Anime")
-    for lb in f["libraries"]:
-        assert c.post(f"/api/v1/libraries/{lb['id']}/scan?wait=true").status_code == 200
-    run(c)
+    _prepare_dups(c, tmp_path)
     assert c.post("/api/v1/duplicates/scan").status_code == 200
 
 

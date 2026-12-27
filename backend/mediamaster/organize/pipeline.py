@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from mediamaster import post
@@ -208,12 +208,40 @@ def save_identity(db: Session, category: str, d: Details, eps: list[EpisodeRef])
     return ident
 
 
-def _open_review(db: Session, g: SeriesGroup, reason: str) -> None:
-    item = db.scalar(select(ReviewItem).where(ReviewItem.series_group_id == g.id))
+def open_review(db: Session, group_id: int, reason: str) -> None:
+    """Matching and destination planning share one actionable review per group."""
+    # Batched planning suppresses autoflush. Several episodes of a show
+    # can be held together before its first review reaches the database.
+    if not db.autoflush:
+        for pending in db.new:
+            if isinstance(pending, ReviewItem) and pending.series_group_id == group_id:
+                return
+    item = db.scalar(select(ReviewItem).where(ReviewItem.series_group_id == group_id))
     if item is None:
-        db.add(ReviewItem(series_group_id=g.id, reason=reason, status="open"))
+        db.add(ReviewItem(series_group_id=group_id, reason=reason, status="open"))
     else:
         item.reason, item.status, item.resolved_at = reason, "open", None
+
+
+def recover_plan_reviews(db: Session) -> int:
+    """Restore missing queue entries from older planners without rematching files.
+
+    A matched file held during planning can have a resolved review from the
+    previous matching step. Leave skipped groups and open decisions alone.
+    """
+    pending = db.execute(
+        select(MediaFile.group_id, func.min(MediaFile.state_reason))
+        .join(SeriesGroup, SeriesGroup.id == MediaFile.group_id)
+        .join(Match, Match.media_file_id == MediaFile.id)
+        .outerjoin(ReviewItem, ReviewItem.series_group_id == SeriesGroup.id)
+        .where(MediaFile.state == "needs_review", MediaFile.gone_at.is_(None),
+               MediaFile.state_reason.is_not(None), SeriesGroup.status == "matched",
+               or_(ReviewItem.id.is_(None), ReviewItem.status == "resolved"))
+        .group_by(MediaFile.group_id)
+    ).all()
+    for group_id, reason in pending:
+        open_review(db, group_id, reason)
+    return len(pending)
 
 
 def _close_review(db: Session, g: SeriesGroup, status: str = "resolved") -> None:
@@ -240,7 +268,7 @@ def save_decision(db: Session, gid: int, dec: Decision, decided_by: str = "auto"
             select(Match).where(Match.media_file_id.in_(ids)))})
     if dec.status != "matched" or ident is None:
         g.status = "needs_review"
-        _open_review(db, g, dec.reason or "Needs a decision.")
+        open_review(db, g.id, dec.reason or "Needs a decision.")
         events = []
         for m in files:
             if m.state in ("matched", "planned"):
@@ -278,7 +306,7 @@ def save_decision(db: Session, gid: int, dec: Decision, decided_by: str = "auto"
         m.updated_at = utcnow()
         matched += 1
     if review:
-        _open_review(db, g, f"{review} file(s) of {ident.title} could not be placed.")
+        open_review(db, g.id, f"{review} file(s) of {ident.title} could not be placed.")
     db.commit()
     return matched, review
 

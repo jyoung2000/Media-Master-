@@ -116,9 +116,14 @@ def discard_imdb_generation(root: Path, folder: Path) -> None:
     """Only the updater calls this on its retired or failed generations. Never recurse."""
     from mediamaster.imdb_dataset import MARKER
 
-    if folder.parent != root or folder.is_symlink() or not folder.name.startswith(".imdb-generation-"):
+    if (folder.parent != root or root.is_symlink() or folder.is_symlink()
+            or not folder.name.startswith(".imdb-generation-")):
         return
     try:
+        # Even a directory containing only a temporary index must carry
+        # our marker. A matching directory name alone proves no ownership.
+        if not _imdb_work_file(folder / MARKER, folder):
+            return
         files = list(folder.iterdir())
         if not all(_imdb_work_file(p, folder) for p in files):
             return  # Keep a directory containing anything unexpected intact.

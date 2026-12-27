@@ -169,6 +169,24 @@ def test_encoder_modes_preserve_the_preset_ladder(config_dir, monkeypatch):
     assert probe.encoder_args("x265_10", 19) == commands.video_args("x265_10", 19)
 
 
+def test_probe_cache_tracks_encoder_speed(config_dir, monkeypatch):
+    from mediamaster import settings_store
+
+    monkeypatch.setenv("MEDIAMASTER_COMPRESS_SPEED", "efficient")
+    get_settings.cache_clear()
+    caps = {"_key": ["ffmpeg", "version", "fast"]}
+    monkeypatch.setattr(probe, "_current", caps)
+    monkeypatch.setattr(settings_store, "get_setting", lambda db, key: caps)
+    assert probe.current() is None and probe.state() == "unknown"
+    assert probe.saved_or_none(object()) is None
+    caps["_key"] = ["ffmpeg", "version"]
+    assert probe.saved_or_none(object()) is None
+    caps["_key"].append("efficient")
+    assert probe.current() == caps and probe.state() == "ready"
+    monkeypatch.setattr(probe, "_current", None)
+    assert probe.saved_or_none(object()) == caps
+
+
 def test_cancelled_and_timed_out_share_children_are_reaped(monkeypatch, tmp_path):
     from mediamaster.share import media
 
@@ -232,6 +250,29 @@ def test_retired_imdb_folder_cleanup_is_scoped(tmp_path):
     discard_imdb_generation(tmp_path.parent, folder)
     assert index.exists()
     discard_imdb_generation(tmp_path, folder)
+    assert not folder.exists()
+
+
+def test_imdb_cleanup_requires_marker_and_real_root(tmp_path):
+    from mediamaster.duplicates.executor import discard_imdb_generation
+    from mediamaster.imdb_dataset import MARKER, MARKER_TEXT
+
+    root = tmp_path / "data"
+    folder = root / ".imdb-generation-old"
+    folder.mkdir(parents=True)
+    temp = folder / ".imdb-abcdefgh.sqlite3"
+    temp.write_bytes(b"keep")
+    discard_imdb_generation(root, folder)
+    assert temp.read_bytes() == b"keep"
+    (folder / MARKER).write_text("invalid")
+    discard_imdb_generation(root, folder)
+    assert temp.read_bytes() == b"keep"
+    (folder / MARKER).write_text(MARKER_TEXT)
+    link = tmp_path / "alias"
+    link.symlink_to(root, target_is_directory=True)
+    discard_imdb_generation(link, link / folder.name)
+    assert temp.read_bytes() == b"keep"
+    discard_imdb_generation(root, folder)
     assert not folder.exists()
 
 

@@ -38,3 +38,13 @@ ready:
 - TV/Show Name (2019)/Season 02/Show Name - S01E02 - Second.mkv
 - TV/Show Name (2019)/Show Name - S01E03 - Episode 3.mkv
 - TV/Trailer Park Boys (2001)/Season 01/trailer.park.boys.s01e02.720p.mkv
+# With fixed library roots, ambiguous files wait for a decision. A series
+# inside TV can still be tidied within TV, even when identified as anime.
+preserve:
+  review:
+  - Movies/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01 - Pilot.mkv
+  - TV/Godzilla (2014)/Godzilla.2014.1080p.mkv
+  destinations:
+    TV/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01 - Pilot.mkv: Movies/Breaking Bad (2008)/Season 01/Breaking Bad - S01E01 - Pilot.mkv
+    Movies/Godzilla (2014)/Godzilla (2014).mkv: TV/Godzilla (2014)/Godzilla.2014.1080p.mkv
+    Anime/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E06.mkv: TV/Sousou no Frieren (2023)/Season 01/Sousou no Frieren - S01E06.mkv
