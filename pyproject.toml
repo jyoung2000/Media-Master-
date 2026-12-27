@@ -35,6 +35,7 @@ mediamaster = "mediamaster.app:main"
 dev = [
     "pytest>=8.3,<10",
     "httpx>=0.28,<1",
+    "httpx2>=2.18.2,<3",  # Starlette TestClient. The app and respx still use httpx.
     "pyyaml>=6,<7",
     "respx>=0.21,<1",
 ]
@@ -54,4 +55,8 @@ packages = ["backend/mediamaster"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
+filterwarnings = [
+    "error::DeprecationWarning",
+    "error::fastapi.exceptions.FastAPIDeprecationWarning",
+    "error::starlette.exceptions.StarletteDeprecationWarning",
+]

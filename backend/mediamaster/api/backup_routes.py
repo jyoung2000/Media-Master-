@@ -84,7 +84,7 @@ async def start_backup_import(request: Request, _: AuthDep) -> dict:
             async for chunk in request.stream():
                 written += len(chunk)
                 if written > F.MAX_FILE:
-                    raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, F.TOO_LARGE)
+                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, F.TOO_LARGE)
                 out.write(chunk)
     except BaseException:
         P.discard_upload(tmp)

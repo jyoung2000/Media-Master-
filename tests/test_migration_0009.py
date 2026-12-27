@@ -4,6 +4,7 @@ turns quarantine on, and downgrades cleanly. Runs on a temp SQLite file in tmp_p
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -42,6 +43,8 @@ def test_upgrade_backfills_then_downgrade_drops(tmp_path):
             ("b" * 32, "move", "/data/new/A.mkv", f"{movies}/A (2001)/A (2001).mkv", "done", None),
             ("b" * 32, "move", "/data/new/B.mkv", f"{movies}/B (2002)/B (2002).mkv", "failed", "nope"),
             ("dup-7-abcdefabcdef", "move", f"{movies}/K copy/K.en.srt", f"{movies}/K/K.en.srt", "done", None),
+            # Older journals can lack undone_at even for a completed undo.
+            ("c" * 32, "move", "/data/new/C.mkv", f"{movies}/C (2003)/C (2003).mkv", "undone", None),
         ]
         for batch, op, src, dst, status, err in rows:
             c.execute(sa.text("INSERT INTO journal_op (batch, op, src, dst, size, status, error, created_at) "
@@ -63,9 +66,14 @@ def test_upgrade_backfills_then_downgrade_drops(tmp_path):
         cs = c.execute(sa.text("SELECT batch, kind, trigger, title, counts, status, backfilled, reverted_at "
                                "FROM change_set ORDER BY id")).mappings().all()
         ops = c.execute(sa.text("SELECT batch, op, src, dst, status, hash FROM journal_op ORDER BY id")).mappings().all()
-        trash_setting = c.execute(sa.text("SELECT value FROM setting WHERE key='duplicate_trash'")).scalar()
+        trash_setting, updated_at = c.execute(sa.text(
+            "SELECT value, updated_at FROM setting WHERE key='duplicate_trash'")).one()
     by_batch = {r["batch"]: r for r in cs}
-    assert set(by_batch) == {"b" * 32, "dup-7-abcdefabcdef", "dup-9-backfill"}
+    assert set(by_batch) == {"b" * 32, "c" * 32, "dup-7-abcdefabcdef", "dup-9-backfill"}
+    for stamp in (by_batch["c" * 32]["reverted_at"], updated_at):
+        parsed = datetime.fromisoformat(stamp)
+        assert parsed.tzinfo == UTC
+        assert stamp == parsed.isoformat(" ")
     assert all(r["backfilled"] for r in cs)
     sort = by_batch["b" * 32]
     assert sort["kind"] == "sort" and sort["status"] == "partial"
@@ -90,6 +98,6 @@ def test_upgrade_backfills_then_downgrade_drops(tmp_path):
         cols = {col["name"] for col in sa.inspect(c).get_columns("journal_op")}
         assert "hash" not in cols and "undoes" not in cols
         left = c.execute(sa.text("SELECT op FROM journal_op ORDER BY id")).scalars().all()
-    assert left == ["mkdir", "move", "move", "move"]
+    assert left == ["mkdir", "move", "move", "move", "move"]
     _alembic(eng, "head")  # and up again
     eng.dispose()

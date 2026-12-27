@@ -224,7 +224,7 @@ def _restore(db, starts: list[JournalOp], body: RestoreBody, title: str, *, asyn
     picks = {}
     for k, v in (body.pick or {}).items():
         if not (k.isdigit() and isinstance(v, str) and 0 < len(v) <= 4096):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A pick is an operation id and a path.")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "A pick is an operation id and a path.")
         picks[int(k)] = v
     kw = dict(mode=body.mode, folder=body.folder, confirm_changed=body.confirm_changed, pick=picks)
     plans = follow.plan(db, starts, **kw)

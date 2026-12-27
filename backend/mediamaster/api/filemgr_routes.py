@@ -221,7 +221,7 @@ def file_download(file_id: int, request: Request, _: StreamAuthDep) -> Response:
                 start = max(0, size - int(mt.group(2)))
             end = min(end, size - 1)
             if start > end or start >= size:
-                return Response(status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                return Response(status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
                                 headers={"Content-Range": f"bytes */{size}"})
             code = 206
     length = end - start + 1

@@ -127,6 +127,11 @@ def upgrade() -> None:
     _backfill(op.get_bind())
 
 
+def _sqlite_now() -> str:
+    # Match the old sqlite3 adapter for untyped SQL binds, including the UTC offset.
+    return datetime.now(UTC).isoformat(" ")
+
+
 def _backfill(conn) -> None:
     roots = [r[0] for r in conn.execute(sa.text("SELECT path FROM library_root"))]
     # Past deletions become journal rows: in the group's existing dup- batch, else in a new one.
@@ -176,7 +181,7 @@ def _backfill(conn) -> None:
         reverted = None
         if file_ops and all(r["status"] == "undone" for r in file_ops):
             reverted = max((r["undone_at"] for r in file_ops if r["undone_at"]), default=None) or \
-                datetime.now(UTC)
+                _sqlite_now()
         created = min((r["created_at"] for r in rows if r["created_at"]), default=None)
         finished = max((r["created_at"] for r in rows if r["created_at"]), default=None)
         conn.execute(sa.text(
@@ -186,7 +191,7 @@ def _backfill(conn) -> None:
                  ra=reverted))
     # Quarantine is on from now on (C1), for existing installs too.
     exists = conn.execute(sa.text("SELECT 1 FROM setting WHERE key = 'duplicate_trash'")).scalar()
-    now = datetime.now(UTC)
+    now = _sqlite_now()
     if exists:
         conn.execute(sa.text("UPDATE setting SET value = 'true', updated_at = :n WHERE key = 'duplicate_trash'"),
                      {"n": now})

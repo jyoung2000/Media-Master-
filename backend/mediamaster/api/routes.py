@@ -293,7 +293,7 @@ def update_settings(body: SettingsPatch, _: AuthDep, db: DbDep) -> PublicSetting
         from mediamaster.compress import probe
 
         if not probe.capabilities(db)["av1"]["available"]:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "AV1 is not available with this ffmpeg")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "AV1 is not available with this ffmpeg")
     from mediamaster.history import save_settings
 
     preview_was = bool(get_setting(db, "dry_run"))
