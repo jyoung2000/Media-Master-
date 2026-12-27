@@ -204,9 +204,14 @@ def _measure_once(ffmpeg, src, out, *, fmt, rng, src_input, out_input, vmaf_log,
         register(proc)
     flags: list = []
     err = bytearray()
+
+    def drain_stderr() -> None:
+        with proc.stderr as stderr:
+            err.extend(stderr.read()[-4096:])
+
     readers = [threading.Thread(target=_read_pts, args=(ra, m.src_pts, flags), daemon=True),
                threading.Thread(target=_read_pts, args=(rb, m.out_pts, flags), daemon=True),
-               threading.Thread(target=lambda: err.extend(proc.stderr.read()[-4096:]), daemon=True)]
+               threading.Thread(target=drain_stderr, daemon=True)]
     for t in readers:
         t.start()
     killer = threading.Timer(timeout, lambda: proc.poll() is None and proc.kill())
@@ -228,6 +233,7 @@ def _measure_once(ffmpeg, src, out, *, fmt, rng, src_input, out_input, vmaf_log,
     except ValueError:
         proc.kill()
     finally:
+        proc.stdout.close()
         rc = proc.wait()
         killer.cancel()
         for t in readers:

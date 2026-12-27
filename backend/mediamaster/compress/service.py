@@ -1089,9 +1089,10 @@ class CompressService:
         tail = bytearray()
 
         def drain() -> None:
-            for chunk in iter(lambda: proc.stderr.read(4096), b""):
-                tail.extend(chunk)
-                del tail[:-4096]
+            with proc.stderr as stderr:
+                for chunk in iter(lambda: stderr.read(4096), b""):
+                    tail.extend(chunk)
+                    del tail[:-4096]
 
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
@@ -1128,6 +1129,7 @@ class CompressService:
                     self._terminate(proc)  # SIGCONT first when suspended
                     ended_by_us = True
         finally:
+            proc.stdout.close()
             rc = proc.wait()
             reader.join(timeout=5)
             self._procs[job.kind] = None
@@ -1277,8 +1279,8 @@ class CompressService:
                     self._procs["video"] = proc
                     if owner is not None:  # the recorded encoder: Pause suspends this sample (plan §3.4)
                         runner.set_encoder(owner, proc.pid, str(sample))
-                    err = proc.stderr.read()
-                    rc = proc.wait()
+                    _, err = proc.communicate()
+                    rc = proc.returncode
                     self._procs["video"] = None
                     if owner is not None:  # the encode ends and the check begins in one step (A-I5)
                         runner.end_encoder(owner, self._check_words(length) if rc == 0 else None)
