@@ -9,17 +9,20 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, PositiveInt, SecretStr
 
-from mediamaster.arr.client import NAMES, Service, connect, connection, save
-from mediamaster.arr.library import anchor, find_item, inventory, service_for
+from mediamaster.arr import catalog, discovery
+from mediamaster.arr.client import NAMES, Manager, Service, connect, connection, save
+from mediamaster.arr.library import Item, anchor, find_item, inventory, service_for
 from mediamaster.arr.releases import candidates
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.history import record
 from mediamaster.models import JournalOp, SourceCredential
 
 router = APIRouter(prefix="/api/v1/arr", tags=["Sonarr and Radarr"])
+# Serialize the last check and write with connection changes on this server.
+_writes = {service: threading.Lock() for service in NAMES}
 
 
 class Settings(BaseModel):
@@ -60,12 +63,13 @@ class Offer:
     user: int
     service: Service
     revision: datetime
-    search: Search
+    search: Search | discovery.FindRelease
     remote_id: int
     file_id: int | None
     active_profile: int
     preset: dict
     releases: list[dict | None]
+    external_id: int | None
 
 
 class Offers:
@@ -101,17 +105,21 @@ def settings(_: AuthDep, db: DbDep):
 
 @router.put("/settings/{service}")
 def configure(service: Service, body: Settings, _: AuthDep, db: DbDep):
-    return save(db, service, body.url, body.api_key.get_secret_value())
+    db.close()
+    with _writes[service]:
+        return save(db, service, body.url, body.api_key.get_secret_value())
 
 
 @router.delete("/settings/{service}")
 def disconnect(service: Service, _: AuthDep, db: DbDep):
-    row = db.get(SourceCredential, service)
-    if row:
-        db.delete(row)
-        name = NAMES[service]
-        record(db, "connection", f"Disconnected {name}", [
-            JournalOp(op="connection", src=name, dst="Disconnected")])
+    db.close()
+    with _writes[service]:
+        row = db.get(SourceCredential, service)
+        if row:
+            db.delete(row)
+            name = NAMES[service]
+            record(db, "connection", f"Disconnected {name}", [
+                JournalOp(op="connection", src=name, dst="Disconnected")])
     return {"url": ""}
 
 
@@ -130,10 +138,7 @@ def options(service: Service, _: AuthDep, db: DbDep, roots: bool = False):
     with connect(service, connection(db, service)) as manager:
         return {"profiles": [{"id": p["id"], "name": p["name"], "upgrades": p.get("upgradeAllowed", False)}
                              for p in manager.profiles().values()],
-                "languages": sorted({v["name"] for v in manager.read("language")
-                                     if v["name"] and v["name"] not in ("Unknown", "Any", "Original")}),
-                "roots": [r["path"] for r in manager.read("rootfolder") if r.get("accessible", True)]
-                if roots and service == "radarr" else []}
+                "languages": manager.languages(), "roots": manager.roots() if roots else []}
 
 
 @router.post("/add-movie")
@@ -141,11 +146,10 @@ def add_movie(body: AddMovie, _: AuthDep, db: DbDep):
     identity, _ = anchor(db, identity_id=body.identity_id)
     if service_for(identity) != "radarr":
         raise HTTPException(409, "Select a movie collection.")
-    with connect("radarr", connection(db, "radarr")) as manager:
+    with _writes["radarr"], connect("radarr", connection(db, "radarr")) as manager:
         item = find_item(db, manager, identity, body.key, "untracked")
         tmdb = int(item.key.split(":")[1])
-        if body.profile_id not in manager.profiles() or not any(
-                r["path"] == body.root and r.get("accessible", True) for r in manager.read("rootfolder")):
+        if body.profile_id not in manager.profiles() or body.root not in manager.roots():
             raise HTTPException(409, "Choose an available Radarr folder and preset.")
         if manager.read("movie", tmdbId=tmdb):
             raise HTTPException(409, "Already added to Radarr. Refresh the collection.")
@@ -161,6 +165,51 @@ def add_movie(body: AddMovie, _: AuthDep, db: DbDep):
     return {"added": True}
 
 
+@router.get("/discover/{service}")
+def discover(service: Service, _: AuthDep, db: DbDep, term: str = Query(min_length=1, max_length=150)):
+    if not term.strip() or not term.isprintable():
+        raise HTTPException(422, "Enter a movie or series title.")
+    with connect(service, connection(db, service)) as manager:
+        db.close()
+        return catalog.lookup(manager, term)
+
+
+@router.get("/discover/{service}/{external_id}")
+def review_title(service: Service, external_id: PositiveInt, _: AuthDep, db: DbDep):
+    with connect(service, connection(db, service)) as manager:
+        revision = db.get(SourceCredential, service).updated_at
+        db.close()
+        return discovery.review(db, manager, external_id, revision).public()
+
+
+@router.post("/discover/{service}/{external_id}")
+def add_title(service: Service, external_id: PositiveInt, body: discovery.AddTitle, _: AuthDep, db: DbDep):
+    db.close()
+    with _writes[service], connect(service, connection(db, service)) as manager:
+        revision = db.get(SourceCredential, service).updated_at
+        db.close()
+        review = discovery.review(db, manager, external_id, revision)
+        automatic = discovery.add(manager, review, body)
+        label = review.title["title"]
+        action = {"manual": "Added", "movie": "Requested", "firstSeason": "Requested first season of",
+                  "all": "Requested all seasons of"}[body.scope]
+        record(db, "external", f"{action} {label} in {manager.name}",
+               [JournalOp(op="external", src=label, dst=manager.name)])
+        return {"added": True, "automatic": automatic}
+
+
+@router.post("/discover/{service}/{external_id}/search")
+def find_release(service: Service, external_id: PositiveInt, body: discovery.FindRelease,
+                 request: Request, user: AuthDep, db: DbDep):
+    with connect(service, connection(db, service)) as manager:
+        revision = db.get(SourceCredential, service).updated_at
+        db.close()
+        review = discovery.review(db, manager, external_id, revision)
+        item = review.missing(body)
+        return _offers(request, user, db, manager, revision, body, item,
+                       review.profiles[body.profile_id], external_id)
+
+
 @router.post("/search")
 def search(body: Search, request: Request, user: AuthDep, db: DbDep):
     identity, _ = anchor(db, identity_id=body.identity_id)
@@ -171,30 +220,53 @@ def search(body: Search, request: Request, user: AuthDep, db: DbDep):
         preset = manager.profiles().get(body.profile_id)
         if not preset or not item.remote_id:
             raise HTTPException(409, "Refresh the library and choose an available preset.")
-        db.close()  # Indexer searches can take a while. Release the SQLite connection first.
-        params = {"episodeId" if service == "sonarr" else "movieId": item.remote_id}
-        results = candidates(item, preset, manager.read("release", **params), body.audio, body.subtitles)
-        if not any(grab for _, grab in results):
-            return {"ticket": None, "releases": [info for info, _ in results]}
-        offer = Offer(time.monotonic() + 300, user.user_id, service, revision, body, item.remote_id,
-                      (item.current or {}).get("id"), item.profile_id, preset, [grab for _, grab in results])
-        return {"ticket": request.app.state.arr_offers.issue(offer), "releases": [info for info, _ in results]}
+        return _offers(request, user, db, manager, revision, body, item, preset, None)
+
+
+def _offers(request: Request, user: AuthDep, db: DbDep, manager: Manager, revision: datetime,
+            body: Search | discovery.FindRelease, item: Item, preset: dict, external_id: int | None):
+    db.close()  # Indexer searches can take a while. Release the SQLite connection first.
+    params = {"episodeId" if manager.service == "sonarr" else "movieId": item.remote_id}
+    results = candidates(item, preset, manager.read("release", **params), body.audio, body.subtitles)
+    ticket = None
+    if any(grab for _, grab in results):
+        offer = Offer(time.monotonic() + 300, user.user_id, manager.service, revision, body, item.remote_id,
+                      (item.current or {}).get("id"), item.profile_id, preset,
+                      [grab for _, grab in results], external_id)
+        ticket = request.app.state.arr_offers.issue(offer)
+    return {"ticket": ticket, "releases": [info for info, _ in results]}
 
 
 @router.post("/request")
 def download(body: Download, request: Request, user: AuthDep, db: DbDep):
     offer = request.app.state.arr_offers.take(body, user.user_id)
+    db.close()
+    with _writes[offer.service]:
+        return _confirm(db, offer, body.index)
+
+
+def _confirm(db: DbDep, offer: Offer, index: int):
     target = offer.search
-    identity, _ = anchor(db, identity_id=target.identity_id)
     row = db.get(SourceCredential, offer.service)
-    if not row or row.updated_at != offer.revision or service_for(identity) != offer.service:
+    if not row or row.updated_at != offer.revision:
         raise HTTPException(409, "The connection changed. Search again.")
     with connect(offer.service, connection(db, offer.service)) as manager:
-        item = find_item(db, manager, identity, target.key, target.state)
+        if isinstance(target, discovery.FindRelease):
+            review = discovery.review(db, manager, offer.external_id, offer.revision)
+            item = review.missing(target)
+            preset = review.profiles[target.profile_id]
+        else:
+            identity, _ = anchor(db, identity_id=target.identity_id)
+            if service_for(identity) != offer.service:
+                raise HTTPException(409, "The match changed. Search again.")
+            item = find_item(db, manager, identity, target.key, target.state)
+            preset = manager.profiles().get(target.profile_id)
         if (item.remote_id != offer.remote_id or (item.current or {}).get("id") != offer.file_id
-                or item.profile_id != offer.active_profile or manager.profiles().get(target.profile_id) != offer.preset):
+                or item.profile_id != offer.active_profile or preset != offer.preset):
             raise HTTPException(409, "The file or quality profile changed. Search again.")
-        manager.send("release", offer.releases[body.index])
+        if offer.expires <= time.monotonic():
+            raise HTTPException(409, "These results have expired. Search again.")
+        manager.send("release", offer.releases[index])
     # Persist the public selection only. A release can include signed download links.
     name = f"{item.code} {item.title}".strip()
     manager_name = NAMES[offer.service]

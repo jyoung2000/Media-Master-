@@ -43,7 +43,7 @@ def test_header_links_are_inline_and_include_shared_links():
     fn = src[src.index("export function HeaderLinks") :]
     links = re.findall(r'<NavLink to="([^"]+)"[^>]*><Glyph name="([^"]+)"[^>]*/>([^<]+)</NavLink>', fn)
     assert links == [
-        ("/", "all", "Files"), ("/history", "history", "History"),
+        ("/", "all", "Files"), ("/discover", "search", "Discover"), ("/history", "history", "History"),
         ("/shares", "shares", "Shared Links"), ("/settings", "settings", "Settings"),
     ]
     assert "compress" not in fn.lower(), "the header links must not name Compress"
@@ -52,6 +52,7 @@ def test_header_links_are_inline_and_include_shared_links():
     assert ".app-header .header-links { margin-left: auto; }" in css
     assert ".header-links { display: flex; flex-wrap: nowrap;" in css
     assert 'path="shares" element={<SharedLinks />}' in read("App.tsx")
+    assert 'path="discover" element={<Discover />}' in read("App.tsx")
 
 
 def test_quarantine_is_not_repeated_in_the_shell_header_but_stays_in_sidebar():

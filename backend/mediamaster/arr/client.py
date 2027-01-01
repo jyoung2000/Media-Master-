@@ -74,8 +74,33 @@ class Manager:
     def send(self, path: str, body: dict) -> None:
         self.http.post(path, json=body).raise_for_status()
 
+    def create_title(self, path: str, body: dict, field: str) -> None:
+        response = self.http.post(path, json=body)
+        response.raise_for_status()
+        try:
+            row = response.json()
+            if (isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0
+                    and type(row.get(field)) is int and row[field] == body[field]):
+                return
+        except ValueError:
+            pass
+        raise HTTPException(502, f"Could not confirm the addition. Check {self.name} before retrying.")
+
     def profiles(self):
-        return {p["id"]: p for p in self.read("qualityprofile")}
+        profiles = self.read("qualityprofile")
+        if any(type(p.get("id")) is not int or p["id"] <= 0 or not isinstance(p.get("name"), str)
+               or not p["name"].strip() for p in profiles) or len({p["id"] for p in profiles}) != len(profiles):
+            raise ValueError("Invalid quality profiles")
+        return {p["id"]: p for p in profiles}
+
+    def languages(self):
+        return sorted({v["name"] for v in self.read("language") if isinstance(v.get("name"), str)
+                       and v["name"] and v["name"] not in ("Unknown", "Any", "Original")})
+
+    def roots(self):
+        return list(dict.fromkeys(r["path"] for r in self.read("rootfolder")
+                                  if r.get("accessible", True) is True
+                                  and isinstance(r.get("path"), str) and r["path"].strip()))
 
 
 @contextmanager

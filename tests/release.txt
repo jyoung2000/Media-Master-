@@ -26,6 +26,8 @@ tests/test_series_share.py
 tests/test_quarantine_policy.py
 tests/test_p10_review_part3.py
 tests/test_arr.py
+tests/test_arr_catalog.py
+tests/test_discover.py
 tests/test_p10_ui_static.py
 tests/test_p10_ui_static_history_settings.py
 tests/test_mixed_library.py

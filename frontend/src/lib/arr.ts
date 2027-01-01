@@ -6,6 +6,41 @@ export const managerNames = { sonarr: "Sonarr", radarr: "Radarr" };
 export type Service = keyof typeof managerNames;
 export type ArrMode = "missing" | "upgrade";
 
+export interface CatalogTitle {
+  service: Service;
+  external_id: number;
+  title: string;
+  year: number | null;
+  overview: string;
+  poster: string | null;
+  in_library: boolean;
+  seasons: number[];
+}
+
+export interface QualityProfile {
+  id: number;
+  name: string;
+  resolutions: number[];
+  language: string | null;
+  upgrades: boolean;
+}
+
+export interface TitleReview {
+  title: CatalogTitle;
+  profiles: QualityProfile[];
+  roots: string[];
+  languages: string[];
+  items: LibraryItem[];
+  revision: string;
+  preset_revision: string;
+  local: boolean;
+}
+
+export interface Results {
+  ticket: string | null;
+  releases: { title: string; quality: string; score: number; size: number | null; indexer: string; languages: string[]; requestable: boolean }[];
+}
+
 export interface LibraryItem {
   key: string;
   code: string;

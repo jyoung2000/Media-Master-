@@ -13,6 +13,7 @@ import { Shell } from "./components/Shell";
 // shell (header, sub-header, activity bar). Each tab is a lazy chunk.
 const SharedLinks = lazy(() => import("./pages/SharedLinks"));
 const Browse = lazy(() => import("./pages/Browse"));
+const Discover = lazy(() => import("./pages/Discover"));
 const History = lazy(() => import("./pages/History"));
 const Settings = lazy(() => import("./pages/Settings"));
 
@@ -61,6 +62,7 @@ export default function App() {
           <Route path="/setup" element={<Setup />} />
           <Route element={<Shell />}>
             <Route index element={<Browse />} />
+            <Route path="discover" element={<Discover />} />
             <Route path="history" element={<History />} />
             <Route path="shares" element={<SharedLinks />} />
             <Route path="settings" element={<Settings />} />

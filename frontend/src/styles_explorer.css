@@ -252,14 +252,14 @@ dialog.arr-dialog::backdrop { background: #101d344f; backdrop-filter: blur(4px);
   .shell .files-screen > .pane:not(.pane-sheet) { display: none; }
   .shell .pane .pane-sheet-top { display: flex; }
 }
-@media (max-width: 980px) {
+@media (max-width: 1040px) {
   .shell .app-header { gap: 8px; padding-inline: 13px; }
   .shell .app-header .header-links .nav-link { padding-inline: 10px; }
   .shell .header-tools { gap: 4px; }
   .shell .shortcuts { display: none; }
   .files-list .list-head-block { padding-inline: 12px; }
 }
-@media (max-width: 840px) {
+@media (max-width: 900px) {
   .shell .app-header { grid-template-columns: 1fr auto; padding-block: 6px; gap: 5px; }
   .shell .app-header .header-links { grid-column: 1/-1; grid-row: 2; width: 100%; margin: 0; }
   .shell .app-header .header-links .nav-link { font-size: 12.5px; gap: 5px; padding: 0 6px; min-height: 36px; }
@@ -298,7 +298,7 @@ dialog.arr-dialog::backdrop { background: #101d344f; backdrop-filter: blur(4px);
   .shell .statusbar { padding: 3px 12px max(3px,env(safe-area-inset-bottom)); }
   .shell .statusbar .activity-controls .btn { min-height: 36px; }
 }
-@media (max-width: 480px) {
+@media (max-width: 560px) {
   .shell .header-links .nav-link { flex-direction: column; }
   .shell .app-header .header-links .nav-link { font-size: 11px; min-height: 43px; gap: 2px; padding: 0 4px; }
   .shell .brand { min-height: 34px; }
@@ -424,7 +424,7 @@ dialog.arr-dialog::backdrop { background: #101d344f; backdrop-filter: blur(4px);
 .shell .files-screen > .menu-dismiss, .menu-dismiss {
   position: fixed; inset: 0; z-index: 69; width: 100%; height: 100%; border: none; background: #08122738;
 }
-@media (max-width:840px) {
+@media (max-width:900px) {
   .shell .app-header .header-links .nav-link { flex: 1 1 0; min-width: 0; text-align: center; }
 }
 @media (max-width:600px) {
@@ -440,7 +440,7 @@ dialog.arr-dialog::backdrop { background: #101d344f; backdrop-filter: blur(4px);
   .shell .files-main .views-toggle { justify-content: flex-start; }
 }
 @media (max-width:360px) {
-  .shell .app-header .header-links .nav-link { font-size: 10.5px; padding: 0; }
+  .shell .app-header .header-links .nav-link { font-size: 10.5px; padding: 0; white-space: normal; }
 }
 @media (pointer:coarse) {
   .shell .is-gallery .frow .chip { min-height: 28px; padding-inline: 6px; }

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, post } from "../../lib/api";
-import { formatSize } from "../../lib/format";
-import { isMissing, managerNames, useConnections, useLibrary, type ArrMode, type Library, type LibraryItem } from "../../lib/arr";
+import { ReleaseChoices } from "../ReleaseChoices";
+import { isMissing, managerNames, useConnections, useLibrary, type ArrMode, type Library, type LibraryItem, type Results } from "../../lib/arr";
 import type { Row } from "./model";
 import "../../styles_arr.css";
 
@@ -13,10 +13,6 @@ interface Options {
   profiles: { id: number; name: string; upgrades: boolean }[];
   languages: string[];
   roots: string[];
-}
-interface Results {
-  ticket: string | null;
-  releases: { title: string; quality: string; score: number; size: number | null; indexer: string; languages: string[]; requestable: boolean }[];
 }
 
 const labels = {
@@ -138,12 +134,12 @@ function RequestForm({ data, item, setWriting }: {
   const [profile, setProfile] = useState(item.profile_id);
   const [root, setRoot] = useState("");
   const [audio, setAudio] = useState("English");
-  const [subtitles, setSubtitles] = useState("English");
+  const [subtitles, setSubtitles] = useState("");
   const [index, setIndex] = useState(0);
   const target = { identity_id: data.identity_id, key: item.key, profile_id: profile };
   const search = useMutation({
     mutationFn: () => post<Results>("/arr/search", { ...target, state: item.state, audio,
-      subtitles: audio === "English" ? null : subtitles || null }),
+      subtitles: subtitles || null }),
     onSuccess: () => setIndex(0),
   });
   const submit = useMutation({
@@ -165,7 +161,7 @@ function RequestForm({ data, item, setWriting }: {
   const busy = search.isPending || submit.isPending;
   const reset = () => { search.reset(); submit.reset(); };
   const ready = !!preset && (adding ? !!root : languages.includes(audio)
-    && (audio === "English" || !subtitles || languages.includes(subtitles)));
+    && (!subtitles || languages.includes(subtitles)));
   const releases = search.data?.releases;
   return (
     <div className="arr-form">
@@ -194,16 +190,21 @@ function RequestForm({ data, item, setWriting }: {
             </select>
           </label> : <>
             <label>Audio language
-              <select value={audio} disabled={busy} onChange={e => { setAudio(e.target.value); reset(); }}>
+              <select value={audio} disabled={busy} onChange={e => {
+                setAudio(e.target.value);
+                if (audio === "English" && !subtitles && languages.includes("English")) setSubtitles("English");
+                reset();
+              }}>
+                {!languages.includes(audio) && <option value={audio}>Choose a language</option>}
                 {languages.map(s => <option key={s}>{s}</option>)}
               </select>
             </label>
-            {audio !== "English" && <label>Subtitle language
+            <label>Subtitle language
               <select value={subtitles} disabled={busy} onChange={e => { setSubtitles(e.target.value); reset(); }}>
                 <option value="">No preference</option>
                 {languages.map(s => <option key={s}>{s}</option>)}
               </select>
-            </label>}
+            </label>
           </>}
         </div>
         {adding ? <>
@@ -214,7 +215,7 @@ function RequestForm({ data, item, setWriting }: {
           </button>
         </> : <>
           <p className="muted">This preset filters releases for this search. The saved {name} profile stays unchanged.</p>
-          {audio !== "English" && subtitles && <p className="muted">Only listings tagged with {subtitles} subtitles will appear. Release labels can be incomplete or inaccurate.</p>}
+          {subtitles && <p className="muted">Only listings tagged with {subtitles} subtitles will appear. Release labels can be incomplete or inaccurate.</p>}
           {upgrading && preset && !preset.upgrades && <p role="status">Comparison only. To request an upgrade, enable upgrades in {name} under Settings → Profiles.</p>}
           <button type="button" className="btn" disabled={busy || !ready} onClick={() => { submit.reset(); search.mutate(); }}>
             {search.isPending ? "Searching…" : upgrading ? "Search for upgrades" : "Search releases"}
@@ -222,17 +223,8 @@ function RequestForm({ data, item, setWriting }: {
           {search.error && <p role="alert" className="error">{search.error.message}</p>}
           {releases && !releases.length && <p role="status">No {upgrading ? "better versions" : "approved releases"} match these choices.</p>}
           {releases && releases.length > 0 && !submit.error && <>
-            <fieldset className="arr-results" disabled={busy}>
-              <legend>{search.data?.ticket ? "Choose a release" : "Better versions found"}</legend>
-              {releases.map((r, i) => <label key={i}>
-                {r.requestable && <input type="radio" name="release" checked={index === i} onChange={() => setIndex(i)} />}
-                <span><strong>{r.title}</strong>
-                  <span className="muted">{[r.quality, r.languages.join(", "), r.size ? formatSize(r.size) : "", r.indexer,
-                    "Score " + r.score].filter(Boolean).join(" · ")}</span>
-                  {!r.requestable && <span>{preset?.upgrades ? name + " has not approved this release." : "Comparison only"}</span>}
-                </span>
-              </label>)}
-            </fieldset>
+            <ReleaseChoices releases={releases} index={index} select={setIndex} busy={busy}
+              unavailable={preset?.upgrades ? name + " has not approved this release." : "Comparison only"} />
             {upgrading && search.data?.ticket && <p>{name} may replace the current file when it imports this upgrade.</p>}
             {search.data?.ticket && releases[index]?.requestable && <button className="btn-primary" disabled={busy} onClick={() => submit.mutate()}>
               {submit.isPending ? "Requesting…" : upgrading ? "Request upgrade" : "Request download"}

@@ -56,7 +56,7 @@ def score(resource: dict, profile: dict) -> int:
     return sum(weights.get(f["id"], 0) for f in resource.get("customFormats") or [])
 
 
-def candidates(item: Item, profile: dict, releases: list[dict], audio: str, subtitles: str | None):
+def candidates(item: Item, profile: dict, releases: list[dict], audio: str | None, subtitles: str | None):
     ranks = quality_map(profile)
     current_rank = None
     if item.state == "owned":
@@ -68,22 +68,24 @@ def candidates(item: Item, profile: dict, releases: list[dict], audio: str, subt
 
     results = []
     for release in releases:
-        if not release.get("title") or not matches_target(item, release):
+        if not isinstance(release.get("title"), str) or not release["title"] or not matches_target(item, release):
             continue
-        approved = (release.get("approved") and release.get("downloadAllowed")
+        approved = (release.get("approved") is True and release.get("downloadAllowed") is True
                     and not release.get("rejected") and not release.get("temporarilyRejected")
-                    and not release.get("rejections") and release.get("guid") and release.get("indexerId"))
+                    and not release.get("rejections")
+                    and isinstance(release.get("guid"), str) and release["guid"].strip()
+                    and type(release.get("indexerId")) is int and release["indexerId"] > 0)
         if not approved and current_rank is None:
             continue
         quality = (release.get("quality") or {}).get("quality") or {}
         rank, allowed = ranks.get(quality.get("id"), (-1, False))
         value = score(release, profile)
-        if not allowed or value < profile.get("minFormatScore", 0):
+        if allowed is not True or value < profile.get("minFormatScore", 0):
             continue
         if current_rank is not None and (rank < current_rank or (rank == current_rank and value < minimum)):
             continue
         languages = [lang["name"] for lang in release.get("languages") or [] if lang.get("name")]
-        if audio not in languages or (subtitles and not subtitle_label(release, subtitles)):
+        if (audio and audio not in languages) or (subtitles and not subtitle_label(release, subtitles)):
             continue
         # Fresh installations ship with upgrades off. Show the comparison, but never
         # issue a download credential for an unapproved or comparison-only result.

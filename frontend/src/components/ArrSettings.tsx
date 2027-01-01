@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { managerNames, useConnections, type Service } from "../lib/arr";
@@ -10,7 +11,8 @@ export function ArrSettings() {
       <div>
         <h2 id="h-downloads">Sonarr and Radarr</h2>
         <p className="mm-muted">
-          Connect a server to see gaps in your library and look for upgrades from the Files menu.
+          Connect a server to search for new titles in <Link to="/discover">Discover</Link> or find upgrades in Files.
+          Quality profiles, languages and folders load directly from each server.
           Use an address Media Master can reach and the API key from Settings → General in each app.
         </p>
       </div>

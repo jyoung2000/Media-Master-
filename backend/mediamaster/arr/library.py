@@ -110,9 +110,6 @@ def aired(episode: dict) -> bool:
 
 
 def series(db: Session, manager: Manager, identity: Identity, selected: Match | None, show: dict):
-    episodes = manager.read("episode", seriesId=show["id"], includeEpisodeFile=True)
-    queued = {q.get("episodeId") for q in manager.read("queue/details", seriesId=show["id"])}
-    local = {}
     tvdb = str(show.get("tvdbId") or "")
     imdb = show.get("imdbId")
     same_show = [Identity.id == identity.id]
@@ -121,7 +118,15 @@ def series(db: Session, manager: Manager, identity: Identity, selected: Match | 
                           (Identity.source == "tvdb") & (Identity.ext_id == tvdb)])
     if imdb:
         same_show.append(provider_id("imdb") == imdb)
-    for _, match, locked in local_files(db, (Identity.kind == "series") & or_(*same_show)):
+    files = local_files(db, (Identity.kind == "series") & or_(*same_show))
+    return show["title"], episode_items(manager, show, files, selected)
+
+
+def episode_items(manager: Manager, show: dict, files, selected: Match | None = None):
+    episodes = manager.read("episode", seriesId=show["id"], includeEpisodeFile=True)
+    queued = {q.get("episodeId") for q in manager.read("queue/details", seriesId=show["id"])}
+    local = {}
+    for _, match, locked in files:
         for number in json.loads(match.episodes):
             key = (match.season, number)
             local[key] = locked or local.get(key, False)
@@ -129,13 +134,16 @@ def series(db: Session, manager: Manager, identity: Identity, selected: Match | 
     items = []
     for ep in sorted(episodes, key=lambda x: (x["seasonNumber"], x["episodeNumber"])):
         season, number = ep["seasonNumber"], ep["episodeNumber"]
+        if (ep.get("seriesId", show["id"]) != show["id"] or type(ep["id"]) is not int or ep["id"] <= 0
+                or type(ep["hasFile"]) is not bool or type(season) is not int or type(number) is not int):
+            raise ValueError("Invalid episode record")
         code = f"S{season:02}E{number:02}"
         pair = (season, number)
         if local.get(pair):
             state = "locked"
         elif ep["id"] in queued:
             state = "queued"
-        elif ep["hasFile"]:
+        elif ep["hasFile"] or ep.get("episodeFileId") or ep.get("episodeFile"):
             state = "owned"
         elif pair in local:
             state = "local"
@@ -144,7 +152,7 @@ def series(db: Session, manager: Manager, identity: Identity, selected: Match | 
         items.append(Item(f"s:{show['id']}:{ep['id']}:{code}", code, ep.get("title") or code, state,
                           show["qualityProfileId"], ep["id"], ep.get("episodeFile"),
                           bool(selected and selected.season == season and number in picked)))
-    return show["title"], items
+    return items
 
 
 def movies(db: Session, manager: Manager, identity: Identity, movie: dict):
