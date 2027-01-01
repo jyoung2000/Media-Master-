@@ -26,9 +26,19 @@ Configure your root folders, indexers and download client in each manager. Eithe
 3. With the default language settings, **Add & search** asks Radarr to monitor and search for the movie, or Sonarr to monitor and search for the first season. Choose **All seasons** to include future episodes.
 4. To filter by **Audio language** or **Subtitles**, choose a language before adding. **Add & continue** adds the title unmonitored. Choose a missing episode for TV, then **Find releases**, review the match and select **Request download**. If Sonarr is still syncing, use **Refresh details**. Subtitle matching uses release labels and custom formats, which can be incomplete or inaccurate.
 
-**Save movie preset** and **Save TV preset** remember the quality and language choices in this browser for new titles. They leave the folder and season scope out. Reconnecting the manager or changing its profiles or languages invalidates the saved preset. Use **Forget** to clear a saved preset.
+**Save movie preset** and **Save TV preset** remember the quality and language choices in this browser. The TV preset also applies to tracked shows in Discover and to episode batches in Files. Folder and episode selections are never saved as part of a preset. Reconnecting the manager or changing its profiles or languages invalidates the saved preset. Use **Forget** to clear a saved preset.
 
 Titles already in a manager open directly to the missing files. Import known local copies into that manager first. Media Master rechecks the selection, connected server, profiles and library state before submitting. **History** records accepted requests. Check the manager's queue for actual download progress.
+
+### Request several episodes or a season
+
+1. Open a tracked series in **Discover**, or right-click a TV or anime folder in **Files** and choose **Find missing episodes**. For a new series, choose **Choose episodes or seasons** when adding it to Sonarr.
+2. Click **Select episodes**. Check individual episodes across seasons or check a season heading for all its missing aired episodes. Specials have their own heading.
+3. Choose **Review selection**. Check the list and set one quality profile, audio language and subtitle preference. Click **Download** once to start the batch.
+
+Media Master searches one episode at a time in **Activity**. It requests the highest-ranked Sonarr-approved individual release that matches the preset, using quality order and then custom format score. It skips episodes with no match and never switches to a season pack or relaxes your preferences. Subtitle matches rely on release labels. The series profile stays unchanged.
+
+You can close the dialog and reopen **Activity → Jobs → More details** to see each episode's result. Stop cancels remaining requests. Already accepted requests stay in Sonarr. If a response was lost, check the Sonarr queue before trying again. A restart stops unfinished batches without resending them.
 
 ### Fill gaps or upgrade files
 

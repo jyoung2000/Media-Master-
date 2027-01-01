@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, post } from "../../lib/api";
 import { ReleaseChoices } from "../ReleaseChoices";
+import { LibraryEpisodeBatch } from "../EpisodeBatch";
 import { isMissing, managerNames, useConnections, useLibrary, type ArrMode, type Library, type LibraryItem, type Results } from "../../lib/arr";
 import type { Row } from "./model";
 import "../../styles_arr.css";
@@ -80,6 +81,7 @@ export function ReleaseDialog({ row, mode, itemKey, onClose }: {
   const initialFilter = mode === "upgrade" ? "owned" : mode;
   const [filter, setFilter] = useState<Filter>(initialFilter);
   const [writing, setWriting] = useState(false);
+  const [batch, setBatch] = useState<Library>();
   useEffect(() => {
     const el = box.current!;
     el.showModal();
@@ -93,16 +95,18 @@ export function ReleaseDialog({ row, mode, itemKey, onClose }: {
   const item = choice === undefined && mode === "upgrade" && row.kind === "file" && selected.length === 1
     ? selected[0] : items.find(i => i.key === choice);
   const visible = filter === "missing" ? gaps : filter === "owned" ? owned : items;
-  const title = dialogTitle(picking, item, data, filter);
+  const title = batch ? "Missing episodes" : dialogTitle(picking, item, data, filter);
   return (
     <dialog ref={box} className="arr-dialog" aria-labelledby="arr-title"
       onCancel={e => { e.preventDefault(); if (!writing) onClose(); }}>
       <div className="arr-header">
         <div><h2 id="arr-title">{title}</h2>
-          <div className="muted">{data ? managerNames[data.service] + " · " + data.title : match?.title ?? row.name}</div>
+          <div className="muted">{batch ? "Sonarr · " + batch.title
+            : data ? managerNames[data.service] + " · " + data.title : match?.title ?? row.name}</div>
         </div>
         <button type="button" className="btn" disabled={writing} onClick={onClose}>Close</button>
       </div>
+      {batch ? <LibraryEpisodeBatch data={batch} back={() => setBatch(undefined)} close={onClose} setWriting={setWriting} /> : <>
       {folder.isLoading && <p role="status">Checking the folder…</p>}
       {folder.error && <div className="arr-tools">
         <p role="alert" className="error">{folder.error.message}</p>
@@ -145,12 +149,15 @@ export function ReleaseDialog({ row, mode, itemKey, onClose }: {
               <option value="owned">Available to check ({owned.length})</option>
             </select>
           </label>
+          {data.service === "sonarr" && filter !== "owned" && gaps.length > 0 &&
+            <button type="button" className="btn-primary" disabled={query.isFetching}
+              onClick={() => setBatch(data)}>Select episodes</button>}
           <button className="btn" onClick={() => query.refetch()} disabled={query.isFetching}>
             {query.isFetching ? "Refreshing…" : "Refresh"}
           </button>
         </div>
         {filter === "missing" ? <p className="muted" role="status">
-          {gaps.length ? data.service === "sonarr" ? "Choose an episode to review releases." : "Choose a movie to review it."
+          {gaps.length ? data.service === "sonarr" ? "Open one episode to review releases, or select episodes by season." : "Choose a movie to review it."
             : data.service === "sonarr" ? "No missing aired episodes found." : "No missing released movies found."}
         </p> : <p className="muted">Choose an existing file to check for upgrades.</p>}
         {filter !== "missing" && items.some(i => i.state === "local") &&
@@ -163,6 +170,7 @@ export function ReleaseDialog({ row, mode, itemKey, onClose }: {
             <span className="arr-status">{i.state === "owned" && i.quality || labels[i.state]}</span>
           </button>)}
         </div>}
+      </>}
       </>}
     </dialog>
   );

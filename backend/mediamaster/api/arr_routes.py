@@ -1,4 +1,4 @@
-"""One explicit request per interactive download. Keep URLs, API keys and release GUIDs private."""
+"""Interactive and batch downloads. Keep URLs, API keys and release GUIDs private."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, PositiveInt, SecretStr
 
-from mediamaster.arr import catalog, discovery
+from mediamaster.arr import batches, catalog, discovery
 from mediamaster.arr.client import NAMES, Manager, Service, connect, connection, save
 from mediamaster.arr.library import Item, anchor, find_item, folder_titles, inventory, service_for
 from mediamaster.arr.releases import candidates
@@ -81,6 +81,7 @@ class Offers:
     def __init__(self):
         self.lock = threading.Lock()
         self.pending: dict[str, Offer] = {}
+        self.episodes = batches.RecentEpisodes()
 
     def issue(self, offer: Offer) -> str:
         with self.lock:
@@ -145,9 +146,23 @@ def library(body: Selection, _: AuthDep, db: DbDep):
 @router.get("/options/{service}")
 def options(service: Service, _: AuthDep, db: DbDep, roots: bool = False):
     with connect(service, connection(db, service)) as manager:
-        return {"profiles": [{"id": p["id"], "name": p["name"], "upgrades": p.get("upgradeAllowed", False)}
-                             for p in manager.profiles().values()],
-                "languages": manager.languages(), "roots": manager.roots() if roots else []}
+        revision = db.get(SourceCredential, service).updated_at
+        db.close()
+        profiles, languages = manager.profiles(), manager.languages()
+        return {"profiles": [discovery.preset(p) for p in profiles.values()],
+                "preset_revision": discovery.preset_revision(revision, service, profiles, languages),
+                "languages": languages, "roots": manager.roots() if roots else []}
+
+
+@router.post("/episodes", status_code=202)
+def request_episodes(body: batches.Selection, request: Request, user: AuthDep, db: DbDep):
+    db.close()
+    return batches.start(body, user.user_id, _writes["sonarr"], request.app.state.arr_offers.episodes)
+
+
+@router.get("/episodes/{job_id}")
+def episode_progress(job_id: PositiveInt, user: AuthDep, db: DbDep):
+    return batches.progress(db, job_id, user.user_id)
 
 
 @router.post("/add-movie")
@@ -251,10 +266,10 @@ def download(body: Download, request: Request, user: AuthDep, db: DbDep):
     offer = request.app.state.arr_offers.take(body, user.user_id)
     db.close()
     with _writes[offer.service]:
-        return _confirm(db, offer, body.index)
+        return _confirm(db, offer, body.index, request.app.state.arr_offers.episodes)
 
 
-def _confirm(db: DbDep, offer: Offer, index: int):
+def _confirm(db: DbDep, offer: Offer, index: int, recent: batches.RecentEpisodes):
     target = offer.search
     row = db.get(SourceCredential, offer.service)
     if not row or row.updated_at != offer.revision:
@@ -275,6 +290,8 @@ def _confirm(db: DbDep, offer: Offer, index: int):
             raise HTTPException(409, "The file or quality profile changed. Search again.")
         if offer.expires <= time.monotonic():
             raise HTTPException(409, "These results have expired. Search again.")
+        if offer.service == "sonarr" and item.state == "missing":
+            recent.reserve(offer.revision, item.key)
         manager.send("release", offer.releases[index])
     # Persist the public selection only. A release can include signed download links.
     name = f"{item.code} {item.title}".strip()

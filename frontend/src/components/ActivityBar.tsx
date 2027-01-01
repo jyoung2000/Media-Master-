@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { EpisodeProgressDialog } from "./EpisodeProgress";
 import { ApiError, keys, post, type Job } from "../lib/api";
 import { putJob, readActivity } from "../lib/activity";
 import { formatEta, formatSize, midTrim } from "../lib/format";
@@ -15,6 +16,7 @@ function isCounting(j: Job): boolean {
 
 /** The words for a job's numbers (UI_SPEC v4 §2.2). Only what the server gives is said. */
 export function progressWords(j: Job): string {
+  if (j.kind === "sonarr_episodes") return j.done_items + " of " + j.total_items + " episodes checked";
   if (!j.total_known) return `Counting… ${j.seen_items.toLocaleString()} files seen`;
   if (isCounting(j)) return "Counting…";
   const parts = [`${j.done_items.toLocaleString()} of ${j.total_items.toLocaleString()} files`];
@@ -31,7 +33,7 @@ function stateWords(j: Job): string {
   switch (j.status) {
     case "paused": return j.reason ?? "Paused. Resume continues the job.";
     case "pausing": return "Pausing after this file…";
-    case "stopping": return "Stopping after this file…";
+    case "stopping": return j.kind === "sonarr_episodes" ? "Stopping the episode search…" : "Stopping after this file…";
     case "queued": return "Waiting in the queue.";
     default: return isCounting(j) ? "Counting." : "Running.";
   }
@@ -44,6 +46,8 @@ export function ActivityBar() {
   const qc = useQueryClient();
   const snap = useQuery({ queryKey: keys.activity, queryFn: () => readActivity(qc), staleTime: Infinity });
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [episodeJob, setEpisodeJob] = useState<Job>();
+  const details = (j: Job) => { setJobsOpen(false); setEpisodeJob(j); };
   const [ask, setAsk] = useState<{ id: number; question: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const barRef = useRef<HTMLElement>(null);
@@ -175,8 +179,9 @@ export function ActivityBar() {
       <div className="sr-only" aria-live="polite">{announce}</div>
       {jobsOpen && data && (
         <div id="jobs-list" className="jobs-list" role="region" aria-label="Jobs">
-          <JobGroup title="Waiting" jobs={data.queued} control={control} />
-          <JobGroup title="Running" jobs={data.running.filter((j) => j.id !== job?.id)} control={control} />
+          <JobGroup title="Waiting" jobs={data.queued} control={control} details={details} />
+          <JobGroup title="Running" jobs={data.running.filter(j => j.id !== job?.id || j.kind === "sonarr_episodes")}
+            control={control} details={details} />
           <div className="jobs-group">
             <h3>Recently finished</h3>
             {data.finished_recent.length === 0 && <p className="muted">Nothing finished yet.</p>}
@@ -186,8 +191,12 @@ export function ActivityBar() {
                   <span>{j.title ?? "A job"}</span>
                   <span className="muted">
                     {RESULT_WORD[j.status] ?? j.status}{j.reason ? `. ${j.reason}` : ""}
+                    {j.kind === "sonarr_episodes" && j.result &&
+                      ` · ${j.result.accepted ?? 0} of ${j.total_items} accepted`}
                   </span>
-                  <Link to="/history">See in History</Link>
+                  {j.kind === "sonarr_episodes"
+                    ? <button className="btn" onClick={() => details(j)}>More details</button>
+                    : <Link to="/history">See in History</Link>}
                 </li>
               ))}
             </ul>
@@ -195,6 +204,7 @@ export function ActivityBar() {
           <p className="jobs-foot muted">Press F8 to move to this bar. Tab then reaches its buttons.</p>
         </div>
       )}
+      {episodeJob && <EpisodeProgressDialog job={episodeJob} close={() => setEpisodeJob(undefined)} />}
       {ask && (
         <ConfirmDialog
           title="Stop this job?"
@@ -212,9 +222,10 @@ export function ActivityBar() {
   );
 }
 
-function JobGroup({ title, jobs, control }: {
+function JobGroup({ title, jobs, control, details }: {
   title: string;
   jobs: Job[];
+  details: (job: Job) => void;
   control: { mutate: (v: { id: number; action: "pause" | "resume" | "stop"; confirm?: boolean }) => void; isPending: boolean };
 }) {
   if (jobs.length === 0) return null;
@@ -227,6 +238,7 @@ function JobGroup({ title, jobs, control }: {
             <span>{j.title ?? "A job"}</span>
             <span className="muted">{stateWords(j)}</span>
             <span className="jobs-actions">
+              {j.kind === "sonarr_episodes" && <button className="btn" onClick={() => details(j)}>More details</button>}
               {j.can_pause && j.status !== "paused" && (
                 <button type="button" className="btn" onClick={() => control.mutate({ id: j.id, action: "pause" })}>Pause</button>
               )}

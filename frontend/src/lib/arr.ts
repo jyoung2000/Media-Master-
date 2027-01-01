@@ -67,6 +67,10 @@ export interface Library {
 
 export const isMissing = (item: LibraryItem) => item.state === "missing" || item.state === "untracked";
 
+export function seasonNumber(code: string) {
+  return Number(code.slice(1).split("E")[0]);
+}
+
 export function useConnections() {
   return useQuery({ queryKey: ["arr", "settings"], staleTime: 60_000,
     queryFn: () => api<Record<Service, string>>("/arr/settings") });

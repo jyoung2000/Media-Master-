@@ -6,6 +6,8 @@ import { jobKey } from "./api_history_settings";
 
 /** Query families that show lists or counts (refetched when a change to files or history lands). */
 const SHARES = ["shares"] as const;
+const EPISODES = ["arr", "episodes"] as const;
+const SONARR_LISTS = [["arr", "recent"], ["arr", "library"], ["arr", "review", "sonarr"]] as const;
 const LIST_KEYS: readonly (readonly string[])[] = [
   keys.summary, keys.browse, keys.suspicious, keys.pane, keys.selection, ["folder-series"], keys.files, keys.folderFiles, ["file"], keys.duplicates,
   keys.history, keys.quarantine, keys.journal, keys.libraries,
@@ -72,7 +74,7 @@ export function useLiveUpdates(enabled: boolean) {
     streams.set(qc, { source: es, schedule });
     const refresh = () => schedule(...LIST_KEYS);
     const refetchAll = () => schedule(...LIST_KEYS, keys.activity, keys.sizes, keys.compress,
-      keys.imdbDataset, keys.budget, keys.sources, keys.speech, keys.settings, SHARES);
+      keys.imdbDataset, keys.budget, keys.sources, keys.speech, keys.settings, SHARES, EPISODES, ...SONARR_LISTS);
     es.onopen = () => {
       if (opened) refetchAll();
       opened = true;
@@ -102,10 +104,14 @@ export function useLiveUpdates(enabled: boolean) {
       putJob(qc, d);
       // The History and Settings cards read one job by its key (useJob); the same event fills it.
       qc.setQueryData(jobKey(d.id), d);
+      // Job events contain totals. The per-episode outcomes live in a
+      // separate authenticated endpoint, read only while a dialog is open.
+      if (d.kind === "sonarr_episodes") schedule(EPISODES);
       // A job that finished changes what the lists show (its files, its history change).
       if (d.status === "done" || d.status === "stopped" || d.status === "failed") {
         refresh();
         if (String(d.kind ?? "").startsWith("compress")) schedule(keys.compress);
+        if (d.kind === "sonarr_episodes") schedule(...SONARR_LISTS);
       }
     });
     es.addEventListener("sizes", (e) => {

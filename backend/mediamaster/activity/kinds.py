@@ -31,6 +31,9 @@ class Kind:
 _MOVE = (("moving", 98), ("removing folders", 2))
 
 KINDS: dict[str, Kind] = {k.name: k for k in [
+    Kind("sonarr_episodes", False, False, True, None,
+         "Stops further requests. Episodes already sent to Sonarr stay in its queue.",
+         False, "stopped", (("searching", 100),), "Requesting {n} episodes from Sonarr"),
     Kind("scan", False, True, True,
          "Pauses after the folder being read, within a few seconds. Resume reads on.",
          "Stops now. The folders not yet read keep their old totals; nothing else changes.",

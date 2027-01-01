@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { Service, TitleReview } from "./arr";
 
+export type PresetOptions = Pick<TitleReview, "profiles" | "languages" | "preset_revision">;
+export type DownloadPreset = ReturnType<typeof useDownloadPreset>;
 interface Choices { quality: number; audio: string; subtitles: string }
 interface Saved extends Choices { revision: string }
 
@@ -9,9 +11,9 @@ function load(key: string): Saved | null {
   catch { return null; }
 }
 
-function initial(data: TitleReview): Choices {
+function initial(data: PresetOptions, trackedProfile?: number): Choices {
   let quality = 0;
-  if (data.title.in_library) quality = data.items[0]?.profile_id ?? 0;
+  if (trackedProfile !== undefined) quality = trackedProfile;
   else if (data.profiles.length === 1) quality = data.profiles[0].id;
   else {
     const hd = data.profiles.filter(p => p.resolutions.length === 1 && p.resolutions[0] === 1080);
@@ -20,8 +22,8 @@ function initial(data: TitleReview): Choices {
   return { quality, audio: "", subtitles: "" };
 }
 
-/** Only new titles use a saved preset. Never remember a destination or episode scope. */
-export function useDownloadPreset(service: Service, data?: TitleReview) {
+/** Never remember a destination or episode scope. Tracked movies keep their own profile. */
+export function useDownloadPreset(service: Service, data?: PresetOptions, trackedProfile?: number) {
   const key = "discover.preset." + service;
   const [saved, setSaved] = useState(() => load(key));
   const [override, setOverride] = useState<Choices>();
@@ -29,9 +31,13 @@ export function useDownloadPreset(service: Service, data?: TitleReview) {
   const available = data && saved && saved.revision === data.preset_revision
     && data.profiles.some(p => p.id === saved.quality)
     && [saved.audio, saved.subtitles].every(lang => lang === "" || data.languages.includes(lang));
-  const current = override ?? (data && !data.title.in_library && available ? saved
-    : data ? initial(data) : { quality: 0, audio: "", subtitles: "" });
+  const stale = !!data && !!saved && !available;
+  const current = override ?? (available && (trackedProfile === undefined || service === "sonarr") ? saved
+    : data ? initial(data, stale && service === "sonarr" ? 0 : trackedProfile)
+    : { quality: 0, audio: "", subtitles: "" });
   const { quality, audio, subtitles } = current;
+  const valid = !!data?.profiles.some(p => p.id === quality)
+    && [audio, subtitles].every(lang => !lang || data.languages.includes(lang));
   const active = available && quality === saved.quality && audio === saved.audio && subtitles === saved.subtitles;
   const change = (patch: Partial<Choices>) => setOverride({ quality, audio, subtitles, ...patch });
 
@@ -47,6 +53,5 @@ export function useDownloadPreset(service: Service, data?: TitleReview) {
     } catch { setError(true); }
   }
 
-  return { quality, audio, subtitles, change, save, active, error,
-    stale: saved && !available, reset: () => setOverride(undefined) };
+  return { quality, audio, subtitles, change, save, active, error, valid, stale, reset: () => setOverride(undefined) };
 }

@@ -53,8 +53,51 @@
 .arr-results span { display: grid; min-width: 0; gap: 3px; }
 .arr-results input { accent-color: var(--accent); flex: none; }
 .arr-success { color: var(--sorted-fg); background: var(--sorted-bg); padding: 14px; border-radius: 8px; }
+.episode-batch {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+  min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.episode-batch > .btn-primary { min-height: 44px; white-space: normal; }
+.episode-batch .arr-link { min-height: 44px; }
+.episode-list {
+  max-height: min(46dvh, 470px); overflow-y: auto; overscroll-behavior: contain;
+  border-radius: 10px; border: 1px solid var(--border); scroll-padding-top: 46px;
+}
+.episode-heading, .episode-heading label, .episode-heading button, .episode-option {
+  display: flex; align-items: center; gap: 10px;
+}
+.episode-heading { position: sticky; top: 0; background: var(--ground); border-bottom: 1px solid var(--border); z-index: 1; }
+.episode-heading label, .episode-option { padding: 8px 12px; cursor: pointer; min-height: 46px; }
+.episode-heading label { flex: 1; }
+.episode-heading label span { margin-left: auto; color: var(--muted); font-size: 13px; }
+.episode-heading button { background: none; border: 0; justify-content: center; width: 44px; height: 44px; }
+.episode-heading button:focus-visible { outline-offset: -3px; }
+.episode-heading button[aria-expanded="true"] svg { transform: rotate(90deg); }
+.episode-option + .episode-option, .episode-season + .episode-season { border-top: 1px solid var(--row-line); }
+.episode-list input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; flex: none; cursor: pointer; }
+.episode-list .arr-code { min-width: 60px; flex: none; color: var(--muted); }
+.episode-option:hover, .episode-heading button:hover, .episode-heading label:hover { background: var(--hover); }
+.episode-option:has(:checked) { background: var(--selected); }
+.episode-review { max-height: min(20dvh, 144px); scroll-padding-top: 0; }
+.episode-review > div, .episode-outcomes > div { display: flex; gap: 4px 10px; padding: 9px 12px; }
+.episode-review > div + div, .episode-outcomes > div + div { border-top: 1px solid var(--row-line); }
+.episode-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.episode-presets label:first-child { grid-column: 1 / -1; }
+.episode-presets select { width: 100%; text-overflow: ellipsis; }
+.episode-presets + .arr-link { justify-self: end; margin-block: -9px; font-size: 13px; }
+.episode-batch progress { width: 100%; accent-color: var(--accent); }
+.episode-outcomes { scroll-padding-top: 0; }
+.episode-outcomes > div { flex-wrap: wrap; }
+.episode-outcomes .muted { flex-basis: 100%; font-size: 13px; }
+.episode-outcomes [data-state="accepted"] { color: var(--sorted-fg); }
+.episode-outcomes :is([data-state="failed"], [data-state="uncertain"]) { color: var(--problem-fg); }
 @media (max-width: 520px) {
   .arr-dialog { padding: 14px; }
   .arr-item { grid-template-columns: 60px 1fr; gap: 4px 8px; }
   .arr-status { grid-column: 2; justify-self: start; text-align: left; }
+  .episode-presets select { font-size: 16px; }
+  .episode-heading label, .episode-option { padding-inline: 9px; gap: 8px; }
+}
+@media (max-width: 390px) {
+  .episode-presets { grid-template-columns: minmax(0, 1fr); }
 }

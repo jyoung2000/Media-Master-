@@ -55,6 +55,10 @@ def _revision(parts: list) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
+def preset_revision(connection_time: datetime, service: str, profiles: dict, languages: list[str]) -> str:
+    return _revision([connection_time.isoformat(), service, profiles, languages])
+
+
 def _local(db: Session, title: dict):
     movie = title["service"] == "radarr"
     ids = {"tmdb": title["tmdb_id"], "imdb": title["imdb_id"]}
@@ -136,7 +140,7 @@ def review(db: Session, manager: Manager, external_id: int, connection_time: dat
     local = not row and next(_local(db, title), None) is not None
     # Exclude volatile queue/episode states and metadata such as artwork. The chosen
     # episode is checked individually before both finding and requesting a release.
-    presets = _revision([connection_time.isoformat(), manager.service, profiles, languages])
+    presets = preset_revision(connection_time, manager.service, profiles, languages)
     snapshot = [presets, external_id, title["title"], title["year"],
                 title["series_type"], title["seasons"], roots,
                 row and [row["id"], row["qualityProfileId"]]]
