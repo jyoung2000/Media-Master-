@@ -168,6 +168,12 @@ export interface FolderEntry {
   size?: number; changed?: number; locked?: boolean; locked_by?: string | null;
 }
 
+/** Use the most specific configured library, even when two paths share a prefix. */
+export function rootOf(folder: string, roots: Iterable<string>) {
+  return [...roots].sort((a, b) => b.length - a.length)
+    .find(r => folder === r || folder.startsWith(r.replace(/\/$/, "") + "/"));
+}
+
 export function folderRow(f: FolderEntry): Row {
   return {
     key: `d:${f.path}`,

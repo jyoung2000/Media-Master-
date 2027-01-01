@@ -21,14 +21,36 @@ const labels = {
   local: "Local copy", unavailable: "Unavailable",
 };
 
+type Filter = "all" | "missing" | "owned";
+
+function missingItems(items: LibraryItem[]) {
+  // Keep specials available without burying regular episodes under season zero.
+  const special = (item: LibraryItem) => Number(item.code.startsWith("S00E"));
+  return items.filter(isMissing).sort((a, b) => special(a) - special(b));
+}
+
+function dialogTitle(picking: boolean, item: LibraryItem | undefined, data: Library | undefined, filter: Filter) {
+  if (picking) return "Choose a title";
+  if (!data) return "Check the library";
+  if (item) {
+    if (item.state === "owned") return "Find a better version";
+    if (item.state === "untracked") return "Add to Radarr";
+    if (item.state === "missing") return "Request a download";
+    return labels[item.state];
+  }
+  if (filter === "owned") return "Find better versions";
+  if (filter === "missing") return data.service === "sonarr" ? "Missing episodes" : "Missing movies";
+  return data.service === "sonarr" ? "Series episodes" : "Movie collection";
+}
+
 export function MissingItems({ row, open }: { row: Row; open: OpenReleases }) {
   const settings = useConnections().data;
   const connected = row.mediaKind === "movie" ? settings?.radarr : row.mediaKind === "series"
     ? settings?.sonarr : settings?.sonarr || settings?.radarr;
-  const query = useLibrary(row, !!connected);
+  const { query } = useLibrary(row, !!connected);
   if (!connected || !query.data) return null;
   const { service, items } = query.data;
-  const missing = items.filter(isMissing);
+  const missing = missingItems(items);
   if (!missing.length) return null;
   return (
     <section className="arr-missing" aria-label="Missing from library">
@@ -37,7 +59,7 @@ export function MissingItems({ row, open }: { row: Row; open: OpenReleases }) {
         <button type="button" key={item.key} className="arr-gap" onClick={() => open(row, "missing", item.key)}>
           <span>{item.code}</span><span>{item.title}</span><span aria-hidden="true">＋</span>
         </button>)}
-      <button className="arr-link" type="button" onClick={() => open(row, "missing")}>
+      <button className="arr-link" type="button" onClick={() => open(row, "all")}>
         View {service === "sonarr" ? "series" : "collection"} in full
       </button>
     </section>
@@ -48,9 +70,15 @@ export function ReleaseDialog({ row, mode, itemKey, onClose }: {
   row: Row; mode: ArrMode; itemKey?: string; onClose: () => void;
 }) {
   const box = useRef<HTMLDialogElement>(null);
-  const query = useLibrary(row);
+  const [identity, selectTitle] = useState<number>();
+  const [term, setTerm] = useState("");
+  const { folder, titles, match, query } = useLibrary(row, true, identity);
+  const picking = titles.length > 0 && !match;
+  const needle = term.trim().toLocaleLowerCase();
+  const matches = picking && needle ? titles.filter(t => t.title.toLocaleLowerCase().includes(needle)) : titles;
   const [choice, choose] = useState<string | null | undefined>(itemKey);
-  const [filter, setFilter] = useState<"all" | "missing" | "owned">(mode === "upgrade" ? "owned" : "all");
+  const initialFilter = mode === "upgrade" ? "owned" : mode;
+  const [filter, setFilter] = useState<Filter>(initialFilter);
   const [writing, setWriting] = useState(false);
   useEffect(() => {
     const el = box.current!;
@@ -59,32 +87,53 @@ export function ReleaseDialog({ row, mode, itemKey, onClose }: {
   }, []);
   const data = query.data;
   const items = data?.items ?? [];
-  const gaps = items.filter(isMissing);
+  const gaps = missingItems(items);
   const owned = items.filter(i => i.state === "owned");
   const selected = items.filter(i => i.selected);
   const item = choice === undefined && mode === "upgrade" && row.kind === "file" && selected.length === 1
     ? selected[0] : items.find(i => i.key === choice);
   const visible = filter === "missing" ? gaps : filter === "owned" ? owned : items;
-  const title = !item ? mode === "upgrade" ? "Find better versions" : !data ? "Find missing titles" : data.service === "sonarr" ? "Series episodes" : "Movie collection"
-    : item.state === "owned" ? "Find a better version" : item.state === "untracked" ? "Add to Radarr"
-    : item.state === "missing" ? "Request a download" : labels[item.state];
+  const title = dialogTitle(picking, item, data, filter);
   return (
     <dialog ref={box} className="arr-dialog" aria-labelledby="arr-title"
       onCancel={e => { e.preventDefault(); if (!writing) onClose(); }}>
       <div className="arr-header">
         <div><h2 id="arr-title">{title}</h2>
-          <div className="muted">{data ? managerNames[data.service] + " · " + data.title : row.name}</div>
+          <div className="muted">{data ? managerNames[data.service] + " · " + data.title : match?.title ?? row.name}</div>
         </div>
         <button type="button" className="btn" disabled={writing} onClick={onClose}>Close</button>
       </div>
-      {query.isPending && <p role="status">Checking the library…</p>}
+      {folder.isLoading && <p role="status">Checking the folder…</p>}
+      {folder.error && <div className="arr-tools">
+        <p role="alert" className="error">{folder.error.message}</p>
+        <button className="btn" onClick={() => folder.refetch()}>Try again</button>
+      </div>}
+      {folder.isSuccess && !titles.length && <p role="status">
+        No matched titles in this folder. Scan the folder and match a video first.
+      </p>}
+      {picking && <>
+        <input className="arr-filter" type="search" aria-label="Filter titles" placeholder="Filter titles…"
+          value={term} onChange={e => setTerm(e.target.value)} />
+        {matches.length ? <div className="arr-list">
+          {matches.map(t => <button key={t.identity_id} type="button" className="arr-item arr-title-choice"
+            onClick={() => selectTitle(t.identity_id)}>
+            <strong>{t.title}{t.year ? ` (${t.year})` : ""}</strong>
+            <span className="arr-status">{t.kind === "series" ? "Series" : "Movie"}</span>
+          </button>)}
+        </div> : <p role="status">No matching titles.</p>}
+      </>}
+      {titles.length > 1 && match && !item && <button type="button" className="arr-link" disabled={writing}
+        onClick={() => { selectTitle(undefined); choose(null); setFilter(initialFilter); }}>
+        ← Choose another title
+      </button>}
+      {query.isLoading && <p role="status">Checking the library…</p>}
       {query.error && <p role="alert" className="error">{query.error.message}</p>}
       {!data && query.error && <div className="arr-tools">
         <Link to="/settings#downloads" onClick={onClose}>Sonarr and Radarr settings</Link>
         <button className="btn" onClick={() => query.refetch()}>Try again</button>
       </div>}
       {data && item && <>
-        <button type="button" className="arr-link" disabled={writing} onClick={() => { choose(null); setFilter("all"); }}>← All titles</button>
+        <button type="button" className="arr-link" disabled={writing} onClick={() => choose(null)}>← Back to list</button>
         <RequestForm key={item.key + (item.state === "untracked" ? "-add" : "")} data={data} item={item} setWriting={setWriting} />
       </>}
       {data && !item && <>
@@ -100,20 +149,20 @@ export function ReleaseDialog({ row, mode, itemKey, onClose }: {
             {query.isFetching ? "Refreshing…" : "Refresh"}
           </button>
         </div>
-        <p className="muted">
-          {gaps.length ? "Choose a greyed-out title to request it." : "No missing released titles found."}
-          {" "}Choose an existing file to check for upgrades.
-        </p>
-        {items.some(i => i.state === "local") &&
+        {filter === "missing" ? <p className="muted" role="status">
+          {gaps.length ? data.service === "sonarr" ? "Choose an episode to review releases." : "Choose a movie to review it."
+            : data.service === "sonarr" ? "No missing aired episodes found." : "No missing released movies found."}
+        </p> : <p className="muted">Choose an existing file to check for upgrades.</p>}
+        {filter !== "missing" && items.some(i => i.state === "local") &&
           <p className="muted">Import local copies into {managerNames[data.service]} to compare their quality.</p>}
-        {!visible.length && <p role="status">No titles in this view.</p>}
-        <div className="arr-list">
+        {!visible.length && filter !== "missing" && <p role="status">No titles in this view.</p>}
+        {!!visible.length && <div className="arr-list">
           {visible.map(i => <button type="button" key={i.key} disabled={!isMissing(i) && i.state !== "owned"}
             className={"arr-item" + (isMissing(i) ? " arr-absent" : "")} onClick={() => choose(i.key)}>
             <span className="arr-code">{i.code}</span><strong>{i.title}</strong>
             <span className="arr-status">{i.state === "owned" && i.quality || labels[i.state]}</span>
           </button>)}
-        </div>
+        </div>}
       </>}
     </dialog>
   );

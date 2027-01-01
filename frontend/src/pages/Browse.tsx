@@ -113,14 +113,14 @@ export default function Browse() {
   }, [capsQ.data, qc]);
   const libs: LibInfo = useMemo(() => {
     const ids: Record<string, string> = {};
-    const roots = new Set<string>();
+    const roots = new Map<string, string>();
     const d = libsQ.data;
     if (d) {
       for (const cat of ["tv", "movie", "anime", "mixed", "other", "new"] as const) {
         const folders = d[cat] ?? [];
         // New files are watch rules: they have no library folder id, so the library filter skips them.
         ids[cat] = cat === "new" ? "" : folders.map((x) => x.id).join(",");
-        for (const x of folders) roots.add(x.path);
+        for (const x of folders) roots.set(x.path, cat);
       }
     }
     return { ids, roots };
@@ -164,7 +164,7 @@ export default function Browse() {
     if (f.view === "compress") next.set("kind", "video");
     setSp(next);
   };
-  const rootsList = useMemo(() => [...libs.roots], [libs]);
+  const rootsList = useMemo(() => [...libs.roots.keys()], [libs]);
   // Opening a folder keeps the view (a view is a filter on the open folder); the global views,
   // which have no folder, show the folder's files instead.
   const openFolder = (path: string) => {

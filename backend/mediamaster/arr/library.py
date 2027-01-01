@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import String, cast, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from mediamaster.arr.client import Manager, Service
 from mediamaster.filemgr.locks import LockSnapshot
@@ -16,18 +16,48 @@ from mediamaster.models import Identity, Match, MediaFile, PlanRow
 from mediamaster.organize import views
 
 
+def _matched_ids(folder: str | None):
+    """Use Files' visibility rules, including copies at their library destination."""
+    stmt = views._joined(select(Identity.id).where(*views._base("all", None), Identity.id.is_not(None)))
+    if folder is not None:
+        prefix = folder.replace("\\", "/").rstrip("/") + "/"
+        stmt = stmt.where(views.in_folder_fast(prefix))
+    return stmt.distinct()
+
+
+def folder_titles(db: Session, folder: str) -> list[dict]:
+    """Resolve a folder locally. Query the manager for just the selected title later."""
+    stmt = (select(Identity)
+            .options(load_only(Identity.id, Identity.title, Identity.year, Identity.kind,
+                               Identity.source, Identity.ext_id, Identity.external_ids))
+            .where(Identity.id.in_(_matched_ids(folder)))
+            .order_by(func.lower(Identity.title), Identity.year, Identity.id))
+    titles = []
+    seen = set()
+    for identity in db.scalars(stmt):
+        # Several metadata sources can refer to the same manager title. Never
+        # merge by name or year alone, even when both labels are identical.
+        provider = "tvdb" if identity.kind == "series" else "tmdb"
+        key = external_ids(identity).get(provider, "")
+        if key.isdigit() and int(key) > 0:
+            if (provider, key) in seen:
+                continue
+            seen.add((provider, key))
+        titles.append({"identity_id": identity.id, "title": identity.title, "year": identity.year,
+                       "kind": identity.kind})
+    return titles
+
+
 def anchor(db: Session, *, file_id: int | None = None, identity_id: int | None = None,
            folder: str | None = None) -> tuple[Identity, Match | None]:
     if sum(x is not None for x in (file_id, identity_id, folder)) != 1:
         raise HTTPException(422, "Choose a matched file, series or folder.")
-    stmt = views._joined(select(Identity.id).where(*views._base("all", None), Identity.id.is_not(None)))
-    if folder:
-        stmt = stmt.where(views.in_folder(folder.replace("\\", "/").rstrip("/") + "/"))
-    elif file_id:
+    stmt = _matched_ids(folder)
+    if file_id is not None:
         stmt = stmt.where(MediaFile.id == file_id)
-    else:
+    elif identity_id is not None:
         stmt = stmt.where(Identity.id == identity_id)
-    ids = db.scalars(stmt.distinct().limit(2)).all()
+    ids = db.scalars(stmt.limit(2)).all()
     if not ids:
         raise HTTPException(409, "Match this video to a series or movie in Media Master first.")
     if len(ids) > 1:

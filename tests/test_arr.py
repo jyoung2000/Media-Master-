@@ -9,7 +9,7 @@ from mediamaster.arr.library import Item
 from mediamaster.arr.releases import candidates
 from mediamaster.db import new_session
 from mediamaster.filemgr.locks import set_folder_lock
-from mediamaster.models import Identity, Match, MediaFile, SourceCredential
+from mediamaster.models import Identity, Match, MediaFile, PlanRow, SourceCredential, utcnow
 
 API = "/api/v1/arr"
 PRESETS = [
@@ -133,6 +133,7 @@ def managers(client, admin, monkeypatch):
 
 def test_auth(client):
     assert client.get(API + "/settings").status_code == 401
+    assert client.post(API + "/folder-titles", json={"folder": "/library"}).status_code == 401
     assert client.post(API + "/library", json={"file_id": 1}).status_code == 401
     assert client.post(API + "/request", json={"ticket": "bad", "index": 0}).status_code == 401
 
@@ -151,6 +152,52 @@ def test_connections(client, managers):
     for c in logs:
         detail = client.get(f"/api/v1/history/{c['id']}")
         assert not c["revertible"] and "offline-test-only" not in detail.text and "manager.test" not in detail.text
+
+
+def test_folder_titles(client, admin):
+    # Browsing a library needs no Sonarr/Radarr connection or network access.
+    seed()
+    with new_session() as db:
+        src = db.get(MediaFile, 1).path
+        db.add(PlanRow(media_file_id=1, action="hardlink", src=src,
+                       dst="/shows/A_100%/Season 1/E1.mkv", status="applied"))
+        for i, path in enumerate(["/library/Night Train/Season 2/E3.mkv",
+                                  "/shows/AX1000/Film.mkv", "/shows/A_100%/Gone.mkv"], 3):
+            db.add(MediaFile(id=i, path=path, unit_path=path, unit_kind="file", role="video",
+                             dev=1, inode=i, size=2000, mtime=1, state="applied",
+                             gone_at=utcnow() if i == 5 else None))
+            db.flush()
+            db.add(Match(media_file_id=i, identity_id=1 if i == 3 else 2,
+                         score=100, method="test", decided_by="user"))
+        db.commit()
+
+    def titles(folder):
+        result = client.post(API + "/folder-titles", json={"folder": folder})
+        assert result.status_code == 200
+        return result.json()["titles"]
+
+    show = {"identity_id": 1, "title": "Night Train", "year": 2021, "kind": "series"}
+    film = {"identity_id": 2, "title": "Drift", "year": 2021, "kind": "movie"}
+    assert titles("/library/") == [film, show]
+    assert titles("/library/Night Train") == titles("/shows/A_100%") == [show]
+    assert titles("/shows/a_100%") == titles("/library/Night") == []
+    assert client.post(API + "/folder-titles", json={"folder": ""}).status_code == 422
+
+
+def test_folder_titles_deduplicate_provider_ids_only(client, admin):
+    seed()
+    with new_session() as db:
+        for i, tvdb in [(3, 42), (4, 64)]:
+            path = f"/library/TV/{i}/Pilot.mkv"
+            db.add(Identity(id=i, title="Night Train", year=2021, kind="series", category="tv",
+                            source="tvmaze", ext_id=str(i), external_ids=json.dumps({"tvdb": tvdb})))
+            db.add(MediaFile(id=i, path=path, unit_path=path, unit_kind="file", role="video",
+                             dev=1, inode=i, size=2000, mtime=1, state="applied"))
+            db.flush()
+            db.add(Match(media_file_id=i, identity_id=i, score=100, method="test", decided_by="user"))
+        db.commit()
+    titles = client.post(API + "/folder-titles", json={"folder": "/library"}).json()["titles"]
+    assert [t["identity_id"] for t in titles] == [2, 1, 4]
 
 
 def test_missing(client, managers):

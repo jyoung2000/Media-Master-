@@ -11,7 +11,7 @@ import { EMPTY, click, count, isSelected, selectAll, type Mode, type Sel } from 
 import { testSaving } from "../compress/facts";
 import { jobFor, useVideoJobs } from "../compress/jobs";
 import { CompressSub } from "../compress/CompressSub";
-import { folderRow, fromServer, groupRow, listSearch, STATUS_VIEWS, type FilesQuery, type GroupItem, type Row, type ServerRow, type CompressFacts } from "./model";
+import { folderRow, fromServer, groupRow, listSearch, rootOf, STATUS_VIEWS, type FilesQuery, type GroupItem, type Row, type ServerRow, type CompressFacts } from "./model";
 import "../../styles_groups.css";
 
 export const ROW_H = 56;
@@ -973,7 +973,7 @@ export { savingText };
 
 /** The breadcrumb of an open folder: from the library folder down (its parents are not browsable). */
 export function crumbsOf(folder: string, roots: string[]): { name: string; path: string }[] {
-  const root = [...roots].sort((a, b) => b.length - a.length).find((r) => folder === r || folder.startsWith(r.replace(/\/$/, "") + "/"));
+  const root = rootOf(folder, roots);
   const base = root ? root.replace(/\/$/, "") : "";
   const parts = folder.slice(base.length).split("/").filter(Boolean);
   const out = base ? [{ name: base.split("/").filter(Boolean).pop() ?? base, path: base }] : [];

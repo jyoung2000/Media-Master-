@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, PositiveInt, SecretStr
 
 from mediamaster.arr import catalog, discovery
 from mediamaster.arr.client import NAMES, Manager, Service, connect, connection, save
-from mediamaster.arr.library import Item, anchor, find_item, inventory, service_for
+from mediamaster.arr.library import Item, anchor, find_item, folder_titles, inventory, service_for
 from mediamaster.arr.releases import candidates
 from mediamaster.auth import AuthDep, DbDep
 from mediamaster.history import record
@@ -28,6 +28,10 @@ _writes = {service: threading.Lock() for service in NAMES}
 class Settings(BaseModel):
     url: str = Field(min_length=1, max_length=1024)
     api_key: SecretStr = SecretStr("")
+
+
+class Folder(BaseModel):
+    folder: str = Field(min_length=1, max_length=4096)
 
 
 class Selection(BaseModel):
@@ -121,6 +125,11 @@ def disconnect(service: Service, _: AuthDep, db: DbDep):
             record(db, "connection", f"Disconnected {name}", [
                 JournalOp(op="connection", src=name, dst="Disconnected")])
     return {"url": ""}
+
+
+@router.post("/folder-titles")
+def titles_in_folder(body: Folder, _: AuthDep, db: DbDep):
+    return {"titles": folder_titles(db, body.folder)}
 
 
 @router.post("/library")

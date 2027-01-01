@@ -4,7 +4,14 @@ import type { Row } from "../components/files/model";
 
 export const managerNames = { sonarr: "Sonarr", radarr: "Radarr" };
 export type Service = keyof typeof managerNames;
-export type ArrMode = "missing" | "upgrade";
+export type ArrMode = "missing" | "upgrade" | "all";
+
+export interface FolderTitle {
+  identity_id: number;
+  title: string;
+  year: number | null;
+  kind: "series" | "movie";
+}
 
 export interface CatalogTitle {
   service: Service;
@@ -65,11 +72,25 @@ export function useConnections() {
     queryFn: () => api<Record<Service, string>>("/arr/settings") });
 }
 
-export function useLibrary(row: Row, enabled = true) {
-  const target = row.kind === "folder" ? { folder: row.path }
+export function useLibrary(row: Row, enabled = true, choice?: number) {
+  // Resolve the folder locally first. A library root can contain thousands of
+  // titles, so only contact a manager for a unique or explicitly chosen match.
+  const path = row.kind === "folder" ? row.path : null;
+  const folder = useQuery({
+    queryKey: ["arr", "folder-titles", path], enabled: enabled && path !== null,
+    retry: false, staleTime: 10_000, gcTime: 0, refetchOnWindowFocus: false,
+    queryFn: ({ signal }) => api<{ titles: FolderTitle[] }>("/arr/folder-titles", {
+      method: "POST", body: JSON.stringify({ folder: path }), signal,
+    }),
+  });
+  const titles = folder.data?.titles ?? [];
+  const match = choice === undefined && titles.length === 1 ? titles[0] : titles.find(t => t.identity_id === choice);
+  const target = row.kind === "folder" ? { identity_id: match?.identity_id }
     : row.kind === "group" ? { identity_id: Number(row.groupKey?.slice(1)) } : { file_id: row.id };
-  return useQuery({
-    queryKey: ["arr", "library", target], enabled, retry: false, staleTime: 30_000,
+  const query = useQuery({
+    queryKey: ["arr", "library", target], enabled: enabled && (row.kind !== "folder" || !!match),
+    retry: false, staleTime: 30_000,
     queryFn: ({ signal }) => api<Library>("/arr/library", { method: "POST", body: JSON.stringify(target), signal }),
   });
+  return { folder, titles, match, query };
 }

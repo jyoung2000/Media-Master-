@@ -15,19 +15,23 @@
 .arr-tools label { display: flex; align-items: center; gap: 10px; max-width: 100%; }
 .arr-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; }
 .arr-fields label { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
-.arr-dialog select {
+.arr-dialog select, .arr-filter {
   min-height: 44px; border: 1px solid var(--input); border-radius: 8px; padding: 0 8px;
   font: inherit; font-weight: 400; background: var(--surface); color: var(--text); min-width: 0;
 }
 .arr-missing { display: grid; gap: 4px; min-width: 0; }
 .arr-missing h3 { font-size: 14px; }
-.arr-list { display: grid; min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.arr-list {
+  display: grid; min-width: 0; border: 1px solid var(--border); border-radius: 10px;
+  overflow: auto; max-height: min(48dvh, 500px); overscroll-behavior: contain;
+}
 .arr-item, .arr-gap {
   display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; gap: 10px; text-align: left;
   align-items: center; background: var(--surface); min-height: 52px; padding: 8px 12px;
   width: 100%; border: none; overflow-wrap: anywhere;
 }
 .arr-item + .arr-item { border-top: 1px solid var(--border); }
+.arr-item.arr-title-choice { grid-template-columns: 1fr auto; }
 .arr-item:focus-visible { outline-offset: -3px; }
 .arr-absent, .arr-gap { color: var(--muted); background: var(--ground); }
 .arr-gap { grid-template-columns: auto 1fr auto; gap: 6px; border-radius: 6px; padding: 6px; min-height: 44px; }

@@ -1,7 +1,7 @@
 import type { MenuEntry } from "../ContextMenu";
 import type { ArrMode } from "../../lib/arr";
 import type { SaySo } from "../SaySo";
-import { filtersOf, mediaIdOf, type FilesQuery, type Row } from "./model";
+import { filtersOf, folderRow, mediaIdOf, rootOf, type FilesQuery, type Row } from "./model";
 import type { Sel } from "./selection";
 import type { SideTarget } from "./Sidebar";
 import type { EncoderView } from "../../lib/encoder";
@@ -24,7 +24,7 @@ export interface Target {
  * the library folders (their Rename and Delete are disabled, UI_SPEC v4 §2.6). */
 export interface LibInfo {
   ids: Record<string, string>;
-  roots: Set<string>;
+  roots: Map<string, string>; // path → category, used only to label the action
 }
 
 /** A question before an action that changes files (UI_SPEC v4 §5: it says what happens and to how many
@@ -177,11 +177,11 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
   // 1. What mediaMaster does
   // A series group row has no folder of its own: Scan goes by the selection (its files, as the server resolves them)
   const hasGroup = rows.some((r) => r.kind === "group");
-  if (row && (file || (folder && !libraryFolder) || (hasGroup && row.groupKey?.startsWith("i")))) {
-    const missing = row.mediaKind === "movie" ? "Find missing movies…" : row.mediaKind === "series"
-      ? "Find missing episodes…" : "Find missing episodes or movies…";
-    items.push({ id: "missing", label: missing, onSelect: () => h.releases(row, "missing") });
-    items.push({ id: "upgrades", label: "Find better versions…", ...off(lockedWhy), onSelect: () => h.releases(row, "upgrade") });
+  if (row && (file || folder || (hasGroup && row.groupKey?.startsWith("i")))) {
+    const root = folder ? rootOf(row.path, t.libs.roots.keys()) : undefined;
+    const label = missingLabel(row.mediaKind, root && t.libs.roots.get(root));
+    items.push({ id: "missing", label, onSelect: () => h.releases(row, "missing") });
+    if (!libraryFolder) items.push({ id: "upgrades", label: "Find better versions…", ...off(lockedWhy), onSelect: () => h.releases(row, "upgrade") });
   }
   items.push({ id: "scan", label: "Scan", ...off(noSel ? "Choose files or a folder first." : undefined),
     onSelect: () => (hasGroup ? void runEach("/items/scan?wait=false", "Scanning") : scanTargets.forEach((p) => h.scan(p))) });
@@ -282,6 +282,12 @@ export function entriesFor(t: Target, h: Handlers): MenuEntry[] {
 
 function isLibraryFolder(t: Target, path: string): boolean {
   return t.libs.roots.has(path);
+}
+
+function missingLabel(kind?: Row["mediaKind"], cat?: string) {
+  if (kind === "movie" || cat === "movie") return "Find missing movies…";
+  if (kind === "series" || cat === "tv" || cat === "anime") return "Find missing episodes…";
+  return "Find missing episodes or movies…";
 }
 
 function filterEntries(t: Target, h: Handlers): MenuEntry[] {
@@ -430,7 +436,13 @@ function libraryEntries(t: Target, h: Handlers): MenuEntry[] {
   const act = (id: string, label: string, path: string) => ({
     id, label, disabled: !!noFolder, reason: noFolder, onSelect: () => h.run(path, body).then((r) => r !== null && h.done(`${label}: started.`)).catch(h.fail),
   });
+  const missing = lib.paths.map(path => ({
+    id: "missing-" + path, label: path,
+    onSelect: () => h.releases(folderRow({ name: path, path, count: 0, sorted: 0 }), "missing"),
+  }));
   return [
+    { id: "missing", label: missingLabel(undefined, lib.cat),
+      ...(missing.length === 1 ? { onSelect: missing[0].onSelect } : { submenu: missing }) },
     { id: "scan", label: "Scan", onSelect: () => lib.paths.forEach((p) => h.scan(p)) },
     {
       id: "sort-all", label: "Sort all", disabled: !!noFolder || lib.organizeInPlace === false,
